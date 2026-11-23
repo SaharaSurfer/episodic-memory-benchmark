@@ -4,10 +4,13 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from itertools import chain
+from typing import Any
 
 from mbench.core.records.log import CONTEST, READ
+from mbench.core.values.samplers import ByValue, Sampler
 from mbench.packs.declared import (
     Dialogue,
+    Fixed,
     Init,
     Pack,
     Sampled,
@@ -38,6 +41,10 @@ class Check(Enum):
         "ActionType names are distinct and none is the core's `READ` or"
         " `CONTEST`, so a name finds one ActionType and the core's action"
         " types stay the core's"
+    )
+    SAMPLER_READS_WHAT_IS_SET = (
+        "a first-value sampler reads only relations its INIT fixes or draws"
+        " earlier, never a derived one, so every draw has what it reads"
     )
     ANCHOR_ON_EVERY_TYPE = (
         "every type has an anchor, so an entity of it can always be named"
@@ -109,6 +116,7 @@ def run_checks(pack: Pack) -> None:
             _anchor_writer_failures(pack),
             _derived_writer_failures(pack),
             _action_name_failures(pack),
+            _sampler_read_failures(pack),
             _anchorless_failures(pack),
         )
     )
@@ -399,3 +407,44 @@ def _anchorless_failures(pack: Pack) -> Iterator[Failure]:
     for block in pack.types:
         if not block.anchor:
             yield Failure(Check.ANCHOR_ON_EVERY_TYPE, (block.name,))
+
+
+def _sampler_read_failures(pack: Pack) -> Iterator[Failure]:
+    """Each read of a relation its INIT has not set before the draw."""
+
+    inits = {
+        init.name: (init, block) for block in pack.types for init in block.inits
+    }
+    drawn = {name: set[str]() for name in inits}
+
+    for (name, relation), sampler in pack.values.init_samplers.items():
+        set_before = _written_before_draws(*inits[name]) | drawn[name]
+        drawn[name].add(relation)
+
+        for read in sorted(set(_reads(sampler)) - set_before):
+            yield Failure(
+                Check.SAMPLER_READS_WHAT_IS_SET, (name, relation, read)
+            )
+
+
+def _written_before_draws(init: Init, block: TypeBlock) -> set[str]:
+    """The relations an INIT writes before any draw: fixed, and its status."""
+
+    fixed = {
+        relation
+        for relation, provenance in init.provenance.items()
+        if isinstance(provenance, Fixed)
+    }
+    if block.status is not None and init.entry is not None:
+        fixed.add(block.status)
+
+    return fixed
+
+
+def _reads(sampler: Sampler[Any]) -> Iterator[str]:
+    """The relations a sampler reads, through every nested `ByValue`."""
+
+    if isinstance(sampler, ByValue):
+        yield sampler.relation
+        for branch in sampler.branches.values():
+            yield from _reads(branch)

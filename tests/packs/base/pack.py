@@ -1,4 +1,4 @@
-from mbench.core.values.samplers import Choice
+from mbench.core.values.samplers import ByValue, Choice
 from mbench.packs.declared import (
     Dialogue,
     Fixed,
@@ -129,6 +129,11 @@ CAMERA_BLOCK = TypeBlock(
 
 MOUNT_CODES = Choice((NORTH, SOUTH, EAST))
 MAGNIFICATIONS = Choice((LOW, HIGH, EXTREME))
+# A refractor finder magnifies only a little, so the first magnification
+# reads the INIT's fixed finder lens.
+FIRST_MAGNIFICATIONS = ByValue(
+    FINDER_LENS, {REFLECTOR: MAGNIFICATIONS, REFRACTOR: Choice((LOW,))}
+)
 CAMERA_MODELS = Choice((PINHOLE, REFLEX))
 MIRROR_POOL = Pool(MirrorSize, (SMALL, LARGE, GIANT))
 
@@ -148,7 +153,7 @@ BASE_PACK = Pack(
         init_samplers={
             (INSTALL_TELESCOPE, MOUNT_CODE): MOUNT_CODES,
             (INSTALL_TELESCOPE, MIRROR_SIZE): Choice(MIRROR_SIZES),
-            (INSTALL_TELESCOPE, MAGNIFICATION): MAGNIFICATIONS,
+            (INSTALL_TELESCOPE, MAGNIFICATION): FIRST_MAGNIFICATIONS,
             (ATTACH_CAMERA, MODEL): CAMERA_MODELS,
         },
         step_samplers={(TELESCOPE, MAGNIFICATION): MAGNIFICATIONS},
