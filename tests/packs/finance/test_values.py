@@ -7,12 +7,19 @@ from mbench.core.values.contested import Contested
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import UniquenessScope
 from mbench.core.values.samplers import Range
+from mbench.packs.finance.counterparties import (
+    BILLERS,
+    MERCHANTS,
+    PAYERS,
+    RECIPIENTS,
+)
 from mbench.packs.finance.values import (
     CARD_PRODUCTS,
     CHECKING_PRODUCTS,
     SAVINGS_PRODUCTS,
     CardType,
     CaseKind,
+    CounterpartyName,
     DayOfMonth,
     DepositKind,
     InterestRate,
@@ -172,6 +179,23 @@ CASES: list[ClassCase[Any]] = [
             ProductName(""),
         ],
     ),
+    # Equal pairs across spellings would fail the check that equal values
+    # render alike: a name renders as the pool spells it. Every member is
+    # listed, so the check that valid values are distinct also checks that
+    # no two members, in one pool or two, are one counterparty.
+    ClassCase(
+        CounterpartyName,
+        valid=[
+            CounterpartyName(name)
+            for name in [*MERCHANTS, *PAYERS, *BILLERS, *RECIPIENTS]
+        ],
+        invalid=[
+            CounterpartyName(MERCHANTS[0].lower()),
+            CounterpartyName(f" {MERCHANTS[0]}"),
+            CounterpartyName("Netflix"),
+            CounterpartyName(""),
+        ],
+    ),
     ClassCase(
         DayOfMonth,
         valid=[_day(str(day)) for day in range(1, 29)],
@@ -265,6 +289,10 @@ def test_no_product_list_repeats_a_name() -> None:
         (ReferenceNumber("48213"), "case 48213"),
         (LifecycleStatus("under_review"), "under review"),
         (ProductName(CARD_PRODUCTS[0]), CARD_PRODUCTS[0]),
+        (
+            CounterpartyName("Joyce, Miller and Coleman"),
+            "Joyce, Miller and Coleman",
+        ),
         (CaseKind("fraud_report"), "fraud report"),
         (CaseKind("card_request"), "card request"),
         (TransactionKind("bill_pay"), "bill payment"),
@@ -342,3 +370,27 @@ def test_last_four_near_zone_is_every_one_digit_change_and_swap() -> None:
     # 4 places × 9 other digits, plus the swaps 4-7 and 7-1: swapping the
     # two 4s changes nothing.
     assert len(near) == 4 * 9 + 2
+
+
+def test_counterparty_names_are_equal_whatever_their_case_and_punctuation() -> (
+    None
+):
+    spelled = CounterpartyName("Chang-Fisher")
+    said = CounterpartyName("chang fisher")
+
+    assert spelled == said
+    assert hash(spelled) == hash(said)
+    # Equal, yet each is said as it is spelled.
+    assert spelled.render() == "Chang-Fisher"
+    assert said.render() == "chang fisher"
+
+
+def test_counterparty_names_with_other_letters_are_not_equal() -> None:
+    assert CounterpartyName("Chang-Fisher") != CounterpartyName("Chang-Fischer")
+    assert CounterpartyName("Smith LLC") != CounterpartyName("Smith PLC")
+
+
+def test_a_counterparty_name_is_not_equal_to_a_product_with_its_text() -> None:
+    product: object = ProductName(CARD_PRODUCTS[0])
+
+    assert CounterpartyName(CARD_PRODUCTS[0]) != product

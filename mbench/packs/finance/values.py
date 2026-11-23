@@ -10,6 +10,13 @@ from mbench.core.values.protocol import (
     Zone,
     ZonedValueClass,
 )
+from mbench.packs.finance.counterparties import (
+    BILLERS,
+    MERCHANTS,
+    PAYERS,
+    RECIPIENTS,
+)
+from mbench.packs.finance.names import normalised
 
 _CENT = Decimal("0.01")
 _FOUR_DIGITS = re.compile(r"[0-9]{4}")
@@ -252,6 +259,40 @@ class ProductName(_Member):
     MEMBERS: ClassVar[frozenset[str]] = frozenset(
         CHECKING_PRODUCTS + SAVINGS_PRODUCTS + CARD_PRODUCTS
     )
+
+    def render(self) -> str:
+        """The name as spelled."""
+
+        return self.payload
+
+
+@dataclass(frozen=True)
+class CounterpartyName(_Member):
+    """
+    Who the other side of a transaction is, from the counterparty lists.
+
+    Two names are one counterparty if they match once case, punctuation
+    and spaces are ignored, so "chang fisher" is "Chang-Fisher". A name is
+    still valid and said only as the list spells it.
+    """
+
+    tag: ClassVar[str] = "counterparty_name"
+    MEMBERS: ClassVar[frozenset[str]] = frozenset(
+        MERCHANTS + PAYERS + BILLERS + RECIPIENTS
+    )
+
+    def __eq__(self, other: object) -> bool:
+        """Equal to a counterparty name with the same normalised spelling."""
+
+        if type(other) is not type(self):
+            return NotImplemented
+
+        return normalised(self.payload) == normalised(other.payload)
+
+    def __hash__(self) -> int:
+        """The hash of the normalised spelling, as equality compares."""
+
+        return hash(normalised(self.payload))
 
     def render(self) -> str:
         """The name as spelled."""
