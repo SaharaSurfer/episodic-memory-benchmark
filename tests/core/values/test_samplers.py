@@ -458,3 +458,49 @@ def test_by_value_reads_every_nested_by_value_in_tree_order() -> None:
         Read("monthly_fee", frozenset({FEES[0]})),
         Read("kind", frozenset({CHECKING, SAVINGS})),
     )
+
+
+def _savings_by_kind(savings: Sampler[InterestRate]) -> Sampler[InterestRate]:
+    """A rate by deposit kind, checking a plain `Choice`."""
+
+    return ByValue[InterestRate](
+        "kind", {CHECKING: Choice((_rate("0.01"),)), SAVINGS: savings}
+    )
+
+
+def _nested(leaf: Sampler[InterestRate]) -> Sampler[InterestRate]:
+    """The leaf one `ByValue` below the savings branch."""
+
+    return _savings_by_kind(
+        ByValue[InterestRate]("monthly_fee", {FEES[0]: leaf})
+    )
+
+
+@pytest.mark.parametrize(
+    ("sampler", "needs_current", "draws_from_a_range"),
+    [
+        pytest.param(Choice(FEES), False, False, id="choice"),
+        pytest.param(SAVINGS_RATES, False, True, id="range"),
+        # Its range is the grid it moves on, not a draw.
+        pytest.param(RATE_STEP, True, False, id="step"),
+        pytest.param(PRODUCTS, False, False, id="by-value-of-choices"),
+        pytest.param(
+            _savings_by_kind(RATE_STEP), True, False, id="by-value-step-branch"
+        ),
+        pytest.param(
+            _savings_by_kind(SAVINGS_RATES),
+            False,
+            True,
+            id="by-value-range-branch",
+        ),
+        pytest.param(_nested(RATE_STEP), True, False, id="nested-step-branch"),
+        pytest.param(
+            _nested(SAVINGS_RATES), False, True, id="nested-range-branch"
+        ),
+    ],
+)
+def test_a_sampler_says_whether_it_steps_or_draws_from_a_range(
+    sampler: Sampler[Any], needs_current: bool, draws_from_a_range: bool
+) -> None:
+    assert sampler.needs_current() is needs_current
+    assert sampler.draws_from_a_range() is draws_from_a_range

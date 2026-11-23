@@ -64,6 +64,14 @@ class Sampler[V: ValueClass](Protocol):
         """What can be drawn from these pools; None if it is open-ended."""
         ...
 
+    def needs_current(self) -> bool:
+        """Whether some draw moves from the current value."""
+        ...
+
+    def draws_from_a_range(self) -> bool:
+        """Whether some draw picks freely from a range, not by a step."""
+        ...
+
 
 def draw[V: ValueClass](
     sampler: Sampler[V],
@@ -159,6 +167,16 @@ class Choice[V: ValueClass]:
         options = self._options(pools)
         return frozenset() if options is None else frozenset(options)
 
+    def needs_current(self) -> bool:
+        """False: a choice picks among its options, wherever it stands."""
+
+        return False
+
+    def draws_from_a_range(self) -> bool:
+        """False: a choice picks among its options, not from a range."""
+
+        return False
+
     def _options(self, pools: Mapping[str, PoolMembers]) -> Sequence[V] | None:
         """The inline options or the named pool's members; None if no pool."""
 
@@ -236,6 +254,16 @@ class Range[D: DecimalValueClass]:
         """None, as a range\'s values are open-ended."""
 
         return None
+
+    def needs_current(self) -> bool:
+        """False: a range picks any grid point, wherever it stands."""
+
+        return False
+
+    def draws_from_a_range(self) -> bool:
+        """True: a range picks freely among its grid points."""
+
+        return True
 
     def size(self) -> int:
         """How many grid points the range holds."""
@@ -315,6 +343,16 @@ class Step[D: DecimalValueClass]:
 
         return None
 
+    def needs_current(self) -> bool:
+        """True: a step moves from the current value."""
+
+        return True
+
+    def draws_from_a_range(self) -> bool:
+        """False: its range is the grid it moves on, not a draw."""
+
+        return False
+
     def _reachable(self, current: Decimal) -> list[D]:
         """Every value one move away and in the range, in a fixed order."""
 
@@ -386,6 +424,18 @@ class ByValue[V: ValueClass]:
 
         return frozenset().union(
             *(values for values in produced if values is not None)
+        )
+
+    def needs_current(self) -> bool:
+        """Whether any branch moves from the current value."""
+
+        return any(branch.needs_current() for branch in self.branches.values())
+
+    def draws_from_a_range(self) -> bool:
+        """Whether any branch picks freely from a range."""
+
+        return any(
+            branch.draws_from_a_range() for branch in self.branches.values()
         )
 
 

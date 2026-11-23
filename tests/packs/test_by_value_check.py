@@ -1,10 +1,9 @@
 from dataclasses import replace
-from decimal import Decimal
 
 import pytest
 
 from mbench.core.values.protocol import ValueClass
-from mbench.core.values.samplers import ByValue, Choice, Range, Sampler, Step
+from mbench.core.values.samplers import ByValue, Choice, Sampler
 from mbench.packs.checks import Check
 from mbench.packs.declared import Pack, Rel, Sampled
 from mbench.packs.loader import load
@@ -33,10 +32,13 @@ from tests.packs.base.pack import (
 )
 from tests.packs.base.samplers import (
     EVERY_INSTALL_DAY,
+    FOCAL_LENGTH,
     INSTALL_DAYS,
     INSTALLED_ON,
-    drawing_a_telescope_relation,
+    MAGNIFICATIONS_BY_FOCAL_LENGTH,
+    REFOCUS,
     drawing_the_install_day,
+    refocused_by,
     with_init_sampler,
     with_step_sampler,
 )
@@ -55,16 +57,11 @@ from tests.packs.base.values import (
     RETIRED,
     SMALL,
     SOUTH,
-    FocalLength,
     Magnification,
 )
 from tests.packs.base.wording import worded
 
 NO_SUCH_POOL = "no_such_pool"
-FOCAL_LENGTH = "focalLength"
-REFIT_TELESCOPE = "REFIT_TELESCOPE"
-FOCAL_LENGTHS = Range(FocalLength, Decimal(600), Decimal(900), Decimal(100))
-EVERY_FOCAL_LENGTH = tuple(map(FOCAL_LENGTHS.at, range(FOCAL_LENGTHS.size())))
 ZOOM = "zoom"
 REZOOM_CAMERA = "REZOOM_CAMERA"
 ATTACH_SPARE_CAMERA = "ATTACH_SPARE_CAMERA"
@@ -163,12 +160,6 @@ MAGNIFICATIONS_BY_INSTALL_DAY = ByValue(
     INSTALLED_ON, dict.fromkeys(EVERY_INSTALL_DAY, MAGNIFICATIONS)
 )
 
-# Every focal length has a branch, but a `Step` draws or changes it.
-MAGNIFICATIONS_BY_FOCAL_LENGTH = ByValue(
-    FOCAL_LENGTH,
-    dict.fromkeys(EVERY_FOCAL_LENGTH, MAGNIFICATIONS),
-)
-
 # The mirror size of each finder lens, so only small and large are drawn.
 MIRRORS_BY_FINDER = ByValue(
     FINDER_LENS, {REFLECTOR: Choice((SMALL,)), REFRACTOR: Choice((LARGE,))}
@@ -186,16 +177,7 @@ STEPS_ONLY_TO_HIGH = with_step_sampler(
 )
 
 # The focal length is drawn by a plain `Choice` but changed by a `Step`.
-REFOCUSED_BY_A_STEP = with_step_sampler(
-    TELESCOPE,
-    FOCAL_LENGTH,
-    Step(FOCAL_LENGTHS, Decimal(100), Decimal(100)),
-    pack=drawing_a_telescope_relation(
-        FOCAL_LENGTH,
-        Rel(FocalLength, extended_by=REFIT_TELESCOPE),
-        Choice((FOCAL_LENGTHS.at(0),)),
-    ),
-)
+REFOCUSED_BY_A_STEP = refocused_by(REFOCUS)
 
 # Per mistake, a pack holding it and the names it breaks: the sampler's key
 # (its INIT or, for a step sampler, its type, then its relation) and the
@@ -269,20 +251,6 @@ BROKEN_PACKS = [
         ),
         (INSTALL_TELESCOPE, MAGNIFICATION, INSTALLED_ON),
         id="reads-a-relation-drawn-by-a-range-in-a-branch",
-    ),
-    pytest.param(
-        with_init_sampler(
-            INSTALL_TELESCOPE,
-            MAGNIFICATION,
-            MAGNIFICATIONS_BY_FOCAL_LENGTH,
-            pack=drawing_a_telescope_relation(
-                FOCAL_LENGTH,
-                Rel(FocalLength),
-                Step(FOCAL_LENGTHS, Decimal(100), Decimal(100)),
-            ),
-        ),
-        (INSTALL_TELESCOPE, MAGNIFICATION, FOCAL_LENGTH),
-        id="reads-a-relation-drawn-by-a-step",
     ),
     pytest.param(
         _step_by(MOUNT_CODE, NORTH, SOUTH),

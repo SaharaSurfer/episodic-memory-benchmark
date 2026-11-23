@@ -567,6 +567,16 @@ class Scripted:
 
         return frozenset(self.values)
 
+    def needs_current(self) -> bool:
+        """False: the script ignores the current value."""
+
+        return False
+
+    def draws_from_a_range(self) -> bool:
+        """False: the script is no range."""
+
+        return False
+
 
 MAIN = BranchName("Main")
 HARBOR = BranchName("Harbor")

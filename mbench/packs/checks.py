@@ -89,6 +89,11 @@ class Check(Enum):
         " read relation can hold by then, and never reads one drawn by a"
         " `Range` or a `Step`, so no draw finds itself without a branch"
     )
+    STEP_ONLY_IN_STEP_SAMPLERS = (
+        "a first-value sampler holds no `Step`, as a first draw has no"
+        " current value to move from, and a step sampler draws from a `Range`"
+        " only through a `Step`, so every next value is a move, not a jump"
+    )
     PERSONA_NAMED_LIKE_A_VALUE = (
         "no persona is named, case aside, as any value of a pool or an inline"
         " `Choice` list is said, so a greeting can't read as a fact"
@@ -197,6 +202,7 @@ def _run_checks(pack: Pack, actions: ActionsByType) -> None:
             _sampler_read_failures(pack, actions),
             _pool_failures(pack),
             _branch_failures(pack, actions),
+            _step_only_failures(pack),
             _persona_name_failures(pack),
             _wording_failures(pack),
             _anchorless_failures(pack),
@@ -782,13 +788,15 @@ def _first_branch_failures(
                 produced = frozenset({init.fixes[read]})
             elif read in drawn[name]:
                 cls = block.relations[read].cls
-                drawn_from = drawn[name][read].producible(
-                    _pools_of(pack.values, cls)
-                )
-                # A `Range` or `Step` can give values no branch list names;
-                # a `Step` also needs a current value, which a first lacks.
-                if drawn_from is None:
+                source = drawn[name][read]
+                # A `Range` can give values no branch list names.
+                if source.draws_from_a_range():
                     broken.add((name, relation, read))
+                    continue
+                drawn_from = source.producible(_pools_of(pack.values, cls))
+                # Open only through a `Step`, which a first-value sampler
+                # never holds: `STEP_ONLY_IN_STEP_SAMPLERS` reports it.
+                if drawn_from is None:
                     continue
                 produced = drawn_from
             else:
@@ -836,6 +844,20 @@ def _step_branch_failures(
 
         for names in sorted(broken):
             yield Failure(Check.BRANCH_FOR_EVERY_VALUE, names)
+
+
+def _step_only_failures(pack: Pack) -> Iterator[Failure]:
+    """Each first-value sampler with a `Step`, each step one with a `Range`."""
+
+    for (name, relation), sampler in pack.values.init_samplers.items():
+        if sampler.needs_current():
+            yield Failure(Check.STEP_ONLY_IN_STEP_SAMPLERS, (name, relation))
+
+    for (entity_type, relation), sampler in pack.values.step_samplers.items():
+        if sampler.draws_from_a_range():
+            yield Failure(
+                Check.STEP_ONLY_IN_STEP_SAMPLERS, (entity_type, relation)
+            )
 
 
 def _persona_name_failures(pack: Pack) -> Iterator[Failure]:
