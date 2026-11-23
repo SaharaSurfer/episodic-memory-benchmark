@@ -1,0 +1,186 @@
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
+from enum import Enum
+
+from mbench.packs.declared import Dialogue, Init, Pack, TypeBlock, Values
+from mbench.packs.spec import ByType, Copy, CopyLink
+
+
+class Check(Enum):
+    """A structural rule a declared pack must keep to load."""
+
+    UNDECLARED_NAME = "a name resolves to nothing the pack declares"
+
+
+@dataclass(frozen=True)
+class Failure:
+    """One broken rule, with the names that break it."""
+
+    check: Check
+    # The dangling or offending names, each after the name it hangs on.
+    names: tuple[str, ...]
+
+
+class PackLoadError(ValueError):
+    """A declared pack breaks its rules; carries every failure found."""
+
+    def __init__(self, failures: Iterable[Failure]) -> None:
+        """Hold the failures and list them in the message."""
+
+        self.failures = tuple(failures)
+
+        lines = [
+            f"- {failure.check.name} ({failure.check.value}):"
+            f" {', '.join(failure.names)}"
+            for failure in self.failures
+        ]
+        super().__init__("pack fails its load checks:\n" + "\n".join(lines))
+
+    @property
+    def checks(self) -> frozenset[Check]:
+        """The rules the pack breaks."""
+
+        return frozenset(failure.check for failure in self.failures)
+
+
+def resolve_names(pack: Pack) -> None:
+    """Refuse a pack naming anything it does not declare."""
+
+    failures = list(_undeclared_names(pack))
+    if failures:
+        raise PackLoadError(failures)
+
+
+def _undeclared_names(pack: Pack) -> Iterator[Failure]:
+    """Each name the pack uses but never declares."""
+
+    blocks = {block.name: block for block in pack.types}
+
+    for block in pack.types:
+        yield from _block_failures(block, blocks)
+    yield from _sampler_key_failures(pack.values, blocks)
+    yield from _dialogue_failures(pack.dialogue)
+
+
+def _undeclared(*names: str) -> Failure:
+    """A dangling name, after the names that locate it."""
+
+    return Failure(Check.UNDECLARED_NAME, names)
+
+
+def _block_failures(
+    block: TypeBlock, blocks: Mapping[str, TypeBlock]
+) -> Iterator[Failure]:
+    """The undeclared names in a type block's status, gates, links, INITs."""
+
+    if block.status is not None and block.status not in block.relations:
+        yield _undeclared(block.name, block.status)
+
+    # A gate on a relation the type lacks could never be met.
+    for relation, rel in block.relations.items():
+        for gated in sorted(rel.gate.keys() - block.relations.keys()):
+            yield _undeclared(block.name, rel.extended_by or relation, gated)
+    for move in block.status_moves:
+        for gated in sorted(move.gate.keys() - block.relations.keys()):
+            yield _undeclared(block.name, move.name, gated)
+
+    for link, targets in block.links.items():
+        for target in sorted(targets - blocks.keys()):
+            yield _undeclared(block.name, link, target)
+
+    for init in block.inits:
+        yield from _init_failures(init, block, blocks)
+
+
+def _init_failures(
+    init: Init, block: TypeBlock, blocks: Mapping[str, TypeBlock]
+) -> Iterator[Failure]:
+    """The undeclared links, relations and types an INIT names."""
+
+    for link, gate in init.links.items():
+        if link not in block.links:
+            yield _undeclared(init.name, link)
+            continue
+
+        # The endpoint's gate reads the type the link reaches.
+        for target in sorted(block.links[link] & blocks.keys()):
+            relations = blocks[target].relations
+            for gated in sorted(gate.keys() - relations.keys()):
+                yield _undeclared(init.name, link, target, gated)
+
+    for name, provenance in init.provenance.items():
+        # A copied link sets a link of the type, every other a relation.
+        declared = (
+            block.links if isinstance(provenance, CopyLink) else block.relations
+        )
+        if name not in declared:
+            yield _undeclared(init.name, name)
+
+        match provenance:
+            case Copy(via, relation):
+                yield from _reached_failures(
+                    init, block, blocks, via, relation, copies_link=False
+                )
+            case CopyLink(via, link):
+                yield from _reached_failures(
+                    init, block, blocks, via, link, copies_link=True
+                )
+            case ByType(via, values):
+                if via not in block.links:
+                    yield _undeclared(init.name, via)
+                for entity_type in sorted(values.keys() - blocks.keys()):
+                    yield _undeclared(init.name, via, entity_type)
+
+
+def _reached_failures(
+    init: Init,
+    block: TypeBlock,
+    blocks: Mapping[str, TypeBlock],
+    via: str,
+    name: str,
+    copies_link: bool,
+) -> Iterator[Failure]:
+    """A copy's undeclared link, or a type it reaches lacking what it copies."""
+
+    if via not in block.links:
+        yield _undeclared(init.name, via)
+        return
+
+    # An undeclared target is already reported with the link's own names.
+    for target in sorted(block.links[via] & blocks.keys()):
+        reached = blocks[target]
+        declared = reached.links if copies_link else reached.relations
+        if name not in declared:
+            yield _undeclared(init.name, via, target, name)
+
+
+def _sampler_key_failures(
+    values: Values, blocks: Mapping[str, TypeBlock]
+) -> Iterator[Failure]:
+    """The undeclared INITs, types and relations samplers are keyed by."""
+
+    init_types = {
+        init.name: block for block in blocks.values() for init in block.inits
+    }
+
+    for init, relation in values.init_samplers:
+        if init not in init_types or relation not in init_types[init].relations:
+            yield _undeclared(init, relation)
+
+    for entity_type, relation in values.step_samplers:
+        block = blocks.get(entity_type)
+        if block is None or relation not in block.relations:
+            yield _undeclared(entity_type, relation)
+
+
+def _dialogue_failures(dialogue: Dialogue) -> Iterator[Failure]:
+    """Undeclared actors among those speakers represent, and the owner."""
+
+    actors = {actor.name for actor in dialogue.actors}
+
+    for speaker in dialogue.speakers:
+        if speaker.represents not in actors:
+            yield _undeclared(speaker.id, speaker.represents)
+
+    if dialogue.owner not in actors:
+        yield _undeclared(dialogue.owner)
