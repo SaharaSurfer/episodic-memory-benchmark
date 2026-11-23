@@ -4,16 +4,20 @@ from mbench.packs.finance.world import (
     ACTIVATE_CARD,
     AMOUNT,
     ANNUAL_FEE,
+    APPROVE_CASE,
     CANCEL_SCHEDULED_PAYMENT,
     CARD_ACCOUNT,
     CHANGE_ACCOUNT_FEE,
     CHANGE_CREDIT_LIMIT,
     CLOSE_CARD,
     CLOSE_CARD_ACCOUNT,
+    CLOSE_CASE,
     CLOSE_DEPOSIT_ACCOUNT,
     COUNTERPARTY,
+    DENY_CASE,
     DEPOSIT_ACCOUNT,
     EFFECTIVE_DATE,
+    FILE_DISPUTE,
     FREEZE_CARD_ACCOUNT,
     FREEZE_DEPOSIT_ACCOUNT,
     HAS_CORRESPONDING_ACCOUNT,
@@ -21,6 +25,7 @@ from mbench.packs.finance.world import (
     HAS_INTEREST_RATE,
     HAS_MONTHLY_FEE,
     HAS_STATUS,
+    IS_ABOUT,
     ISSUE_CARD,
     ISSUE_REPLACEMENT_CARD,
     LOCK_CARD,
@@ -33,11 +38,15 @@ from mbench.packs.finance.world import (
     PROCESS_SCHEDULED_PAYMENT,
     PRODUCT_NAME,
     REPLACES,
+    REPORT_FRAUD,
     REPRICE_CARD_ACCOUNT,
     REPRICE_DEPOSIT_ACCOUNT,
+    REQUEST_CARD,
     REVERSE_TRANSACTION,
+    REVIEW_CASE,
     SCHEDULE_PAYMENT,
     SEND_PAYMENT,
+    SERVICE_CASE,
     SETTLE_TRANSACTION,
     TRANSACTION,
     UNFREEZE_CARD_ACCOUNT,
@@ -74,6 +83,13 @@ WORDING = Wording(
         CANCEL_SCHEDULED_PAYMENT: "cancelled {referent}",
         SETTLE_TRANSACTION: "settled {referent}",
         REVERSE_TRANSACTION: "reversed {referent}",
+        FILE_DISPUTE: "opened {referent}",
+        REPORT_FRAUD: "opened {referent}",
+        REQUEST_CARD: "opened {referent}",
+        REVIEW_CASE: "started reviewing {referent}",
+        APPROVE_CASE: "approved {referent}",
+        DENY_CASE: "denied {referent}",
+        CLOSE_CASE: "closed {referent}",
     },
     noun_phrases={
         (DEPOSIT_ACCOUNT, PRODUCT_NAME): "the product name of {holder}",
@@ -91,26 +107,32 @@ WORDING = Wording(
         (TRANSACTION, AMOUNT): "the amount of {holder}",
         (TRANSACTION, EFFECTIVE_DATE): "the date of {holder}",
         (TRANSACTION, HAS_STATUS): "the status of {holder}",
+        (SERVICE_CASE, HAS_STATUS): "the status of {holder}",
     },
-    # The last four's hint says "ending 4471", so no template does.
+    # The last four's hint says "ending 4471" and the case number's "case
+    # 48213", so no template does.
     mentions={
         DEPOSIT_ACCOUNT: "the {kind} account {lastFour}",
         CARD_ACCOUNT: "the credit card account {lastFour}",
         PAYMENT_CARD: "the {cardType} card {lastFour}",
         TRANSACTION: "the {amount} transaction with {counterparty}",
+        SERVICE_CASE: "the {kind} {caseNumber}",
     },
     type_nouns={
         DEPOSIT_ACCOUNT: "account",
         CARD_ACCOUNT: "card account",
         PAYMENT_CARD: "card",
         TRANSACTION: "transaction",
+        SERVICE_CASE: "case",
     },
     actor_nouns={CLIENT.name: "the customer", BANK.name: "the bank"},
-    # The core's own hop phrase reads badly for these two.
+    # The core's own hop phrase reads badly for these three. A case can be
+    # about three types, so its phrase names the end by that type's noun.
     hops={
         (HAS_CORRESPONDING_ACCOUNT, Direction.FORWARD): (
             "the account {mention} draws on"
         ),
         (REPLACES, Direction.FORWARD): "the card {mention} replaced",
+        (IS_ABOUT, Direction.FORWARD): "the {noun} {mention} is about",
     },
 )

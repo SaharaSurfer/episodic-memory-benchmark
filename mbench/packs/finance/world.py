@@ -2,19 +2,27 @@ from mbench.core.values.day_offset import DayOffset
 from mbench.packs.declared import Fixed, Init, Move, Rel, Sampled, TypeBlock
 from mbench.packs.finance.values import (
     ACTIVE,
+    APPROVED,
     CANCELLED,
+    CARD_REQUEST,
     CLOSED,
     CREDIT,
     DEBIT,
+    DENIED,
+    DISPUTE,
+    FRAUD_REPORT,
     FROZEN,
     INACTIVE,
     LOCKED,
+    OPEN,
     PENDING,
     POSTED,
     PURCHASE,
     REVERSED,
     SCHEDULED,
+    UNDER_REVIEW,
     CardType,
+    CaseKind,
     CounterpartyName,
     DayOfMonth,
     DepositKind,
@@ -23,6 +31,7 @@ from mbench.packs.finance.values import (
     LifecycleStatus,
     MonetaryAmount,
     ProductName,
+    ReferenceNumber,
     TransactionKind,
 )
 from mbench.packs.spec import ByType, Copy, CopyLink
@@ -31,6 +40,7 @@ DEPOSIT_ACCOUNT = "DEPOSIT_ACCOUNT"
 CARD_ACCOUNT = "CARD_ACCOUNT"
 PAYMENT_CARD = "PAYMENT_CARD"
 TRANSACTION = "TRANSACTION"
+SERVICE_CASE = "SERVICE_CASE"
 
 KIND = "kind"
 LAST_FOUR = "lastFour"
@@ -45,10 +55,12 @@ CARD_TYPE = "cardType"
 COUNTERPARTY = "counterparty"
 AMOUNT = "amount"
 EFFECTIVE_DATE = "effectiveDate"
+CASE_NUMBER = "caseNumber"
 
 HAS_CORRESPONDING_ACCOUNT = "hasCorrespondingAccount"
 REPLACES = "replaces"
 APPLIES_TO_ACCOUNT = "appliesToAccount"
+IS_ABOUT = "isAbout"
 
 OPEN_DEPOSIT_ACCOUNT = "OPEN_DEPOSIT_ACCOUNT"
 REPRICE_DEPOSIT_ACCOUNT = "REPRICE_DEPOSIT_ACCOUNT"
@@ -79,6 +91,14 @@ PROCESS_SCHEDULED_PAYMENT = "PROCESS_SCHEDULED_PAYMENT"
 CANCEL_SCHEDULED_PAYMENT = "CANCEL_SCHEDULED_PAYMENT"
 SETTLE_TRANSACTION = "SETTLE_TRANSACTION"
 REVERSE_TRANSACTION = "REVERSE_TRANSACTION"
+
+FILE_DISPUTE = "FILE_DISPUTE"
+REPORT_FRAUD = "REPORT_FRAUD"
+REQUEST_CARD = "REQUEST_CARD"
+REVIEW_CASE = "REVIEW_CASE"
+APPROVE_CASE = "APPROVE_CASE"
+DENY_CASE = "DENY_CASE"
+CLOSE_CASE = "CLOSE_CASE"
 
 # Named by its kind and last four, as "the savings account ending 4471".
 # Its product name is set once, at opening; the bank may change its rate
@@ -291,9 +311,59 @@ TRANSACTION_BLOCK = TypeBlock(
     ),
 )
 
+# Named by its kind and number, as "the dispute case 48213". A dispute is
+# about a transaction, a fraud report about a card and a card request about
+# a deposit account; which one is the step's to name, and the intents' role
+# filters narrow it (a posted transaction, an active card, a checking
+# account). The three kinds share one status graph, and a denied case can
+# be reviewed again, on appeal.
+SERVICE_CASE_BLOCK = TypeBlock(
+    SERVICE_CASE,
+    nameable=True,
+    anchor=(KIND, CASE_NUMBER),
+    relations={
+        KIND: Rel(CaseKind),
+        CASE_NUMBER: Rel(ReferenceNumber),
+        HAS_STATUS: Rel(LifecycleStatus, askable=True),
+    },
+    links={IS_ABOUT: frozenset({TRANSACTION, PAYMENT_CARD, DEPOSIT_ACCOUNT})},
+    status=HAS_STATUS,
+    status_moves=(
+        Move(REVIEW_CASE, from_=(OPEN, DENIED), to=UNDER_REVIEW),
+        Move(APPROVE_CASE, from_=(UNDER_REVIEW,), to=APPROVED),
+        Move(DENY_CASE, from_=(UNDER_REVIEW,), to=DENIED),
+        Move(
+            CLOSE_CASE,
+            from_=(OPEN, UNDER_REVIEW, APPROVED, DENIED),
+            to=CLOSED,
+        ),
+    ),
+    inits=(
+        Init(
+            FILE_DISPUTE,
+            entry=OPEN,
+            links={IS_ABOUT: {}},
+            provenance={KIND: Fixed(DISPUTE), CASE_NUMBER: Sampled()},
+        ),
+        Init(
+            REPORT_FRAUD,
+            entry=OPEN,
+            links={IS_ABOUT: {}},
+            provenance={KIND: Fixed(FRAUD_REPORT), CASE_NUMBER: Sampled()},
+        ),
+        Init(
+            REQUEST_CARD,
+            entry=OPEN,
+            links={IS_ABOUT: {}},
+            provenance={KIND: Fixed(CARD_REQUEST), CASE_NUMBER: Sampled()},
+        ),
+    ),
+)
+
 TYPES = (
     DEPOSIT_ACCOUNT_BLOCK,
     CARD_ACCOUNT_BLOCK,
     PAYMENT_CARD_BLOCK,
     TRANSACTION_BLOCK,
+    SERVICE_CASE_BLOCK,
 )

@@ -27,14 +27,17 @@ from mbench.packs.finance.values import (
     LastFour,
     MonetaryAmount,
     ProductName,
+    ReferenceNumber,
 )
 from mbench.packs.finance.world import (
     AMOUNT,
     ANNUAL_FEE,
     CARD_ACCOUNT,
+    CASE_NUMBER,
     COUNTERPARTY,
     DEPOSIT_ACCOUNT,
     EFFECTIVE_DATE,
+    FILE_DISPUTE,
     HAS_CREDIT_LIMIT,
     HAS_INTEREST_RATE,
     HAS_MONTHLY_FEE,
@@ -48,12 +51,18 @@ from mbench.packs.finance.world import (
     POST_CARD_TRANSACTION,
     POST_TRANSACTION,
     PRODUCT_NAME,
+    REPORT_FRAUD,
+    REQUEST_CARD,
     SCHEDULE_PAYMENT,
     SEND_PAYMENT,
 )
 
-# Four digits as a string are not a decimal, so a list stands in for a range.
+# Four or five digits as a string are not a decimal, so a list stands in
+# for a range.
 ANY_LAST_FOUR = Choice(tuple(LastFour(f"{n:04}") for n in range(10_000)))
+ANY_CASE_NUMBER = Choice(
+    tuple(ReferenceNumber(f"{n:05}") for n in range(100_000))
+)
 
 CHECKING_RATES = Range(
     InterestRate, Decimal("0.00"), Decimal("0.50"), Decimal("0.01")
@@ -155,6 +164,10 @@ INIT_SAMPLERS: Mapping[tuple[str, str], Sampler[Any]] = {
     (SCHEDULE_PAYMENT, COUNTERPARTY): COUNTERPARTIES,
     (SCHEDULE_PAYMENT, AMOUNT): AMOUNTS,
     (SCHEDULE_PAYMENT, EFFECTIVE_DATE): DAYS_AHEAD,
+    # A case's kind is fixed by its INIT, so only its number is drawn.
+    (FILE_DISPUTE, CASE_NUMBER): ANY_CASE_NUMBER,
+    (REPORT_FRAUD, CASE_NUMBER): ANY_CASE_NUMBER,
+    (REQUEST_CARD, CASE_NUMBER): ANY_CASE_NUMBER,
 }
 
 # Next values, keyed by (entity type, relation).
