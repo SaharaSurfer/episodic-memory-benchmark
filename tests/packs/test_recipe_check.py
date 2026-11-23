@@ -5,9 +5,10 @@ import pytest
 
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import Choice
-from mbench.packs.checks import Check, PackLoadError
+from mbench.packs.checks import Check
 from mbench.packs.declared import Fixed, Move, Pack, Provenance, Sampled
 from mbench.packs.loader import load
+from tests.packs.base.errors import load_error
 from tests.packs.base.pack import (
     BASE_PACK,
     CAMERA_BLOCK,
@@ -24,7 +25,9 @@ from tests.packs.base.values import OBSERVING, REFLECTOR, REFRACTOR
 HOUSED_IN = "housedIn"
 (INSTALL,) = TELESCOPE_BLOCK.inits
 (RETURN,) = (
-    move for move in TELESCOPE_BLOCK.status_moves if move.name == RETURN_TELESCOPE
+    move
+    for move in TELESCOPE_BLOCK.status_moves
+    if move.name == RETURN_TELESCOPE
 )
 
 
@@ -135,20 +138,11 @@ BROKEN_RECIPES = [
 ]
 
 
-def _load_error(pack: Pack) -> PackLoadError:
-    """The error loading the pack raises."""
-
-    with pytest.raises(PackLoadError) as raised:
-        load(pack)
-
-    return raised.value
-
-
 @pytest.mark.parametrize(("pack", "names"), BROKEN_RECIPES)
 def test_a_broken_recipe_fails_only_the_recipe_check_and_is_named(
     pack: Pack, names: tuple[str, ...]
 ) -> None:
-    error = _load_error(pack)
+    error = load_error(pack)
 
     (failure,) = error.failures
     assert error.checks == {Check.ONE_RECIPE_PER_RELATION}
@@ -184,7 +178,7 @@ def test_every_broken_recipe_of_one_pack_is_reported_once() -> None:
 
     # The dropped mount code also leaves its sampler unmatched, which must
     # not report it a second time.
-    assert [failure.names for failure in _load_error(pack).failures] == [
+    assert [failure.names for failure in load_error(pack).failures] == [
         (INSTALL_TELESCOPE, CONDITION),
         (INSTALL_TELESCOPE, MOUNT_CODE),
     ]

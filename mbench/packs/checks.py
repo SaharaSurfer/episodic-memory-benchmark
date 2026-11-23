@@ -1,6 +1,7 @@
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
+from itertools import chain
 
 from mbench.packs.declared import (
     Dialogue,
@@ -21,6 +22,14 @@ class Check(Enum):
         "an INIT sets each relation of its type once, a sampled one by its"
         " sampler; only entry statuses and moves set a status, and only on a"
         " type with a status relation"
+    )
+    NO_WRITER_ON_ANCHOR = (
+        "no ActionType extends an anchor part, so an entity's name never"
+        " changes"
+    )
+    NO_WRITER_ON_DERIVED = (
+        "no ActionType extends a relation an INIT derives with `Copy` or"
+        " `ByType`, so it never drifts from what it was derived from"
     )
 
 
@@ -64,7 +73,13 @@ def resolve_names(pack: Pack) -> None:
 def run_checks(pack: Pack) -> None:
     """Refuse a pack, its names resolved, that breaks a structural rule."""
 
-    _refuse(_recipe_failures(pack))
+    _refuse(
+        chain(
+            _recipe_failures(pack),
+            _anchor_writer_failures(pack),
+            _derived_writer_failures(pack),
+        )
+    )
 
 
 def _refuse(failures: Iterable[Failure]) -> None:
@@ -268,3 +283,43 @@ def _init_recipe_failures(init: Init, block: TypeBlock) -> set[tuple[str, ...]]:
         broken.add((init.name,))
 
     return broken
+
+
+def _extended(block: TypeBlock) -> set[str]:
+    """The relations of a type that some ActionType extends."""
+
+    extended = {
+        relation
+        for relation, rel in block.relations.items()
+        if rel.extended_by is not None
+    }
+    # The moves are the status relation's only writers.
+    if block.status is not None and block.status_moves:
+        extended.add(block.status)
+
+    return extended
+
+
+def _anchor_writer_failures(pack: Pack) -> Iterator[Failure]:
+    """Each anchor part that some ActionType extends."""
+
+    for block in pack.types:
+        for part in sorted(_extended(block) & set(block.anchor)):
+            yield Failure(Check.NO_WRITER_ON_ANCHOR, (block.name, part))
+
+
+def _derived_writer_failures(pack: Pack) -> Iterator[Failure]:
+    """Each relation some INIT derives and some ActionType extends."""
+
+    for block in pack.types:
+        derived = {
+            relation
+            for init in block.inits
+            for relation, provenance in init.provenance.items()
+            if isinstance(provenance, Copy | ByType)
+        }
+        # A derived status is already a broken recipe, so it is not reported
+        # again here.
+        derived.discard(block.status)
+        for relation in sorted(_extended(block) & derived):
+            yield Failure(Check.NO_WRITER_ON_DERIVED, (block.name, relation))

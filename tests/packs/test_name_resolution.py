@@ -14,6 +14,7 @@ from mbench.packs.declared import (
 )
 from mbench.packs.loader import load
 from mbench.packs.spec import ByType, Copy, CopyLink, Gate
+from tests.packs.base.errors import load_error
 from tests.packs.base.pack import (
     ATTACH_GATE,
     BASE_PACK,
@@ -304,15 +305,6 @@ DANGLING = [
 ]
 
 
-def _load_error(pack: Pack) -> PackLoadError:
-    """The error loading the pack raises."""
-
-    with pytest.raises(PackLoadError) as raised:
-        load(pack)
-
-    return raised.value
-
-
 def test_the_base_pack_loads_with_no_error() -> None:
     load(BASE_PACK)
 
@@ -321,7 +313,7 @@ def test_the_base_pack_loads_with_no_error() -> None:
 def test_a_dangling_name_fails_only_name_resolution_and_is_named(
     pack: Pack, names: tuple[str, ...]
 ) -> None:
-    error = _load_error(pack)
+    error = load_error(pack)
 
     (failure,) = error.failures
     assert error.checks == {Check.UNDECLARED_NAME}
@@ -336,7 +328,7 @@ TWO_DANGLING = replace(
 
 
 def test_one_load_reports_every_dangling_name() -> None:
-    error = _load_error(TWO_DANGLING)
+    error = load_error(TWO_DANGLING)
 
     named = {name for failure in error.failures for name in failure.names}
     assert {TRIPOD, COMET} <= named
@@ -344,14 +336,14 @@ def test_one_load_reports_every_dangling_name() -> None:
 
 
 def test_the_message_names_the_check_and_every_dangling_name() -> None:
-    message = str(_load_error(TWO_DANGLING))
+    message = str(load_error(TWO_DANGLING))
 
     assert Check.UNDECLARED_NAME.name in message
     assert TRIPOD in message
     assert COMET in message
 
 
-def test_an_unzoned_anchor_raises_its_guards_error_not_a_load_error() -> None:
+def test_an_unzoned_anchor_raises_its_guards_error_not_aload_error() -> None:
     unzoned = replace(
         TELESCOPE_BLOCK,
         relations={**TELESCOPE_BLOCK.relations, MOUNT_CODE: Rel(LensKind)},
