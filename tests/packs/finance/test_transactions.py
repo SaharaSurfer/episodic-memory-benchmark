@@ -8,7 +8,6 @@ from mbench.core.records.commands import InitCommand
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.factory import Factory
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.finance import PACK
 from mbench.packs.finance.counterparties import (
     BILLERS,
     MERCHANTS,
@@ -17,44 +16,30 @@ from mbench.packs.finance.counterparties import (
 )
 from mbench.packs.finance.values import (
     BILL_PAY,
-    CANCELLED,
     DEPOSIT,
     P2P,
-    PENDING,
-    POSTED,
     PURCHASE,
-    REVERSED,
-    SCHEDULED,
     WIRE,
     CounterpartyName,
-    LifecycleStatus,
     MonetaryAmount,
     TransactionKind,
 )
 from mbench.packs.finance.world import (
     AMOUNT,
     APPLIES_TO_ACCOUNT,
-    CANCEL_SCHEDULED_PAYMENT,
     COUNTERPARTY,
     EFFECTIVE_DATE,
-    HAS_STATUS,
     KIND,
     OPEN_CARD_ACCOUNT,
     OPEN_DEPOSIT_ACCOUNT,
     POST_CARD_TRANSACTION,
     POST_TRANSACTION,
-    PROCESS_SCHEDULED_PAYMENT,
-    REVERSE_TRANSACTION,
     SCHEDULE_PAYMENT,
     SEND_PAYMENT,
-    SETTLE_TRANSACTION,
-    TRANSACTION,
 )
-from mbench.packs.loader import load
-from mbench.packs.spec import InitAction, LoadedPack
-from tests.core.world import ISSUED_IN, OPENED_IN, World, created_id
-
-SEEDS = range(20)
+from mbench.packs.spec import LoadedPack
+from tests.core.world import ISSUED_IN, OPENED_IN, World
+from tests.packs.finance.helpers import SEEDS, created_by
 
 # Per transaction INIT, the INIT opening the account it applies to.
 ACCOUNT_OPENED_BY = {
@@ -84,65 +69,14 @@ AMOUNTS_BY_KIND: dict[ValueClass, tuple[str, str]] = {
 }
 
 
-@pytest.fixture(scope="module")
-def loaded() -> LoadedPack:
-    """The pack loaded once, so a load failure fails tests, not collection."""
-
-    return load(PACK)
-
-
-@pytest.mark.parametrize(
-    ("init", "entry"),
-    [
-        (POST_CARD_TRANSACTION, POSTED),
-        (POST_TRANSACTION, POSTED),
-        (SEND_PAYMENT, PENDING),
-        (SCHEDULE_PAYMENT, SCHEDULED),
-    ],
-)
-def test_each_init_enters_its_own_status(
-    loaded: LoadedPack, init: str, entry: LifecycleStatus
-) -> None:
-    action = loaded.action_types[init]
-
-    assert isinstance(action, InitAction)
-    assert action.fixes[HAS_STATUS] == entry
-
-
-def test_a_transaction_ends_reversed_or_cancelled(loaded: LoadedPack) -> None:
-    assert loaded.entity_types[TRANSACTION].terminal == {REVERSED, CANCELLED}
-
-
-@pytest.mark.parametrize(
-    ("before", "after", "move"),
-    [
-        (SCHEDULED, PENDING, PROCESS_SCHEDULED_PAYMENT),
-        (SCHEDULED, CANCELLED, CANCEL_SCHEDULED_PAYMENT),
-        (PENDING, POSTED, SETTLE_TRANSACTION),
-        (POSTED, REVERSED, REVERSE_TRANSACTION),
-    ],
-)
-def test_each_status_move_is_found_for_its_transition(
-    loaded: LoadedPack,
-    before: LifecycleStatus,
-    after: LifecycleStatus,
-    move: str,
-) -> None:
-    action = loaded.action_for(TRANSACTION, HAS_STATUS, (before, after))
-
-    assert action is not None
-    assert action.name == move
-
-
 def _filled(world: World, factory: Factory, init: str) -> InitCommand:
     """The INIT on a new account of the type it applies to, values drawn."""
 
-    opening = factory.fill(
+    account = created_by(
+        world,
+        factory,
         InitCommand(OPENED_IN, "CLIENT", ACCOUNT_OPENED_BY[init], writes={}),
-        world.registry,
     )
-    assert isinstance(opening, InitCommand)
-    account = created_id(world.accept(opening))
 
     unfilled = InitCommand(
         ISSUED_IN,

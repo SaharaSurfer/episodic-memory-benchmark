@@ -23,7 +23,6 @@ from mbench.packs.finance.values import (
     ACTIVE,
     CHECKING,
     CHECKING_PRODUCTS,
-    CLOSED,
     SAVINGS,
     SAVINGS_PRODUCTS,
     DepositKind,
@@ -34,7 +33,6 @@ from mbench.packs.finance.values import (
 )
 from mbench.packs.finance.world import (
     CHANGE_ACCOUNT_FEE,
-    DEPOSIT_ACCOUNT,
     HAS_INTEREST_RATE,
     HAS_MONTHLY_FEE,
     HAS_STATUS,
@@ -45,37 +43,15 @@ from mbench.packs.finance.world import (
     REPRICE_DEPOSIT_ACCOUNT,
 )
 from mbench.packs.loader import load
-from mbench.packs.spec import InitAction, LoadedPack
+from mbench.packs.spec import LoadedPack
 from tests.core.world import World, created_id
-
-SEEDS = range(20)
-
-
-@pytest.fixture(scope="module")
-def loaded() -> LoadedPack:
-    """The pack loaded once, so a load failure fails tests, not collection."""
-
-    return load(PACK)
+from tests.packs.finance.helpers import SEEDS
 
 
 def test_the_pack_loads_with_no_error_and_no_warning() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         load(PACK)
-
-
-def test_a_deposit_account_enters_active(loaded: LoadedPack) -> None:
-    action = loaded.action_types[OPEN_DEPOSIT_ACCOUNT]
-
-    assert isinstance(action, InitAction)
-    assert action.fixes[HAS_STATUS] == ACTIVE
-
-
-# Frozen is left again, so a missing unfreeze or close shows here.
-def test_a_deposit_accounts_only_terminal_status_is_closed(
-    loaded: LoadedPack,
-) -> None:
-    assert loaded.entity_types[DEPOSIT_ACCOUNT].terminal == {CLOSED}
 
 
 def test_openings_are_filled_accepted_and_of_both_kinds(

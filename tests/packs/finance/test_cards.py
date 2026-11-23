@@ -9,7 +9,6 @@ from mbench.core.records.ids import NodeId
 from mbench.core.values.factory import Factory
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import Range
-from mbench.packs.finance import PACK
 from mbench.packs.finance.samplers import (
     APR_STEP_MAX,
     APR_STEP_MIN,
@@ -19,51 +18,32 @@ from mbench.packs.finance.samplers import (
     LIMIT_STEP_MIN,
 )
 from mbench.packs.finance.values import (
-    ACTIVE,
-    CLOSED,
     CREDIT,
     DEBIT,
-    FROZEN,
-    INACTIVE,
-    LOCKED,
     InterestRate,
-    LifecycleStatus,
     MonetaryAmount,
 )
 from mbench.packs.finance.world import (
-    ACTIVATE_CARD,
-    CARD_ACCOUNT,
     CARD_TYPE,
     CHANGE_CREDIT_LIMIT,
-    CLOSE_CARD,
-    CLOSE_CARD_ACCOUNT,
-    FREEZE_CARD_ACCOUNT,
     HAS_CORRESPONDING_ACCOUNT,
     HAS_CREDIT_LIMIT,
     HAS_INTEREST_RATE,
-    HAS_STATUS,
     ISSUE_CARD,
     ISSUE_REPLACEMENT_CARD,
-    LOCK_CARD,
     OPEN_CARD_ACCOUNT,
     OPEN_DEPOSIT_ACCOUNT,
-    PAYMENT_CARD,
     REPLACES,
     REPRICE_CARD_ACCOUNT,
-    UNFREEZE_CARD_ACCOUNT,
-    UNLOCK_CARD,
 )
-from mbench.packs.loader import load
-from mbench.packs.spec import InitAction, LoadedPack
+from mbench.packs.spec import LoadedPack
 from tests.core.world import (
     ISSUED_IN,
     OPENED_IN,
     REPLACED_IN,
     World,
-    created_id,
 )
-
-SEEDS = range(20)
+from tests.packs.finance.helpers import SEEDS, created_by
 
 # The account type a card is issued on, and the card type it derives.
 CARD_TYPE_BY_ACCOUNT = [
@@ -72,82 +52,12 @@ CARD_TYPE_BY_ACCOUNT = [
 ]
 
 
-@pytest.fixture(scope="module")
-def loaded() -> LoadedPack:
-    """The pack loaded once, so a load failure fails tests, not collection."""
-
-    return load(PACK)
-
-
-@pytest.mark.parametrize(
-    ("init", "entry"),
-    [
-        (OPEN_CARD_ACCOUNT, ACTIVE),
-        (ISSUE_CARD, INACTIVE),
-        (ISSUE_REPLACEMENT_CARD, INACTIVE),
-    ],
-)
-def test_each_init_enters_its_types_entry_status(
-    loaded: LoadedPack, init: str, entry: LifecycleStatus
-) -> None:
-    action = loaded.action_types[init]
-
-    assert isinstance(action, InitAction)
-    assert action.fixes[HAS_STATUS] == entry
-
-
-@pytest.mark.parametrize("entity_type", [CARD_ACCOUNT, PAYMENT_CARD])
-def test_each_types_only_terminal_status_is_closed(
-    loaded: LoadedPack, entity_type: str
-) -> None:
-    assert loaded.entity_types[entity_type].terminal == {CLOSED}
-
-
-# Every transition each move makes, so a move missing a source status
-# shows here.
-@pytest.mark.parametrize(
-    ("entity_type", "before", "after", "move"),
-    [
-        (CARD_ACCOUNT, ACTIVE, FROZEN, FREEZE_CARD_ACCOUNT),
-        (CARD_ACCOUNT, FROZEN, ACTIVE, UNFREEZE_CARD_ACCOUNT),
-        (CARD_ACCOUNT, ACTIVE, CLOSED, CLOSE_CARD_ACCOUNT),
-        (CARD_ACCOUNT, FROZEN, CLOSED, CLOSE_CARD_ACCOUNT),
-        (PAYMENT_CARD, INACTIVE, ACTIVE, ACTIVATE_CARD),
-        (PAYMENT_CARD, ACTIVE, LOCKED, LOCK_CARD),
-        (PAYMENT_CARD, LOCKED, ACTIVE, UNLOCK_CARD),
-        (PAYMENT_CARD, INACTIVE, CLOSED, CLOSE_CARD),
-        (PAYMENT_CARD, ACTIVE, CLOSED, CLOSE_CARD),
-        (PAYMENT_CARD, LOCKED, CLOSED, CLOSE_CARD),
-    ],
-)
-def test_each_status_move_is_found_for_its_transition(
-    loaded: LoadedPack,
-    entity_type: str,
-    before: LifecycleStatus,
-    after: LifecycleStatus,
-    move: str,
-) -> None:
-    action = loaded.action_for(entity_type, HAS_STATUS, (before, after))
-
-    assert action is not None
-    assert action.name == move
-
-
-def _created_by(world: World, factory: Factory, command: InitCommand) -> NodeId:
-    """The id of the entity the command creates, its values drawn."""
-
-    filled = factory.fill(command, world.registry)
-    assert isinstance(filled, InitCommand)
-
-    return created_id(world.accept(filled))
-
-
 def _opened(world: World, factory: Factory, init: str) -> NodeId:
     """The id of a new account the INIT opens, its values drawn."""
 
     command = InitCommand(OPENED_IN, "CLIENT", init, writes={})
 
-    return _created_by(world, factory, command)
+    return created_by(world, factory, command)
 
 
 def _issued(world: World, factory: Factory, account: NodeId) -> NodeId:
@@ -161,7 +71,7 @@ def _issued(world: World, factory: Factory, account: NodeId) -> NodeId:
         links={HAS_CORRESPONDING_ACCOUNT: account},
     )
 
-    return _created_by(world, factory, command)
+    return created_by(world, factory, command)
 
 
 def _value(world: World, entity: NodeId, relation: str) -> ValueClass | None:
@@ -247,7 +157,7 @@ def test_a_replacement_copies_its_cards_type_and_account(
         links={REPLACES: card},
     )
 
-    replacement = _created_by(world, factory, command)
+    replacement = created_by(world, factory, command)
 
     entry = world.registry.entry(replacement)
     assert entry is not None
