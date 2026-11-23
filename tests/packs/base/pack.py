@@ -11,7 +11,7 @@ from mbench.packs.declared import (
     TypeBlock,
     Values,
 )
-from mbench.packs.spec import Actor, Pool, Source, SourceKind
+from mbench.packs.spec import Actor, Copy, Pool, Source, SourceKind
 from tests.packs.base.values import (
     EAST,
     EXTREME,
@@ -46,6 +46,10 @@ REFOCUS_TELESCOPE = "REFOCUS_TELESCOPE"
 REPAIR_TELESCOPE = "REPAIR_TELESCOPE"
 RETURN_TELESCOPE = "RETURN_TELESCOPE"
 RETIRE_TELESCOPE = "RETIRE_TELESCOPE"
+CAMERA = "CAMERA"
+OPTICS = "optics"
+MOUNTED_ON = "mountedOn"
+ATTACH_CAMERA = "ATTACH_CAMERA"
 MIRROR_SIZES = "mirror_sizes"
 
 # Only a refractor can be refocused, so the MUTATE has a gate to carry.
@@ -53,6 +57,9 @@ REFOCUS_GATE = {LENS_KIND: frozenset({REFRACTOR})}
 # Only a telescope with a reflector finder is sent away, so one move has
 # an extra gate.
 REPAIR_GATE = {FINDER_LENS: frozenset({REFLECTOR})}
+
+# A camera goes only on a telescope in use.
+ATTACH_GATE = {CONDITION: frozenset({OBSERVING})}
 
 TELESCOPE_BLOCK = TypeBlock(
     TELESCOPE,
@@ -94,6 +101,20 @@ TELESCOPE_BLOCK = TypeBlock(
     ),
 )
 
+# A camera takes the optics of the telescope it is mounted on.
+CAMERA_BLOCK = TypeBlock(
+    CAMERA,
+    relations={OPTICS: Rel(LensKind, askable=True)},
+    links={MOUNTED_ON: frozenset({TELESCOPE})},
+    inits=(
+        Init(
+            ATTACH_CAMERA,
+            links={MOUNTED_ON: ATTACH_GATE},
+            provenance={OPTICS: Copy(MOUNTED_ON, LENS_KIND)},
+        ),
+    ),
+)
+
 MOUNT_CODES = Choice((NORTH, SOUTH, EAST))
 MAGNIFICATIONS = Choice((LOW, HIGH, EXTREME))
 MIRROR_POOL = Pool(MirrorSize, (SMALL, LARGE, GIANT))
@@ -109,7 +130,7 @@ SOURCES = (
 )
 
 BASE_PACK = Pack(
-    types=(TELESCOPE_BLOCK,),
+    types=(TELESCOPE_BLOCK, CAMERA_BLOCK),
     values=Values(
         init_samplers={
             (INSTALL_TELESCOPE, MOUNT_CODE): MOUNT_CODES,

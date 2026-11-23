@@ -27,7 +27,7 @@ LOADED = load(BASE_PACK)
 
 
 def _with_block(block: TypeBlock) -> Pack:
-    """The base pack with its one type block swapped for this one."""
+    """The base pack with this block as its only type."""
 
     return replace(BASE_PACK, types=(block,))
 

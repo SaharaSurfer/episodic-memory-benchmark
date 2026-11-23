@@ -5,7 +5,15 @@ from typing import Any
 
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import Sampler
-from mbench.packs.spec import Actor, Gate, Pool, Source
+from mbench.packs.spec import (
+    Actor,
+    ByType,
+    Copy,
+    CopyLink,
+    Gate,
+    Pool,
+    Source,
+)
 
 
 @dataclass(frozen=True)
@@ -20,7 +28,8 @@ class Fixed:
     value: ValueClass
 
 
-type Provenance = Sampled | Fixed
+# `Copy` and `ByType` derive a relation, `CopyLink` a link, from an endpoint.
+type Provenance = Sampled | Fixed | Copy | ByType | CopyLink
 
 
 @dataclass(frozen=True)
@@ -52,9 +61,14 @@ class Init:
     """An INIT of the type, with one recipe for each relation it writes."""
 
     name: str
+    # Per relation, and per link it copies, how the INIT sets it.
     provenance: Mapping[str, Provenance]
     # The status the INIT starts its entity at, none for a type without one.
     entry: ValueClass | None = None
+    # The links its command names, each with the gate its endpoint must pass.
+    links: Mapping[str, Gate] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
 
 @dataclass(frozen=True)
@@ -66,6 +80,10 @@ class TypeBlock:
     # The relations that name an entity in words, in the order said.
     anchor: tuple[str, ...] = ()
     nameable: bool = False
+    # Per link, the types it may point at.
+    links: Mapping[str, frozenset[str]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
     # The relation holding the status, which only the moves extend.
     status: str | None = None
     status_moves: tuple[Move, ...] = ()

@@ -14,6 +14,7 @@ from tests.dependency_rule import declared_names
 from tests.packs.base.pack import (
     ASTRONOMER,
     BASE_PACK,
+    CAMERA,
     CONDITION,
     FINDER_LENS,
     INSTALL_TELESCOPE,
@@ -71,24 +72,26 @@ def test_an_extended_relation_loads_a_mutate_the_lookup_finds() -> None:
     assert found is action
 
 
+def test_each_block_loads_as_one_entity_type() -> None:
+    assert LOADED.entity_types.keys() == {TELESCOPE, CAMERA}
+
+
 def test_a_block_loads_as_its_entity_type() -> None:
-    assert LOADED.entity_types == {
-        TELESCOPE: EntityType(
-            TELESCOPE,
-            relations={
-                MOUNT_CODE: MountCode,
-                LENS_KIND: LensKind,
-                FINDER_LENS: LensKind,
-                MIRROR_SIZE: MirrorSize,
-                MAGNIFICATION: Magnification,
-                CONDITION: Condition,
-            },
-            status=CONDITION,
-            terminal=frozenset({RETIRED}),
-            anchor=(MOUNT_CODE,),
-            nameable=True,
-        )
-    }
+    assert LOADED.entity_types[TELESCOPE] == EntityType(
+        TELESCOPE,
+        relations={
+            MOUNT_CODE: MountCode,
+            LENS_KIND: LensKind,
+            FINDER_LENS: LensKind,
+            MIRROR_SIZE: MirrorSize,
+            MAGNIFICATION: Magnification,
+            CONDITION: Condition,
+        },
+        status=CONDITION,
+        terminal=frozenset({RETIRED}),
+        anchor=(MOUNT_CODE,),
+        nameable=True,
+    )
 
 
 # Only the INIT samplers have more than one entry, so only they show order.

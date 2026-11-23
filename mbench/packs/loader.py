@@ -1,9 +1,12 @@
 from collections.abc import Iterator
 
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.declared import Fixed, Init, Move, Pack, TypeBlock
+from mbench.packs.declared import Fixed, Init, Move, Pack, Sampled, TypeBlock
 from mbench.packs.spec import (
     ActionType,
+    ByType,
+    Copy,
+    CopyLink,
     EntityType,
     InitAction,
     LoadedPack,
@@ -38,13 +41,14 @@ def load(pack: Pack) -> LoadedPack:
 
 
 def _entity_type(block: TypeBlock) -> EntityType:
-    """The type's relations with their classes, anchor and status graph."""
+    """The type's relations with their classes, links, anchor and statuses."""
 
     return EntityType(
         block.name,
         relations={name: rel.cls for name, rel in block.relations.items()},
         status=block.status,
         terminal=_terminal_statuses(block),
+        links=block.links,
         anchor=block.anchor,
         nameable=block.nameable,
     )
@@ -93,14 +97,32 @@ def _move_action(entity_type: str, status: str, move: Move) -> MutateAction:
 
 
 def _init_action(block: TypeBlock, init: Init) -> InitAction:
-    """The INIT on its block's type, fixing its entry status and `Fixed`s."""
+    """The INIT on its block's type, its links, fixed and derived values."""
 
-    fixes = {
-        relation: provenance.value
-        for relation, provenance in init.provenance.items()
-        if isinstance(provenance, Fixed)
-    }
+    fixes: dict[str, ValueClass] = {}
+    derives: dict[str, Copy | ByType] = {}
+    copied_links: dict[str, CopyLink] = {}
+
+    for name, provenance in init.provenance.items():
+        match provenance:
+            # The values block holds the sampler, the action keeps nothing.
+            case Sampled():
+                pass
+            case Fixed(value):
+                fixes[name] = value
+            case Copy() | ByType():
+                derives[name] = provenance
+            case CopyLink():
+                copied_links[name] = provenance
+
     if block.status is not None and init.entry is not None:
         fixes[block.status] = init.entry
 
-    return InitAction(init.name, referent_type=block.name, fixes=fixes)
+    return InitAction(
+        init.name,
+        referent_type=block.name,
+        links=init.links,
+        fixes=fixes,
+        derives=derives,
+        copied_links=copied_links,
+    )
