@@ -20,15 +20,18 @@ def load(pack: Pack) -> LoadedPack:
     """The pack as the core reads it, its ActionTypes derived."""
 
     # The checks and everything after read resolved names, so a dangling
-    # one, or a persona file the pack lacks, stops the load first.
+    # one, a type name given twice, or a persona file the pack lacks, stops
+    # the load first.
     resolve_names(pack)
-    run_checks(pack)
+    # Derived once, so the checks and the loaded pack read the same writes.
+    actions = {block.name: tuple(_action_types(block)) for block in pack.types}
+    run_checks(pack, actions)
     run_warnings(pack)
 
-    entity_types = [_entity_type(block) for block in pack.types]
-    action_types = [
-        action for block in pack.types for action in _action_types(block)
+    entity_types = [
+        _entity_type(block, actions[block.name]) for block in pack.types
     ]
+    action_types = [action for typed in actions.values() for action in typed]
     dialogue = pack.dialogue
 
     return LoadedPack(
@@ -47,26 +50,44 @@ def load(pack: Pack) -> LoadedPack:
     )
 
 
-def _entity_type(block: TypeBlock) -> EntityType:
+def _entity_type(
+    block: TypeBlock, actions: tuple[ActionType, ...]
+) -> EntityType:
     """The type's relations with their classes, links, anchor and statuses."""
 
     return EntityType(
         block.name,
         relations={name: rel.cls for name, rel in block.relations.items()},
         status=block.status,
-        terminal=_terminal_statuses(block),
+        terminal=_terminal_statuses(block.status, actions),
         links=block.links,
         anchor=block.anchor,
         nameable=block.nameable,
     )
 
 
-def _terminal_statuses(block: TypeBlock) -> frozenset[ValueClass]:
+def _terminal_statuses(
+    status: str | None, actions: tuple[ActionType, ...]
+) -> frozenset[ValueClass]:
     """The statuses an entity can reach, by INIT or move, but never leave."""
 
-    reached = {init.entry for init in block.inits if init.entry is not None}
-    reached |= {move.to for move in block.status_moves}
-    left = {status for move in block.status_moves for status in move.from_}
+    if status is None:
+        return frozenset()
+
+    reached = set[ValueClass]()
+    left = set[ValueClass]()
+
+    for action in actions:
+        if isinstance(action, InitAction) and status in action.fixes:
+            reached.add(action.fixes[status])
+        # A move fixes the status it writes, and gates on those it leaves.
+        elif (
+            isinstance(action, MutateAction)
+            and action.relation == status
+            and action.fixes is not None
+        ):
+            reached.add(action.fixes)
+            left |= action.gate[status]
 
     return frozenset(reached - left)
 

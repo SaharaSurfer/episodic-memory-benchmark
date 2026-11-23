@@ -92,7 +92,12 @@ class TypeBlock:
     inits: tuple[Init, ...] = ()
 
     def action_type_names(self) -> Iterator[str]:
-        """The name of each ActionType the relations, moves and INITs give."""
+        """The ActionType names given, equal to the derived ones if it loads."""
+
+        # As the author gave them, a duplicate or a move on a type with no
+        # status included, so the name checks can report each. The recipe
+        # check makes them equal, in order, the names of the ActionTypes the
+        # loader derives on every pack that loads.
 
         for rel in self.relations.values():
             if rel.extended_by is not None:

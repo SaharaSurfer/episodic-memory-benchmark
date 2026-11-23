@@ -16,7 +16,6 @@ from mbench.core.values.rendering import say
 from mbench.core.values.samplers import ByValue, Choice, Range, Sampler, Step
 from mbench.packs.declared import (
     Dialogue,
-    Fixed,
     Init,
     Pack,
     Sampled,
@@ -25,13 +24,26 @@ from mbench.packs.declared import (
     Values,
     Wording,
 )
-from mbench.packs.spec import ByType, Copy, CopyLink
+from mbench.packs.spec import (
+    ActionType,
+    ByType,
+    Copy,
+    CopyLink,
+    InitAction,
+    MutateAction,
+)
+
+# Per type, the ActionTypes the loader derives from its block.
+type ActionsByType = Mapping[str, tuple[ActionType, ...]]
 
 
 class Check(Enum):
     """A structural rule a declared pack is checked against at load."""
 
     UNDECLARED_NAME = "a name resolves to nothing the pack declares"
+    DISTINCT_TYPE_NAMES = (
+        "type names are distinct, so a type's name finds one type block"
+    )
     PERSONA_FILE = (
         "each speaker's persona file exists, and each of its lines is one"
         " JSON object of exactly the string fields `name` and `text`"
@@ -140,24 +152,30 @@ class PackLoadWarning(UserWarning):
 
 
 def resolve_names(pack: Pack) -> None:
-    """Refuse a pack naming anything it lacks, persona files included."""
+    """Refuse a pack naming anything it lacks or twice, persona files too."""
 
-    _refuse(chain(_undeclared_names(pack), _persona_failures(pack)))
+    _refuse(
+        chain(
+            _type_name_failures(pack),
+            _undeclared_names(pack),
+            _persona_failures(pack),
+        )
+    )
 
 
-def run_checks(pack: Pack) -> None:
+def run_checks(pack: Pack, actions: ActionsByType) -> None:
     """Refuse a pack, its names resolved, that breaks a structural rule."""
 
     _refuse(
         chain(
             _recipe_failures(pack),
-            _anchor_writer_failures(pack),
-            _derived_writer_failures(pack),
-            _day_offset_writer_failures(pack),
+            _anchor_writer_failures(pack, actions),
+            _derived_writer_failures(pack, actions),
+            _day_offset_writer_failures(pack, actions),
             _action_name_failures(pack),
-            _sampler_read_failures(pack),
+            _sampler_read_failures(pack, actions),
             _pool_failures(pack),
-            _branch_failures(pack),
+            _branch_failures(pack, actions),
             _persona_name_failures(pack),
             _wording_failures(pack),
             _anchorless_failures(pack),
@@ -182,6 +200,15 @@ def _refuse(failures: Iterable[Failure]) -> None:
     found = list(failures)
     if found:
         raise PackLoadError(found)
+
+
+def _type_name_failures(pack: Pack) -> Iterator[Failure]:
+    """Each type name given to more than one block, once each."""
+
+    counts = Counter(block.name for block in pack.types)
+
+    for name in sorted(name for name, count in counts.items() if count > 1):
+        yield Failure(Check.DISTINCT_TYPE_NAMES, (name,))
 
 
 def _undeclared_names(pack: Pack) -> Iterator[Failure]:
@@ -449,51 +476,59 @@ def _init_recipe_failures(init: Init, block: TypeBlock) -> set[tuple[str, ...]]:
     return broken
 
 
-def _extended(block: TypeBlock) -> set[str]:
-    """The relations of a type that some ActionType extends."""
+def _extended(actions: Iterable[ActionType]) -> set[str]:
+    """The relations of a type that some of its ActionTypes extend."""
 
-    extended = {
-        relation
-        for relation, rel in block.relations.items()
-        if rel.extended_by is not None
+    return {
+        action.relation
+        for action in actions
+        if isinstance(action, MutateAction)
     }
-    # The moves are the status relation's only writers.
-    if block.status is not None and block.status_moves:
-        extended.add(block.status)
-
-    return extended
 
 
-def _anchor_writer_failures(pack: Pack) -> Iterator[Failure]:
+def _inits(actions: Iterable[ActionType]) -> Iterator[InitAction]:
+    """The INITs among the ActionTypes."""
+
+    return (action for action in actions if isinstance(action, InitAction))
+
+
+def _anchor_writer_failures(
+    pack: Pack, actions: ActionsByType
+) -> Iterator[Failure]:
     """Each anchor part that some ActionType extends."""
 
     for block in pack.types:
-        for part in sorted(_extended(block) & set(block.anchor)):
+        extended = _extended(actions[block.name])
+        for part in sorted(extended & set(block.anchor)):
             yield Failure(Check.NO_WRITER_ON_ANCHOR, (block.name, part))
 
 
-def _derived_writer_failures(pack: Pack) -> Iterator[Failure]:
+def _derived_writer_failures(
+    pack: Pack, actions: ActionsByType
+) -> Iterator[Failure]:
     """Each relation some INIT derives and some ActionType extends."""
 
     for block in pack.types:
+        block_actions = actions[block.name]
         derived = {
             relation
-            for init in block.inits
-            for relation, provenance in init.provenance.items()
-            if isinstance(provenance, Copy | ByType)
+            for init in _inits(block_actions)
+            for relation in init.derives
         }
         # A derived status is already a broken recipe, so it is not reported
         # again here.
         derived.discard(block.status)
-        for relation in sorted(_extended(block) & derived):
+        for relation in sorted(_extended(block_actions) & derived):
             yield Failure(Check.NO_WRITER_ON_DERIVED, (block.name, relation))
 
 
-def _day_offset_writer_failures(pack: Pack) -> Iterator[Failure]:
+def _day_offset_writer_failures(
+    pack: Pack, actions: ActionsByType
+) -> Iterator[Failure]:
     """Each relation of class `DayOffset` that some ActionType extends."""
 
     for block in pack.types:
-        for relation in sorted(_extended(block)):
+        for relation in sorted(_extended(actions[block.name])):
             if issubclass(block.relations[relation].cls, DayOffset):
                 yield Failure(
                     Check.NO_WRITER_ON_DAY_OFFSET, (block.name, relation)
@@ -588,22 +623,25 @@ def _anchorless_failures(pack: Pack) -> Iterator[Failure]:
             yield Failure(Check.ANCHOR_ON_EVERY_TYPE, (block.name,))
 
 
-def _sampler_read_failures(pack: Pack) -> Iterator[Failure]:
+def _sampler_read_failures(
+    pack: Pack, actions: ActionsByType
+) -> Iterator[Failure]:
     """Each read of a relation not set by the time its sampler draws."""
 
-    return chain(_first_read_failures(pack), _step_read_failures(pack))
+    return chain(_first_read_failures(pack, actions), _step_read_failures(pack))
 
 
-def _first_read_failures(pack: Pack) -> Iterator[Failure]:
+def _first_read_failures(
+    pack: Pack, actions: ActionsByType
+) -> Iterator[Failure]:
     """Each read of a relation its INIT has not set before the draw."""
 
-    inits = {
-        init.name: (init, block) for block in pack.types for init in block.inits
-    }
+    inits = _inits_by_name(actions)
     drawn = {name: set[str]() for name in inits}
 
     for (name, relation), sampler in pack.values.init_samplers.items():
-        set_before = _written_before_draws(*inits[name]) | drawn[name]
+        # What the INIT fixes it writes before any draw.
+        set_before = inits[name].fixes.keys() | drawn[name]
         drawn[name].add(relation)
 
         for read in sorted(set(_reads(sampler)) - set_before):
@@ -627,10 +665,12 @@ def _step_read_failures(pack: Pack) -> Iterator[Failure]:
             )
 
 
-def _written_before_draws(init: Init, block: TypeBlock) -> set[str]:
-    """The relations an INIT writes before any draw: fixed, and its status."""
+def _inits_by_name(actions: ActionsByType) -> dict[str, InitAction]:
+    """Every type's INITs, by name."""
 
-    return set(_fixed_values(init, block))
+    return {
+        init.name: init for typed in actions.values() for init in _inits(typed)
+    }
 
 
 def _reads(sampler: Sampler[Any]) -> Iterator[str]:
@@ -687,30 +727,34 @@ def _pools(sampler: Sampler[Any]) -> Iterator[str]:
                 yield from _pools(branch)
 
 
-def _branch_failures(pack: Pack) -> Iterator[Failure]:
+def _branch_failures(pack: Pack, actions: ActionsByType) -> Iterator[Failure]:
     """Each value a `ByValue` can meet with no branch, and each `Range` read."""
 
-    return chain(_first_branch_failures(pack), _step_branch_failures(pack))
+    return chain(
+        _first_branch_failures(pack, actions),
+        _step_branch_failures(pack, actions),
+    )
 
 
-def _first_branch_failures(pack: Pack) -> Iterator[Failure]:
+def _first_branch_failures(
+    pack: Pack, actions: ActionsByType
+) -> Iterator[Failure]:
     """Each value a first-value `ByValue` can meet with no branch for it."""
 
-    inits = {
-        init.name: (init, block) for block in pack.types for init in block.inits
-    }
+    blocks = {block.name: block for block in pack.types}
+    inits = _inits_by_name(actions)
     drawn = {name: dict[str, Sampler[Any]]() for name in inits}
 
     for (name, relation), sampler in pack.values.init_samplers.items():
-        init, block = inits[name]
-        fixed = _fixed_values(init, block)
+        init = inits[name]
+        block = blocks[init.referent_type]
 
         # A `ByValue` met twice in one sampler is reported once.
         broken = set[tuple[str, ...]]()
         for by_value in _by_values(sampler):
             read = by_value.relation
-            if read in fixed:
-                produced = {fixed[read]}
+            if read in init.fixes:
+                produced = {init.fixes[read]}
             elif read in drawn[name]:
                 source = drawn[name][read]
                 # A `Step` needs a current value, which a first one lacks.
@@ -733,7 +777,9 @@ def _first_branch_failures(pack: Pack) -> Iterator[Failure]:
             yield Failure(Check.BRANCH_FOR_EVERY_VALUE, names)
 
 
-def _step_branch_failures(pack: Pack) -> Iterator[Failure]:
+def _step_branch_failures(
+    pack: Pack, actions: ActionsByType
+) -> Iterator[Failure]:
     """Each value a step `ByValue` can meet with no branch for it."""
 
     blocks = {block.name: block for block in pack.types}
@@ -750,7 +796,7 @@ def _step_branch_failures(pack: Pack) -> Iterator[Failure]:
             if read not in block.relations:
                 continue
 
-            held = _held_at_step(pack, block, read)
+            held = _held_at_step(pack, block, actions[block.name], read)
             if held is None:
                 broken.add((entity_type, relation, read))
                 continue
@@ -816,35 +862,41 @@ def _inline_options(sampler: Sampler[Any]) -> Iterator[ValueClass]:
 
 
 def _held_at_step(
-    pack: Pack, block: TypeBlock, relation: str
+    pack: Pack,
+    block: TypeBlock,
+    actions: tuple[ActionType, ...],
+    relation: str,
 ) -> set[ValueClass] | None:
     """What a relation holds at step time; None if a `Range`/`Step` draws it."""
 
     held = set[ValueClass]()
     samplers = list[Sampler[Any]]()
 
-    for init in block.inits:
-        fixed = _fixed_values(init, block)
-        provenance = init.provenance.get(relation)
-        # A copied value comes from another entity, perhaps of this type,
-        # so it is not followed and adds nothing.
-        if relation in fixed:
-            held.add(fixed[relation])
-        elif isinstance(provenance, ByType):
-            held |= set(provenance.values.values())
-        elif isinstance(provenance, Sampled):
-            # A sampler missing for its relation is the recipes' check to
-            # report.
-            first = pack.values.init_samplers.get((init.name, relation))
-            if first is not None:
-                samplers.append(first)
-
-    if relation == block.status:
-        held |= {move.to for move in block.status_moves}
-    if block.relations[relation].extended_by is not None:
-        step = pack.values.step_samplers.get((block.name, relation))
-        if step is not None:
-            samplers.append(step)
+    for action in actions:
+        match action:
+            case InitAction() if relation in action.fixes:
+                held.add(action.fixes[relation])
+            case InitAction() if relation in action.derives:
+                # A copied value comes from another entity, perhaps of this
+                # type, so it is not followed and adds nothing.
+                derivation = action.derives[relation]
+                if isinstance(derivation, ByType):
+                    held |= set(derivation.values.values())
+            case InitAction():
+                # A sampler missing for its relation is the recipes' check to
+                # report.
+                first = pack.values.init_samplers.get((action.name, relation))
+                if first is not None:
+                    samplers.append(first)
+            case MutateAction() if action.relation == relation:
+                # A status move writes the status it fixes; any other MUTATE
+                # draws the next value with the type's step sampler.
+                if action.fixes is not None:
+                    held.add(action.fixes)
+                else:
+                    step = pack.values.step_samplers.get((block.name, relation))
+                    if step is not None:
+                        samplers.append(step)
 
     if any(_draws_by(sampler, Range, Step) for sampler in samplers):
         return None
@@ -854,20 +906,6 @@ def _held_at_step(
         held |= set(_producible(sampler, pack.values, cls))
 
     return held
-
-
-def _fixed_values(init: Init, block: TypeBlock) -> dict[str, ValueClass]:
-    """The value each relation an INIT writes before any draw is fixed at."""
-
-    fixed = {
-        relation: provenance.value
-        for relation, provenance in init.provenance.items()
-        if isinstance(provenance, Fixed)
-    }
-    if block.status is not None and init.entry is not None:
-        fixed[block.status] = init.entry
-
-    return fixed
 
 
 def _by_values(sampler: Sampler[Any]) -> Iterator[ByValue[Any]]:

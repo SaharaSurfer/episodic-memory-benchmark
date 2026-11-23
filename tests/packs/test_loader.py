@@ -80,6 +80,14 @@ def test_an_extended_relation_loads_a_mutate_the_lookup_finds() -> None:
     assert found is action
 
 
+def test_the_loaded_action_types_are_the_declared_names_in_order() -> None:
+    declared = [
+        name for block in BASE_PACK.types for name in block.action_type_names()
+    ]
+
+    assert list(LOADED.action_types) == declared
+
+
 def test_each_block_loads_as_one_entity_type() -> None:
     assert LOADED.entity_types.keys() == {TELESCOPE, CAMERA}
 
