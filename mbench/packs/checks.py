@@ -7,6 +7,7 @@ from itertools import chain
 from typing import Any
 
 from mbench.core.records.log import CONTEST, READ
+from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import ByValue, Choice, Range, Sampler, Step
 from mbench.packs.declared import (
@@ -37,6 +38,10 @@ class Check(Enum):
     NO_WRITER_ON_DERIVED = (
         "no ActionType extends a relation an INIT derives with `Copy` or"
         " `ByType`, so it never drifts from what it was derived from"
+    )
+    NO_WRITER_ON_DAY_OFFSET = (
+        "no ActionType extends a relation of class `DayOffset`, so offsets"
+        " written in one session compare as calendar days"
     )
     DISTINCT_ACTION_TYPE_NAMES = (
         "ActionType names are distinct and none is the core's `READ` or"
@@ -127,6 +132,7 @@ def run_checks(pack: Pack) -> None:
             _recipe_failures(pack),
             _anchor_writer_failures(pack),
             _derived_writer_failures(pack),
+            _day_offset_writer_failures(pack),
             _action_name_failures(pack),
             _sampler_read_failures(pack),
             _pool_failures(pack),
@@ -388,6 +394,17 @@ def _derived_writer_failures(pack: Pack) -> Iterator[Failure]:
         derived.discard(block.status)
         for relation in sorted(_extended(block) & derived):
             yield Failure(Check.NO_WRITER_ON_DERIVED, (block.name, relation))
+
+
+def _day_offset_writer_failures(pack: Pack) -> Iterator[Failure]:
+    """Each relation of class `DayOffset` that some ActionType extends."""
+
+    for block in pack.types:
+        for relation in sorted(_extended(block)):
+            if issubclass(block.relations[relation].cls, DayOffset):
+                yield Failure(
+                    Check.NO_WRITER_ON_DAY_OFFSET, (block.name, relation)
+                )
 
 
 def _action_type_names(block: TypeBlock) -> Iterator[str]:

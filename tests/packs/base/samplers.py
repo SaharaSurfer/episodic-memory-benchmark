@@ -50,20 +50,28 @@ def drawing_the_install_day(
 
     rel = Rel(DayOffset, extended_by=extended_by)
 
+    return drawing_a_telescope_relation(INSTALLED_ON, rel, sampler)
+
+
+def drawing_a_telescope_relation(
+    relation: str, rel: Rel, sampler: Sampler[Any]
+) -> Pack:
+    """The base pack whose telescope gains a relation drawn by this sampler."""
+
     (install,) = TELESCOPE_BLOCK.inits
     telescope = replace(
         TELESCOPE_BLOCK,
-        relations={**TELESCOPE_BLOCK.relations, INSTALLED_ON: rel},
+        relations={**TELESCOPE_BLOCK.relations, relation: rel},
         inits=(
             replace(
                 install,
-                provenance={**install.provenance, INSTALLED_ON: Sampled()},
+                provenance={**install.provenance, relation: Sampled()},
             ),
         ),
     )
     # Drawn first, so the magnification may read it.
     init_samplers = {
-        (INSTALL_TELESCOPE, INSTALLED_ON): sampler,
+        (INSTALL_TELESCOPE, relation): sampler,
         **BASE_PACK.values.init_samplers,
     }
 

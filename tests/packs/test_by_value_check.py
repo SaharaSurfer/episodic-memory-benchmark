@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 
 from mbench.core.values.protocol import ValueClass
-from mbench.core.values.samplers import ByValue, Choice, Sampler, Step
+from mbench.core.values.samplers import ByValue, Choice, Range, Sampler, Step
 from mbench.packs.checks import Check
 from mbench.packs.declared import Pack, Rel, Sampled
 from mbench.packs.loader import load
@@ -35,6 +35,7 @@ from tests.packs.base.samplers import (
     EVERY_INSTALL_DAY,
     INSTALL_DAYS,
     INSTALLED_ON,
+    drawing_a_telescope_relation,
     drawing_the_install_day,
     with_init_sampler,
     with_step_sampler,
@@ -54,11 +55,15 @@ from tests.packs.base.values import (
     RETIRED,
     SMALL,
     SOUTH,
+    FocalLength,
     Magnification,
 )
 
 NO_SUCH_POOL = "no_such_pool"
-RESCHEDULE_TELESCOPE = "RESCHEDULE_TELESCOPE"
+FOCAL_LENGTH = "focalLength"
+REFIT_TELESCOPE = "REFIT_TELESCOPE"
+FOCAL_LENGTHS = Range(FocalLength, Decimal(600), Decimal(900), Decimal(100))
+EVERY_FOCAL_LENGTH = tuple(map(FOCAL_LENGTHS.at, range(FOCAL_LENGTHS.size())))
 ZOOM = "zoom"
 REZOOM_CAMERA = "REZOOM_CAMERA"
 ATTACH_SPARE_CAMERA = "ATTACH_SPARE_CAMERA"
@@ -155,6 +160,12 @@ MAGNIFICATIONS_BY_INSTALL_DAY = ByValue(
     INSTALLED_ON, dict.fromkeys(EVERY_INSTALL_DAY, MAGNIFICATIONS)
 )
 
+# Every focal length has a branch, but a `Step` changes it.
+MAGNIFICATIONS_BY_FOCAL_LENGTH = ByValue(
+    FOCAL_LENGTH,
+    dict.fromkeys(EVERY_FOCAL_LENGTH, MAGNIFICATIONS),
+)
+
 # The mirror size of each finder lens, so only small and large are drawn.
 MIRRORS_BY_FINDER = ByValue(
     FINDER_LENS, {REFLECTOR: Choice((SMALL,)), REFRACTOR: Choice((LARGE,))}
@@ -171,13 +182,15 @@ STEPS_ONLY_TO_HIGH = with_step_sampler(
     pack=with_init_sampler(INSTALL_TELESCOPE, MAGNIFICATION, Choice((LOW,))),
 )
 
-# The install day is drawn by a plain `Choice` but rescheduled by a `Step`.
-RESCHEDULED_BY_A_STEP = with_step_sampler(
+# The focal length is drawn by a plain `Choice` but changed by a `Step`.
+REFOCUSED_BY_A_STEP = with_step_sampler(
     TELESCOPE,
-    INSTALLED_ON,
-    Step(INSTALL_DAYS, Decimal(1), Decimal(1)),
-    pack=drawing_the_install_day(
-        Choice((INSTALL_DAYS.at(0),)), extended_by=RESCHEDULE_TELESCOPE
+    FOCAL_LENGTH,
+    Step(FOCAL_LENGTHS, Decimal(100), Decimal(100)),
+    pack=drawing_a_telescope_relation(
+        FOCAL_LENGTH,
+        Rel(FocalLength, extended_by=REFIT_TELESCOPE),
+        Choice((FOCAL_LENGTHS.at(0),)),
     ),
 )
 
@@ -301,10 +314,10 @@ BROKEN_PACKS = [
         with_step_sampler(
             TELESCOPE,
             MAGNIFICATION,
-            MAGNIFICATIONS_BY_INSTALL_DAY,
-            pack=RESCHEDULED_BY_A_STEP,
+            MAGNIFICATIONS_BY_FOCAL_LENGTH,
+            pack=REFOCUSED_BY_A_STEP,
         ),
-        (TELESCOPE, MAGNIFICATION, INSTALLED_ON),
+        (TELESCOPE, MAGNIFICATION, FOCAL_LENGTH),
         id="step-reads-a-relation-stepped-by-a-step",
     ),
 ]

@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import ClassVar, Self
 
 from mbench.core.values.protocol import PackValueClass, Zone, ZonedValueClass
@@ -63,6 +64,29 @@ class Magnification(_Word):
 
     tag: ClassVar[str] = "magnification"
     MEMBERS: ClassVar[frozenset[str]] = frozenset({"low", "high", "extreme"})
+
+
+@dataclass(frozen=True)
+class FocalLength(PackValueClass):
+    """How long a telescope's focus is, in whole millimetres."""
+
+    tag: ClassVar[str] = "focal_length"
+    payload: Decimal
+
+    def is_valid(self) -> bool:
+        """A positive whole number."""
+
+        return (
+            isinstance(self.payload, Decimal)
+            and self.payload.is_finite()
+            and self.payload == self.payload.to_integral_value()
+            and self.payload > 0
+        )
+
+    def render(self) -> str:
+        """The length, as "900 mm"."""
+
+        return f"{self.payload} mm"
 
 
 @dataclass(frozen=True)
