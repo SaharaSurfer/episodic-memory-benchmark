@@ -163,7 +163,7 @@ MAGNIFICATIONS_BY_INSTALL_DAY = ByValue(
     INSTALLED_ON, dict.fromkeys(EVERY_INSTALL_DAY, MAGNIFICATIONS)
 )
 
-# Every focal length has a branch, but a `Step` changes it.
+# Every focal length has a branch, but a `Step` draws or changes it.
 MAGNIFICATIONS_BY_FOCAL_LENGTH = ByValue(
     FOCAL_LENGTH,
     dict.fromkeys(EVERY_FOCAL_LENGTH, MAGNIFICATIONS),
@@ -269,6 +269,20 @@ BROKEN_PACKS = [
         ),
         (INSTALL_TELESCOPE, MAGNIFICATION, INSTALLED_ON),
         id="reads-a-relation-drawn-by-a-range-in-a-branch",
+    ),
+    pytest.param(
+        with_init_sampler(
+            INSTALL_TELESCOPE,
+            MAGNIFICATION,
+            MAGNIFICATIONS_BY_FOCAL_LENGTH,
+            pack=drawing_a_telescope_relation(
+                FOCAL_LENGTH,
+                Rel(FocalLength),
+                Step(FOCAL_LENGTHS, Decimal(100), Decimal(100)),
+            ),
+        ),
+        (INSTALL_TELESCOPE, MAGNIFICATION, FOCAL_LENGTH),
+        id="reads-a-relation-drawn-by-a-step",
     ),
     pytest.param(
         _step_by(MOUNT_CODE, NORTH, SOUTH),

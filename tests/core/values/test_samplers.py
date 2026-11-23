@@ -8,6 +8,7 @@ from mbench.core.values.samplers import (
     ByValue,
     Choice,
     Range,
+    Read,
     Sampler,
     Step,
     draw,
@@ -358,3 +359,102 @@ def test_the_same_seed_gives_the_same_steps() -> None:
 
     assert steps(5) == steps(5)
     assert steps(5) != steps(6)
+
+
+PRODUCTS = ByValue[ProductName](
+    "kind",
+    {
+        CHECKING: Choice("checking_products"),
+        SAVINGS: Choice((ProductName("Goal Saver"), ProductName("Rainy Day"))),
+    },
+)
+
+
+def test_a_choice_of_a_pool_names_it_and_can_draw_its_members() -> None:
+    sampler = Choice[ProductName]("checking_products")
+
+    assert sampler.reads() == ()
+    assert sampler.pools() == {"checking_products"}
+    assert sampler.inline_options() == frozenset()
+    assert sampler.producible(POOLS) == set(POOLS["checking_products"].members)
+
+
+def test_a_choice_of_a_pool_not_given_can_draw_nothing() -> None:
+    assert Choice[ProductName]("merchants").producible(POOLS) == frozenset()
+
+
+def test_an_inline_choice_lists_its_options_and_names_no_pool() -> None:
+    sampler = Choice(FEES)
+
+    assert sampler.reads() == ()
+    assert sampler.pools() == frozenset()
+    assert sampler.inline_options() == set(FEES)
+    assert sampler.producible({}) == set(FEES)
+
+
+@pytest.mark.parametrize(
+    "sampler", [SAVINGS_RATES, RATE_STEP], ids=["range", "step"]
+)
+def test_a_range_or_step_answers_nothing_and_is_open_ended(
+    sampler: Sampler[Any],
+) -> None:
+    assert sampler.reads() == ()
+    assert sampler.pools() == frozenset()
+    assert sampler.inline_options() == frozenset()
+    assert sampler.producible(POOLS) is None
+
+
+def test_by_value_reads_its_relation_with_its_branch_keys() -> None:
+    assert PRODUCTS.reads() == (Read("kind", frozenset({CHECKING, SAVINGS})),)
+
+
+def test_by_value_answers_through_its_branches() -> None:
+    assert PRODUCTS.pools() == {"checking_products"}
+    assert PRODUCTS.inline_options() == {
+        ProductName("Goal Saver"),
+        ProductName("Rainy Day"),
+    }
+    assert PRODUCTS.producible(POOLS) == frozenset(
+        {
+            ProductName("Everyday Checking"),
+            ProductName("Basic Checking"),
+            ProductName("Goal Saver"),
+            ProductName("Rainy Day"),
+        }
+    )
+
+
+def test_by_value_leaves_out_a_branch_pool_not_given() -> None:
+    assert PRODUCTS.producible({}) == frozenset(
+        {ProductName("Goal Saver"), ProductName("Rainy Day")}
+    )
+
+
+@pytest.mark.parametrize(
+    "open_branch", [SAVINGS_RATES, RATE_STEP], ids=["range", "step"]
+)
+def test_by_value_with_an_open_ended_branch_is_open_ended(
+    open_branch: Sampler[InterestRate],
+) -> None:
+    sampler = ByValue[InterestRate](
+        "kind", {CHECKING: Choice((_rate("0.01"),)), SAVINGS: open_branch}
+    )
+
+    assert sampler.producible(POOLS) is None
+
+
+def test_by_value_reads_every_nested_by_value_in_tree_order() -> None:
+    sampler = ByValue[ProductName](
+        "kind",
+        {
+            CHECKING: PRODUCTS,
+            SAVINGS: ByValue("monthly_fee", {FEES[0]: PRODUCTS}),
+        },
+    )
+
+    assert sampler.reads() == (
+        Read("kind", frozenset({CHECKING, SAVINGS})),
+        Read("kind", frozenset({CHECKING, SAVINGS})),
+        Read("monthly_fee", frozenset({FEES[0]})),
+        Read("kind", frozenset({CHECKING, SAVINGS})),
+    )

@@ -1,7 +1,7 @@
 import json
 import warnings
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from itertools import chain
@@ -13,7 +13,7 @@ from mbench.core.records.log import CONTEST, READ
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import say
-from mbench.core.values.samplers import ByValue, Choice, Range, Sampler, Step
+from mbench.core.values.samplers import PoolMembers, Sampler
 from mbench.packs.declared import (
     Dialogue,
     Init,
@@ -82,8 +82,7 @@ class Check(Enum):
     BRANCH_FOR_EVERY_VALUE = (
         "a `ByValue`, first-value or step, has a branch for every value its"
         " read relation can hold by then, and never reads one drawn by a"
-        " `Range` (or, at step time, a `Step`), so no draw finds itself"
-        " without a branch"
+        " `Range` or a `Step`, so no draw finds itself without a branch"
     )
     PERSONA_NAMED_LIKE_A_VALUE = (
         "no persona is named, case aside, as any value of a pool or an inline"
@@ -644,7 +643,7 @@ def _first_read_failures(
         set_before = inits[name].fixes.keys() | drawn[name]
         drawn[name].add(relation)
 
-        for read in sorted(set(_reads(sampler)) - set_before):
+        for read in sorted(_reads(sampler) - set_before):
             yield Failure(
                 Check.SAMPLER_READS_WHAT_IS_SET, (name, relation, read)
             )
@@ -659,7 +658,7 @@ def _step_read_failures(pack: Pack) -> Iterator[Failure]:
     # is set, the stepped relation itself included.
     for (entity_type, relation), sampler in pack.values.step_samplers.items():
         relations = blocks[entity_type].relations
-        for read in sorted(set(_reads(sampler)) - relations.keys()):
+        for read in sorted(_reads(sampler) - relations.keys()):
             yield Failure(
                 Check.SAMPLER_READS_WHAT_IS_SET, (entity_type, relation, read)
             )
@@ -673,10 +672,10 @@ def _inits_by_name(actions: ActionsByType) -> dict[str, InitAction]:
     }
 
 
-def _reads(sampler: Sampler[Any]) -> Iterator[str]:
+def _reads(sampler: Sampler[Any]) -> set[str]:
     """The relations a sampler reads, through every nested `ByValue`."""
 
-    return (by_value.relation for by_value in _by_values(sampler))
+    return {read.relation for read in sampler.reads()}
 
 
 def _pool_failures(pack: Pack) -> Iterator[Failure]:
@@ -702,7 +701,7 @@ def _pool_failures(pack: Pack) -> Iterator[Failure]:
 
     for owner, relation, sampler, block in samplers_by_type:
         cls = block.relations[relation].cls
-        for pool in sorted(set(_pools(sampler))):
+        for pool in sorted(sampler.pools()):
             if not _pool_holds(pack.values, pool, cls):
                 yield Failure(
                     Check.POOL_OF_THE_RELATIONS_CLASS, (owner, relation, pool)
@@ -716,19 +715,18 @@ def _pool_holds(values: Values, name: str, cls: type[ValueClass]) -> bool:
     return pool is not None and pool.cls is cls
 
 
-def _pools(sampler: Sampler[Any]) -> Iterator[str]:
-    """The pools a sampler names, through every nested `ByValue`."""
+def _pools_of(values: Values, cls: type[ValueClass]) -> dict[str, PoolMembers]:
+    """The pools declared of exactly this class, by name."""
 
-    match sampler:
-        case Choice(options=str(name)):
-            yield name
-        case ByValue():
-            for branch in sampler.branches.values():
-                yield from _pools(branch)
+    # A pool the pools' check refuses is left out, so a sampler naming it
+    # produces nothing and the one mistake is reported by that check alone.
+    return {
+        name: pool for name, pool in values.pools.items() if pool.cls is cls
+    }
 
 
 def _branch_failures(pack: Pack, actions: ActionsByType) -> Iterator[Failure]:
-    """Each value a `ByValue` can meet with no branch, and each `Range` read."""
+    """Each value a `ByValue` can meet with no branch, and each open read."""
 
     return chain(
         _first_branch_failures(pack, actions),
@@ -751,25 +749,28 @@ def _first_branch_failures(
 
         # A `ByValue` met twice in one sampler is reported once.
         broken = set[tuple[str, ...]]()
-        for by_value in _by_values(sampler):
-            read = by_value.relation
+        for read_by in sampler.reads():
+            read = read_by.relation
             if read in init.fixes:
-                produced = {init.fixes[read]}
+                produced = frozenset({init.fixes[read]})
             elif read in drawn[name]:
-                source = drawn[name][read]
-                # A `Step` needs a current value, which a first one lacks.
-                if _draws_by(source, Range):
+                cls = block.relations[read].cls
+                drawn_from = drawn[name][read].producible(
+                    _pools_of(pack.values, cls)
+                )
+                # A `Range` or `Step` can give values no branch list names;
+                # a `Step` also needs a current value, which a first lacks.
+                if drawn_from is None:
                     broken.add((name, relation, read))
                     continue
-                cls = block.relations[read].cls
-                produced = set(_producible(source, pack.values, cls))
+                produced = drawn_from
             else:
                 # A read of what is not yet set is the reads' check to report.
                 continue
 
             broken |= {
                 (name, relation, read, str(value))
-                for value in produced - by_value.branches.keys()
+                for value in produced - read_by.branches
             }
 
         drawn[name][relation] = sampler
@@ -789,8 +790,8 @@ def _step_branch_failures(
 
         # A `ByValue` met twice in one sampler is reported once.
         broken = set[tuple[str, ...]]()
-        for by_value in _by_values(sampler):
-            read = by_value.relation
+        for read_by in sampler.reads():
+            read = read_by.relation
             # A read of a relation the type lacks is the reads' check to
             # report.
             if read not in block.relations:
@@ -803,7 +804,7 @@ def _step_branch_failures(
 
             broken |= {
                 (entity_type, relation, read, str(value))
-                for value in held - by_value.branches.keys()
+                for value in held - read_by.branches
             }
 
         for names in sorted(broken):
@@ -844,21 +845,7 @@ def _listed_values(values: Values) -> Iterator[ValueClass]:
     for sampler in chain(
         values.init_samplers.values(), values.step_samplers.values()
     ):
-        yield from _inline_options(sampler)
-
-
-def _inline_options(sampler: Sampler[Any]) -> Iterator[ValueClass]:
-    """The options of a sampler's inline lists, through every `ByValue`."""
-
-    match sampler:
-        # A pool's name is a sequence too, of letters, not values.
-        case Choice(options=str()):
-            pass
-        case Choice(options=Sequence() as options):
-            yield from options
-        case ByValue():
-            for branch in sampler.branches.values():
-                yield from _inline_options(branch)
+        yield from sampler.inline_options()
 
 
 def _held_at_step(
@@ -867,7 +854,7 @@ def _held_at_step(
     actions: tuple[ActionType, ...],
     relation: str,
 ) -> set[ValueClass] | None:
-    """What a relation holds at step time; None if a `Range`/`Step` draws it."""
+    """What a relation holds at step time; None if it is open-ended."""
 
     held = set[ValueClass]()
     samplers = list[Sampler[Any]]()
@@ -898,51 +885,11 @@ def _held_at_step(
                     if step is not None:
                         samplers.append(step)
 
-    if any(_draws_by(sampler, Range, Step) for sampler in samplers):
-        return None
-
-    cls = block.relations[relation].cls
+    pools = _pools_of(pack.values, block.relations[relation].cls)
     for sampler in samplers:
-        held |= set(_producible(sampler, pack.values, cls))
+        produced = sampler.producible(pools)
+        if produced is None:
+            return None
+        held |= produced
 
     return held
-
-
-def _by_values(sampler: Sampler[Any]) -> Iterator[ByValue[Any]]:
-    """The sampler's `ByValue`s, itself and every nested one."""
-
-    if isinstance(sampler, ByValue):
-        yield sampler
-        for branch in sampler.branches.values():
-            yield from _by_values(branch)
-
-
-def _draws_by(sampler: Sampler[Any], *kinds: type[Sampler[Any]]) -> bool:
-    """Whether the sampler, or some branch of it, is of one of these kinds."""
-
-    if isinstance(sampler, kinds):
-        return True
-    if isinstance(sampler, ByValue):
-        return any(
-            _draws_by(branch, *kinds) for branch in sampler.branches.values()
-        )
-
-    return False
-
-
-def _producible(
-    sampler: Sampler[Any], values: Values, cls: type[ValueClass]
-) -> Iterator[ValueClass]:
-    """The values a sampler of a relation of this class can draw."""
-
-    match sampler:
-        case Choice(options=str(name)):
-            # A pool the pools' check refuses yields nothing, so the one
-            # mistake is reported by that check alone.
-            if _pool_holds(values, name, cls):
-                yield from values.pools[name].members
-        case Choice(options=Sequence() as options):
-            yield from options
-        case ByValue():
-            for branch in sampler.branches.values():
-                yield from _producible(branch, values, cls)
