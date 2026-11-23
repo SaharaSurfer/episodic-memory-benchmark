@@ -6,7 +6,9 @@ from mbench.packs.declared import Pack
 from tests.packs.base.pack import BASE_PACK, STARGAZER
 
 
-def with_persona_lines(folder: Path, *lines: str, pack: Pack = BASE_PACK) -> Pack:
+def with_persona_lines(
+    folder: Path, *lines: str, pack: Pack = BASE_PACK
+) -> Pack:
     """The pack, base by default, read from here with these persona lines."""
 
     path = folder / STARGAZER.personas

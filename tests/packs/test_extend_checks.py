@@ -29,6 +29,7 @@ from tests.packs.base.samplers import (
     drawing_the_install_day,
 )
 from tests.packs.base.values import REFLECTOR, REFRACTOR, LensKind, MountCode
+from tests.packs.base.wording import worded
 
 RECODE_TELESCOPE = "RECODE_TELESCOPE"
 REFIT_CAMERA = "REFIT_CAMERA"
@@ -44,7 +45,7 @@ class WorkingDay(DayOffset):
 def _with_blocks(telescope: TypeBlock, camera: TypeBlock) -> Pack:
     """The base pack with these two type blocks."""
 
-    return replace(BASE_PACK, types=(telescope, camera))
+    return worded(replace(BASE_PACK, types=(telescope, camera)))
 
 
 def _with_mount_code_extended() -> Pack:

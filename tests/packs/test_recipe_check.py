@@ -21,6 +21,7 @@ from tests.packs.base.pack import (
     TELESCOPE_BLOCK,
 )
 from tests.packs.base.values import OBSERVING, REFLECTOR, REFRACTOR
+from tests.packs.base.wording import worded
 
 HOUSED_IN = "housedIn"
 (INSTALL,) = TELESCOPE_BLOCK.inits
@@ -59,7 +60,7 @@ def _with_moves(*moves: Move) -> Pack:
 
     telescope = replace(TELESCOPE_BLOCK, status_moves=moves)
 
-    return replace(BASE_PACK, types=(telescope, CAMERA_BLOCK))
+    return worded(replace(BASE_PACK, types=(telescope, CAMERA_BLOCK)))
 
 
 def _without_status(
@@ -76,7 +77,7 @@ def _without_status(
         TELESCOPE_BLOCK, status=None, status_moves=moves, inits=(init,)
     )
 
-    return replace(BASE_PACK, types=(telescope, CAMERA_BLOCK))
+    return worded(replace(BASE_PACK, types=(telescope, CAMERA_BLOCK)))
 
 
 # Per broken recipe, a pack holding it, and the names its failure holds.

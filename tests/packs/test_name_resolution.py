@@ -6,6 +6,7 @@ import pytest
 from mbench.packs.checks import Check, PackLoadError
 from mbench.packs.declared import (
     Dialogue,
+    Direction,
     Fixed,
     Pack,
     Provenance,
@@ -32,6 +33,12 @@ from tests.packs.base.pack import (
     TELESCOPE_BLOCK,
 )
 from tests.packs.base.values import OBSERVING, REFRACTOR, Condition, LensKind
+from tests.packs.base.wording import (
+    with_actor_noun,
+    with_hops,
+    with_noun_phrases,
+    with_verb,
+)
 
 EYEPIECE = "eyepiece"
 RESTS_ON = "restsOn"
@@ -302,6 +309,31 @@ DANGLING = [
         (COMET,),
         id="undeclared-owner",
     ),
+    pytest.param(
+        with_verb(INSTALL_REFLECTOR, "installed {referent}"),
+        (INSTALL_REFLECTOR,),
+        id="verb-for-an-undeclared-action-type",
+    ),
+    pytest.param(
+        with_noun_phrases((TRIPOD, CONDITION, "the condition of {holder}")),
+        (TRIPOD,),
+        id="noun-phrase-for-an-undeclared-type",
+    ),
+    pytest.param(
+        with_noun_phrases((TELESCOPE, EYEPIECE, "the eyepiece of {holder}")),
+        (TELESCOPE, EYEPIECE),
+        id="noun-phrase-for-a-relation-the-type-lacks",
+    ),
+    pytest.param(
+        with_hops((RESTS_ON, Direction.BACKWARD, "what rests on {mention}")),
+        (RESTS_ON,),
+        id="hop-override-for-an-undeclared-link",
+    ),
+    pytest.param(
+        with_actor_noun(COMET, "the comet"),
+        (COMET,),
+        id="noun-for-an-undeclared-actor",
+    ),
 ]
 
 
@@ -337,6 +369,33 @@ def test_the_message_names_the_check_and_every_dangling_name() -> None:
     assert Check.UNDECLARED_NAME.name in message
     assert TRIPOD in message
     assert COMET in message
+
+
+def test_dangling_noun_phrase_keys_are_reported_in_order() -> None:
+    # Declared out of order, so only sorting puts the telescope first.
+    pack = with_noun_phrases(
+        (TRIPOD, CONDITION, "the condition of {holder}"),
+        (TELESCOPE, EYEPIECE, "the eyepiece of {holder}"),
+    )
+
+    error = load_error(pack)
+
+    assert [failure.names for failure in error.failures] == [
+        (TELESCOPE, EYEPIECE),
+        (TRIPOD, CONDITION),
+    ]
+
+
+def test_an_undeclared_link_worded_both_ways_dangles_once() -> None:
+    pack = with_hops(
+        (RESTS_ON, Direction.FORWARD, "what {mention} rests on"),
+        (RESTS_ON, Direction.BACKWARD, "what rests on {mention}"),
+    )
+
+    error = load_error(pack)
+
+    (failure,) = error.failures
+    assert failure.names == (RESTS_ON,)
 
 
 def test_an_unzoned_anchor_raises_its_guards_error_not_a_load_error() -> None:

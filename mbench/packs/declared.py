@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -91,6 +91,17 @@ class TypeBlock:
     status_moves: tuple[Move, ...] = ()
     inits: tuple[Init, ...] = ()
 
+    def action_type_names(self) -> Iterator[str]:
+        """The name of each ActionType the relations, moves and INITs give."""
+
+        for rel in self.relations.values():
+            if rel.extended_by is not None:
+                yield rel.extended_by
+        for move in self.status_moves:
+            yield move.name
+        for init in self.inits:
+            yield init.name
+
 
 @dataclass(frozen=True)
 class Values:
@@ -141,6 +152,32 @@ class Dialogue:
     owner: str
 
 
+class Direction(Enum):
+    """Which way a question's hop walks a link."""
+
+    # From the type declaring the link to the type it points at.
+    FORWARD = "forward"
+    # From the type pointed at back to the type declaring the link.
+    BACKWARD = "backward"
+
+
+@dataclass(frozen=True)
+class Wording:
+    """The phrases that put the pack's facts into words."""
+
+    # Per ActionType, a verb phrase around the `{referent}` it acted on.
+    verbs: Mapping[str, str]
+    # Per (entity type, askable relation), naming the value of `{holder}`.
+    noun_phrases: Mapping[tuple[str, str], str]
+    # Per actor, how a question names it.
+    actor_nouns: Mapping[str, str]
+    # Per (link, direction), a phrase for where the core's own hop phrase
+    # reads badly.
+    hops: Mapping[tuple[str, Direction], str] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+
 @dataclass(frozen=True)
 class Pack:
     """A pack as its author writes it: one block per type, then the rest."""
@@ -148,5 +185,6 @@ class Pack:
     types: tuple[TypeBlock, ...]
     values: Values
     dialogue: Dialogue
+    wording: Wording
     # The folder the pack's files, such as persona pools, are read from.
     folder: Path

@@ -14,6 +14,7 @@ from tests.packs.base.pack import (
     CAMERA_BLOCK,
     TELESCOPE_BLOCK,
 )
+from tests.packs.base.wording import worded
 
 
 def _with_camera_uninitialised(camera: TypeBlock) -> Pack:
@@ -26,10 +27,12 @@ def _with_camera_uninitialised(camera: TypeBlock) -> Pack:
         if key[0] != ATTACH_CAMERA
     }
 
-    return replace(
-        BASE_PACK,
-        types=(TELESCOPE_BLOCK, replace(camera, inits=())),
-        values=replace(BASE_PACK.values, init_samplers=init_samplers),
+    return worded(
+        replace(
+            BASE_PACK,
+            types=(TELESCOPE_BLOCK, replace(camera, inits=())),
+            values=replace(BASE_PACK.values, init_samplers=init_samplers),
+        )
     )
 
 

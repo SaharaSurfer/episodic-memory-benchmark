@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import Enum
 from itertools import chain
 from pathlib import Path
+from string import Formatter
 from typing import Any
 
 from mbench.core.records.log import CONTEST, READ
@@ -74,6 +75,11 @@ class Check(Enum):
     PERSONA_NAMED_LIKE_A_VALUE = (
         "no persona is named, case aside, as any value of a pool or an inline"
         " `Choice` list is said, so a greeting can't read as a fact"
+    )
+    WORDING_COMPLETE = (
+        "every ActionType has a verb with a `{referent}` slot, every askable"
+        " relation a noun phrase and every actor a noun, so every fact can be"
+        " put into words"
     )
     ANCHOR_ON_EVERY_TYPE = (
         "every type has an anchor, so an entity of it can always be named"
@@ -150,6 +156,7 @@ def run_checks(pack: Pack) -> None:
             _pool_failures(pack),
             _branch_failures(pack),
             _persona_name_failures(pack),
+            _wording_failures(pack),
             _anchorless_failures(pack),
         )
     )
@@ -183,6 +190,7 @@ def _undeclared_names(pack: Pack) -> Iterator[Failure]:
         yield from _block_failures(block, blocks)
     yield from _sampler_key_failures(pack.values, blocks)
     yield from _dialogue_failures(pack.dialogue)
+    yield from _wording_key_failures(pack, blocks)
 
 
 def _undeclared(*names: str) -> Failure:
@@ -307,6 +315,31 @@ def _dialogue_failures(dialogue: Dialogue) -> Iterator[Failure]:
 
     if dialogue.owner not in actors:
         yield _undeclared(dialogue.owner)
+
+
+def _wording_key_failures(
+    pack: Pack, blocks: Mapping[str, TypeBlock]
+) -> Iterator[Failure]:
+    """Each ActionType, type, relation, link or actor wording keys dangle on."""
+
+    wording = pack.wording
+    action_types = {
+        name for block in pack.types for name in block.action_type_names()
+    }
+    links = {link for block in pack.types for link in block.links}
+    actors = {actor.name for actor in pack.dialogue.actors}
+
+    for action_type in sorted(wording.verbs.keys() - action_types):
+        yield _undeclared(action_type)
+    for entity_type, relation in sorted(wording.noun_phrases):
+        block = blocks.get(entity_type)
+        if block is None or relation not in block.relations:
+            yield _undeclared(entity_type, relation)
+    # A link worded both ways dangles once.
+    for link in sorted({link for link, _ in wording.hops} - links):
+        yield _undeclared(link)
+    for actor in sorted(wording.actor_nouns.keys() - actors):
+        yield _undeclared(actor)
 
 
 def _persona_failures(pack: Pack) -> Iterator[Failure]:
@@ -459,29 +492,54 @@ def _day_offset_writer_failures(pack: Pack) -> Iterator[Failure]:
                 )
 
 
-def _action_type_names(block: TypeBlock) -> Iterator[str]:
-    """The name of each ActionType the type's relations, moves, INITs give."""
-
-    for rel in block.relations.values():
-        if rel.extended_by is not None:
-            yield rel.extended_by
-    for move in block.status_moves:
-        yield move.name
-    for init in block.inits:
-        yield init.name
-
-
 def _action_name_failures(pack: Pack) -> Iterator[Failure]:
     """Each ActionType name given twice or taken from the core, once each."""
 
     counts = Counter(
-        name for block in pack.types for name in _action_type_names(block)
+        name for block in pack.types for name in block.action_type_names()
     )
     shared = {name for name, count in counts.items() if count > 1}
     core_names = counts.keys() & {READ, CONTEST}
 
     for name in sorted(shared | core_names):
         yield Failure(Check.DISTINCT_ACTION_TYPE_NAMES, (name,))
+
+
+def _wording_failures(pack: Pack) -> Iterator[Failure]:
+    """Each ActionType, askable relation or actor the wording can't say."""
+
+    wording = pack.wording
+
+    for block in pack.types:
+        for action_type in block.action_type_names():
+            verb = wording.verbs.get(action_type)
+            if verb is None:
+                yield Failure(Check.WORDING_COMPLETE, (action_type,))
+            elif "referent" not in _slots(verb):
+                yield Failure(Check.WORDING_COMPLETE, (action_type, verb))
+        for relation, rel in block.relations.items():
+            if (
+                rel.askable
+                and (block.name, relation) not in wording.noun_phrases
+            ):
+                yield Failure(Check.WORDING_COMPLETE, (block.name, relation))
+
+    for actor in pack.dialogue.actors:
+        if actor.name not in wording.actor_nouns:
+            yield Failure(Check.WORDING_COMPLETE, (actor.name,))
+
+
+def _slots(template: str) -> set[str]:
+    """The names of a template's `{slot}`s, none if its braces don't parse."""
+
+    try:
+        return {
+            name
+            for _, name, _, _ in Formatter().parse(template)
+            if name is not None
+        }
+    except ValueError:
+        return set()
 
 
 def _anchorless_failures(pack: Pack) -> Iterator[Failure]:

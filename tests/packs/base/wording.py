@@ -1,0 +1,127 @@
+from dataclasses import replace
+
+from mbench.packs.declared import Direction, Pack, Wording
+from tests.packs.base.pack import BASE_PACK, WORDING
+
+# Said of an ActionType, relation or actor a fixture adds, so a fixture
+# breaking another rule doesn't break the wording one too.
+VERB = "acted on {referent}"
+NOUN_PHRASE = "a value of {holder}"
+ACTOR_NOUN = "someone"
+
+
+def worded(pack: Pack) -> Pack:
+    """The pack, its wording fitted to exactly what it declares."""
+
+    wording = pack.wording
+    action_types = [
+        name for block in pack.types for name in block.action_type_names()
+    ]
+    askable = [
+        (block.name, relation)
+        for block in pack.types
+        for relation, rel in block.relations.items()
+        if rel.askable
+    ]
+    actors = [actor.name for actor in pack.dialogue.actors]
+    links = {link for block in pack.types for link in block.links}
+
+    fitted = Wording(
+        verbs={name: wording.verbs.get(name, VERB) for name in action_types},
+        noun_phrases={
+            key: wording.noun_phrases.get(key, NOUN_PHRASE) for key in askable
+        },
+        actor_nouns={
+            name: wording.actor_nouns.get(name, ACTOR_NOUN) for name in actors
+        },
+        hops={
+            key: phrase
+            for key, phrase in wording.hops.items()
+            if key[0] in links
+        },
+    )
+
+    return replace(pack, wording=fitted)
+
+
+def with_wording(wording: Wording) -> Pack:
+    """The base pack with this wording block."""
+
+    return replace(BASE_PACK, wording=wording)
+
+
+def with_verb(action_type: str, verb: str) -> Pack:
+    """The base pack whose wording words this ActionType by this verb."""
+
+    verbs = {**WORDING.verbs, action_type: verb}
+
+    return with_wording(replace(WORDING, verbs=verbs))
+
+
+def with_noun_phrases(*phrases: tuple[str, str, str]) -> Pack:
+    """The base pack whose wording adds these (type, relation, phrase)."""
+
+    noun_phrases = {
+        **WORDING.noun_phrases,
+        **{
+            (entity_type, relation): phrase
+            for entity_type, relation, phrase in phrases
+        },
+    }
+
+    return with_wording(replace(WORDING, noun_phrases=noun_phrases))
+
+
+def with_hops(*hops: tuple[str, Direction, str]) -> Pack:
+    """The base pack whose wording adds these (link, direction, phrase)."""
+
+    worded_hops = {
+        **WORDING.hops,
+        **{(link, direction): phrase for link, direction, phrase in hops},
+    }
+
+    return with_wording(replace(WORDING, hops=worded_hops))
+
+
+def with_actor_noun(actor: str, noun: str) -> Pack:
+    """The base pack whose wording words this actor by this noun."""
+
+    actor_nouns = {**WORDING.actor_nouns, actor: noun}
+
+    return with_wording(replace(WORDING, actor_nouns=actor_nouns))
+
+
+def without_verbs(*action_types: str) -> Pack:
+    """The base pack whose wording has no verb for these ActionTypes."""
+
+    verbs = {
+        name: verb
+        for name, verb in WORDING.verbs.items()
+        if name not in action_types
+    }
+
+    return with_wording(replace(WORDING, verbs=verbs))
+
+
+def without_noun_phrase(entity_type: str, relation: str) -> Pack:
+    """The base pack whose wording has no noun phrase for this relation."""
+
+    noun_phrases = {
+        key: phrase
+        for key, phrase in WORDING.noun_phrases.items()
+        if key != (entity_type, relation)
+    }
+
+    return with_wording(replace(WORDING, noun_phrases=noun_phrases))
+
+
+def without_actor_noun(actor: str) -> Pack:
+    """The base pack whose wording has no noun for this actor."""
+
+    actor_nouns = {
+        name: noun
+        for name, noun in WORDING.actor_nouns.items()
+        if name != actor
+    }
+
+    return with_wording(replace(WORDING, actor_nouns=actor_nouns))

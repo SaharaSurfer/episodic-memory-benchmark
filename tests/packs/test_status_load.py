@@ -22,6 +22,7 @@ from tests.packs.base.values import (
     RETIRED,
     STORED,
 )
+from tests.packs.base.wording import worded
 
 LOADED = load(BASE_PACK)
 
@@ -37,7 +38,7 @@ def _with_block(block: TypeBlock) -> Pack:
     }
     values = replace(BASE_PACK.values, init_samplers=init_samplers)
 
-    return replace(BASE_PACK, types=(block,), values=values)
+    return worded(replace(BASE_PACK, types=(block,), values=values))
 
 
 def test_a_move_loads_a_mutate_fixing_its_target_gated_on_its_sources() -> None:
@@ -91,8 +92,8 @@ def test_an_entry_status_no_move_leaves_is_terminal() -> None:
             for (_, relation), sampler in base.values.init_samplers.items()
         },
     }
-    pack = replace(
-        base, values=replace(base.values, init_samplers=init_samplers)
+    pack = worded(
+        replace(base, values=replace(base.values, init_samplers=init_samplers))
     )
 
     entity_type = load(pack).entity_types[TELESCOPE]

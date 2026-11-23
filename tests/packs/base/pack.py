@@ -3,6 +3,7 @@ from pathlib import Path
 from mbench.core.values.samplers import ByValue, Choice
 from mbench.packs.declared import (
     Dialogue,
+    Direction,
     Draw,
     Fixed,
     Init,
@@ -13,6 +14,7 @@ from mbench.packs.declared import (
     SpeakerBlock,
     TypeBlock,
     Values,
+    Wording,
 )
 from mbench.packs.spec import Actor, Copy, Pool, Source, SourceKind
 from tests.packs.base.values import (
@@ -156,6 +158,28 @@ SOURCES = (
     Source("logbook", SourceKind.DOCUMENT, authority=2),
 )
 
+WORDING = Wording(
+    verbs={
+        INSTALL_TELESCOPE: "installed {referent}",
+        REFOCUS_TELESCOPE: "refocused {referent}",
+        REPAIR_TELESCOPE: "sent {referent} for repair",
+        RETURN_TELESCOPE: "brought {referent} back from repair",
+        RETIRE_TELESCOPE: "retired {referent}",
+        ATTACH_CAMERA: "attached {referent}",
+    },
+    noun_phrases={
+        (TELESCOPE, MIRROR_SIZE): "the mirror size of {holder}",
+        (TELESCOPE, MAGNIFICATION): "the magnification of {holder}",
+        (TELESCOPE, CONDITION): "the condition of {holder}",
+        (CAMERA, OPTICS): "the optics of {holder}",
+    },
+    actor_nouns={
+        ASTRONOMER.name: "the astronomer",
+        OBSERVATORY.name: "the observatory",
+    },
+    hops={(MOUNTED_ON, Direction.FORWARD): "the telescope {mention} sits on"},
+)
+
 BASE_PACK = Pack(
     types=(TELESCOPE_BLOCK, CAMERA_BLOCK),
     values=Values(
@@ -174,5 +198,6 @@ BASE_PACK = Pack(
         sources=SOURCES,
         owner=ASTRONOMER.name,
     ),
+    wording=WORDING,
     folder=Path(__file__).parent,
 )

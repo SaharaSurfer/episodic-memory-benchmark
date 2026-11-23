@@ -17,6 +17,7 @@ from tests.packs.base.pack import (
     TELESCOPE_BLOCK,
 )
 from tests.packs.base.values import LensKind
+from tests.packs.base.wording import worded
 
 (ATTACH,) = CAMERA_BLOCK.inits
 
@@ -24,7 +25,7 @@ from tests.packs.base.values import LensKind
 def _with_blocks(telescope: TypeBlock, camera: TypeBlock) -> Pack:
     """The base pack with these two type blocks."""
 
-    return replace(BASE_PACK, types=(telescope, camera))
+    return worded(replace(BASE_PACK, types=(telescope, camera)))
 
 
 def _with_camera_init_named(name: str) -> Pack:
@@ -37,10 +38,12 @@ def _with_camera_init_named(name: str) -> Pack:
         for (init, relation), sampler in BASE_PACK.values.init_samplers.items()
     }
 
-    return replace(
-        BASE_PACK,
-        types=(TELESCOPE_BLOCK, camera),
-        values=replace(BASE_PACK.values, init_samplers=init_samplers),
+    return worded(
+        replace(
+            BASE_PACK,
+            types=(TELESCOPE_BLOCK, camera),
+            values=replace(BASE_PACK.values, init_samplers=init_samplers),
+        )
     )
 
 

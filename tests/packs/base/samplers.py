@@ -11,6 +11,7 @@ from tests.packs.base.pack import (
     INSTALL_TELESCOPE,
     TELESCOPE_BLOCK,
 )
+from tests.packs.base.wording import worded
 
 INSTALLED_ON = "installedOn"
 INSTALL_DAYS = Range(DayOffset, Decimal(-7), Decimal(-1), Decimal(1))
@@ -75,8 +76,10 @@ def drawing_a_telescope_relation(
         **BASE_PACK.values.init_samplers,
     }
 
-    return replace(
-        BASE_PACK,
-        types=(telescope, CAMERA_BLOCK),
-        values=replace(BASE_PACK.values, init_samplers=init_samplers),
+    return worded(
+        replace(
+            BASE_PACK,
+            types=(telescope, CAMERA_BLOCK),
+            values=replace(BASE_PACK.values, init_samplers=init_samplers),
+        )
     )

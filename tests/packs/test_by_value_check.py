@@ -58,6 +58,7 @@ from tests.packs.base.values import (
     FocalLength,
     Magnification,
 )
+from tests.packs.base.wording import worded
 
 NO_SUCH_POOL = "no_such_pool"
 FOCAL_LENGTH = "focalLength"
@@ -100,7 +101,7 @@ def _retiring_only() -> Pack:
     )
     telescope = replace(TELESCOPE_BLOCK, status_moves=moves)
 
-    return replace(BASE_PACK, types=(telescope, CAMERA_BLOCK))
+    return worded(replace(BASE_PACK, types=(telescope, CAMERA_BLOCK)))
 
 
 def _rezoomed_by_optics(*optics: ValueClass) -> Pack:
@@ -135,10 +136,12 @@ def _rezoomed_by_optics(*optics: ValueClass) -> Pack:
         (spare.name, MODEL): CAMERA_MODELS,
         (spare.name, ZOOM): MAGNIFICATIONS,
     }
-    pack = replace(
-        BASE_PACK,
-        types=(TELESCOPE_BLOCK, camera),
-        values=replace(values, init_samplers=init_samplers),
+    pack = worded(
+        replace(
+            BASE_PACK,
+            types=(TELESCOPE_BLOCK, camera),
+            values=replace(values, init_samplers=init_samplers),
+        )
     )
 
     return with_step_sampler(

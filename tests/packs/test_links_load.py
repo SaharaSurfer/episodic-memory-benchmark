@@ -31,6 +31,7 @@ from tests.packs.base.values import (
     CameraModel,
     LensKind,
 )
+from tests.packs.base.wording import worded
 
 LOADED = load(BASE_PACK)
 COPIED_FROM = "copiedFrom"
@@ -89,10 +90,12 @@ def test_a_by_type_loads_in_derives_and_a_copy_link_in_copied_links() -> None:
         **values.init_samplers,
         (CLONE_CAMERA, MODEL): values.init_samplers[ATTACH_CAMERA, MODEL],
     }
-    pack = replace(
-        BASE_PACK,
-        types=(TELESCOPE_BLOCK, block),
-        values=replace(values, init_samplers=init_samplers),
+    pack = worded(
+        replace(
+            BASE_PACK,
+            types=(TELESCOPE_BLOCK, block),
+            values=replace(values, init_samplers=init_samplers),
+        )
     )
 
     action = load(pack).action_types[CLONE_CAMERA]
