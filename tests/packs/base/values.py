@@ -106,6 +106,11 @@ class CameraModel(_Word):
     tag: ClassVar[str] = "camera_model"
     MEMBERS: ClassVar[frozenset[str]] = frozenset({"pinhole", "reflex"})
 
+    def render(self) -> str:
+        """The model as its body spells it, capitalised: "Pinhole"."""
+
+        return self.payload.capitalize()
+
 
 NORTH = MountCode("north")
 SOUTH = MountCode("south")

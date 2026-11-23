@@ -11,6 +11,7 @@ from typing import Any
 from mbench.core.records.log import CONTEST, READ
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
+from mbench.core.values.rendering import say
 from mbench.core.values.samplers import ByValue, Choice, Range, Sampler, Step
 from mbench.packs.declared import (
     Dialogue,
@@ -69,6 +70,10 @@ class Check(Enum):
         " read relation can hold by then, and never reads one drawn by a"
         " `Range` (or, at step time, a `Step`), so no draw finds itself"
         " without a branch"
+    )
+    PERSONA_NAMED_LIKE_A_VALUE = (
+        "no persona is named, case aside, as any value of a pool or an inline"
+        " `Choice` list is said, so a greeting can't read as a fact"
     )
     ANCHOR_ON_EVERY_TYPE = (
         "every type has an anchor, so an entity of it can always be named"
@@ -144,6 +149,7 @@ def run_checks(pack: Pack) -> None:
             _sampler_read_failures(pack),
             _pool_failures(pack),
             _branch_failures(pack),
+            _persona_name_failures(pack),
             _anchorless_failures(pack),
         )
     )
@@ -660,6 +666,56 @@ def _step_branch_failures(pack: Pack) -> Iterator[Failure]:
 
         for names in sorted(broken):
             yield Failure(Check.BRANCH_FOR_EVERY_VALUE, names)
+
+
+def _persona_name_failures(pack: Pack) -> Iterator[Failure]:
+    """Each persona named as a pool member or inline option is said."""
+
+    rendered = {
+        say(value).casefold()
+        for value in _listed_values(pack.values)
+        # A day offset is said as a date counted from the writing date, so
+        # it has no one string a name could clash with.
+        if not isinstance(value, DayOffset)
+    }
+
+    for speaker in pack.dialogue.speakers:
+        # Name resolution already refused a malformed persona file.
+        text = (pack.folder / speaker.personas).read_text(encoding="utf-8")
+        for line in text.splitlines():
+            name = json.loads(line)["name"]
+            if name.casefold() in rendered:
+                yield Failure(
+                    Check.PERSONA_NAMED_LIKE_A_VALUE,
+                    (speaker.id, str(speaker.personas), name),
+                )
+
+
+def _listed_values(values: Values) -> Iterator[ValueClass]:
+    """Every pool member, and every option of an inline `Choice` list."""
+
+    # The pools themselves, not the names samplers give, so a missing pool
+    # is the pools' check to report.
+    for pool in values.pools.values():
+        yield from pool.members
+    for sampler in chain(
+        values.init_samplers.values(), values.step_samplers.values()
+    ):
+        yield from _inline_options(sampler)
+
+
+def _inline_options(sampler: Sampler[Any]) -> Iterator[ValueClass]:
+    """The options of a sampler's inline lists, through every `ByValue`."""
+
+    match sampler:
+        # A pool's name is a sequence too, of letters, not values.
+        case Choice(options=str()):
+            pass
+        case Choice(options=Sequence() as options):
+            yield from options
+        case ByValue():
+            for branch in sampler.branches.values():
+                yield from _inline_options(branch)
 
 
 def _held_at_step(
