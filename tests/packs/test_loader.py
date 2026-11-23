@@ -14,6 +14,7 @@ from tests.dependency_rule import declared_names
 from tests.packs.base.pack import (
     ASTRONOMER,
     BASE_PACK,
+    CONDITION,
     FINDER_LENS,
     INSTALL_TELESCOPE,
     LENS_KIND,
@@ -31,8 +32,11 @@ from tests.packs.base.pack import (
 from tests.packs.base.values import (
     HIGH,
     LOW,
+    OBSERVING,
     REFLECTOR,
     REFRACTOR,
+    RETIRED,
+    Condition,
     LensKind,
     Magnification,
     MirrorSize,
@@ -43,13 +47,17 @@ from tests.testpack.pack import LOADED_PACK as FINANCE_SUBSET
 LOADED = load(BASE_PACK)
 
 
-def test_an_init_loads_with_its_type_and_its_fixed_values() -> None:
+def test_an_init_loads_with_its_type_entry_status_and_fixed_values() -> None:
     action = LOADED.action_types[INSTALL_TELESCOPE]
 
     assert action == InitAction(
         INSTALL_TELESCOPE,
         TELESCOPE,
-        fixes={LENS_KIND: REFRACTOR, FINDER_LENS: REFLECTOR},
+        fixes={
+            CONDITION: OBSERVING,
+            LENS_KIND: REFRACTOR,
+            FINDER_LENS: REFLECTOR,
+        },
     )
 
 
@@ -73,7 +81,10 @@ def test_a_block_loads_as_its_entity_type() -> None:
                 FINDER_LENS: LensKind,
                 MIRROR_SIZE: MirrorSize,
                 MAGNIFICATION: Magnification,
+                CONDITION: Condition,
             },
+            status=CONDITION,
+            terminal=frozenset({RETIRED}),
             anchor=(MOUNT_CODE,),
             nameable=True,
         )
@@ -121,6 +132,7 @@ def test_a_loaded_inits_command_is_filled_by_the_factory_and_accepted() -> None:
     assert isinstance(filled, InitCommand)
     assert filled.writes[LENS_KIND] == REFRACTOR
     assert filled.writes[FINDER_LENS] == REFLECTOR
+    assert filled.writes[CONDITION] == OBSERVING
     assert filled.writes[MOUNT_CODE] in MOUNT_CODES.options
     assert filled.writes[MIRROR_SIZE] in MIRROR_POOL.members
     assert filled.writes[MAGNIFICATION] in MAGNIFICATIONS.options

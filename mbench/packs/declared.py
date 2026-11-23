@@ -37,11 +37,24 @@ class Rel:
 
 
 @dataclass(frozen=True)
+class Move:
+    """A status action: from which statuses it moves an entity, and to which."""
+
+    name: str
+    from_: tuple[ValueClass, ...]
+    to: ValueClass
+    # Values other relations must hold too, as a MUTATE's gate.
+    gate: Gate = field(default_factory=lambda: MappingProxyType({}))
+
+
+@dataclass(frozen=True)
 class Init:
     """An INIT of the type, with one recipe for each relation it writes."""
 
     name: str
     provenance: Mapping[str, Provenance]
+    # The status the INIT starts its entity at, none for a type without one.
+    entry: ValueClass | None = None
 
 
 @dataclass(frozen=True)
@@ -53,6 +66,9 @@ class TypeBlock:
     # The relations that name an entity in words, in the order said.
     anchor: tuple[str, ...] = ()
     nameable: bool = False
+    # The relation holding the status, which only the moves extend.
+    status: str | None = None
+    status_moves: tuple[Move, ...] = ()
     inits: tuple[Init, ...] = ()
 
 

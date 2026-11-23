@@ -65,6 +65,16 @@ class Magnification(_Word):
     MEMBERS: ClassVar[frozenset[str]] = frozenset({"low", "high", "extreme"})
 
 
+@dataclass(frozen=True)
+class Condition(_Word):
+    """Whether a telescope is in use, away for repair, or gone for good."""
+
+    tag: ClassVar[str] = "condition"
+    MEMBERS: ClassVar[frozenset[str]] = frozenset(
+        {"observing", "repairing", "retired", "stored"}
+    )
+
+
 NORTH = MountCode("north")
 SOUTH = MountCode("south")
 EAST = MountCode("east")
@@ -76,3 +86,7 @@ GIANT = MirrorSize("giant")
 LOW = Magnification("low")
 HIGH = Magnification("high")
 EXTREME = Magnification("extreme")
+OBSERVING = Condition("observing")
+REPAIRING = Condition("repairing")
+RETIRED = Condition("retired")
+STORED = Condition("stored")

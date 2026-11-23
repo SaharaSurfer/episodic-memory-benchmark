@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 
-from mbench.packs.declared import Fixed, Init, Pack, TypeBlock
+from mbench.core.values.protocol import ValueClass
+from mbench.packs.declared import Fixed, Init, Move, Pack, TypeBlock
 from mbench.packs.spec import (
     ActionType,
     EntityType,
@@ -37,18 +38,30 @@ def load(pack: Pack) -> LoadedPack:
 
 
 def _entity_type(block: TypeBlock) -> EntityType:
-    """The type's relations with their classes, and its anchor."""
+    """The type's relations with their classes, anchor and status graph."""
 
     return EntityType(
         block.name,
         relations={name: rel.cls for name, rel in block.relations.items()},
+        status=block.status,
+        terminal=_terminal_statuses(block),
         anchor=block.anchor,
         nameable=block.nameable,
     )
 
 
+def _terminal_statuses(block: TypeBlock) -> frozenset[ValueClass]:
+    """The statuses an entity can reach, by INIT or move, but never leave."""
+
+    reached = {init.entry for init in block.inits if init.entry is not None}
+    reached |= {move.to for move in block.status_moves}
+    left = {status for move in block.status_moves for status in move.from_}
+
+    return frozenset(reached - left)
+
+
 def _action_types(block: TypeBlock) -> Iterator[ActionType]:
-    """The MUTATEs the type's relations name, then its INITs."""
+    """The MUTATEs the type's relations name, its status moves, its INITs."""
 
     for relation, rel in block.relations.items():
         if rel.extended_by is not None:
@@ -59,19 +72,35 @@ def _action_types(block: TypeBlock) -> Iterator[ActionType]:
                 gate=rel.gate,
             )
 
+    if block.status is not None:
+        for move in block.status_moves:
+            yield _move_action(block.name, block.status, move)
+
     for init in block.inits:
         yield _init_action(block, init)
 
 
-def _init_action(block: TypeBlock, init: Init) -> InitAction:
-    """The INIT on its block's type, fixing each of its `Fixed` values."""
+def _move_action(entity_type: str, status: str, move: Move) -> MutateAction:
+    """The MUTATE writing the move's target, gated on its source statuses."""
 
-    return InitAction(
-        init.name,
-        referent_type=block.name,
-        fixes={
-            relation: provenance.value
-            for relation, provenance in init.provenance.items()
-            if isinstance(provenance, Fixed)
-        },
+    return MutateAction(
+        move.name,
+        referent_type=entity_type,
+        relation=status,
+        gate={**move.gate, status: frozenset(move.from_)},
+        fixes=move.to,
     )
+
+
+def _init_action(block: TypeBlock, init: Init) -> InitAction:
+    """The INIT on its block's type, fixing its entry status and `Fixed`s."""
+
+    fixes = {
+        relation: provenance.value
+        for relation, provenance in init.provenance.items()
+        if isinstance(provenance, Fixed)
+    }
+    if block.status is not None and init.entry is not None:
+        fixes[block.status] = init.entry
+
+    return InitAction(init.name, referent_type=block.name, fixes=fixes)

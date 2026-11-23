@@ -3,6 +3,7 @@ from mbench.packs.declared import (
     Dialogue,
     Fixed,
     Init,
+    Move,
     Pack,
     Rel,
     Sampled,
@@ -19,10 +20,14 @@ from tests.packs.base.values import (
     LARGE,
     LOW,
     NORTH,
+    OBSERVING,
     REFLECTOR,
     REFRACTOR,
+    REPAIRING,
+    RETIRED,
     SMALL,
     SOUTH,
+    Condition,
     LensKind,
     Magnification,
     MirrorSize,
@@ -35,12 +40,19 @@ LENS_KIND = "lensKind"
 FINDER_LENS = "finderLens"
 MIRROR_SIZE = "mirrorSize"
 MAGNIFICATION = "magnification"
+CONDITION = "condition"
 INSTALL_TELESCOPE = "INSTALL_TELESCOPE"
 REFOCUS_TELESCOPE = "REFOCUS_TELESCOPE"
+REPAIR_TELESCOPE = "REPAIR_TELESCOPE"
+RETURN_TELESCOPE = "RETURN_TELESCOPE"
+RETIRE_TELESCOPE = "RETIRE_TELESCOPE"
 MIRROR_SIZES = "mirror_sizes"
 
 # Only a refractor can be refocused, so the MUTATE has a gate to carry.
 REFOCUS_GATE = {LENS_KIND: frozenset({REFRACTOR})}
+# Only a telescope with a reflector finder is sent away, so one move has
+# an extra gate.
+REPAIR_GATE = {FINDER_LENS: frozenset({REFLECTOR})}
 
 TELESCOPE_BLOCK = TypeBlock(
     TELESCOPE,
@@ -57,10 +69,20 @@ TELESCOPE_BLOCK = TypeBlock(
             extended_by=REFOCUS_TELESCOPE,
             gate=REFOCUS_GATE,
         ),
+        CONDITION: Rel(Condition, askable=True),
     },
+    status=CONDITION,
+    status_moves=(
+        Move(
+            REPAIR_TELESCOPE, from_=(OBSERVING,), to=REPAIRING, gate=REPAIR_GATE
+        ),
+        Move(RETURN_TELESCOPE, from_=(REPAIRING,), to=OBSERVING),
+        Move(RETIRE_TELESCOPE, from_=(OBSERVING, REPAIRING), to=RETIRED),
+    ),
     inits=(
         Init(
             INSTALL_TELESCOPE,
+            entry=OBSERVING,
             provenance={
                 MOUNT_CODE: Sampled(),
                 LENS_KIND: Fixed(REFRACTOR),
