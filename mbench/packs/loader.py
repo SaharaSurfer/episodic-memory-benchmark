@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.checks import resolve_names, run_checks, run_warnings
+from mbench.packs.checks import check_pack
 from mbench.packs.declared import Fixed, Init, Move, Pack, Sampled, TypeBlock
 from mbench.packs.spec import (
     ActionType,
@@ -19,14 +19,7 @@ from mbench.packs.spec import (
 def load(pack: Pack) -> LoadedPack:
     """The pack as the core reads it, its ActionTypes derived."""
 
-    # The checks and everything after read resolved names, so a dangling
-    # one, a type name given twice, or a persona file the pack lacks, stops
-    # the load first.
-    resolve_names(pack)
-    # Derived once, so the checks and the loaded pack read the same writes.
-    actions = {block.name: tuple(_action_types(block)) for block in pack.types}
-    run_checks(pack, actions)
-    run_warnings(pack)
+    actions = check_pack(pack, _action_types)
 
     entity_types = [
         _entity_type(block, actions[block.name]) for block in pack.types

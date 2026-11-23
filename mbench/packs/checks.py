@@ -1,7 +1,7 @@
 import json
 import warnings
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from itertools import chain
@@ -38,7 +38,12 @@ type ActionsByType = Mapping[str, tuple[ActionType, ...]]
 
 
 class Check(Enum):
-    """A structural rule a declared pack is checked against at load."""
+    """A structural rule a declared pack is checked against at load.
+
+    Each mistake is reported by exactly one check, so a load error names the
+    rule the author broke and no echo of it. A check that skips a case says
+    which check owns it.
+    """
 
     UNDECLARED_NAME = "a name resolves to nothing the pack declares"
     DISTINCT_TYPE_NAMES = (
@@ -150,7 +155,24 @@ class PackLoadWarning(UserWarning):
         super().__init__(str(failure))
 
 
-def resolve_names(pack: Pack) -> None:
+def check_pack(
+    pack: Pack, derive: Callable[[TypeBlock], Iterable[ActionType]]
+) -> ActionsByType:
+    """Refuse a pack breaking a rule, warn of the rest, return ActionTypes."""
+
+    # The checks and the derivation read resolved names, so a dangling one,
+    # a type name given twice, or a persona file the pack lacks, stops the
+    # load first.
+    _resolve_names(pack)
+    # Derived once, so the checks and the loaded pack read the same writes.
+    actions = {block.name: tuple(derive(block)) for block in pack.types}
+    _run_checks(pack, actions)
+    _run_warnings(pack)
+
+    return actions
+
+
+def _resolve_names(pack: Pack) -> None:
     """Refuse a pack naming anything it lacks or twice, persona files too."""
 
     _refuse(
@@ -162,7 +184,7 @@ def resolve_names(pack: Pack) -> None:
     )
 
 
-def run_checks(pack: Pack, actions: ActionsByType) -> None:
+def _run_checks(pack: Pack, actions: ActionsByType) -> None:
     """Refuse a pack, its names resolved, that breaks a structural rule."""
 
     _refuse(
@@ -182,15 +204,15 @@ def run_checks(pack: Pack, actions: ActionsByType) -> None:
     )
 
 
-def run_warnings(pack: Pack) -> None:
+def _run_warnings(pack: Pack) -> None:
     """Warn of each type, in a pack that passed its checks, with no INIT."""
 
     for block in pack.types:
         if not block.inits:
             failure = Failure(Check.INIT_ON_EVERY_TYPE, (block.name,))
-            # Past this function and the loader, so the warning points at
-            # the line loading the pack.
-            warnings.warn(PackLoadWarning(failure), stacklevel=3)
+            # Past this function, `check_pack` and the loader, so the
+            # warning points at the line loading the pack.
+            warnings.warn(PackLoadWarning(failure), stacklevel=4)
 
 
 def _refuse(failures: Iterable[Failure]) -> None:
@@ -231,10 +253,15 @@ def _undeclared(*names: str) -> Failure:
 def _block_failures(
     block: TypeBlock, blocks: Mapping[str, TypeBlock]
 ) -> Iterator[Failure]:
-    """The undeclared names in a type block's status, gates, links, INITs."""
+    """The undeclared names in a block's status, anchor, gates, links, INITs."""
 
     if block.status is not None and block.status not in block.relations:
         yield _undeclared(block.name, block.status)
+    # Refused here so the load names it; `EntityType` would refuse it later
+    # with a bare `ValueError`, its guard for packs built by hand.
+    for part in block.anchor:
+        if part not in block.relations:
+            yield _undeclared(block.name, part)
 
     # A gate on a relation the type lacks could never be met.
     for relation, rel in block.relations.items():

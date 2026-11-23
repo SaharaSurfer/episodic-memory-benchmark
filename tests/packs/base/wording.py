@@ -17,6 +17,8 @@ _BASE_ANCHORS = {block.name: block.anchor for block in BASE_PACK.types}
 def worded(pack: Pack) -> Pack:
     """The pack, its wording fitted to exactly what it declares."""
 
+    # Mirrors WORDING_COMPLETE's rule: change this when that rule changes.
+
     wording = pack.wording
     action_types = [
         name for block in pack.types for name in block.action_type_names()
