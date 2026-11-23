@@ -1,17 +1,36 @@
-from mbench.packs.declared import Wording
+from mbench.packs.declared import Direction, Wording
 from mbench.packs.finance.dialogue import BANK, CLIENT
 from mbench.packs.finance.world import (
+    ACTIVATE_CARD,
+    ANNUAL_FEE,
+    CARD_ACCOUNT,
     CHANGE_ACCOUNT_FEE,
+    CHANGE_CREDIT_LIMIT,
+    CLOSE_CARD,
+    CLOSE_CARD_ACCOUNT,
     CLOSE_DEPOSIT_ACCOUNT,
     DEPOSIT_ACCOUNT,
+    FREEZE_CARD_ACCOUNT,
     FREEZE_DEPOSIT_ACCOUNT,
+    HAS_CORRESPONDING_ACCOUNT,
+    HAS_CREDIT_LIMIT,
     HAS_INTEREST_RATE,
     HAS_MONTHLY_FEE,
     HAS_STATUS,
+    ISSUE_CARD,
+    ISSUE_REPLACEMENT_CARD,
+    LOCK_CARD,
+    OPEN_CARD_ACCOUNT,
     OPEN_DEPOSIT_ACCOUNT,
+    PAYMENT_CARD,
+    PAYMENT_DUE_DAY,
     PRODUCT_NAME,
+    REPLACES,
+    REPRICE_CARD_ACCOUNT,
     REPRICE_DEPOSIT_ACCOUNT,
+    UNFREEZE_CARD_ACCOUNT,
     UNFREEZE_DEPOSIT_ACCOUNT,
+    UNLOCK_CARD,
 )
 
 # Every string is a placeholder until the broker is tried on it.
@@ -23,15 +42,49 @@ WORDING = Wording(
         FREEZE_DEPOSIT_ACCOUNT: "froze {referent}",
         UNFREEZE_DEPOSIT_ACCOUNT: "unfroze {referent}",
         CLOSE_DEPOSIT_ACCOUNT: "closed {referent}",
+        OPEN_CARD_ACCOUNT: "opened {referent}",
+        REPRICE_CARD_ACCOUNT: "changed the APR on {referent}",
+        CHANGE_CREDIT_LIMIT: "changed the credit limit on {referent}",
+        FREEZE_CARD_ACCOUNT: "froze {referent}",
+        UNFREEZE_CARD_ACCOUNT: "unfroze {referent}",
+        CLOSE_CARD_ACCOUNT: "closed {referent}",
+        ISSUE_CARD: "issued {referent}",
+        ISSUE_REPLACEMENT_CARD: "issued {referent} as a replacement",
+        ACTIVATE_CARD: "activated {referent}",
+        LOCK_CARD: "locked {referent}",
+        UNLOCK_CARD: "unlocked {referent}",
+        CLOSE_CARD: "closed {referent}",
     },
     noun_phrases={
         (DEPOSIT_ACCOUNT, PRODUCT_NAME): "the product name of {holder}",
         (DEPOSIT_ACCOUNT, HAS_STATUS): "the status of {holder}",
         (DEPOSIT_ACCOUNT, HAS_INTEREST_RATE): "the interest rate on {holder}",
         (DEPOSIT_ACCOUNT, HAS_MONTHLY_FEE): "the monthly fee on {holder}",
+        (CARD_ACCOUNT, PRODUCT_NAME): "the product name of {holder}",
+        (CARD_ACCOUNT, HAS_STATUS): "the status of {holder}",
+        (CARD_ACCOUNT, HAS_INTEREST_RATE): "the APR on {holder}",
+        (CARD_ACCOUNT, HAS_CREDIT_LIMIT): "the credit limit on {holder}",
+        (CARD_ACCOUNT, ANNUAL_FEE): "the annual fee on {holder}",
+        (CARD_ACCOUNT, PAYMENT_DUE_DAY): "the payment due day of {holder}",
+        (PAYMENT_CARD, HAS_STATUS): "the status of {holder}",
     },
-    # The last four's hint says "ending 4471", so the template doesn't.
-    mentions={DEPOSIT_ACCOUNT: "the {kind} account {lastFour}"},
-    type_nouns={DEPOSIT_ACCOUNT: "account"},
+    # The last four's hint says "ending 4471", so no template does.
+    mentions={
+        DEPOSIT_ACCOUNT: "the {kind} account {lastFour}",
+        CARD_ACCOUNT: "the credit card account {lastFour}",
+        PAYMENT_CARD: "the {cardType} card {lastFour}",
+    },
+    type_nouns={
+        DEPOSIT_ACCOUNT: "account",
+        CARD_ACCOUNT: "card account",
+        PAYMENT_CARD: "card",
+    },
     actor_nouns={CLIENT.name: "the customer", BANK.name: "the bank"},
+    # The core's own hop phrase reads badly for these two.
+    hops={
+        (HAS_CORRESPONDING_ACCOUNT, Direction.FORWARD): (
+            "the account {mention} draws on"
+        ),
+        (REPLACES, Direction.FORWARD): "the card {mention} replaced",
+    },
 )

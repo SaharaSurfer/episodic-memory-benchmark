@@ -394,3 +394,8 @@ SAVINGS = DepositKind("savings")
 ACTIVE = LifecycleStatus("active")
 FROZEN = LifecycleStatus("frozen")
 CLOSED = LifecycleStatus("closed")
+INACTIVE = LifecycleStatus("inactive")
+LOCKED = LifecycleStatus("locked")
+
+CREDIT = CardType("credit")
+DEBIT = CardType("debit")
