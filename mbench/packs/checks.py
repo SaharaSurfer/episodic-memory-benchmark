@@ -1,6 +1,6 @@
 import warnings
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from itertools import chain
@@ -8,7 +8,7 @@ from typing import Any
 
 from mbench.core.records.log import CONTEST, READ
 from mbench.core.values.protocol import ValueClass
-from mbench.core.values.samplers import ByValue, Choice, Sampler
+from mbench.core.values.samplers import ByValue, Choice, Range, Sampler
 from mbench.packs.declared import (
     Dialogue,
     Fixed,
@@ -50,6 +50,11 @@ class Check(Enum):
     POOL_OF_THE_RELATIONS_CLASS = (
         "every pool a sampler names, nested ones included, exists and holds"
         " the class of the relation the sampler draws"
+    )
+    BRANCH_FOR_EVERY_VALUE = (
+        "a first-value `ByValue` has a branch for every value its read"
+        " relation can hold, and never reads one drawn by a `Range`, so no"
+        " draw finds itself without a branch"
     )
     ANCHOR_ON_EVERY_TYPE = (
         "every type has an anchor, so an entity of it can always be named"
@@ -123,6 +128,7 @@ def run_checks(pack: Pack) -> None:
             _action_name_failures(pack),
             _sampler_read_failures(pack),
             _pool_failures(pack),
+            _branch_failures(pack),
             _anchorless_failures(pack),
         )
     )
@@ -436,24 +442,13 @@ def _sampler_read_failures(pack: Pack) -> Iterator[Failure]:
 def _written_before_draws(init: Init, block: TypeBlock) -> set[str]:
     """The relations an INIT writes before any draw: fixed, and its status."""
 
-    fixed = {
-        relation
-        for relation, provenance in init.provenance.items()
-        if isinstance(provenance, Fixed)
-    }
-    if block.status is not None and init.entry is not None:
-        fixed.add(block.status)
-
-    return fixed
+    return set(_fixed_values(init, block))
 
 
 def _reads(sampler: Sampler[Any]) -> Iterator[str]:
     """The relations a sampler reads, through every nested `ByValue`."""
 
-    if isinstance(sampler, ByValue):
-        yield sampler.relation
-        for branch in sampler.branches.values():
-            yield from _reads(branch)
+    return (by_value.relation for by_value in _by_values(sampler))
 
 
 def _pool_failures(pack: Pack) -> Iterator[Failure]:
@@ -502,3 +497,95 @@ def _pools(sampler: Sampler[Any]) -> Iterator[str]:
         case ByValue():
             for branch in sampler.branches.values():
                 yield from _pools(branch)
+
+
+def _branch_failures(pack: Pack) -> Iterator[Failure]:
+    """Each value a first-value `ByValue` can meet with no branch for it."""
+
+    inits = {
+        init.name: (init, block) for block in pack.types for init in block.inits
+    }
+    drawn = {name: dict[str, Sampler[Any]]() for name in inits}
+
+    for (name, relation), sampler in pack.values.init_samplers.items():
+        init, block = inits[name]
+        fixed = _fixed_values(init, block)
+
+        # A `ByValue` met twice in one sampler is reported once.
+        broken = set[tuple[str, ...]]()
+        for by_value in _by_values(sampler):
+            read = by_value.relation
+            if read in fixed:
+                produced = {fixed[read]}
+            elif read in drawn[name]:
+                source = drawn[name][read]
+                if _draws_by_range(source):
+                    broken.add((name, relation, read))
+                    continue
+                cls = block.relations[read].cls
+                produced = set(_producible(source, pack.values, cls))
+            else:
+                # A read of what is not yet set is the reads' check to report.
+                continue
+
+            broken |= {
+                (name, relation, read, str(value))
+                for value in produced - by_value.branches.keys()
+            }
+
+        drawn[name][relation] = sampler
+        for names in sorted(broken):
+            yield Failure(Check.BRANCH_FOR_EVERY_VALUE, names)
+
+
+def _fixed_values(init: Init, block: TypeBlock) -> dict[str, ValueClass]:
+    """The value each relation an INIT writes before any draw is fixed at."""
+
+    fixed = {
+        relation: provenance.value
+        for relation, provenance in init.provenance.items()
+        if isinstance(provenance, Fixed)
+    }
+    if block.status is not None and init.entry is not None:
+        fixed[block.status] = init.entry
+
+    return fixed
+
+
+def _by_values(sampler: Sampler[Any]) -> Iterator[ByValue[Any]]:
+    """The sampler's `ByValue`s, itself and every nested one."""
+
+    if isinstance(sampler, ByValue):
+        yield sampler
+        for branch in sampler.branches.values():
+            yield from _by_values(branch)
+
+
+def _draws_by_range(sampler: Sampler[Any]) -> bool:
+    """Whether the sampler, or some branch of it, draws by a `Range`."""
+
+    match sampler:
+        case Range():
+            return True
+        case ByValue():
+            return any(map(_draws_by_range, sampler.branches.values()))
+        case _:
+            return False
+
+
+def _producible(
+    sampler: Sampler[Any], values: Values, cls: type[ValueClass]
+) -> Iterator[ValueClass]:
+    """The values a sampler of a relation of this class can draw."""
+
+    match sampler:
+        case Choice(options=str(name)):
+            # A pool the pools' check refuses yields nothing, so the one
+            # mistake is reported by that check alone.
+            if _pool_holds(values, name, cls):
+                yield from values.pools[name].members
+        case Choice(options=Sequence() as options):
+            yield from options
+        case ByValue():
+            for branch in sampler.branches.values():
+                yield from _producible(branch, values, cls)

@@ -6,16 +6,16 @@ from mbench.packs.declared import Pack
 from tests.packs.base.pack import BASE_PACK
 
 
-def with_init_sampler(init: str, relation: str, sampler: Sampler[Any]) -> Pack:
-    """The base pack whose INIT draws the relation with this sampler."""
+def with_init_sampler(
+    init: str, relation: str, sampler: Sampler[Any], pack: Pack = BASE_PACK
+) -> Pack:
+    """The pack, the base one by default, whose INIT draws with this sampler."""
 
-    values = BASE_PACK.values
+    values = pack.values
     # Replacing a key keeps its place, so the declaration order holds.
     init_samplers = {**values.init_samplers, (init, relation): sampler}
 
-    return replace(
-        BASE_PACK, values=replace(values, init_samplers=init_samplers)
-    )
+    return replace(pack, values=replace(values, init_samplers=init_samplers))
 
 
 def with_step_sampler(
