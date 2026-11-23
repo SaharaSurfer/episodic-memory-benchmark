@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.checks import resolve_names, run_checks
+from mbench.packs.checks import resolve_names, run_checks, run_warnings
 from mbench.packs.declared import Fixed, Init, Move, Pack, Sampled, TypeBlock
 from mbench.packs.spec import (
     ActionType,
@@ -23,6 +23,7 @@ def load(pack: Pack) -> LoadedPack:
     # one stops the load first.
     resolve_names(pack)
     run_checks(pack)
+    run_warnings(pack)
 
     entity_types = [_entity_type(block) for block in pack.types]
     action_types = [

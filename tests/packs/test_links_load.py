@@ -7,7 +7,7 @@ from mbench.core.records.commands import InitCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent
 from mbench.core.values.factory import Factory, FillRefusal
-from mbench.packs.declared import Init
+from mbench.packs.declared import Init, Sampled
 from mbench.packs.loader import load
 from mbench.packs.spec import ByType, Copy, CopyLink, EntityType, InitAction
 from tests.packs.base.pack import (
@@ -19,12 +19,18 @@ from tests.packs.base.pack import (
     CAMERA_BLOCK,
     INSTALL_TELESCOPE,
     LENS_KIND,
+    MODEL,
     MOUNTED_ON,
     OPTICS,
     TELESCOPE,
     TELESCOPE_BLOCK,
 )
-from tests.packs.base.values import REFLECTOR, REFRACTOR, LensKind
+from tests.packs.base.values import (
+    REFLECTOR,
+    REFRACTOR,
+    CameraModel,
+    LensKind,
+)
 
 LOADED = load(BASE_PACK)
 COPIED_FROM = "copiedFrom"
@@ -44,8 +50,9 @@ def _created_id(outcome: AcceptedCommand | Refusal | FillRefusal) -> NodeId:
 def test_a_blocks_links_load_with_their_target_types() -> None:
     assert LOADED.entity_types[CAMERA] == EntityType(
         CAMERA,
-        relations={OPTICS: LensKind},
+        relations={MODEL: CameraModel, OPTICS: LensKind},
         links={MOUNTED_ON: frozenset({TELESCOPE})},
+        anchor=(MODEL,),
     )
 
 
@@ -66,14 +73,27 @@ def test_a_by_type_loads_in_derives_and_a_copy_link_in_copied_links() -> None:
     clone = Init(
         CLONE_CAMERA,
         links={COPIED_FROM: {}},
-        provenance={OPTICS: by_type, MOUNTED_ON: copy_link},
+        provenance={
+            MODEL: Sampled(),
+            OPTICS: by_type,
+            MOUNTED_ON: copy_link,
+        },
     )
     block = replace(
         CAMERA_BLOCK,
         links={**CAMERA_BLOCK.links, COPIED_FROM: frozenset({CAMERA})},
         inits=(*CAMERA_BLOCK.inits, clone),
     )
-    pack = replace(BASE_PACK, types=(TELESCOPE_BLOCK, block))
+    values = BASE_PACK.values
+    init_samplers = {
+        **values.init_samplers,
+        (CLONE_CAMERA, MODEL): values.init_samplers[ATTACH_CAMERA, MODEL],
+    }
+    pack = replace(
+        BASE_PACK,
+        types=(TELESCOPE_BLOCK, block),
+        values=replace(values, init_samplers=init_samplers),
+    )
 
     action = load(pack).action_types[CLONE_CAMERA]
 
@@ -88,10 +108,9 @@ def test_a_by_type_loads_in_derives_and_a_copy_link_in_copied_links() -> None:
 
 def test_a_deriving_inits_command_is_accepted_with_the_copied_value() -> None:
     run = LogBuilder(LOADED, id_seed=5).dry_run()
+    factory = Factory(seed=5, pack=LOADED)
     install = InitCommand(1, ASTRONOMER.name, INSTALL_TELESCOPE, writes={})
-    telescope = _created_id(
-        run.fill_and_decide(install, Factory(seed=5, pack=LOADED))
-    )
+    telescope = _created_id(run.fill_and_decide(install, factory))
     attach = InitCommand(
         2,
         ASTRONOMER.name,
@@ -100,7 +119,7 @@ def test_a_deriving_inits_command_is_accepted_with_the_copied_value() -> None:
         links={MOUNTED_ON: telescope},
     )
 
-    created = _created_id(run.decide(attach))
+    created = _created_id(run.fill_and_decide(attach, factory))
     camera = run.registry.entry(created)
 
     assert camera is not None

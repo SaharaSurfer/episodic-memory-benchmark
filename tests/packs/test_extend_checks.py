@@ -56,8 +56,11 @@ def _with_status_anchored() -> Pack:
 def _with_optics_extended(provenance: Provenance) -> Pack:
     """The base pack whose camera optics, derived so, has a MUTATE."""
 
-    relations = {OPTICS: Rel(LensKind, askable=True, extended_by=REFIT_CAMERA)}
-    init = replace(ATTACH, provenance={OPTICS: provenance})
+    relations = {
+        **CAMERA_BLOCK.relations,
+        OPTICS: Rel(LensKind, askable=True, extended_by=REFIT_CAMERA),
+    }
+    init = replace(ATTACH, provenance={**ATTACH.provenance, OPTICS: provenance})
     camera = replace(CAMERA_BLOCK, relations=relations, inits=(init,))
 
     return _with_blocks(TELESCOPE_BLOCK, camera)

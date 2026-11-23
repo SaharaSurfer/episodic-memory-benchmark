@@ -21,12 +21,15 @@ from tests.packs.base.values import (
     LOW,
     NORTH,
     OBSERVING,
+    PINHOLE,
     REFLECTOR,
+    REFLEX,
     REFRACTOR,
     REPAIRING,
     RETIRED,
     SMALL,
     SOUTH,
+    CameraModel,
     Condition,
     LensKind,
     Magnification,
@@ -48,6 +51,7 @@ RETURN_TELESCOPE = "RETURN_TELESCOPE"
 RETIRE_TELESCOPE = "RETIRE_TELESCOPE"
 CAMERA = "CAMERA"
 OPTICS = "optics"
+MODEL = "model"
 MOUNTED_ON = "mountedOn"
 ATTACH_CAMERA = "ATTACH_CAMERA"
 MIRROR_SIZES = "mirror_sizes"
@@ -101,22 +105,31 @@ TELESCOPE_BLOCK = TypeBlock(
     ),
 )
 
-# A camera takes the optics of the telescope it is mounted on.
+# A camera takes the optics of the telescope it is mounted on, and is
+# named by its model.
 CAMERA_BLOCK = TypeBlock(
     CAMERA,
-    relations={OPTICS: Rel(LensKind, askable=True)},
+    anchor=(MODEL,),
+    relations={
+        MODEL: Rel(CameraModel),
+        OPTICS: Rel(LensKind, askable=True),
+    },
     links={MOUNTED_ON: frozenset({TELESCOPE})},
     inits=(
         Init(
             ATTACH_CAMERA,
             links={MOUNTED_ON: ATTACH_GATE},
-            provenance={OPTICS: Copy(MOUNTED_ON, LENS_KIND)},
+            provenance={
+                MODEL: Sampled(),
+                OPTICS: Copy(MOUNTED_ON, LENS_KIND),
+            },
         ),
     ),
 )
 
 MOUNT_CODES = Choice((NORTH, SOUTH, EAST))
 MAGNIFICATIONS = Choice((LOW, HIGH, EXTREME))
+CAMERA_MODELS = Choice((PINHOLE, REFLEX))
 MIRROR_POOL = Pool(MirrorSize, (SMALL, LARGE, GIANT))
 
 ASTRONOMER = Actor("ASTRONOMER")
@@ -136,6 +149,7 @@ BASE_PACK = Pack(
             (INSTALL_TELESCOPE, MOUNT_CODE): MOUNT_CODES,
             (INSTALL_TELESCOPE, MIRROR_SIZE): Choice(MIRROR_SIZES),
             (INSTALL_TELESCOPE, MAGNIFICATION): MAGNIFICATIONS,
+            (ATTACH_CAMERA, MODEL): CAMERA_MODELS,
         },
         step_samplers={(TELESCOPE, MAGNIFICATION): MAGNIFICATIONS},
         pools={MIRROR_SIZES: MIRROR_POOL},

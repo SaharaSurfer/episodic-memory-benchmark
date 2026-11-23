@@ -27,9 +27,17 @@ LOADED = load(BASE_PACK)
 
 
 def _with_block(block: TypeBlock) -> Pack:
-    """The base pack with this block as its only type."""
+    """The base pack with this block as its only type, and its samplers."""
 
-    return replace(BASE_PACK, types=(block,))
+    inits = {init.name for init in block.inits}
+    init_samplers = {
+        key: sampler
+        for key, sampler in BASE_PACK.values.init_samplers.items()
+        if key[0] in inits
+    }
+    values = replace(BASE_PACK.values, init_samplers=init_samplers)
+
+    return replace(BASE_PACK, types=(block,), values=values)
 
 
 def test_a_move_loads_a_mutate_fixing_its_target_gated_on_its_sources() -> None:
@@ -75,17 +83,16 @@ def test_an_entry_status_no_move_leaves_is_terminal() -> None:
     stored = replace(install, name="STORE_TELESCOPE", entry=STORED)
     block = replace(TELESCOPE_BLOCK, inits=(install, stored))
     # The second INIT samples the same relations, so it needs samplers too.
-    values = BASE_PACK.values
+    base = _with_block(block)
     init_samplers = {
-        **values.init_samplers,
+        **base.values.init_samplers,
         **{
             (stored.name, relation): sampler
-            for (_, relation), sampler in values.init_samplers.items()
+            for (_, relation), sampler in base.values.init_samplers.items()
         },
     }
     pack = replace(
-        _with_block(block),
-        values=replace(values, init_samplers=init_samplers),
+        base, values=replace(base.values, init_samplers=init_samplers)
     )
 
     entity_type = load(pack).entity_types[TELESCOPE]

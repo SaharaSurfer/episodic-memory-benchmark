@@ -75,6 +75,14 @@ class Condition(_Word):
     )
 
 
+@dataclass(frozen=True)
+class CameraModel(_Word):
+    """The model of a camera, written on its body."""
+
+    tag: ClassVar[str] = "camera_model"
+    MEMBERS: ClassVar[frozenset[str]] = frozenset({"pinhole", "reflex"})
+
+
 NORTH = MountCode("north")
 SOUTH = MountCode("south")
 EAST = MountCode("east")
@@ -90,3 +98,5 @@ OBSERVING = Condition("observing")
 REPAIRING = Condition("repairing")
 RETIRED = Condition("retired")
 STORED = Condition("stored")
+PINHOLE = CameraModel("pinhole")
+REFLEX = CameraModel("reflex")

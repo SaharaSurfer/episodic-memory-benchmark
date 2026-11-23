@@ -1,3 +1,5 @@
+import warnings
+
 from mbench.core.folds.registry import Registry
 from mbench.core.legality.predicate import Refusal, decide
 from mbench.core.records.commands import InitCommand
@@ -46,6 +48,12 @@ from tests.packs.base.values import (
 from tests.testpack.pack import LOADED_PACK as FINANCE_SUBSET
 
 LOADED = load(BASE_PACK)
+
+
+def test_the_base_pack_loads_with_no_error_and_no_warning() -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        load(BASE_PACK)
 
 
 def test_an_init_loads_with_its_type_entry_status_and_fixed_values() -> None:

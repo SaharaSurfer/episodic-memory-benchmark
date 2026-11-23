@@ -1,3 +1,4 @@
+import warnings
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
@@ -15,7 +16,7 @@ from mbench.packs.spec import ByType, Copy, CopyLink
 
 
 class Check(Enum):
-    """A structural rule a declared pack must keep to load."""
+    """A structural rule a declared pack is checked against at load."""
 
     UNDECLARED_NAME = "a name resolves to nothing the pack declares"
     ONE_RECIPE_PER_RELATION = (
@@ -31,6 +32,14 @@ class Check(Enum):
         "no ActionType extends a relation an INIT derives with `Copy` or"
         " `ByType`, so it never drifts from what it was derived from"
     )
+    ANCHOR_ON_EVERY_TYPE = (
+        "every type has an anchor, so an entity of it can always be named"
+    )
+    # A warning, not an error: a pack may leave a type out of the world on
+    # purpose.
+    INIT_ON_EVERY_TYPE = (
+        "every type has an INIT; one with none never exists in an empty world"
+    )
 
 
 @dataclass(frozen=True)
@@ -41,6 +50,13 @@ class Failure:
     # The dangling or offending names, each after the name it hangs on.
     names: tuple[str, ...]
 
+    def __str__(self) -> str:
+        """The rule's name and wording, then the names breaking it."""
+
+        return (
+            f"{self.check.name} ({self.check.value}): {', '.join(self.names)}"
+        )
+
 
 class PackLoadError(ValueError):
     """A declared pack breaks its rules; carries every failure found."""
@@ -50,11 +66,7 @@ class PackLoadError(ValueError):
 
         self.failures = tuple(failures)
 
-        lines = [
-            f"- {failure.check.name} ({failure.check.value}):"
-            f" {', '.join(failure.names)}"
-            for failure in self.failures
-        ]
+        lines = [f"- {failure}" for failure in self.failures]
         super().__init__("pack fails its load checks:\n" + "\n".join(lines))
 
     @property
@@ -62,6 +74,17 @@ class PackLoadError(ValueError):
         """The rules the pack breaks."""
 
         return frozenset(failure.check for failure in self.failures)
+
+
+class PackLoadWarning(UserWarning):
+    """A declared pack differs from the usual shape; it still loads."""
+
+    def __init__(self, failure: Failure) -> None:
+        """Hold the unkept rule and its names, and state both."""
+
+        self.failure = failure
+
+        super().__init__(str(failure))
 
 
 def resolve_names(pack: Pack) -> None:
@@ -78,8 +101,20 @@ def run_checks(pack: Pack) -> None:
             _recipe_failures(pack),
             _anchor_writer_failures(pack),
             _derived_writer_failures(pack),
+            _anchorless_failures(pack),
         )
     )
+
+
+def run_warnings(pack: Pack) -> None:
+    """Warn of each type, in a pack that passed its checks, with no INIT."""
+
+    for block in pack.types:
+        if not block.inits:
+            failure = Failure(Check.INIT_ON_EVERY_TYPE, (block.name,))
+            # Past this function and the loader, so the warning points at
+            # the line loading the pack.
+            warnings.warn(PackLoadWarning(failure), stacklevel=3)
 
 
 def _refuse(failures: Iterable[Failure]) -> None:
@@ -323,3 +358,11 @@ def _derived_writer_failures(pack: Pack) -> Iterator[Failure]:
         derived.discard(block.status)
         for relation in sorted(_extended(block) & derived):
             yield Failure(Check.NO_WRITER_ON_DERIVED, (block.name, relation))
+
+
+def _anchorless_failures(pack: Pack) -> Iterator[Failure]:
+    """Each type with no anchor parts."""
+
+    for block in pack.types:
+        if not block.anchor:
+            yield Failure(Check.ANCHOR_ON_EVERY_TYPE, (block.name,))
