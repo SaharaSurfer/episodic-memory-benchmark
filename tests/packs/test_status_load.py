@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.declared import Init, Pack, TypeBlock
+from mbench.packs.declared import Pack, TypeBlock
 from mbench.packs.loader import load
 from mbench.packs.spec import MutateAction
 from tests.packs.base.pack import (
@@ -71,14 +71,24 @@ def test_the_lookup_finds_the_move_for_each_of_its_transitions(
 
 
 def test_an_entry_status_no_move_leaves_is_terminal() -> None:
-    stored = Init(
-        "STORE_TELESCOPE",
-        entry=STORED,
-        provenance=TELESCOPE_BLOCK.inits[0].provenance,
+    (install,) = TELESCOPE_BLOCK.inits
+    stored = replace(install, name="STORE_TELESCOPE", entry=STORED)
+    block = replace(TELESCOPE_BLOCK, inits=(install, stored))
+    # The second INIT samples the same relations, so it needs samplers too.
+    values = BASE_PACK.values
+    init_samplers = {
+        **values.init_samplers,
+        **{
+            (stored.name, relation): sampler
+            for (_, relation), sampler in values.init_samplers.items()
+        },
+    }
+    pack = replace(
+        _with_block(block),
+        values=replace(values, init_samplers=init_samplers),
     )
-    block = replace(TELESCOPE_BLOCK, inits=(*TELESCOPE_BLOCK.inits, stored))
 
-    entity_type = load(_with_block(block)).entity_types[TELESCOPE]
+    entity_type = load(pack).entity_types[TELESCOPE]
 
     assert entity_type.terminal == {RETIRED, STORED}
 

@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.checks import resolve_names
+from mbench.packs.checks import resolve_names, run_checks
 from mbench.packs.declared import Fixed, Init, Move, Pack, Sampled, TypeBlock
 from mbench.packs.spec import (
     ActionType,
@@ -19,8 +19,10 @@ from mbench.packs.spec import (
 def load(pack: Pack) -> LoadedPack:
     """The pack as the core reads it, its ActionTypes derived."""
 
-    # Everything below reads resolved names, so a dangling one stops here.
+    # The checks and everything after read resolved names, so a dangling
+    # one stops the load first.
     resolve_names(pack)
+    run_checks(pack)
 
     entity_types = [_entity_type(block) for block in pack.types]
     action_types = [

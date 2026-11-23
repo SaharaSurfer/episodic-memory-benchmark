@@ -2,7 +2,14 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
 
-from mbench.packs.declared import Dialogue, Init, Pack, TypeBlock, Values
+from mbench.packs.declared import (
+    Dialogue,
+    Init,
+    Pack,
+    Sampled,
+    TypeBlock,
+    Values,
+)
 from mbench.packs.spec import ByType, Copy, CopyLink
 
 
@@ -10,6 +17,11 @@ class Check(Enum):
     """A structural rule a declared pack must keep to load."""
 
     UNDECLARED_NAME = "a name resolves to nothing the pack declares"
+    ONE_RECIPE_PER_RELATION = (
+        "an INIT sets each relation of its type once, a sampled one by its"
+        " sampler; only entry statuses and moves set a status, and only on a"
+        " type with a status relation"
+    )
 
 
 @dataclass(frozen=True)
@@ -46,9 +58,21 @@ class PackLoadError(ValueError):
 def resolve_names(pack: Pack) -> None:
     """Refuse a pack naming anything it does not declare."""
 
-    failures = list(_undeclared_names(pack))
-    if failures:
-        raise PackLoadError(failures)
+    _refuse(_undeclared_names(pack))
+
+
+def run_checks(pack: Pack) -> None:
+    """Refuse a pack, its names resolved, that breaks a structural rule."""
+
+    _refuse(_recipe_failures(pack))
+
+
+def _refuse(failures: Iterable[Failure]) -> None:
+    """Raise every failure found at once, if there is any."""
+
+    found = list(failures)
+    if found:
+        raise PackLoadError(found)
 
 
 def _undeclared_names(pack: Pack) -> Iterator[Failure]:
@@ -184,3 +208,63 @@ def _dialogue_failures(dialogue: Dialogue) -> Iterator[Failure]:
 
     if dialogue.owner not in actors:
         yield _undeclared(dialogue.owner)
+
+
+def _recipe_failures(pack: Pack) -> Iterator[Failure]:
+    """Each relation set never, twice or by the wrong means, once each."""
+
+    broken = set[tuple[str, ...]]()
+    sampled = set[tuple[str, ...]]()
+
+    for block in pack.types:
+        broken |= _move_failures(block)
+        for init in block.inits:
+            broken |= _init_recipe_failures(init, block)
+            sampled |= {
+                (init.name, relation)
+                for relation, provenance in init.provenance.items()
+                if isinstance(provenance, Sampled)
+            }
+
+    # One mistake can break both rules, as a dropped `Sampled` leaves its
+    # sampler unmatched, so each relation is reported once.
+    broken |= sampled ^ pack.values.init_samplers.keys()
+    for names in sorted(broken):
+        yield Failure(Check.ONE_RECIPE_PER_RELATION, names)
+
+
+def _move_failures(block: TypeBlock) -> set[tuple[str, ...]]:
+    """Moves on a type with no status, and move gates on its status."""
+
+    if block.status is None:
+        return {(block.name, move.name) for move in block.status_moves}
+
+    # A move's source statuses are its whole gate on the status.
+    return {
+        (block.name, move.name, block.status)
+        for move in block.status_moves
+        if block.status in move.gate
+    }
+
+
+def _init_recipe_failures(init: Init, block: TypeBlock) -> set[tuple[str, ...]]:
+    """An INIT's relations set never or twice, or an entry with no status."""
+
+    if block.status is None:
+        status = set[str]()
+        set_by_entry = set[str]()
+    else:
+        status = {block.status}
+        set_by_entry = status if init.entry is not None else set[str]()
+
+    missing = block.relations.keys() - init.provenance.keys() - set_by_entry
+    # The entry status alone sets the status relation, no provenance may.
+    doubled = status & init.provenance.keys()
+    broken: set[tuple[str, ...]] = {
+        (init.name, relation) for relation in missing | doubled
+    }
+
+    if block.status is None and init.entry is not None:
+        broken.add((init.name,))
+
+    return broken
