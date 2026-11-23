@@ -386,3 +386,11 @@ class CaseKind(_Classification):
     MEMBERS: ClassVar[frozenset[str]] = frozenset(
         {"dispute", "fraud_report", "card_request"}
     )
+
+
+CHECKING = DepositKind("checking")
+SAVINGS = DepositKind("savings")
+
+ACTIVE = LifecycleStatus("active")
+FROZEN = LifecycleStatus("frozen")
+CLOSED = LifecycleStatus("closed")

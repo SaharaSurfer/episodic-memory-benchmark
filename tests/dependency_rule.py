@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
+from mbench.packs.declared import Pack
 from mbench.packs.spec import LoadedPack
 
 WORD = re.compile(r"[A-Za-z_]\w*")
@@ -34,6 +35,19 @@ def declared_names(pack: LoadedPack) -> set[str]:
         *pack.speakers,
         *pack.sources,
         pack.owner,
+    }
+
+
+def declared_only_names(pack: Pack) -> set[str]:
+    """The names loading drops from a pack: its pools and value classes."""
+
+    return {
+        *pack.values.pools,
+        *(
+            rel.cls.__name__
+            for block in pack.types
+            for rel in block.relations.values()
+        ),
     }
 
 

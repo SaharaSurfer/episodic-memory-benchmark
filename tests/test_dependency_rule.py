@@ -2,6 +2,8 @@ from pathlib import Path
 
 import pytest
 
+from mbench.packs.finance import PACK as FINANCE_PACK
+from mbench.packs.loader import load
 from mbench.packs.spec import (
     Actor,
     EntityType,
@@ -17,7 +19,17 @@ from tests.dependency_rule import (
     WrittenName,
     concrete_pack_imports,
     declared_names,
+    declared_only_names,
     pack_names_written,
+)
+from tests.packs.base.pack import BASE_PACK, MIRROR_SIZES
+from tests.packs.base.values import (
+    CameraModel,
+    Condition,
+    LensKind,
+    Magnification,
+    MirrorSize,
+    MountCode,
 )
 from tests.testpack.pack import LOADED_PACK as FINANCE_SUBSET
 from tests.valuegate.pack import LOADED_PACK as VALUE_GATE_FIXTURE
@@ -248,15 +260,37 @@ def test_a_word_merely_containing_a_pack_name_is_not_reported(
     assert pack_names_written(root, {"LANTERN"}) == []
 
 
-def _distinctive_test_pack_names() -> set[str]:
-    names = declared_names(FINANCE_SUBSET) | declared_names(VALUE_GATE_FIXTURE)
+def test_a_declared_pack_lists_its_pools_and_value_classes() -> None:
+    assert declared_only_names(BASE_PACK) == {
+        MIRROR_SIZES,
+        *(
+            cls.__name__
+            for cls in (
+                MountCode,
+                LensKind,
+                MirrorSize,
+                Magnification,
+                Condition,
+                CameraModel,
+            )
+        ),
+    }
+
+
+def _distinctive_pack_names() -> set[str]:
+    names = (
+        declared_names(FINANCE_SUBSET)
+        | declared_names(VALUE_GATE_FIXTURE)
+        | declared_names(load(FINANCE_PACK))
+        | declared_only_names(FINANCE_PACK)
+    )
 
     # A plain word such as "kind" or "email" can mean anything in other code,
     # so finding one there says nothing about knowing the pack.
     return {n for n in names if not (n.isalpha() and n.islower())}
 
 
-def test_no_test_pack_name_is_written_outside_a_concrete_pack() -> None:
-    names = _distinctive_test_pack_names()
+def test_no_pack_name_is_written_outside_a_concrete_pack() -> None:
+    names = _distinctive_pack_names()
 
     assert pack_names_written(PACKAGE_ROOT, names) == []
