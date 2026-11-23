@@ -1,5 +1,4 @@
 from dataclasses import replace
-from typing import Any
 
 import pytest
 
@@ -25,6 +24,7 @@ from tests.packs.base.pack import (
     OPTICS,
     TELESCOPE_BLOCK,
 )
+from tests.packs.base.samplers import with_init_sampler
 from tests.packs.base.values import (
     EXTREME,
     GIANT,
@@ -57,18 +57,6 @@ MOUNT_CODES_BY_MIRROR: Sampler[MountCode] = ByValue(
 )
 
 
-def _with_sampler(init: str, relation: str, sampler: Sampler[Any]) -> Pack:
-    """The base pack whose INIT draws the relation with this sampler."""
-
-    values = BASE_PACK.values
-    # Replacing a key keeps its place, so the declaration order holds.
-    init_samplers = {**values.init_samplers, (init, relation): sampler}
-
-    return replace(
-        BASE_PACK, values=replace(values, init_samplers=init_samplers)
-    )
-
-
 def _with_second_telescope_init() -> Pack:
     """The base pack with a second telescope INIT, drawing its mirror last."""
 
@@ -91,7 +79,7 @@ def _with_second_telescope_init() -> Pack:
 
 
 # The mirror reads the magnification, which is drawn after it.
-READS_A_LATER_RELATION = _with_sampler(
+READS_A_LATER_RELATION = with_init_sampler(
     INSTALL_TELESCOPE,
     MIRROR_SIZE,
     ByValue(
@@ -105,12 +93,12 @@ READS_A_LATER_RELATION = _with_sampler(
 )
 
 # A relation is not set until its own sampler has drawn it.
-READS_ITS_OWN_RELATION = _with_sampler(
+READS_ITS_OWN_RELATION = with_init_sampler(
     INSTALL_TELESCOPE, MAGNIFICATION, MAGNIFICATIONS_BY_MAGNIFICATION
 )
 
 # The camera's optics are copied from its telescope, never drawn.
-READS_A_DERIVED_RELATION = _with_sampler(
+READS_A_DERIVED_RELATION = with_init_sampler(
     ATTACH_CAMERA,
     MODEL,
     ByValue(
@@ -120,7 +108,7 @@ READS_A_DERIVED_RELATION = _with_sampler(
 
 # The outer read is fixed, so only the branch's read of the mirror, drawn
 # later, is wrong.
-READS_A_LATER_RELATION_IN_A_BRANCH = _with_sampler(
+READS_A_LATER_RELATION_IN_A_BRANCH = with_init_sampler(
     INSTALL_TELESCOPE,
     MOUNT_CODE,
     ByValue(
@@ -163,7 +151,7 @@ BROKEN_PACKS = [
 ]
 
 # The finder lens is fixed, and fixed values are written before any draw.
-READS_A_FIXED_RELATION = _with_sampler(
+READS_A_FIXED_RELATION = with_init_sampler(
     INSTALL_TELESCOPE,
     MAGNIFICATION,
     ByValue(
@@ -172,12 +160,12 @@ READS_A_FIXED_RELATION = _with_sampler(
 )
 
 # The mirror is drawn first, and the magnification drawn after it reads it.
-READS_AN_EARLIER_RELATION = _with_sampler(
+READS_AN_EARLIER_RELATION = with_init_sampler(
     INSTALL_TELESCOPE, MAGNIFICATION, MAGNIFICATIONS_BY_MIRROR
 )
 
 # The entry status is written with the fixed values, before any draw.
-READS_THE_ENTRY_STATUS = _with_sampler(
+READS_THE_ENTRY_STATUS = with_init_sampler(
     INSTALL_TELESCOPE,
     MAGNIFICATION,
     ByValue(CONDITION, {OBSERVING: MAGNIFICATIONS}),

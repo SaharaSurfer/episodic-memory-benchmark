@@ -7,7 +7,8 @@ from itertools import chain
 from typing import Any
 
 from mbench.core.records.log import CONTEST, READ
-from mbench.core.values.samplers import ByValue, Sampler
+from mbench.core.values.protocol import ValueClass
+from mbench.core.values.samplers import ByValue, Choice, Sampler
 from mbench.packs.declared import (
     Dialogue,
     Fixed,
@@ -45,6 +46,10 @@ class Check(Enum):
     SAMPLER_READS_WHAT_IS_SET = (
         "a first-value sampler reads only relations its INIT fixes or draws"
         " earlier, never a derived one, so every draw has what it reads"
+    )
+    POOL_OF_THE_RELATIONS_CLASS = (
+        "every pool a sampler names, nested ones included, exists and holds"
+        " the class of the relation the sampler draws"
     )
     ANCHOR_ON_EVERY_TYPE = (
         "every type has an anchor, so an entity of it can always be named"
@@ -117,6 +122,7 @@ def run_checks(pack: Pack) -> None:
             _derived_writer_failures(pack),
             _action_name_failures(pack),
             _sampler_read_failures(pack),
+            _pool_failures(pack),
             _anchorless_failures(pack),
         )
     )
@@ -448,3 +454,51 @@ def _reads(sampler: Sampler[Any]) -> Iterator[str]:
         yield sampler.relation
         for branch in sampler.branches.values():
             yield from _reads(branch)
+
+
+def _pool_failures(pack: Pack) -> Iterator[Failure]:
+    """Each pool a sampler names that is missing or of another class."""
+
+    blocks = {block.name: block for block in pack.types}
+    init_types = {
+        init.name: block for block in pack.types for init in block.inits
+    }
+    # Each sampler with its key's owner and relation, and the owner's type.
+    samplers_by_type = chain(
+        (
+            (init, relation, sampler, init_types[init])
+            for (init, relation), sampler in pack.values.init_samplers.items()
+        ),
+        (
+            (entity_type, relation, sampler, blocks[entity_type])
+            for (entity_type, relation), sampler in (
+                pack.values.step_samplers.items()
+            )
+        ),
+    )
+
+    for owner, relation, sampler, block in samplers_by_type:
+        cls = block.relations[relation].cls
+        for pool in sorted(set(_pools(sampler))):
+            if not _pool_holds(pack.values, pool, cls):
+                yield Failure(
+                    Check.POOL_OF_THE_RELATIONS_CLASS, (owner, relation, pool)
+                )
+
+
+def _pool_holds(values: Values, name: str, cls: type[ValueClass]) -> bool:
+    """Whether the named pool exists and is declared of exactly this class."""
+
+    pool = values.pools.get(name)
+    return pool is not None and pool.cls is cls
+
+
+def _pools(sampler: Sampler[Any]) -> Iterator[str]:
+    """The pools a sampler names, through every nested `ByValue`."""
+
+    match sampler:
+        case Choice(options=str(name)):
+            yield name
+        case ByValue():
+            for branch in sampler.branches.values():
+                yield from _pools(branch)
