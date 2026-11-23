@@ -1,0 +1,101 @@
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any
+
+from mbench.core.values.protocol import ValueClass
+from mbench.core.values.samplers import Sampler
+from mbench.packs.spec import Actor, Gate, Pool, Source
+
+
+@dataclass(frozen=True)
+class Sampled:
+    """A first value drawn by the INIT's sampler for the relation."""
+
+
+@dataclass(frozen=True)
+class Fixed:
+    """A first value the INIT always writes."""
+
+    value: ValueClass
+
+
+type Provenance = Sampled | Fixed
+
+
+@dataclass(frozen=True)
+class Rel:
+    """A relation of a type: its class, and the one MUTATE extending it."""
+
+    cls: type[ValueClass]
+    # Read by questions, not by the core.
+    askable: bool = False
+    # The name of the relation's only MUTATE, none for a chain of one value.
+    extended_by: str | None = None
+    # The values the referent must hold, per relation, for that MUTATE.
+    gate: Gate = field(default_factory=lambda: MappingProxyType({}))
+
+
+@dataclass(frozen=True)
+class Init:
+    """An INIT of the type, with one recipe for each relation it writes."""
+
+    name: str
+    provenance: Mapping[str, Provenance]
+
+
+@dataclass(frozen=True)
+class TypeBlock:
+    """One entity type with everything that writes it."""
+
+    name: str
+    relations: Mapping[str, Rel]
+    # The relations that name an entity in words, in the order said.
+    anchor: tuple[str, ...] = ()
+    nameable: bool = False
+    inits: tuple[Init, ...] = ()
+
+
+@dataclass(frozen=True)
+class Values:
+    """The samplers and pools a pack draws its values from."""
+
+    # First values per (INIT, relation), drawn in this order.
+    init_samplers: Mapping[tuple[str, str], Sampler[Any]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    # Next values per (entity type, relation).
+    step_samplers: Mapping[tuple[str, str], Sampler[Any]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    pools: Mapping[str, Pool[Any]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+
+@dataclass(frozen=True)
+class SpeakerBlock:
+    """A party that talks, as its pack declares it."""
+
+    id: str
+    represents: str
+
+
+@dataclass(frozen=True)
+class Dialogue:
+    """Who acts, who talks, who is quoted, and whose world it is."""
+
+    actors: tuple[Actor, ...]
+    speakers: tuple[SpeakerBlock, ...]
+    # In declaration order, which decides the document a default falls to.
+    sources: tuple[Source, ...]
+    owner: str
+
+
+@dataclass(frozen=True)
+class Pack:
+    """A pack as its author writes it: one block per type, then the rest."""
+
+    types: tuple[TypeBlock, ...]
+    values: Values
+    dialogue: Dialogue

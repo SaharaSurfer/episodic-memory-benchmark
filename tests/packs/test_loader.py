@@ -1,0 +1,135 @@
+from mbench.core.folds.registry import Registry
+from mbench.core.legality.predicate import Refusal, decide
+from mbench.core.records.commands import InitCommand
+from mbench.core.records.ids import IdAllocator
+from mbench.core.values.factory import Factory
+from mbench.packs.loader import load
+from mbench.packs.spec import (
+    EntityType,
+    InitAction,
+    MutateAction,
+    Speaker,
+)
+from tests.dependency_rule import declared_names
+from tests.packs.base.pack import (
+    ASTRONOMER,
+    BASE_PACK,
+    FINDER_LENS,
+    INSTALL_TELESCOPE,
+    LENS_KIND,
+    MAGNIFICATION,
+    MAGNIFICATIONS,
+    MIRROR_POOL,
+    MIRROR_SIZE,
+    MOUNT_CODE,
+    MOUNT_CODES,
+    REFOCUS_GATE,
+    REFOCUS_TELESCOPE,
+    STARGAZER,
+    TELESCOPE,
+)
+from tests.packs.base.values import (
+    HIGH,
+    LOW,
+    REFLECTOR,
+    REFRACTOR,
+    LensKind,
+    Magnification,
+    MirrorSize,
+    MountCode,
+)
+from tests.testpack.pack import LOADED_PACK as FINANCE_SUBSET
+
+LOADED = load(BASE_PACK)
+
+
+def test_an_init_loads_with_its_type_and_its_fixed_values() -> None:
+    action = LOADED.action_types[INSTALL_TELESCOPE]
+
+    assert action == InitAction(
+        INSTALL_TELESCOPE,
+        TELESCOPE,
+        fixes={LENS_KIND: REFRACTOR, FINDER_LENS: REFLECTOR},
+    )
+
+
+def test_an_extended_relation_loads_a_mutate_the_lookup_finds() -> None:
+    action = LOADED.action_types[REFOCUS_TELESCOPE]
+    found = LOADED.action_for(TELESCOPE, MAGNIFICATION, (LOW, HIGH))
+
+    assert action == MutateAction(
+        REFOCUS_TELESCOPE, TELESCOPE, relation=MAGNIFICATION, gate=REFOCUS_GATE
+    )
+    assert found is action
+
+
+def test_a_block_loads_as_its_entity_type() -> None:
+    assert LOADED.entity_types == {
+        TELESCOPE: EntityType(
+            TELESCOPE,
+            relations={
+                MOUNT_CODE: MountCode,
+                LENS_KIND: LensKind,
+                FINDER_LENS: LensKind,
+                MIRROR_SIZE: MirrorSize,
+                MAGNIFICATION: Magnification,
+            },
+            anchor=(MOUNT_CODE,),
+            nameable=True,
+        )
+    }
+
+
+# Only the INIT samplers have more than one entry, so only they show order.
+def test_the_value_tables_are_the_declared_ones() -> None:
+    declared = BASE_PACK.values
+
+    assert list(LOADED.init_samplers.items()) == list(
+        declared.init_samplers.items()
+    )
+    assert list(LOADED.step_samplers.items()) == list(
+        declared.step_samplers.items()
+    )
+    assert list(LOADED.pools.items()) == list(declared.pools.items())
+
+
+def test_the_dialogue_is_the_declared_one_in_order() -> None:
+    declared = BASE_PACK.dialogue
+
+    assert list(LOADED.actors.items()) == [
+        (actor.name, actor) for actor in declared.actors
+    ]
+    assert list(LOADED.sources.items()) == [
+        (source.id, source) for source in declared.sources
+    ]
+    assert LOADED.speakers == {
+        STARGAZER.id: Speaker(STARGAZER.id, ASTRONOMER.name)
+    }
+    assert LOADED.owner == declared.owner
+
+
+def test_framings_and_role_filters_are_left_empty() -> None:
+    assert LOADED.framings == {}
+    assert LOADED.role_filters == {}
+
+
+def test_a_loaded_inits_command_is_filled_by_the_factory_and_accepted() -> None:
+    unfilled = InitCommand(1, ASTRONOMER.name, INSTALL_TELESCOPE, writes={})
+
+    filled = Factory(seed=3, pack=LOADED).fill(unfilled, Registry())
+
+    assert isinstance(filled, InitCommand)
+    assert filled.writes[LENS_KIND] == REFRACTOR
+    assert filled.writes[FINDER_LENS] == REFLECTOR
+    assert filled.writes[MOUNT_CODE] in MOUNT_CODES.options
+    assert filled.writes[MIRROR_SIZE] in MIRROR_POOL.members
+    assert filled.writes[MAGNIFICATION] in MAGNIFICATIONS.options
+
+    outcome = decide(filled, Registry(), LOADED, IdAllocator(seed=3))
+    assert not isinstance(outcome, Refusal)
+
+
+def test_the_fixture_shares_no_name_with_the_finance_subset() -> None:
+    shared = declared_names(LOADED) & declared_names(FINANCE_SUBSET)
+
+    assert shared == set()

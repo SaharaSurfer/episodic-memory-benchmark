@@ -1,0 +1,78 @@
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import ClassVar, Self
+
+from mbench.core.values.protocol import PackValueClass, Zone, ZonedValueClass
+
+
+@dataclass(frozen=True)
+class _Word(PackValueClass):
+    """A value that is one of its class's listed words."""
+
+    MEMBERS: ClassVar[frozenset[str]]
+    payload: str
+
+    def is_valid(self) -> bool:
+        """One of the listed words."""
+
+        return self.payload in self.MEMBERS
+
+    def render(self) -> str:
+        """The word itself."""
+
+        return self.payload
+
+
+@dataclass(frozen=True)
+class MountCode(_Word, ZonedValueClass):
+    """The code painted on a telescope's mount."""
+
+    tag: ClassVar[str] = "mount_code"
+    MEMBERS: ClassVar[frozenset[str]] = frozenset({"north", "south", "east"})
+
+    def zone(self, other: Self) -> Zone:
+        """Same for one code, far for any other: no two codes look alike."""
+
+        return Zone.SAME if self == other else Zone.FAR
+
+    def near(self) -> Iterator[Self]:
+        """No code has a lookalike."""
+
+        return iter(())
+
+
+@dataclass(frozen=True)
+class LensKind(_Word):
+    """How a telescope gathers light."""
+
+    tag: ClassVar[str] = "lens_kind"
+    MEMBERS: ClassVar[frozenset[str]] = frozenset({"refractor", "reflector"})
+
+
+@dataclass(frozen=True)
+class MirrorSize(_Word):
+    """How wide a telescope's main mirror is."""
+
+    tag: ClassVar[str] = "mirror_size"
+    MEMBERS: ClassVar[frozenset[str]] = frozenset({"small", "large", "giant"})
+
+
+@dataclass(frozen=True)
+class Magnification(_Word):
+    """How strongly a telescope is set to magnify."""
+
+    tag: ClassVar[str] = "magnification"
+    MEMBERS: ClassVar[frozenset[str]] = frozenset({"low", "high", "extreme"})
+
+
+NORTH = MountCode("north")
+SOUTH = MountCode("south")
+EAST = MountCode("east")
+REFRACTOR = LensKind("refractor")
+REFLECTOR = LensKind("reflector")
+SMALL = MirrorSize("small")
+LARGE = MirrorSize("large")
+GIANT = MirrorSize("giant")
+LOW = Magnification("low")
+HIGH = Magnification("high")
+EXTREME = Magnification("extreme")
