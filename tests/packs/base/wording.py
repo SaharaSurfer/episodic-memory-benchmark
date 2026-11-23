@@ -8,6 +8,10 @@ from tests.packs.base.pack import BASE_PACK, WORDING
 VERB = "acted on {referent}"
 NOUN_PHRASE = "a value of {holder}"
 ACTOR_NOUN = "someone"
+TYPE_NOUN = "thing"
+
+# The anchors the base pack's mention templates were written for.
+_BASE_ANCHORS = {block.name: block.anchor for block in BASE_PACK.types}
 
 
 def worded(pack: Pack) -> Pack:
@@ -23,6 +27,7 @@ def worded(pack: Pack) -> Pack:
         for relation, rel in block.relations.items()
         if rel.askable
     ]
+    types = {block.name: block.anchor for block in pack.types}
     actors = [actor.name for actor in pack.dialogue.actors]
     links = {link for block in pack.types for link in block.links}
 
@@ -30,6 +35,13 @@ def worded(pack: Pack) -> Pack:
         verbs={name: wording.verbs.get(name, VERB) for name in action_types},
         noun_phrases={
             key: wording.noun_phrases.get(key, NOUN_PHRASE) for key in askable
+        },
+        mentions={
+            name: _fitted_mention(wording, name, anchor)
+            for name, anchor in types.items()
+        },
+        type_nouns={
+            name: wording.type_nouns.get(name, TYPE_NOUN) for name in types
         },
         actor_nouns={
             name: wording.actor_nouns.get(name, ACTOR_NOUN) for name in actors
@@ -42,6 +54,20 @@ def worded(pack: Pack) -> Pack:
     )
 
     return replace(pack, wording=fitted)
+
+
+def _fitted_mention(
+    wording: Wording, entity_type: str, anchor: tuple[str, ...]
+) -> str:
+    """The type's template if its anchor is the base pack's, else a default."""
+
+    # A fixture changing a type's anchor would otherwise break the mention
+    # rule too.
+    template = wording.mentions.get(entity_type)
+    if template is not None and anchor == _BASE_ANCHORS.get(entity_type):
+        return template
+
+    return " ".join(["the thing", *(f"{{{part}}}" for part in anchor)])
 
 
 def with_wording(wording: Wording) -> Pack:
@@ -125,3 +151,43 @@ def without_actor_noun(actor: str) -> Pack:
     }
 
     return with_wording(replace(WORDING, actor_nouns=actor_nouns))
+
+
+def with_mention(entity_type: str, template: str) -> Pack:
+    """The base pack whose wording mentions this type by this template."""
+
+    mentions = {**WORDING.mentions, entity_type: template}
+
+    return with_wording(replace(WORDING, mentions=mentions))
+
+
+def with_type_noun(entity_type: str, noun: str) -> Pack:
+    """The base pack whose wording words this type by this noun."""
+
+    type_nouns = {**WORDING.type_nouns, entity_type: noun}
+
+    return with_wording(replace(WORDING, type_nouns=type_nouns))
+
+
+def without_mention(entity_type: str) -> Pack:
+    """The base pack whose wording has no mention template for this type."""
+
+    mentions = {
+        name: template
+        for name, template in WORDING.mentions.items()
+        if name != entity_type
+    }
+
+    return with_wording(replace(WORDING, mentions=mentions))
+
+
+def without_type_noun(entity_type: str) -> Pack:
+    """The base pack whose wording has no noun for this type."""
+
+    type_nouns = {
+        name: noun
+        for name, noun in WORDING.type_nouns.items()
+        if name != entity_type
+    }
+
+    return with_wording(replace(WORDING, type_nouns=type_nouns))

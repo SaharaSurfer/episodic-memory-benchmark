@@ -31,13 +31,17 @@ from tests.packs.base.pack import (
     STARGAZER,
     TELESCOPE,
     TELESCOPE_BLOCK,
+    WORDING,
 )
 from tests.packs.base.values import OBSERVING, REFRACTOR, Condition, LensKind
 from tests.packs.base.wording import (
     with_actor_noun,
     with_hops,
+    with_mention,
     with_noun_phrases,
+    with_type_noun,
     with_verb,
+    with_wording,
 )
 
 EYEPIECE = "eyepiece"
@@ -334,6 +338,16 @@ DANGLING = [
         (COMET,),
         id="noun-for-an-undeclared-actor",
     ),
+    pytest.param(
+        with_mention(TRIPOD, "the tripod"),
+        (TRIPOD,),
+        id="mention-template-for-an-undeclared-type",
+    ),
+    pytest.param(
+        with_type_noun(TRIPOD, "tripod"),
+        (TRIPOD,),
+        id="noun-for-an-undeclared-type",
+    ),
 ]
 
 
@@ -396,6 +410,21 @@ def test_an_undeclared_link_worded_both_ways_dangles_once() -> None:
 
     (failure,) = error.failures
     assert failure.names == (RESTS_ON,)
+
+
+def test_an_undeclared_type_both_mentioned_and_nouned_dangles_once() -> None:
+    pack = with_wording(
+        replace(
+            WORDING,
+            mentions={**WORDING.mentions, TRIPOD: "the tripod"},
+            type_nouns={**WORDING.type_nouns, TRIPOD: "tripod"},
+        )
+    )
+
+    error = load_error(pack)
+
+    (failure,) = error.failures
+    assert failure.names == (TRIPOD,)
 
 
 def test_an_unzoned_anchor_raises_its_guards_error_not_a_load_error() -> None:

@@ -1,12 +1,16 @@
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from typing import ClassVar
 
 import pytest
 
+from mbench.core.values.protocol import ValueClass
+from mbench.core.values.samplers import Choice
 from mbench.packs.checks import Check
-from mbench.packs.declared import Pack
+from mbench.packs.declared import Pack, Rel
 from mbench.packs.loader import load
 from tests.packs.base.errors import load_error
 from tests.packs.base.pack import (
+    CAMERA,
     CAMERA_BLOCK,
     INSTALL_TELESCOPE,
     MAGNIFICATION,
@@ -16,11 +20,41 @@ from tests.packs.base.pack import (
     TELESCOPE,
     TELESCOPE_BLOCK,
 )
+from tests.packs.base.samplers import (
+    INSTALL_DAYS,
+    drawing_a_telescope_relation,
+    drawing_the_install_day,
+)
 from tests.packs.base.wording import (
+    with_mention,
     with_verb,
     without_actor_noun,
+    without_mention,
     without_noun_phrase,
+    without_type_noun,
     without_verbs,
+)
+
+EYEPIECE = "eyepiece"
+
+
+@dataclass(frozen=True)
+class Eyepiece(ValueClass):
+    """A pack value class its author forgot to give a render hint."""
+
+    tag: ClassVar[str] = "eyepiece"
+    payload: str
+
+    def is_valid(self) -> bool:
+        """Any eyepiece is valid."""
+
+        return True
+
+
+# Drawn from an inline list, so the persona-name check meets the value too
+# and must leave it to this check.
+WITH_A_SILENT_EYEPIECE = drawing_a_telescope_relation(
+    EYEPIECE, Rel(Eyepiece), Choice((Eyepiece("wide"),))
 )
 
 
@@ -63,6 +97,31 @@ from tests.packs.base.wording import (
             (OBSERVATORY.name,),
             id="an-actor-with-no-noun",
         ),
+        pytest.param(
+            without_mention(CAMERA),
+            (CAMERA, "mention template"),
+            id="a-type-with-no-mention-template",
+        ),
+        pytest.param(
+            with_mention(TELESCOPE, "the {mountCode} {lensKind} telescope"),
+            (TELESCOPE, "the {mountCode} {lensKind} telescope"),
+            id="a-mention-template-with-an-extra-slot",
+        ),
+        pytest.param(
+            with_mention(TELESCOPE, "the telescope"),
+            (TELESCOPE, "the telescope"),
+            id="a-mention-template-missing-an-anchor-slot",
+        ),
+        pytest.param(
+            without_type_noun(TELESCOPE),
+            (TELESCOPE, "noun"),
+            id="a-type-with-no-noun",
+        ),
+        pytest.param(
+            WITH_A_SILENT_EYEPIECE,
+            (TELESCOPE, EYEPIECE, Eyepiece.__name__),
+            id="a-relation-whose-class-has-no-render-hint",
+        ),
     ],
 )
 def test_missing_wording_fails_only_its_check(
@@ -98,3 +157,8 @@ def test_a_relation_that_is_not_askable_needs_no_noun_phrase() -> None:
     )
 
     load(pack)
+
+
+def test_a_day_offset_relation_needs_no_render_hint() -> None:
+    # The core says a day offset as a date, so no pack class renders it.
+    load(drawing_the_install_day(INSTALL_DAYS))

@@ -169,6 +169,10 @@ class Wording:
     verbs: Mapping[str, str]
     # Per (entity type, askable relation), naming the value of `{holder}`.
     noun_phrases: Mapping[tuple[str, str], str]
+    # Per entity type, a template naming an entity by its `{anchor part}`s.
+    mentions: Mapping[str, str]
+    # Per entity type, how a question's hop names it.
+    type_nouns: Mapping[str, str]
     # Per actor, how a question names it.
     actor_nouns: Mapping[str, str]
     # Per (link, direction), a phrase for where the core's own hop phrase

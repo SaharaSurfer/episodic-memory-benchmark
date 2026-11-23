@@ -173,6 +173,11 @@ WORDING = Wording(
         (TELESCOPE, CONDITION): "the condition of {holder}",
         (CAMERA, OPTICS): "the optics of {holder}",
     },
+    mentions={
+        TELESCOPE: "the {mountCode} telescope",
+        CAMERA: "the {model} camera",
+    },
+    type_nouns={TELESCOPE: "telescope", CAMERA: "camera"},
     actor_nouns={
         ASTRONOMER.name: "the astronomer",
         OBSERVATORY.name: "the observatory",

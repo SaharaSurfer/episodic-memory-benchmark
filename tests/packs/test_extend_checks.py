@@ -143,10 +143,6 @@ def test_a_wrongly_extended_relation_fails_only_its_check(
     assert failure.names == names
 
 
-def test_a_once_day_offset_relation_drawn_by_a_range_loads() -> None:
-    load(drawing_the_install_day(INSTALL_DAYS))
-
-
 def test_a_status_in_the_anchor_with_no_moves_loads() -> None:
     telescope = replace(
         TELESCOPE_BLOCK,

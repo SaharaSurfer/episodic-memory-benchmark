@@ -23,6 +23,7 @@ from mbench.packs.declared import (
     SpeakerBlock,
     TypeBlock,
     Values,
+    Wording,
 )
 from mbench.packs.spec import ByType, Copy, CopyLink
 
@@ -78,8 +79,10 @@ class Check(Enum):
     )
     WORDING_COMPLETE = (
         "every ActionType has a verb with a `{referent}` slot, every askable"
-        " relation a noun phrase and every actor a noun, so every fact can be"
-        " put into words"
+        " relation a noun phrase, every relation of a pack class a render"
+        " hint, every type a noun and a mention template whose slots are"
+        " exactly its anchor parts, and every actor a noun, so every fact can"
+        " be put into words"
     )
     ANCHOR_ON_EVERY_TYPE = (
         "every type has an anchor, so an entity of it can always be named"
@@ -335,6 +338,11 @@ def _wording_key_failures(
         block = blocks.get(entity_type)
         if block is None or relation not in block.relations:
             yield _undeclared(entity_type, relation)
+    # A type both mentioned and nouned dangles once.
+    for entity_type in sorted(
+        (wording.mentions.keys() | wording.type_nouns.keys()) - blocks.keys()
+    ):
+        yield _undeclared(entity_type)
     # A link worded both ways dangles once.
     for link in sorted({link for link, _ in wording.hops} - links):
         yield _undeclared(link)
@@ -506,11 +514,12 @@ def _action_name_failures(pack: Pack) -> Iterator[Failure]:
 
 
 def _wording_failures(pack: Pack) -> Iterator[Failure]:
-    """Each ActionType, askable relation or actor the wording can't say."""
+    """Each ActionType, relation, type or actor the wording can't say."""
 
     wording = pack.wording
 
     for block in pack.types:
+        yield from _type_wording_failures(block, wording)
         for action_type in block.action_type_names():
             verb = wording.verbs.get(action_type)
             if verb is None:
@@ -523,10 +532,39 @@ def _wording_failures(pack: Pack) -> Iterator[Failure]:
                 and (block.name, relation) not in wording.noun_phrases
             ):
                 yield Failure(Check.WORDING_COMPLETE, (block.name, relation))
+            # The core says a day offset as a date, so it needs no hint.
+            if not issubclass(rel.cls, DayOffset) and not _has_render_hint(
+                rel.cls
+            ):
+                yield Failure(
+                    Check.WORDING_COMPLETE,
+                    (block.name, relation, rel.cls.__name__),
+                )
 
     for actor in pack.dialogue.actors:
         if actor.name not in wording.actor_nouns:
             yield Failure(Check.WORDING_COMPLETE, (actor.name,))
+
+
+def _type_wording_failures(
+    block: TypeBlock, wording: Wording
+) -> Iterator[Failure]:
+    """A type's missing noun, and its missing or ill-fitting mention."""
+
+    mention = wording.mentions.get(block.name)
+    if mention is None:
+        yield Failure(Check.WORDING_COMPLETE, (block.name, "mention template"))
+    elif _slots(mention) != set(block.anchor):
+        yield Failure(Check.WORDING_COMPLETE, (block.name, mention))
+
+    if block.name not in wording.type_nouns:
+        yield Failure(Check.WORDING_COMPLETE, (block.name, "noun"))
+
+
+def _has_render_hint(cls: type[ValueClass]) -> bool:
+    """Whether the class says its values through its own `render()`."""
+
+    return callable(getattr(cls, "render", None))
 
 
 def _slots(template: str) -> set[str]:
@@ -733,8 +771,9 @@ def _persona_name_failures(pack: Pack) -> Iterator[Failure]:
         say(value).casefold()
         for value in _listed_values(pack.values)
         # A day offset is said as a date counted from the writing date, so
-        # it has no one string a name could clash with.
-        if not isinstance(value, DayOffset)
+        # it has no one string a name could clash with; a value with no
+        # render hint is the wording check's to report.
+        if _has_render_hint(type(value))
     }
 
     for speaker in pack.dialogue.speakers:

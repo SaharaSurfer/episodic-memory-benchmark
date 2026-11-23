@@ -39,7 +39,9 @@ def _with_camera_uninitialised(camera: TypeBlock) -> Pack:
 def test_a_type_with_no_anchor_fails_only_the_anchor_check() -> None:
     camera = replace(CAMERA_BLOCK, anchor=())
 
-    error = load_error(replace(BASE_PACK, types=(TELESCOPE_BLOCK, camera)))
+    pack = worded(replace(BASE_PACK, types=(TELESCOPE_BLOCK, camera)))
+
+    error = load_error(pack)
 
     (failure,) = error.failures
     assert error.checks == {Check.ANCHOR_ON_EVERY_TYPE}
