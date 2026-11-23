@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from mbench.core.values.day_offset import DayOffset
 from mbench.packs.finance import PACK as FINANCE_PACK
 from mbench.packs.loader import load
 from mbench.packs.spec import (
@@ -23,6 +24,7 @@ from tests.dependency_rule import (
     pack_names_written,
 )
 from tests.packs.base.pack import BASE_PACK, MIRROR_SIZES
+from tests.packs.base.samplers import INSTALL_DAYS, drawing_the_install_day
 from tests.packs.base.values import (
     CameraModel,
     Condition,
@@ -275,6 +277,28 @@ def test_a_declared_pack_lists_its_pools_and_value_classes() -> None:
             )
         ),
     }
+
+
+# The core writes its own classes' names, so they are not the pack's.
+def test_a_core_class_a_pack_uses_is_not_listed_as_its_name() -> None:
+    lamp = EntityType("LAMP", relations={"litOn": DayOffset})
+    pack = LoadedPack(
+        entity_types={lamp.name: lamp},
+        action_types={},
+        actors={},
+        speakers={},
+        sources={},
+        owner="VISITOR",
+        role_filters={},
+    )
+
+    assert declared_names(pack) == {"LAMP", "litOn", "VISITOR"}
+
+
+def test_a_core_class_a_declared_pack_uses_is_not_listed() -> None:
+    pack = drawing_the_install_day(INSTALL_DAYS)
+
+    assert declared_only_names(pack) == declared_only_names(BASE_PACK)
 
 
 def _distinctive_pack_names() -> set[str]:

@@ -2,15 +2,26 @@ from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
+from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.samplers import ByValue, Choice, Range, Sampler, Step
 from mbench.packs.finance.pools import (
+    BILLERS_POOL,
     CARD_PRODUCTS_POOL,
     CHECKING_PRODUCTS_POOL,
+    MERCHANTS_POOL,
+    PAYERS_POOL,
+    RECIPIENTS_POOL,
     SAVINGS_PRODUCTS_POOL,
 )
 from mbench.packs.finance.values import (
+    BILL_PAY,
     CHECKING,
+    DEPOSIT,
+    P2P,
+    PURCHASE,
     SAVINGS,
+    WIRE,
+    CounterpartyName,
     DayOfMonth,
     InterestRate,
     LastFour,
@@ -18,9 +29,12 @@ from mbench.packs.finance.values import (
     ProductName,
 )
 from mbench.packs.finance.world import (
+    AMOUNT,
     ANNUAL_FEE,
     CARD_ACCOUNT,
+    COUNTERPARTY,
     DEPOSIT_ACCOUNT,
+    EFFECTIVE_DATE,
     HAS_CREDIT_LIMIT,
     HAS_INTEREST_RATE,
     HAS_MONTHLY_FEE,
@@ -31,7 +45,11 @@ from mbench.packs.finance.world import (
     OPEN_CARD_ACCOUNT,
     OPEN_DEPOSIT_ACCOUNT,
     PAYMENT_DUE_DAY,
+    POST_CARD_TRANSACTION,
+    POST_TRANSACTION,
     PRODUCT_NAME,
+    SCHEDULE_PAYMENT,
+    SEND_PAYMENT,
 )
 
 # Four digits as a string are not a decimal, so a list stands in for a range.
@@ -65,6 +83,34 @@ ANNUAL_FEES = Choice(
 )
 DUE_DAYS = Range(DayOfMonth, Decimal("1"), Decimal("28"), Decimal("1"))
 
+# Every transaction INIT shares these two, so each has a branch for every
+# kind, more than any one INIT draws.
+COUNTERPARTIES = ByValue[CounterpartyName](
+    KIND,
+    {
+        PURCHASE: Choice(MERCHANTS_POOL),
+        DEPOSIT: Choice(PAYERS_POOL),
+        P2P: Choice(RECIPIENTS_POOL),
+        WIRE: Choice(RECIPIENTS_POOL),
+        BILL_PAY: Choice(BILLERS_POOL),
+    },
+)
+CENT = Decimal("0.01")
+AMOUNTS = ByValue(
+    KIND,
+    {
+        PURCHASE: Range(MonetaryAmount, Decimal("3"), Decimal("400"), CENT),
+        DEPOSIT: Range(MonetaryAmount, Decimal("50"), Decimal("3000"), CENT),
+        P2P: Range(MonetaryAmount, Decimal("10"), Decimal("500"), CENT),
+        BILL_PAY: Range(MonetaryAmount, Decimal("20"), Decimal("400"), CENT),
+        WIRE: Range(MonetaryAmount, Decimal("500"), Decimal("10000"), CENT),
+    },
+)
+# Days from the session that writes the transaction, never that session's
+# own day, so the session's date never gives the answer away.
+DAYS_BACK = Range(DayOffset, Decimal("-7"), Decimal("-1"), Decimal("1"))
+DAYS_AHEAD = Range(DayOffset, Decimal("1"), Decimal("30"), Decimal("1"))
+
 # First values, keyed by (INIT, relation), drawn in this order: an INIT's
 # kind comes first so the samplers after it can read it.
 INIT_SAMPLERS: Mapping[tuple[str, str], Sampler[Any]] = {
@@ -93,6 +139,22 @@ INIT_SAMPLERS: Mapping[tuple[str, str], Sampler[Any]] = {
     # is drawn.
     (ISSUE_CARD, LAST_FOUR): ANY_LAST_FOUR,
     (ISSUE_REPLACEMENT_CARD, LAST_FOUR): ANY_LAST_FOUR,
+    # A card purchase's kind is fixed, so it is not drawn.
+    (POST_CARD_TRANSACTION, COUNTERPARTY): COUNTERPARTIES,
+    (POST_CARD_TRANSACTION, AMOUNT): AMOUNTS,
+    (POST_CARD_TRANSACTION, EFFECTIVE_DATE): DAYS_BACK,
+    (POST_TRANSACTION, KIND): Choice((DEPOSIT, PURCHASE)),
+    (POST_TRANSACTION, COUNTERPARTY): COUNTERPARTIES,
+    (POST_TRANSACTION, AMOUNT): AMOUNTS,
+    (POST_TRANSACTION, EFFECTIVE_DATE): DAYS_BACK,
+    (SEND_PAYMENT, KIND): Choice((P2P, WIRE, BILL_PAY)),
+    (SEND_PAYMENT, COUNTERPARTY): COUNTERPARTIES,
+    (SEND_PAYMENT, AMOUNT): AMOUNTS,
+    (SEND_PAYMENT, EFFECTIVE_DATE): DAYS_BACK,
+    (SCHEDULE_PAYMENT, KIND): Choice((BILL_PAY, P2P)),
+    (SCHEDULE_PAYMENT, COUNTERPARTY): COUNTERPARTIES,
+    (SCHEDULE_PAYMENT, AMOUNT): AMOUNTS,
+    (SCHEDULE_PAYMENT, EFFECTIVE_DATE): DAYS_AHEAD,
 }
 
 # Next values, keyed by (entity type, relation).

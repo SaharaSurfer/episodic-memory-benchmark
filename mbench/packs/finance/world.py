@@ -1,13 +1,21 @@
-from mbench.packs.declared import Init, Move, Rel, Sampled, TypeBlock
+from mbench.core.values.day_offset import DayOffset
+from mbench.packs.declared import Fixed, Init, Move, Rel, Sampled, TypeBlock
 from mbench.packs.finance.values import (
     ACTIVE,
+    CANCELLED,
     CLOSED,
     CREDIT,
     DEBIT,
     FROZEN,
     INACTIVE,
     LOCKED,
+    PENDING,
+    POSTED,
+    PURCHASE,
+    REVERSED,
+    SCHEDULED,
     CardType,
+    CounterpartyName,
     DayOfMonth,
     DepositKind,
     InterestRate,
@@ -15,12 +23,14 @@ from mbench.packs.finance.values import (
     LifecycleStatus,
     MonetaryAmount,
     ProductName,
+    TransactionKind,
 )
 from mbench.packs.spec import ByType, Copy, CopyLink
 
 DEPOSIT_ACCOUNT = "DEPOSIT_ACCOUNT"
 CARD_ACCOUNT = "CARD_ACCOUNT"
 PAYMENT_CARD = "PAYMENT_CARD"
+TRANSACTION = "TRANSACTION"
 
 KIND = "kind"
 LAST_FOUR = "lastFour"
@@ -32,9 +42,13 @@ HAS_CREDIT_LIMIT = "hasCreditLimit"
 ANNUAL_FEE = "annualFee"
 PAYMENT_DUE_DAY = "paymentDueDay"
 CARD_TYPE = "cardType"
+COUNTERPARTY = "counterparty"
+AMOUNT = "amount"
+EFFECTIVE_DATE = "effectiveDate"
 
 HAS_CORRESPONDING_ACCOUNT = "hasCorrespondingAccount"
 REPLACES = "replaces"
+APPLIES_TO_ACCOUNT = "appliesToAccount"
 
 OPEN_DEPOSIT_ACCOUNT = "OPEN_DEPOSIT_ACCOUNT"
 REPRICE_DEPOSIT_ACCOUNT = "REPRICE_DEPOSIT_ACCOUNT"
@@ -56,6 +70,15 @@ ACTIVATE_CARD = "ACTIVATE_CARD"
 LOCK_CARD = "LOCK_CARD"
 UNLOCK_CARD = "UNLOCK_CARD"
 CLOSE_CARD = "CLOSE_CARD"
+
+POST_CARD_TRANSACTION = "POST_CARD_TRANSACTION"
+POST_TRANSACTION = "POST_TRANSACTION"
+SEND_PAYMENT = "SEND_PAYMENT"
+SCHEDULE_PAYMENT = "SCHEDULE_PAYMENT"
+PROCESS_SCHEDULED_PAYMENT = "PROCESS_SCHEDULED_PAYMENT"
+CANCEL_SCHEDULED_PAYMENT = "CANCEL_SCHEDULED_PAYMENT"
+SETTLE_TRANSACTION = "SETTLE_TRANSACTION"
+REVERSE_TRANSACTION = "REVERSE_TRANSACTION"
 
 # Named by its kind and last four, as "the savings account ending 4471".
 # Its product name is set once, at opening; the bank may change its rate
@@ -195,4 +218,82 @@ PAYMENT_CARD_BLOCK = TypeBlock(
     ),
 )
 
-TYPES = (DEPOSIT_ACCOUNT_BLOCK, CARD_ACCOUNT_BLOCK, PAYMENT_CARD_BLOCK)
+# Picked out by counterparty and amount, as "the $42.17 transaction with
+# Chang-Fisher", but never named. Every value is set once, when the
+# transaction is made; only its status moves after. Its account comes from
+# the step: a card purchase's a card account, the others' a deposit account.
+TRANSACTION_BLOCK = TypeBlock(
+    TRANSACTION,
+    anchor=(COUNTERPARTY, AMOUNT),
+    relations={
+        # Not askable: the counterparty and the noun for the transaction
+        # already say it.
+        KIND: Rel(TransactionKind),
+        COUNTERPARTY: Rel(CounterpartyName, askable=True),
+        AMOUNT: Rel(MonetaryAmount, askable=True),
+        # Days from the session the transaction is made in.
+        EFFECTIVE_DATE: Rel(DayOffset, askable=True),
+        HAS_STATUS: Rel(LifecycleStatus, askable=True),
+    },
+    links={APPLIES_TO_ACCOUNT: frozenset({DEPOSIT_ACCOUNT, CARD_ACCOUNT})},
+    status=HAS_STATUS,
+    status_moves=(
+        Move(PROCESS_SCHEDULED_PAYMENT, from_=(SCHEDULED,), to=PENDING),
+        Move(CANCEL_SCHEDULED_PAYMENT, from_=(SCHEDULED,), to=CANCELLED),
+        Move(SETTLE_TRANSACTION, from_=(PENDING,), to=POSTED),
+        Move(REVERSE_TRANSACTION, from_=(POSTED,), to=REVERSED),
+    ),
+    inits=(
+        Init(
+            POST_CARD_TRANSACTION,
+            entry=POSTED,
+            links={APPLIES_TO_ACCOUNT: {}},
+            provenance={
+                KIND: Fixed(PURCHASE),
+                COUNTERPARTY: Sampled(),
+                AMOUNT: Sampled(),
+                EFFECTIVE_DATE: Sampled(),
+            },
+        ),
+        Init(
+            POST_TRANSACTION,
+            entry=POSTED,
+            links={APPLIES_TO_ACCOUNT: {}},
+            provenance={
+                KIND: Sampled(),
+                COUNTERPARTY: Sampled(),
+                AMOUNT: Sampled(),
+                EFFECTIVE_DATE: Sampled(),
+            },
+        ),
+        Init(
+            SEND_PAYMENT,
+            entry=PENDING,
+            links={APPLIES_TO_ACCOUNT: {}},
+            provenance={
+                KIND: Sampled(),
+                COUNTERPARTY: Sampled(),
+                AMOUNT: Sampled(),
+                EFFECTIVE_DATE: Sampled(),
+            },
+        ),
+        Init(
+            SCHEDULE_PAYMENT,
+            entry=SCHEDULED,
+            links={APPLIES_TO_ACCOUNT: {}},
+            provenance={
+                KIND: Sampled(),
+                COUNTERPARTY: Sampled(),
+                AMOUNT: Sampled(),
+                EFFECTIVE_DATE: Sampled(),
+            },
+        ),
+    ),
+)
+
+TYPES = (
+    DEPOSIT_ACCOUNT_BLOCK,
+    CARD_ACCOUNT_BLOCK,
+    PAYMENT_CARD_BLOCK,
+    TRANSACTION_BLOCK,
+)

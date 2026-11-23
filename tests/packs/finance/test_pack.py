@@ -1,4 +1,3 @@
-import json
 import warnings
 from collections.abc import Mapping
 from decimal import Decimal
@@ -13,12 +12,6 @@ from mbench.core.values.factory import Factory
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import Range
 from mbench.packs.finance import PACK
-from mbench.packs.finance.counterparties import (
-    BILLERS,
-    MERCHANTS,
-    PAYERS,
-    RECIPIENTS,
-)
 from mbench.packs.finance.samplers import (
     CHECKING_RATES,
     MONTHLY_FEES,
@@ -28,7 +21,6 @@ from mbench.packs.finance.samplers import (
 )
 from mbench.packs.finance.values import (
     ACTIVE,
-    CARD_PRODUCTS,
     CHECKING,
     CHECKING_PRODUCTS,
     CLOSED,
@@ -167,31 +159,3 @@ def test_a_fee_change_draws_another_fee_from_the_list(
         assert filled.value in MONTHLY_FEES.options
         assert filled.value != MonetaryAmount(Decimal("5"))
         assert not isinstance(world.decide(filled), Refusal)
-
-
-def _persona_names() -> set[str]:
-    names: set[str] = set()
-    for speaker in PACK.dialogue.speakers:
-        text = (PACK.folder / speaker.personas).read_text(encoding="utf-8")
-        names |= {json.loads(line)["name"] for line in text.splitlines()}
-
-    return names
-
-
-# The load check covers declared pools only; this also covers the lists
-# pools will be built from, until the counterparty pools are declared.
-def test_no_persona_is_named_like_a_pool_member() -> None:
-    members = (
-        CHECKING_PRODUCTS
-        + SAVINGS_PRODUCTS
-        + CARD_PRODUCTS
-        + MERCHANTS
-        + PAYERS
-        + BILLERS
-        + RECIPIENTS
-    )
-    folded = {member.casefold() for member in members}
-    names = {name.casefold() for name in _persona_names()}
-
-    assert names
-    assert names & folded == set()

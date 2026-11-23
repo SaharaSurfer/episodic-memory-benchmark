@@ -3,10 +3,12 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
+from mbench.core.values.protocol import ValueClass
 from mbench.packs.declared import Pack
 from mbench.packs.spec import LoadedPack
 
 WORD = re.compile(r"[A-Za-z_]\w*")
+CORE = "mbench.core."
 
 
 class ForbiddenImport(NamedTuple):
@@ -27,7 +29,12 @@ def declared_names(pack: LoadedPack) -> set[str]:
     return {
         *pack.entity_types,
         *(relation for t in types for relation in t.relations),
-        *(cls.tag for t in types for cls in t.relations.values()),
+        *(
+            cls.tag
+            for t in types
+            for cls in t.relations.values()
+            if _is_packs_own(cls)
+        ),
         *(link for t in types for link in t.links),
         *pack.action_types,
         *pack.role_filters,
@@ -47,8 +54,16 @@ def declared_only_names(pack: Pack) -> set[str]:
             rel.cls.__name__
             for block in pack.types
             for rel in block.relations.values()
+            if _is_packs_own(rel.cls)
         ),
     }
+
+
+def _is_packs_own(cls: type[ValueClass]) -> bool:
+    """Whether the pack defines the class, rather than using the core's."""
+
+    # A pack may give a relation a core class, whose name the core writes.
+    return not cls.__module__.startswith(CORE)
 
 
 def concrete_pack_imports(package_root: Path) -> list[ForbiddenImport]:
