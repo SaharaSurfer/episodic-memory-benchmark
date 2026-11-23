@@ -1,9 +1,11 @@
+import json
 import warnings
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from itertools import chain
+from pathlib import Path
 from typing import Any
 
 from mbench.core.records.log import CONTEST, READ
@@ -16,6 +18,7 @@ from mbench.packs.declared import (
     Init,
     Pack,
     Sampled,
+    SpeakerBlock,
     TypeBlock,
     Values,
 )
@@ -26,6 +29,10 @@ class Check(Enum):
     """A structural rule a declared pack is checked against at load."""
 
     UNDECLARED_NAME = "a name resolves to nothing the pack declares"
+    PERSONA_FILE = (
+        "each speaker's persona file exists, and each of its lines is one"
+        " JSON object of exactly the string fields `name` and `text`"
+    )
     ONE_RECIPE_PER_RELATION = (
         "an INIT sets each relation of its type once, a sampled one by its"
         " sampler; only entry statuses and moves set a status, and only on a"
@@ -119,9 +126,9 @@ class PackLoadWarning(UserWarning):
 
 
 def resolve_names(pack: Pack) -> None:
-    """Refuse a pack naming anything it does not declare."""
+    """Refuse a pack naming anything it lacks, persona files included."""
 
-    _refuse(_undeclared_names(pack))
+    _refuse(chain(_undeclared_names(pack), _persona_failures(pack)))
 
 
 def run_checks(pack: Pack) -> None:
@@ -294,6 +301,45 @@ def _dialogue_failures(dialogue: Dialogue) -> Iterator[Failure]:
 
     if dialogue.owner not in actors:
         yield _undeclared(dialogue.owner)
+
+
+def _persona_failures(pack: Pack) -> Iterator[Failure]:
+    """Each persona file missing, and each line of one not a persona."""
+
+    for speaker in pack.dialogue.speakers:
+        yield from _persona_file_failures(pack.folder, speaker)
+
+
+def _persona_file_failures(
+    folder: Path, speaker: SpeakerBlock
+) -> Iterator[Failure]:
+    """The speaker's persona file if unreadable, else each malformed line."""
+
+    names = (speaker.id, str(speaker.personas))
+    try:
+        text = (folder / speaker.personas).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        yield Failure(Check.PERSONA_FILE, names)
+        return
+
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not _is_persona(line):
+            yield Failure(Check.PERSONA_FILE, (*names, f"line {number}"))
+
+
+def _is_persona(line: str) -> bool:
+    """Whether the line is one JSON object of exactly `name` and `text`."""
+
+    try:
+        persona = json.loads(line)
+    except json.JSONDecodeError:
+        return False
+
+    return (
+        isinstance(persona, dict)
+        and persona.keys() == {"name", "text"}
+        and all(isinstance(field, str) for field in persona.values())
+    )
 
 
 def _recipe_failures(pack: Pack) -> Iterator[Failure]:

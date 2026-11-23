@@ -20,7 +20,7 @@ def load(pack: Pack) -> LoadedPack:
     """The pack as the core reads it, its ActionTypes derived."""
 
     # The checks and everything after read resolved names, so a dangling
-    # one stops the load first.
+    # one, or a persona file the pack lacks, stops the load first.
     resolve_names(pack)
     run_checks(pack)
     run_warnings(pack)

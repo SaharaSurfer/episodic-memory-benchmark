@@ -1,6 +1,9 @@
+from pathlib import Path
+
 from mbench.core.values.samplers import ByValue, Choice
 from mbench.packs.declared import (
     Dialogue,
+    Draw,
     Fixed,
     Init,
     Move,
@@ -139,7 +142,13 @@ MIRROR_POOL = Pool(MirrorSize, (SMALL, LARGE, GIANT))
 
 ASTRONOMER = Actor("ASTRONOMER")
 OBSERVATORY = Actor("OBSERVATORY")
-STARGAZER = SpeakerBlock("stargazer", represents=ASTRONOMER.name)
+STARGAZER = SpeakerBlock(
+    "stargazer",
+    represents=ASTRONOMER.name,
+    role="an amateur astronomer who reports only what they observed",
+    personas=Path("personas/stargazers.jsonl"),
+    draw=Draw.PER_SCENARIO,
+)
 
 # The observatory has no speaker, so its logbook states its acts.
 SOURCES = (
@@ -165,4 +174,5 @@ BASE_PACK = Pack(
         sources=SOURCES,
         owner=ASTRONOMER.name,
     ),
+    folder=Path(__file__).parent,
 )

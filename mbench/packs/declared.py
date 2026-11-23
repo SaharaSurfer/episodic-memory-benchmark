@@ -1,5 +1,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
@@ -107,12 +109,25 @@ class Values:
     )
 
 
+class Draw(Enum):
+    """How often a speaker draws a new persona from its pool."""
+
+    PER_SCENARIO = "per scenario"
+    PER_SESSION = "per session"
+
+
 @dataclass(frozen=True)
 class SpeakerBlock:
     """A party that talks, as its pack declares it."""
 
     id: str
     represents: str
+    # Who the speaker is and what it may say, the same for every persona.
+    role: str
+    # The persona pool, a JSON object of `name` and `text` per line; the
+    # path is relative to the pack's folder.
+    personas: Path
+    draw: Draw
 
 
 @dataclass(frozen=True)
@@ -133,3 +148,5 @@ class Pack:
     types: tuple[TypeBlock, ...]
     values: Values
     dialogue: Dialogue
+    # The folder the pack's files, such as persona pools, are read from.
+    folder: Path
