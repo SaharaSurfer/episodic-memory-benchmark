@@ -84,7 +84,7 @@ def _value(world: World, entity: NodeId, relation: str) -> ValueClass | None:
 
 
 @pytest.mark.parametrize(
-    ("mutate", "relation", "grid", "step_min", "step_max"),
+    ("mutate", "relation", "within", "step_min", "step_max"),
     [
         (
             REPRICE_CARD_ACCOUNT,
@@ -106,7 +106,7 @@ def test_a_card_accounts_value_change_steps_within_its_range(
     loaded: LoadedPack,
     mutate: str,
     relation: str,
-    grid: Range[InterestRate] | Range[MonetaryAmount],
+    within: Range[InterestRate] | Range[MonetaryAmount],
     step_min: Decimal,
     step_max: Decimal,
 ) -> None:
@@ -124,7 +124,7 @@ def test_a_card_accounts_value_change_steps_within_its_range(
         assert isinstance(filled.value, InterestRate | MonetaryAmount)
         moved = abs(filled.value.payload - before.payload)
         assert step_min <= moved <= step_max
-        assert grid.index_of(filled.value) is not None
+        assert within.index_of(filled.value) is not None
         assert not isinstance(world.decide(filled), Refusal)
 
 

@@ -203,7 +203,7 @@ class Choice[V: ValueClass]:
 
 @dataclass(frozen=True)
 class Range[D: DecimalValueClass]:
-    """A value from low to high inclusive, on a grid of the given step."""
+    """A value from low to high inclusive: low, low + step, and so on."""
 
     cls: type[D]
     low: Decimal
@@ -211,13 +211,13 @@ class Range[D: DecimalValueClass]:
     step: Decimal
 
     def __post_init__(self) -> None:
-        """Refuse a range with no grid points."""
+        """Refuse a range with no points."""
 
         if self.low > self.high:
             raise ValueError(f"low {self.low} is above high {self.high}")
 
     def draw(self, stream: random.Random, context: DrawContext) -> D | None:
-        """A uniform pick among the grid points not excluded."""
+        """A uniform pick among the points of the range not excluded."""
 
         excluded = sorted(
             {i for i in map(self.index_of, context.exclude) if i is not None}
@@ -256,27 +256,27 @@ class Range[D: DecimalValueClass]:
         return None
 
     def needs_current(self) -> bool:
-        """False: a range picks any grid point, wherever it stands."""
+        """False: a range picks any of its points, wherever it stands."""
 
         return False
 
     def draws_from_a_range(self) -> bool:
-        """True: a range picks freely among its grid points."""
+        """True: a range picks freely among its points."""
 
         return True
 
     def size(self) -> int:
-        """How many grid points the range holds."""
+        """How many points the range holds."""
 
         return int((self.high - self.low) // self.step) + 1
 
     def at(self, index: int) -> D:
-        """The value at a grid point."""
+        """The value at a point of the range, by its index."""
 
         return self.cls(self.low + index * self.step)
 
     def index_of(self, value: ValueClass) -> int | None:
-        """The grid point equal to the value, or None if none is."""
+        """The index of the point equal to the value, or None if none is."""
 
         payload = _decimal_payload(value)
         if payload is None:
@@ -294,28 +294,49 @@ class Range[D: DecimalValueClass]:
 class Step[D: DecimalValueClass]:
     """A move from the current value by a size from smallest to largest.
 
-    Sizes are multiples of the range's step, and the move stays in the
-    range, so a value at an end of it can only move inwards.
+    Sizes are multiples of the range's step and the current value is a
+    point of the range, so every move lands on a point of it; the move
+    stays in the range, so a value at an end of it can only move inwards.
     """
 
     within: Range[D]
     smallest: Decimal
     largest: Decimal
 
+    def __post_init__(self) -> None:
+        """Refuse sizes below zero, out of order, or off the range's step."""
+
+        if self.smallest < 0:
+            raise ValueError(f"smallest size {self.smallest} is below zero")
+        if self.smallest > self.largest:
+            raise ValueError(
+                f"smallest size {self.smallest} is above largest {self.largest}"
+            )
+        for size in (self.smallest, self.largest):
+            if size % self.within.step != 0:
+                raise ValueError(
+                    f"size {size} is not a multiple of the range's step"
+                    f" {self.within.step}"
+                )
+
     def draw(self, stream: random.Random, context: DrawContext) -> D | None:
         """A uniform pick among the reachable values not excluded."""
 
-        current = (
-            None
-            if context.current is None
-            else _decimal_payload(context.current)
-        )
-        if current is None:
+        if context.current is None:
             raise ValueError("a step needs the current value, a decimal")
+
+        # The load checks start every stepped relation on a point, and a
+        # step from a point lands on one, so this is the pack's bug.
+        index = self.within.index_of(context.current)
+        if index is None:
+            raise ValueError(
+                f"current value {context.current} is not a point of"
+                f" {self.within}"
+            )
 
         candidates = [
             value
-            for value in self._reachable(current)
+            for value in self._reachable(index)
             if value not in context.exclude
         ]
         if not candidates:
@@ -349,20 +370,22 @@ class Step[D: DecimalValueClass]:
         return True
 
     def draws_from_a_range(self) -> bool:
-        """False: its range is the grid it moves on, not a draw."""
+        """False: it moves among its range's points, not picks one."""
 
         return False
 
-    def _reachable(self, current: Decimal) -> list[D]:
-        """Every value one move away and in the range, in a fixed order."""
+    def _reachable(self, index: int) -> list[D]:
+        """Every value one move from a point's index, in a fixed order."""
+
+        step = self.within.step
+        smallest = int(self.smallest // step)
+        largest = int(self.largest // step)
 
         reachable: list[D] = []
-        size = self.smallest
-        while size <= self.largest:
-            for payload in (current - size, current + size):
-                if self.within.low <= payload <= self.within.high:
-                    reachable.append(self.within.cls(payload))
-            size += self.within.step
+        for size in range(smallest, largest + 1):
+            for reached in (index - size, index + size):
+                if 0 <= reached < self.within.size():
+                    reachable.append(self.within.at(reached))
 
         # A size of zero lands on the current value from both sides.
         return list(dict.fromkeys(reachable))

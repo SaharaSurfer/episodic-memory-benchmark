@@ -26,7 +26,6 @@ from tests.packs.base.pack import (
     MOUNT_CODE,
     MOUNTED_ON,
     OPTICS,
-    RETIRE_TELESCOPE,
     TELESCOPE,
     TELESCOPE_BLOCK,
 )
@@ -57,6 +56,7 @@ from tests.packs.base.values import (
     RETIRED,
     SMALL,
     SOUTH,
+    STORED,
     Magnification,
 )
 from tests.packs.base.wording import worded
@@ -88,15 +88,10 @@ def _step_by(read: str, *values: ValueClass, pack: Pack = BASE_PACK) -> Pack:
     )
 
 
-def _retiring_only() -> Pack:
-    """The base pack whose telescope's one move retires it."""
+def _never_moved() -> Pack:
+    """The base pack whose telescope has no status moves."""
 
-    moves = tuple(
-        move
-        for move in TELESCOPE_BLOCK.status_moves
-        if move.name == RETIRE_TELESCOPE
-    )
-    telescope = replace(TELESCOPE_BLOCK, status_moves=moves)
+    telescope = replace(TELESCOPE_BLOCK, status_moves=())
 
     return worded(replace(BASE_PACK, types=(telescope, CAMERA_BLOCK)))
 
@@ -166,14 +161,6 @@ MIRRORS_BY_FINDER = ByValue(
 )
 DRAWS_MIRRORS_BY_FINDER = with_init_sampler(
     INSTALL_TELESCOPE, MIRROR_SIZE, MIRRORS_BY_FINDER
-)
-
-# The INIT draws only a low magnification, and the step from it a high one.
-STEPS_ONLY_TO_HIGH = with_step_sampler(
-    TELESCOPE,
-    MAGNIFICATION,
-    ByValue(MAGNIFICATION, {LOW: Choice((LOW, HIGH))}),
-    pack=with_init_sampler(INSTALL_TELESCOPE, MAGNIFICATION, Choice((LOW,))),
 )
 
 # The focal length is drawn by a plain `Choice` but changed by a `Step`.
@@ -263,15 +250,16 @@ BROKEN_PACKS = [
         id="step-no-branch-for-a-fixed-value",
     ),
     pytest.param(
-        # No move reaches an observing telescope, only the INIT's entry.
-        _step_by(CONDITION, RETIRED, pack=_retiring_only()),
+        # With no move, the status holds only the INIT's entry.
+        _step_by(CONDITION, RETIRED, pack=_never_moved()),
         (TELESCOPE, MAGNIFICATION, CONDITION, str(OBSERVING)),
         id="step-no-branch-for-the-entry-status",
     ),
     pytest.param(
-        _step_by(CONDITION, OBSERVING, REPAIRING),
-        (TELESCOPE, MAGNIFICATION, CONDITION, str(RETIRED)),
-        id="step-no-branch-for-a-status-a-move-reaches",
+        # Every status has a branch, but a move writes the status.
+        _step_by(CONDITION, OBSERVING, REPAIRING, RETIRED, STORED),
+        (TELESCOPE, MAGNIFICATION, CONDITION),
+        id="step-reads-a-status-a-move-writes",
     ),
     pytest.param(
         # The copied optics add nothing, the spare camera's `ByType` still
@@ -281,9 +269,10 @@ BROKEN_PACKS = [
         id="step-no-branch-for-a-by-type-value",
     ),
     pytest.param(
-        STEPS_ONLY_TO_HIGH,
-        (TELESCOPE, MAGNIFICATION, MAGNIFICATION, str(HIGH)),
-        id="step-no-branch-for-a-value-only-its-own-step-reaches",
+        # Every magnification has a branch, but a MUTATE extends it.
+        _step_by(MAGNIFICATION, LOW, HIGH, EXTREME),
+        (TELESCOPE, MAGNIFICATION, MAGNIFICATION),
+        id="step-reads-a-relation-a-mutate-extends",
     ),
     pytest.param(
         with_step_sampler(
@@ -340,13 +329,9 @@ PASSING_PACKS = [
         id="covers-what-a-nested-by-value-draws",
     ),
     pytest.param(
-        # No INIT or move reaches a stored telescope.
-        _step_by(CONDITION, OBSERVING, REPAIRING, RETIRED),
-        id="step-covers-every-status-an-init-or-move-reaches",
-    ),
-    pytest.param(
-        _step_by(MAGNIFICATION, LOW, HIGH, EXTREME),
-        id="step-reads-its-own-relation-covering-every-value",
+        # With no move, a stored telescope is never met.
+        _step_by(CONDITION, OBSERVING, pack=_never_moved()),
+        id="step-covers-the-entry-status-of-a-type-never-moved",
     ),
     pytest.param(
         # Followed, the copy would reach the telescope's refractor.

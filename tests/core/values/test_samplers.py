@@ -236,6 +236,47 @@ def test_a_step_drawn_as_a_first_value_is_an_error() -> None:
         draw(RATE_STEP, _stream())
 
 
+AMOUNTS_BY_FIVE = Range(
+    MonetaryAmount, Decimal("0"), Decimal("50"), Decimal("5")
+)
+
+
+@pytest.mark.parametrize(
+    ("smallest", "largest", "reason"),
+    [
+        pytest.param("-5", "10", "below zero", id="smallest-below-zero"),
+        pytest.param("15", "10", "above largest", id="smallest-above-largest"),
+        pytest.param("3", "10", "size 3 is not", id="smallest-off-the-step"),
+        pytest.param("5", "12", "size 12 is not", id="largest-off-the-step"),
+    ],
+)
+def test_a_step_with_bad_sizes_is_refused_when_built(
+    smallest: str, largest: str, reason: str
+) -> None:
+    with pytest.raises(ValueError, match=reason):
+        Step(AMOUNTS_BY_FIVE, Decimal(smallest), Decimal(largest))
+
+
+def test_a_step_whose_smallest_size_is_zero_is_built() -> None:
+    Step(AMOUNTS_BY_FIVE, Decimal("0"), Decimal("10"))
+
+
+@pytest.mark.parametrize(
+    "current",
+    [
+        pytest.param("37", id="between-points"),
+        pytest.param("80", id="above-the-range"),
+    ],
+)
+def test_a_step_from_a_value_not_a_point_of_its_range_is_an_error(
+    current: str,
+) -> None:
+    sampler = Step(AMOUNTS_BY_FIVE, Decimal("5"), Decimal("10"))
+
+    with pytest.raises(ValueError, match="not a point of"):
+        draw_step(sampler, _amount(current), _stream())
+
+
 def test_a_choice_never_returns_an_excluded_value() -> None:
     stream = _stream()
     excluded = FEES[:3]
@@ -481,7 +522,7 @@ def _nested(leaf: Sampler[InterestRate]) -> Sampler[InterestRate]:
     [
         pytest.param(Choice(FEES), False, False, id="choice"),
         pytest.param(SAVINGS_RATES, False, True, id="range"),
-        # Its range is the grid it moves on, not a draw.
+        # It moves among its range's points, not picks one.
         pytest.param(RATE_STEP, True, False, id="step"),
         pytest.param(PRODUCTS, False, False, id="by-value-of-choices"),
         pytest.param(
