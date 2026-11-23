@@ -3,10 +3,11 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from itertools import combinations
-from typing import cast
+from typing import ClassVar, Protocol, cast
 
 from mbench.core.values.protocol import (
     DecimalValueClass,
+    PackValueClass,
     ValueClass,
     Zone,
     ZonedValueClass,
@@ -61,9 +62,6 @@ def equality_is_canonical(case: ClassCase[ValueClass]) -> None:
     for a, b in case.equal_pairs:
         assert a == b, f"equal values compare unequal: {a}, {b}"
         assert hash(a) == hash(b), f"equal values hash differently: {a}, {b}"
-        assert a.render() == b.render(), (
-            f"equal values render differently: {a}, {b}"
-        )
 
     # Without a payload in the protocol, a repeated example and an
     # __eq__ that merges values look the same from here.
@@ -71,10 +69,19 @@ def equality_is_canonical(case: ClassCase[ValueClass]) -> None:
         assert a != b, f"valid examples compare equal: {a}, {b}"
 
 
+def equal_values_render_alike(case: ClassCase[ValueClass]) -> None:
+    """Equal pairs render to one string."""
+
+    for a, b in case.equal_pairs:
+        assert _rendered(a).render() == _rendered(b).render(), (
+            f"equal values render differently: {a}, {b}"
+        )
+
+
 def distinct_values_render_differently(case: ClassCase[ValueClass]) -> None:
     """No two distinct valid values render to one string."""
 
-    for a, b in combinations(case.valid, 2):
+    for a, b in combinations(map(_rendered, case.valid), 2):
         assert a.render() != b.render(), (
             f"distinct values render alike: {a}, {b} as {a.render()!r}"
         )
@@ -148,6 +155,9 @@ VALUE_CHECKS: list[ContractCheck] = [
     valid_values_are_accepted,
     invalid_values_are_refused,
     equality_is_canonical,
+]
+RENDER_CHECKS: list[ContractCheck] = [
+    equal_values_render_alike,
     distinct_values_render_differently,
 ]
 ZONE_CHECKS: list[ContractCheck] = [
@@ -157,7 +167,9 @@ ZONE_CHECKS: list[ContractCheck] = [
 DECIMAL_CHECKS: list[ContractCheck] = [
     decimal_values_rebuild_from_their_payload,
 ]
-CONTRACT_CHECKS: list[ContractCheck] = VALUE_CHECKS + ZONE_CHECKS
+CONTRACT_CHECKS: list[ContractCheck] = (
+    VALUE_CHECKS + RENDER_CHECKS + ZONE_CHECKS
+)
 
 
 def checks_for(case: ClassCase[ValueClass]) -> list[ContractCheck]:
@@ -167,6 +179,8 @@ def checks_for(case: ClassCase[ValueClass]) -> list[ContractCheck]:
     decimal = bool(case.valid) and all(map(_holds_decimal, case.valid))
 
     checks = list(VALUE_CHECKS)
+    if _has_render_hint(case.cls):
+        checks += RENDER_CHECKS
     if zoned or case.near_pairs or case.far_pairs:
         checks += ZONE_CHECKS
     if decimal:
@@ -175,7 +189,13 @@ def checks_for(case: ClassCase[ValueClass]) -> list[ContractCheck]:
     return checks
 
 
-def duplicate_tags(classes: Iterable[type[ValueClass]]) -> list[str]:
+class Tagged(Protocol):
+    """Anything the log tells apart by its tag: a value class, a conflict."""
+
+    tag: ClassVar[str]
+
+
+def duplicate_tags(classes: Iterable[type[Tagged]]) -> list[str]:
     """Tags that more than one of the classes carries, sorted."""
 
     counts = Counter(cls.tag for cls in classes)
@@ -187,6 +207,21 @@ def _assert_examples_are_of_the_class(case: ClassCase[ValueClass]) -> None:
 
     strays = [v for v in case.examples() if type(v) is not case.cls]
     assert strays == [], f"not a value of {case.cls.__name__}: {strays}"
+
+
+def _has_render_hint(cls: type[ValueClass]) -> bool:
+    """Whether the class says its values through `render()`."""
+
+    # Not `issubclass` with PackValueClass: a protocol with data members,
+    # as its class tag, cannot be checked against a class.
+    return callable(getattr(cls, "render", None))
+
+
+def _rendered(value: ValueClass) -> PackValueClass:
+    """The value as one with a render hint, failing if its class has none."""
+
+    assert isinstance(value, PackValueClass), f"has no render hint: {value}"
+    return value
 
 
 def _zoned(value: ValueClass) -> ZonedValueClass:

@@ -5,8 +5,8 @@ from decimal import Decimal, InvalidOperation
 from typing import ClassVar, Self
 
 from mbench.core.values.protocol import (
+    PackValueClass,
     UniquenessScope,
-    ValueClass,
     Zone,
     ZonedValueClass,
 )
@@ -50,7 +50,7 @@ def _two_places(payload: Decimal) -> Decimal:
 
 
 @dataclass(frozen=True)
-class _TwoPlaceDecimal(ValueClass):
+class _TwoPlaceDecimal(PackValueClass):
     """A decimal stored to exactly two places, so 26.4 and 26.40 are one."""
 
     payload: Decimal
@@ -105,7 +105,7 @@ class InterestRate(_TwoPlaceDecimal):
 
 
 @dataclass(frozen=True)
-class _DigitString(ZonedValueClass):
+class _DigitString(ZonedValueClass, PackValueClass):
     """A fixed number of digits, whose lookalikes are one slip away."""
 
     DIGITS: ClassVar[re.Pattern[str]]
@@ -181,7 +181,7 @@ def _digit_lookalikes(digits: str) -> set[str]:
 
 
 @dataclass(frozen=True)
-class _Classification(ZonedValueClass):
+class _Classification(ZonedValueClass, PackValueClass):
     """One member of a short list of kinds, none of which looks like another."""
 
     MEMBERS: ClassVar[frozenset[str]]
@@ -235,7 +235,7 @@ class CaseKind(_Classification):
 
 
 @dataclass(frozen=True)
-class ProductName(ValueClass):
+class ProductName(PackValueClass):
     """The name of an account's product, from the pack's product lists."""
 
     tag: ClassVar[str] = "product_name"
@@ -256,7 +256,7 @@ class ProductName(ValueClass):
 
 
 @dataclass(frozen=True)
-class LifecycleStatus(ValueClass):
+class LifecycleStatus(PackValueClass):
     """Where an entity is in its life, every type's statuses are here."""
 
     tag: ClassVar[str] = "lifecycle_status"

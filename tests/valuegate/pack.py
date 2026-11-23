@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from mbench.core.values.protocol import ValueClass
+from mbench.core.values.protocol import PackValueClass
 from mbench.packs.spec import (
     Actor,
     EntityType,
@@ -14,7 +14,7 @@ from mbench.packs.spec import (
 
 
 @dataclass(frozen=True)
-class WickLength(ValueClass):
+class WickLength(PackValueClass):
     """How far a wick stands out of its lantern."""
 
     tag: ClassVar[str] = "wick_length"

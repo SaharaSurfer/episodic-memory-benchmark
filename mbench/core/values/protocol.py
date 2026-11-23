@@ -22,7 +22,7 @@ class Zone(Enum):
 
 class ValueClass(Protocol):
     """
-    What a pack's value class provides.
+    What every value class provides, the core's and a pack's.
 
     Equality is canonical: two values are equal iff they are the same
     value of the same class, so `==` and `hash` serve scoring and
@@ -38,6 +38,11 @@ class ValueClass(Protocol):
     def is_valid(self) -> bool:
         """Whether the payload meets the class invariant."""
         ...
+
+
+@runtime_checkable
+class PackValueClass(ValueClass, Protocol):
+    """A pack's value class, which says itself through its render hint."""
 
     def render(self) -> str:
         """The exact string the dialogue says for this value."""

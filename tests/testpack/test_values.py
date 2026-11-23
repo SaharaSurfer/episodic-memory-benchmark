@@ -3,6 +3,8 @@ from typing import Any
 
 import pytest
 
+from mbench.core.values.contested import Contested
+from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import UniquenessScope
 from tests.testpack.values import (
     CardType,
@@ -161,8 +163,10 @@ def test_each_class_honours_the_contract(
     check(case)
 
 
-def test_the_test_pack_tags_are_distinct() -> None:
-    assert duplicate_tags([case.cls for case in CASES]) == []
+def test_the_test_pack_and_core_tags_are_distinct() -> None:
+    classes = [case.cls for case in CASES]
+
+    assert duplicate_tags([*classes, DayOffset, Contested]) == []
 
 
 def test_a_rate_and_an_amount_with_one_number_are_not_equal() -> None:

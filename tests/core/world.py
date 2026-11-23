@@ -24,7 +24,12 @@ from mbench.core.records.log import (
     Log,
     Record,
 )
-from mbench.core.values.protocol import ValueClass, Zone, ZonedValueClass
+from mbench.core.values.protocol import (
+    PackValueClass,
+    ValueClass,
+    Zone,
+    ZonedValueClass,
+)
 from mbench.packs.spec import (
     Copy,
     EntityType,
@@ -488,7 +493,7 @@ def with_role_filter(pack: LoadedPack, role_filter: RoleFilter) -> LoadedPack:
 
 
 @dataclass(frozen=True)
-class BranchName(ZonedValueClass):
+class BranchName(ZonedValueClass, PackValueClass):
     """A name without a uniqueness scope, the same zone ignoring case."""
 
     tag: ClassVar[str] = "branch_name"

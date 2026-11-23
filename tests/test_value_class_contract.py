@@ -5,15 +5,22 @@ from typing import Any, ClassVar, Self
 
 import pytest
 
-from mbench.core.values.protocol import ValueClass, Zone, ZonedValueClass
+from mbench.core.values.protocol import (
+    PackValueClass,
+    ValueClass,
+    Zone,
+    ZonedValueClass,
+)
 from tests.value_class_contract import (
     CONTRACT_CHECKS,
+    RENDER_CHECKS,
     VALUE_CHECKS,
     ClassCase,
     checks_for,
     decimal_values_rebuild_from_their_payload,
     distinct_values_render_differently,
     duplicate_tags,
+    equal_values_render_alike,
     equality_is_canonical,
     invalid_values_are_refused,
     near_generator_yields_only_near_values,
@@ -23,7 +30,7 @@ from tests.value_class_contract import (
 
 
 @dataclass(frozen=True)
-class Digit(ZonedValueClass):
+class Digit(ZonedValueClass, PackValueClass):
     """A digit. Neighbours on the number line are lookalikes."""
 
     tag: ClassVar[str] = "digit"
@@ -181,7 +188,7 @@ class NearMissesTheOneAbove(Digit):
 
 
 @dataclass(frozen=True)
-class NoZones(ValueClass):
+class NoZones(PackValueClass):
     """A digit with no zones at all."""
 
     tag: ClassVar[str] = "digit"
@@ -250,7 +257,7 @@ def test_a_class_whose_equal_values_render_differently_fails() -> None:
     )
 
     with pytest.raises(AssertionError, match="equal values render differently"):
-        equality_is_canonical(case)
+        equal_values_render_alike(case)
 
 
 def test_a_case_whose_valid_examples_repeat_a_value_fails() -> None:
@@ -307,9 +314,43 @@ def test_zone_checks_apply_to_classes_with_zones_or_zone_examples() -> None:
     )
     zoned = ClassCase(Digit, valid=[Digit(1)], invalid=[])
 
-    assert checks_for(plain) == VALUE_CHECKS
+    assert checks_for(plain) == VALUE_CHECKS + RENDER_CHECKS
     assert checks_for(with_pairs) == CONTRACT_CHECKS
     assert checks_for(zoned) == CONTRACT_CHECKS
+
+
+@dataclass(frozen=True)
+class Unrendered(ValueClass):
+    """A digit with no render hint, said by something else."""
+
+    tag: ClassVar[str] = "unrendered"
+    payload: int
+
+    def is_valid(self) -> bool:
+        """A digit is 0 to 9."""
+
+        return 0 <= self.payload <= 9
+
+
+UNRENDERED_CASE = ClassCase(
+    Unrendered,
+    valid=[Unrendered(0), Unrendered(3)],
+    invalid=[Unrendered(10)],
+    equal_pairs=[(Unrendered(4), Unrendered(4))],
+)
+
+
+def test_a_class_without_a_render_hint_gets_no_render_checks() -> None:
+    assert checks_for(UNRENDERED_CASE) == VALUE_CHECKS
+
+
+def test_canonical_equality_holds_for_a_class_without_a_render_hint() -> None:
+    equality_is_canonical(UNRENDERED_CASE)
+
+
+def test_a_render_check_on_a_class_without_a_render_hint_fails() -> None:
+    with pytest.raises(AssertionError, match="has no render hint"):
+        distinct_values_render_differently(UNRENDERED_CASE)
 
 
 def test_a_near_generator_that_yields_the_value_itself_fails() -> None:
@@ -341,7 +382,7 @@ def test_classes_with_their_own_tags_are_not_reported() -> None:
 
 
 @dataclass(frozen=True)
-class Dollars(ValueClass):
+class Dollars(PackValueClass):
     """Whole and part dollars, as a decimal."""
 
     tag: ClassVar[str] = "dollars"
@@ -359,7 +400,7 @@ class Dollars(ValueClass):
 
 
 @dataclass(frozen=True)
-class PayloadInCents(ValueClass):
+class PayloadInCents(PackValueClass):
     """Built from dollars, but reports its payload in cents."""
 
     tag: ClassVar[str] = "payload_in_cents"
