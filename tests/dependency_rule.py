@@ -5,7 +5,6 @@ from typing import NamedTuple
 
 from mbench.packs.spec import LoadedPack
 
-ALLOWED_PACK_MODULE = "spec"
 WORD = re.compile(r"[A-Za-z_]\w*")
 
 
@@ -38,8 +37,8 @@ def declared_names(pack: LoadedPack) -> set[str]:
     }
 
 
-def pack_imports_beyond_spec(package_root: Path) -> list[ForbiddenImport]:
-    """Imports outside `packs/` that reach any pack module but the spec."""
+def concrete_pack_imports(package_root: Path) -> list[ForbiddenImport]:
+    """Imports of a concrete pack from any module outside that pack."""
 
     package = package_root.name
     packs_prefix = f"{package}.packs."
@@ -47,9 +46,7 @@ def pack_imports_beyond_spec(package_root: Path) -> list[ForbiddenImport]:
 
     for path in sorted(package_root.rglob("*.py")):
         relative = path.relative_to(package_root)
-        if relative.parts[0] == "packs":
-            continue
-
+        own_pack = _concrete_pack_of(package_root, relative)
         importer, importer_package = _module_and_package(package, relative)
         tree = ast.parse(path.read_text())
 
@@ -57,11 +54,27 @@ def pack_imports_beyond_spec(package_root: Path) -> list[ForbiddenImport]:
             if not imported.startswith(packs_prefix):
                 continue
 
-            pack_module = imported.removeprefix(packs_prefix).split(".")[0]
-            if pack_module != ALLOWED_PACK_MODULE:
+            pack = imported.removeprefix(packs_prefix).split(".")[0]
+            if _is_concrete_pack(package_root, pack) and pack != own_pack:
                 forbidden.append(ForbiddenImport(importer, imported))
 
     return forbidden
+
+
+def _is_concrete_pack(package_root: Path, name: str) -> bool:
+    """Whether `packs.<name>` is a subpackage, not a pack machinery module."""
+
+    return (package_root / "packs" / name / "__init__.py").is_file()
+
+
+def _concrete_pack_of(package_root: Path, relative: Path) -> str | None:
+    """The concrete pack a module belongs to, if it belongs to one."""
+
+    parts = relative.parts
+    if parts[0] != "packs" or len(parts) < 3:
+        return None
+
+    return parts[1] if _is_concrete_pack(package_root, parts[1]) else None
 
 
 def pack_names_written(
@@ -75,7 +88,7 @@ def pack_names_written(
     # written: an identifier, an attribute, inside a string or in a comment.
     for path in sorted(package_root.rglob("*.py")):
         relative = path.relative_to(package_root)
-        if relative.parts[0] == "packs" and len(relative.parts) > 2:
+        if _concrete_pack_of(package_root, relative) is not None:
             continue
 
         module, _ = _module_and_package(package_root.name, relative)

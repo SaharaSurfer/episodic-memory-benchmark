@@ -15,8 +15,8 @@ from mbench.packs.spec import (
 from tests.dependency_rule import (
     ForbiddenImport,
     WrittenName,
+    concrete_pack_imports,
     declared_names,
-    pack_imports_beyond_spec,
     pack_names_written,
 )
 from tests.testpack.pack import LOADED_PACK as FINANCE_SUBSET
@@ -43,91 +43,130 @@ def _package(tmp_path: Path, core_source: str) -> Path:
     return root
 
 
-def test_outside_packs_the_package_imports_only_the_pack_spec() -> None:
-    assert pack_imports_beyond_spec(PACKAGE_ROOT) == []
+def test_no_module_outside_a_concrete_pack_imports_one() -> None:
+    assert concrete_pack_imports(PACKAGE_ROOT) == []
 
 
-def test_an_absolute_import_of_a_concrete_pack_is_reported(
-    tmp_path: Path,
-) -> None:
-    root = _package(tmp_path, "import mbench.packs.finance\n")
-
-    assert pack_imports_beyond_spec(root) == [
-        ForbiddenImport("mbench.core.legality", "mbench.packs.finance")
-    ]
-
-
-def test_importing_a_concrete_pack_from_packs_is_reported(
-    tmp_path: Path,
-) -> None:
-    root = _package(tmp_path, "from mbench.packs import finance\n")
-
-    assert pack_imports_beyond_spec(root) == [
-        ForbiddenImport("mbench.core.legality", "mbench.packs.finance")
-    ]
-
-
-def test_a_relative_import_of_a_concrete_pack_is_reported(
-    tmp_path: Path,
-) -> None:
-    root = _package(
-        tmp_path,
-        "from ..packs.finance import types\nfrom ..packs import finance\n",
-    )
-
-    assert pack_imports_beyond_spec(root) == [
-        ForbiddenImport("mbench.core.legality", "mbench.packs.finance.types"),
-        ForbiddenImport("mbench.core.legality", "mbench.packs.finance"),
-    ]
-
-
-def test_a_relative_import_in_a_package_init_is_reported(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("path", "source", "importer", "imported"),
+    [
+        (
+            "core/legality.py",
+            "import mbench.packs.finance\n",
+            "mbench.core.legality",
+            "mbench.packs.finance",
+        ),
+        (
+            "core/legality.py",
+            "from mbench.packs import finance\n",
+            "mbench.core.legality",
+            "mbench.packs.finance",
+        ),
+        (
+            "core/legality.py",
+            "from ..packs.finance import types\n",
+            "mbench.core.legality",
+            "mbench.packs.finance.types",
+        ),
+        (
+            "core/legality.py",
+            "from ..packs import finance\n",
+            "mbench.core.legality",
+            "mbench.packs.finance",
+        ),
+        (
+            "core/__init__.py",
+            "from ..packs.finance import types\n",
+            "mbench.core",
+            "mbench.packs.finance.types",
+        ),
+        (
+            "core/legality.py",
+            "def f() -> None:\n    import mbench.packs.finance\n",
+            "mbench.core.legality",
+            "mbench.packs.finance",
+        ),
+    ],
+    ids=[
+        "absolute",
+        "from_packs",
+        "relative_submodule",
+        "relative_from_packs",
+        "relative_in_package_init",
+        "nested_in_function",
+    ],
+)
+def test_an_import_of_a_concrete_pack_is_reported_however_written(
+    tmp_path: Path, path: str, source: str, importer: str, imported: str
 ) -> None:
     root = _package(tmp_path, "")
-    _write(root, "core/__init__.py", "from ..packs.finance import types\n")
+    _write(root, path, source)
 
-    assert pack_imports_beyond_spec(root) == [
-        ForbiddenImport("mbench.core", "mbench.packs.finance.types")
-    ]
+    assert concrete_pack_imports(root) == [ForbiddenImport(importer, imported)]
 
 
-def test_an_import_nested_in_a_function_is_reported(tmp_path: Path) -> None:
-    root = _package(
-        tmp_path, "def f() -> None:\n    import mbench.packs.finance\n"
-    )
-
-    assert pack_imports_beyond_spec(root) == [
-        ForbiddenImport("mbench.core.legality", "mbench.packs.finance")
-    ]
-
-
-def test_importing_the_pack_spec_is_allowed(tmp_path: Path) -> None:
+def test_importing_the_pack_machinery_is_allowed(tmp_path: Path) -> None:
     root = _package(
         tmp_path,
+        "import mbench.packs\n"
         "from mbench.packs.spec import LoadedPack\n"
         "from ..packs import spec\n"
-        "import mbench.packs\n",
+        "from mbench.packs import loader, checks\n"
+        "from mbench.packs.loader import load\n"
+        "import mbench.packs.checks\n",
     )
+    _write(root, "packs/loader.py")
+    _write(root, "packs/checks.py")
 
-    assert pack_imports_beyond_spec(root) == []
+    assert concrete_pack_imports(root) == []
+
+
+@pytest.mark.parametrize(
+    ("layout", "reported"),
+    [
+        ("packs/lamps/__init__.py", True),
+        ("packs/lamps.py", False),
+        ("packs/lamps/notes.txt", False),
+    ],
+    ids=["subpackage", "module", "directory_without_init"],
+)
+def test_only_a_subpackage_of_packs_is_a_concrete_pack(
+    tmp_path: Path, layout: str, reported: bool
+) -> None:
+    root = _package(tmp_path, "import mbench.packs.lamps\n")
+    _write(root, layout)
+
+    expected = [ForbiddenImport("mbench.core.legality", "mbench.packs.lamps")]
+    assert concrete_pack_imports(root) == (expected if reported else [])
 
 
 def test_a_concrete_pack_may_import_itself(tmp_path: Path) -> None:
     root = _package(tmp_path, "")
     _write(root, "packs/finance/pack.py", "from mbench.packs import finance\n")
 
-    assert pack_imports_beyond_spec(root) == []
+    assert concrete_pack_imports(root) == []
 
 
-def test_importing_pack_code_other_than_the_spec_is_reported(
+def test_the_pack_machinery_importing_a_concrete_pack_is_reported(
     tmp_path: Path,
 ) -> None:
-    root = _package(tmp_path, "from mbench.packs import loader, checks\n")
+    root = _package(tmp_path, "")
+    _write(root, "packs/loader.py", "from .finance import pack\n")
 
-    assert pack_imports_beyond_spec(root) == [
-        ForbiddenImport("mbench.core.legality", "mbench.packs.loader"),
-        ForbiddenImport("mbench.core.legality", "mbench.packs.checks"),
+    assert concrete_pack_imports(root) == [
+        ForbiddenImport("mbench.packs.loader", "mbench.packs.finance.pack")
+    ]
+
+
+def test_a_concrete_pack_importing_another_is_reported(
+    tmp_path: Path,
+) -> None:
+    root = _package(tmp_path, "")
+    _write(root, "packs/lamps/__init__.py")
+    _write(root, "packs/finance/pack.py", "from ..lamps import types\n")
+
+    assert concrete_pack_imports(root) == [
+        ForbiddenImport("mbench.packs.finance.pack", "mbench.packs.lamps.types")
     ]
 
 
