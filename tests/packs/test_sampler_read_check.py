@@ -22,9 +22,10 @@ from tests.packs.base.pack import (
     MOUNT_CODE,
     MOUNT_CODES,
     OPTICS,
+    TELESCOPE,
     TELESCOPE_BLOCK,
 )
-from tests.packs.base.samplers import with_init_sampler
+from tests.packs.base.samplers import with_init_sampler, with_step_sampler
 from tests.packs.base.values import (
     EXTREME,
     GIANT,
@@ -121,7 +122,15 @@ READS_A_LATER_RELATION_IN_A_BRANCH = with_init_sampler(
 # INIT reads only what it drew itself.
 READS_WHAT_ONLY_ANOTHER_INIT_DREW = _with_second_telescope_init()
 
-# Per mistake, a pack holding it and the INIT, relation and read it breaks.
+# A next magnification reading the camera's model, which no telescope has.
+STEPS_READING_A_RELATION_THE_TYPE_LACKS = with_step_sampler(
+    TELESCOPE,
+    MAGNIFICATION,
+    ByValue(MODEL, {PINHOLE: MAGNIFICATIONS, REFLEX: MAGNIFICATIONS}),
+)
+
+# Per mistake, a pack holding it and the sampler's key (its INIT or, for a
+# step sampler, its type, then its relation) and the read it breaks.
 BROKEN_PACKS = [
     pytest.param(
         READS_A_LATER_RELATION,
@@ -148,6 +157,11 @@ BROKEN_PACKS = [
         (REINSTALL_TELESCOPE, MAGNIFICATION, MIRROR_SIZE),
         id="reads-what-only-another-init-drew",
     ),
+    pytest.param(
+        STEPS_READING_A_RELATION_THE_TYPE_LACKS,
+        (TELESCOPE, MAGNIFICATION, MODEL),
+        id="steps-reading-a-relation-its-type-lacks",
+    ),
 ]
 
 # The finder lens is fixed, and fixed values are written before any draw.
@@ -171,11 +185,16 @@ READS_THE_ENTRY_STATUS = with_init_sampler(
     ByValue(CONDITION, {OBSERVING: MAGNIFICATIONS}),
 )
 
-# Per read the INIT has set before the draw, a pack whose sampler reads it.
+# Per read set by the time of the draw, a pack whose sampler reads it. At
+# step time every relation of the type is set.
 PASSING_PACKS = [
     pytest.param(READS_A_FIXED_RELATION, id="reads-a-fixed-relation"),
     pytest.param(READS_AN_EARLIER_RELATION, id="reads-an-earlier-relation"),
     pytest.param(READS_THE_ENTRY_STATUS, id="reads-the-entry-status"),
+    pytest.param(
+        with_step_sampler(TELESCOPE, MAGNIFICATION, MAGNIFICATIONS_BY_MIRROR),
+        id="steps-reading-another-relation-of-its-type",
+    ),
 ]
 
 
@@ -191,5 +210,5 @@ def test_a_sampler_reading_what_is_not_yet_set_fails_only_its_check(
 
 
 @pytest.mark.parametrize("pack", PASSING_PACKS)
-def test_a_sampler_reading_what_its_init_set_before_loads(pack: Pack) -> None:
+def test_a_sampler_reading_what_is_set_by_its_draw_loads(pack: Pack) -> None:
     load(pack)

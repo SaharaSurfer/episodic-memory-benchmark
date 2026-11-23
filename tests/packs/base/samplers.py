@@ -1,9 +1,20 @@
 from dataclasses import replace
+from decimal import Decimal
 from typing import Any
 
-from mbench.core.values.samplers import Sampler
-from mbench.packs.declared import Pack
-from tests.packs.base.pack import BASE_PACK
+from mbench.core.values.day_offset import DayOffset
+from mbench.core.values.samplers import Range, Sampler
+from mbench.packs.declared import Pack, Rel, Sampled
+from tests.packs.base.pack import (
+    BASE_PACK,
+    CAMERA_BLOCK,
+    INSTALL_TELESCOPE,
+    TELESCOPE_BLOCK,
+)
+
+INSTALLED_ON = "installedOn"
+INSTALL_DAYS = Range(DayOffset, Decimal(-7), Decimal(-1), Decimal(1))
+EVERY_INSTALL_DAY = tuple(map(INSTALL_DAYS.at, range(INSTALL_DAYS.size())))
 
 
 def with_init_sampler(
@@ -19,13 +30,45 @@ def with_init_sampler(
 
 
 def with_step_sampler(
-    entity_type: str, relation: str, sampler: Sampler[Any]
+    entity_type: str,
+    relation: str,
+    sampler: Sampler[Any],
+    pack: Pack = BASE_PACK,
 ) -> Pack:
-    """The base pack whose type steps the relation with this sampler."""
+    """The pack, the base one by default, whose type steps with this sampler."""
 
-    values = BASE_PACK.values
+    values = pack.values
     step_samplers = {**values.step_samplers, (entity_type, relation): sampler}
 
+    return replace(pack, values=replace(values, step_samplers=step_samplers))
+
+
+def drawing_the_install_day(
+    sampler: Sampler[DayOffset], extended_by: str | None = None
+) -> Pack:
+    """The base pack whose telescope draws its install day by this sampler."""
+
+    rel = Rel(DayOffset, extended_by=extended_by)
+
+    (install,) = TELESCOPE_BLOCK.inits
+    telescope = replace(
+        TELESCOPE_BLOCK,
+        relations={**TELESCOPE_BLOCK.relations, INSTALLED_ON: rel},
+        inits=(
+            replace(
+                install,
+                provenance={**install.provenance, INSTALLED_ON: Sampled()},
+            ),
+        ),
+    )
+    # Drawn first, so the magnification may read it.
+    init_samplers = {
+        (INSTALL_TELESCOPE, INSTALLED_ON): sampler,
+        **BASE_PACK.values.init_samplers,
+    }
+
     return replace(
-        BASE_PACK, values=replace(values, step_samplers=step_samplers)
+        BASE_PACK,
+        types=(telescope, CAMERA_BLOCK),
+        values=replace(BASE_PACK.values, init_samplers=init_samplers),
     )

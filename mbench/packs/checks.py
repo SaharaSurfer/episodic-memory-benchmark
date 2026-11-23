@@ -8,7 +8,7 @@ from typing import Any
 
 from mbench.core.records.log import CONTEST, READ
 from mbench.core.values.protocol import ValueClass
-from mbench.core.values.samplers import ByValue, Choice, Range, Sampler
+from mbench.core.values.samplers import ByValue, Choice, Range, Sampler, Step
 from mbench.packs.declared import (
     Dialogue,
     Fixed,
@@ -45,16 +45,18 @@ class Check(Enum):
     )
     SAMPLER_READS_WHAT_IS_SET = (
         "a first-value sampler reads only relations its INIT fixes or draws"
-        " earlier, never a derived one, so every draw has what it reads"
+        " earlier, never a derived one, and a step sampler only relations of"
+        " its type, so every draw has what it reads"
     )
     POOL_OF_THE_RELATIONS_CLASS = (
         "every pool a sampler names, nested ones included, exists and holds"
         " the class of the relation the sampler draws"
     )
     BRANCH_FOR_EVERY_VALUE = (
-        "a first-value `ByValue` has a branch for every value its read"
-        " relation can hold, and never reads one drawn by a `Range`, so no"
-        " draw finds itself without a branch"
+        "a `ByValue`, first-value or step, has a branch for every value its"
+        " read relation can hold by then, and never reads one drawn by a"
+        " `Range` (or, at step time, a `Step`), so no draw finds itself"
+        " without a branch"
     )
     ANCHOR_ON_EVERY_TYPE = (
         "every type has an anchor, so an entity of it can always be named"
@@ -422,6 +424,12 @@ def _anchorless_failures(pack: Pack) -> Iterator[Failure]:
 
 
 def _sampler_read_failures(pack: Pack) -> Iterator[Failure]:
+    """Each read of a relation not set by the time its sampler draws."""
+
+    return chain(_first_read_failures(pack), _step_read_failures(pack))
+
+
+def _first_read_failures(pack: Pack) -> Iterator[Failure]:
     """Each read of a relation its INIT has not set before the draw."""
 
     inits = {
@@ -436,6 +444,21 @@ def _sampler_read_failures(pack: Pack) -> Iterator[Failure]:
         for read in sorted(set(_reads(sampler)) - set_before):
             yield Failure(
                 Check.SAMPLER_READS_WHAT_IS_SET, (name, relation, read)
+            )
+
+
+def _step_read_failures(pack: Pack) -> Iterator[Failure]:
+    """Each read, by a step sampler, of a relation its type lacks."""
+
+    blocks = {block.name: block for block in pack.types}
+
+    # Every INIT sets every relation of its type, so at step time each one
+    # is set, the stepped relation itself included.
+    for (entity_type, relation), sampler in pack.values.step_samplers.items():
+        relations = blocks[entity_type].relations
+        for read in sorted(set(_reads(sampler)) - relations.keys()):
+            yield Failure(
+                Check.SAMPLER_READS_WHAT_IS_SET, (entity_type, relation, read)
             )
 
 
@@ -500,6 +523,12 @@ def _pools(sampler: Sampler[Any]) -> Iterator[str]:
 
 
 def _branch_failures(pack: Pack) -> Iterator[Failure]:
+    """Each value a `ByValue` can meet with no branch, and each `Range` read."""
+
+    return chain(_first_branch_failures(pack), _step_branch_failures(pack))
+
+
+def _first_branch_failures(pack: Pack) -> Iterator[Failure]:
     """Each value a first-value `ByValue` can meet with no branch for it."""
 
     inits = {
@@ -519,7 +548,8 @@ def _branch_failures(pack: Pack) -> Iterator[Failure]:
                 produced = {fixed[read]}
             elif read in drawn[name]:
                 source = drawn[name][read]
-                if _draws_by_range(source):
+                # A `Step` needs a current value, which a first one lacks.
+                if _draws_by(source, Range):
                     broken.add((name, relation, read))
                     continue
                 cls = block.relations[read].cls
@@ -536,6 +566,78 @@ def _branch_failures(pack: Pack) -> Iterator[Failure]:
         drawn[name][relation] = sampler
         for names in sorted(broken):
             yield Failure(Check.BRANCH_FOR_EVERY_VALUE, names)
+
+
+def _step_branch_failures(pack: Pack) -> Iterator[Failure]:
+    """Each value a step `ByValue` can meet with no branch for it."""
+
+    blocks = {block.name: block for block in pack.types}
+
+    for (entity_type, relation), sampler in pack.values.step_samplers.items():
+        block = blocks[entity_type]
+
+        # A `ByValue` met twice in one sampler is reported once.
+        broken = set[tuple[str, ...]]()
+        for by_value in _by_values(sampler):
+            read = by_value.relation
+            # A read of a relation the type lacks is the reads' check to
+            # report.
+            if read not in block.relations:
+                continue
+
+            held = _held_at_step(pack, block, read)
+            if held is None:
+                broken.add((entity_type, relation, read))
+                continue
+
+            broken |= {
+                (entity_type, relation, read, str(value))
+                for value in held - by_value.branches.keys()
+            }
+
+        for names in sorted(broken):
+            yield Failure(Check.BRANCH_FOR_EVERY_VALUE, names)
+
+
+def _held_at_step(
+    pack: Pack, block: TypeBlock, relation: str
+) -> set[ValueClass] | None:
+    """What a relation holds at step time; None if a `Range`/`Step` draws it."""
+
+    held = set[ValueClass]()
+    samplers = list[Sampler[Any]]()
+
+    for init in block.inits:
+        fixed = _fixed_values(init, block)
+        provenance = init.provenance.get(relation)
+        # A copied value comes from another entity, perhaps of this type,
+        # so it is not followed and adds nothing.
+        if relation in fixed:
+            held.add(fixed[relation])
+        elif isinstance(provenance, ByType):
+            held |= set(provenance.values.values())
+        elif isinstance(provenance, Sampled):
+            # A sampler missing for its relation is the recipes' check to
+            # report.
+            first = pack.values.init_samplers.get((init.name, relation))
+            if first is not None:
+                samplers.append(first)
+
+    if relation == block.status:
+        held |= {move.to for move in block.status_moves}
+    if block.relations[relation].extended_by is not None:
+        step = pack.values.step_samplers.get((block.name, relation))
+        if step is not None:
+            samplers.append(step)
+
+    if any(_draws_by(sampler, Range, Step) for sampler in samplers):
+        return None
+
+    cls = block.relations[relation].cls
+    for sampler in samplers:
+        held |= set(_producible(sampler, pack.values, cls))
+
+    return held
 
 
 def _fixed_values(init: Init, block: TypeBlock) -> dict[str, ValueClass]:
@@ -561,16 +663,17 @@ def _by_values(sampler: Sampler[Any]) -> Iterator[ByValue[Any]]:
             yield from _by_values(branch)
 
 
-def _draws_by_range(sampler: Sampler[Any]) -> bool:
-    """Whether the sampler, or some branch of it, draws by a `Range`."""
+def _draws_by(sampler: Sampler[Any], *kinds: type[Sampler[Any]]) -> bool:
+    """Whether the sampler, or some branch of it, is of one of these kinds."""
 
-    match sampler:
-        case Range():
-            return True
-        case ByValue():
-            return any(map(_draws_by_range, sampler.branches.values()))
-        case _:
-            return False
+    if isinstance(sampler, kinds):
+        return True
+    if isinstance(sampler, ByValue):
+        return any(
+            _draws_by(branch, *kinds) for branch in sampler.branches.values()
+        )
+
+    return False
 
 
 def _producible(

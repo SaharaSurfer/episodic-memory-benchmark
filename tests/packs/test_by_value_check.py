@@ -3,30 +3,47 @@ from decimal import Decimal
 
 import pytest
 
-from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
-from mbench.core.values.samplers import ByValue, Choice, Range, Sampler
+from mbench.core.values.samplers import ByValue, Choice, Sampler, Step
 from mbench.packs.checks import Check
 from mbench.packs.declared import Pack, Rel, Sampled
 from mbench.packs.loader import load
+from mbench.packs.spec import ByType
 from tests.packs.base.errors import load_error
 from tests.packs.base.pack import (
     BASE_PACK,
+    CAMERA,
     CAMERA_BLOCK,
+    CAMERA_MODELS,
     CONDITION,
     FINDER_LENS,
     INSTALL_TELESCOPE,
+    LENS_KIND,
     MAGNIFICATION,
     MAGNIFICATIONS,
     MIRROR_SIZE,
     MIRROR_SIZES,
+    MODEL,
     MOUNT_CODE,
+    MOUNTED_ON,
+    OPTICS,
+    RETIRE_TELESCOPE,
+    TELESCOPE,
     TELESCOPE_BLOCK,
 )
-from tests.packs.base.samplers import with_init_sampler
+from tests.packs.base.samplers import (
+    EVERY_INSTALL_DAY,
+    INSTALL_DAYS,
+    INSTALLED_ON,
+    drawing_the_install_day,
+    with_init_sampler,
+    with_step_sampler,
+)
 from tests.packs.base.values import (
     EAST,
+    EXTREME,
     GIANT,
+    HIGH,
     LARGE,
     LOW,
     NORTH,
@@ -34,14 +51,17 @@ from tests.packs.base.values import (
     REFLECTOR,
     REFRACTOR,
     REPAIRING,
+    RETIRED,
     SMALL,
     SOUTH,
     Magnification,
 )
 
-INSTALLED_ON = "installedOn"
 NO_SUCH_POOL = "no_such_pool"
-INSTALL_DAYS = Range(DayOffset, Decimal(-7), Decimal(-1), Decimal(1))
+RESCHEDULE_TELESCOPE = "RESCHEDULE_TELESCOPE"
+ZOOM = "zoom"
+REZOOM_CAMERA = "REZOOM_CAMERA"
+ATTACH_SPARE_CAMERA = "ATTACH_SPARE_CAMERA"
 
 
 def _magnification_by(read: str, *values: ValueClass) -> Pack:
@@ -54,30 +74,73 @@ def _magnification_by(read: str, *values: ValueClass) -> Pack:
     )
 
 
-def _drawing_the_install_day(sampler: Sampler[DayOffset]) -> Pack:
-    """The base pack whose telescope draws its install day by this sampler."""
+def _step_by(read: str, *values: ValueClass, pack: Pack = BASE_PACK) -> Pack:
+    """The pack whose next magnification reads a relation, by these values."""
 
-    (install,) = TELESCOPE_BLOCK.inits
-    telescope = replace(
-        TELESCOPE_BLOCK,
-        relations={**TELESCOPE_BLOCK.relations, INSTALLED_ON: Rel(DayOffset)},
-        inits=(
-            replace(
-                install,
-                provenance={**install.provenance, INSTALLED_ON: Sampled()},
-            ),
-        ),
+    return with_step_sampler(
+        TELESCOPE,
+        MAGNIFICATION,
+        ByValue(read, dict.fromkeys(values, MAGNIFICATIONS)),
+        pack=pack,
     )
-    # Drawn first, so the magnification may read it.
-    init_samplers = {
-        (INSTALL_TELESCOPE, INSTALLED_ON): sampler,
-        **BASE_PACK.values.init_samplers,
-    }
 
-    return replace(
+
+def _retiring_only() -> Pack:
+    """The base pack whose telescope's one move retires it."""
+
+    moves = tuple(
+        move
+        for move in TELESCOPE_BLOCK.status_moves
+        if move.name == RETIRE_TELESCOPE
+    )
+    telescope = replace(TELESCOPE_BLOCK, status_moves=moves)
+
+    return replace(BASE_PACK, types=(telescope, CAMERA_BLOCK))
+
+
+def _rezoomed_by_optics(*optics: ValueClass) -> Pack:
+    """The base pack with a spare camera, its zoom stepped by its optics.
+
+    The base camera copies its optics, and the spare one takes a reflector's
+    by `ByType`.
+    """
+
+    (attach,) = CAMERA_BLOCK.inits
+    attach = replace(attach, provenance={**attach.provenance, ZOOM: Sampled()})
+    spare = replace(
+        attach,
+        name=ATTACH_SPARE_CAMERA,
+        provenance={
+            **attach.provenance,
+            OPTICS: ByType(MOUNTED_ON, {TELESCOPE: REFLECTOR}),
+        },
+    )
+    camera = replace(
+        CAMERA_BLOCK,
+        relations={
+            **CAMERA_BLOCK.relations,
+            ZOOM: Rel(Magnification, extended_by=REZOOM_CAMERA),
+        },
+        inits=(attach, spare),
+    )
+    values = BASE_PACK.values
+    init_samplers = {
+        **values.init_samplers,
+        (attach.name, ZOOM): MAGNIFICATIONS,
+        (spare.name, MODEL): CAMERA_MODELS,
+        (spare.name, ZOOM): MAGNIFICATIONS,
+    }
+    pack = replace(
         BASE_PACK,
-        types=(telescope, CAMERA_BLOCK),
-        values=replace(BASE_PACK.values, init_samplers=init_samplers),
+        types=(TELESCOPE_BLOCK, camera),
+        values=replace(values, init_samplers=init_samplers),
+    )
+
+    return with_step_sampler(
+        CAMERA,
+        ZOOM,
+        ByValue(OPTICS, dict.fromkeys(optics, MAGNIFICATIONS)),
+        pack=pack,
     )
 
 
@@ -87,24 +150,10 @@ MAGNIFICATIONS_BY_SMALL_MIRRORS: Sampler[Magnification] = ByValue(
     MIRROR_SIZE, {SMALL: MAGNIFICATIONS, LARGE: MAGNIFICATIONS}
 )
 
-
-def _magnification_by_install_day(day_sampler: Sampler[DayOffset]) -> Pack:
-    """The base pack whose magnification reads an install day drawn so."""
-
-    # Even with a branch for every day, a `Range` read is refused.
-    return with_init_sampler(
-        INSTALL_TELESCOPE,
-        MAGNIFICATION,
-        ByValue(
-            INSTALLED_ON,
-            {
-                INSTALL_DAYS.at(index): MAGNIFICATIONS
-                for index in range(INSTALL_DAYS.size())
-            },
-        ),
-        pack=_drawing_the_install_day(day_sampler),
-    )
-
+# Even with a branch for every day, a read of a `Range` is refused.
+MAGNIFICATIONS_BY_INSTALL_DAY = ByValue(
+    INSTALLED_ON, dict.fromkeys(EVERY_INSTALL_DAY, MAGNIFICATIONS)
+)
 
 # The mirror size of each finder lens, so only small and large are drawn.
 MIRRORS_BY_FINDER = ByValue(
@@ -114,9 +163,28 @@ DRAWS_MIRRORS_BY_FINDER = with_init_sampler(
     INSTALL_TELESCOPE, MIRROR_SIZE, MIRRORS_BY_FINDER
 )
 
+# The INIT draws only a low magnification, and the step from it a high one.
+STEPS_ONLY_TO_HIGH = with_step_sampler(
+    TELESCOPE,
+    MAGNIFICATION,
+    ByValue(MAGNIFICATION, {LOW: Choice((LOW, HIGH))}),
+    pack=with_init_sampler(INSTALL_TELESCOPE, MAGNIFICATION, Choice((LOW,))),
+)
+
+# The install day is drawn by a plain `Choice` but rescheduled by a `Step`.
+RESCHEDULED_BY_A_STEP = with_step_sampler(
+    TELESCOPE,
+    INSTALLED_ON,
+    Step(INSTALL_DAYS, Decimal(1), Decimal(1)),
+    pack=drawing_the_install_day(
+        Choice((INSTALL_DAYS.at(0),)), extended_by=RESCHEDULE_TELESCOPE
+    ),
+)
+
 # Per mistake, a pack holding it and the names it breaks: the sampler's key
-# and the relation its `ByValue` reads, then the value with no branch, if
-# the mistake is a missing branch and not a read of a `Range`.
+# (its INIT or, for a step sampler, its type, then its relation) and the
+# relation its `ByValue` reads, then the value with no branch, if the
+# mistake is a missing branch and not a read of a `Range` or `Step`.
 BROKEN_PACKS = [
     pytest.param(
         _magnification_by(MOUNT_CODE, NORTH, SOUTH),
@@ -165,16 +233,79 @@ BROKEN_PACKS = [
         id="no-branch-for-a-value-a-nested-by-value-draws",
     ),
     pytest.param(
-        _magnification_by_install_day(INSTALL_DAYS),
+        with_init_sampler(
+            INSTALL_TELESCOPE,
+            MAGNIFICATION,
+            MAGNIFICATIONS_BY_INSTALL_DAY,
+            pack=drawing_the_install_day(INSTALL_DAYS),
+        ),
         (INSTALL_TELESCOPE, MAGNIFICATION, INSTALLED_ON),
         id="reads-a-relation-drawn-by-a-range",
     ),
     pytest.param(
-        _magnification_by_install_day(
-            ByValue(FINDER_LENS, {REFLECTOR: INSTALL_DAYS})
+        with_init_sampler(
+            INSTALL_TELESCOPE,
+            MAGNIFICATION,
+            MAGNIFICATIONS_BY_INSTALL_DAY,
+            pack=drawing_the_install_day(
+                ByValue(FINDER_LENS, {REFLECTOR: INSTALL_DAYS})
+            ),
         ),
         (INSTALL_TELESCOPE, MAGNIFICATION, INSTALLED_ON),
         id="reads-a-relation-drawn-by-a-range-in-a-branch",
+    ),
+    pytest.param(
+        _step_by(MOUNT_CODE, NORTH, SOUTH),
+        (TELESCOPE, MAGNIFICATION, MOUNT_CODE, str(EAST)),
+        id="step-no-branch-for-a-value-an-init-draws",
+    ),
+    pytest.param(
+        _step_by(LENS_KIND, REFLECTOR),
+        (TELESCOPE, MAGNIFICATION, LENS_KIND, str(REFRACTOR)),
+        id="step-no-branch-for-a-fixed-value",
+    ),
+    pytest.param(
+        # No move reaches an observing telescope, only the INIT's entry.
+        _step_by(CONDITION, RETIRED, pack=_retiring_only()),
+        (TELESCOPE, MAGNIFICATION, CONDITION, str(OBSERVING)),
+        id="step-no-branch-for-the-entry-status",
+    ),
+    pytest.param(
+        _step_by(CONDITION, OBSERVING, REPAIRING),
+        (TELESCOPE, MAGNIFICATION, CONDITION, str(RETIRED)),
+        id="step-no-branch-for-a-status-a-move-reaches",
+    ),
+    pytest.param(
+        # The copied optics add nothing, the spare camera's `ByType` still
+        # sets a reflector.
+        _rezoomed_by_optics(REFRACTOR),
+        (CAMERA, ZOOM, OPTICS, str(REFLECTOR)),
+        id="step-no-branch-for-a-by-type-value",
+    ),
+    pytest.param(
+        STEPS_ONLY_TO_HIGH,
+        (TELESCOPE, MAGNIFICATION, MAGNIFICATION, str(HIGH)),
+        id="step-no-branch-for-a-value-only-its-own-step-reaches",
+    ),
+    pytest.param(
+        with_step_sampler(
+            TELESCOPE,
+            MAGNIFICATION,
+            MAGNIFICATIONS_BY_INSTALL_DAY,
+            pack=drawing_the_install_day(INSTALL_DAYS),
+        ),
+        (TELESCOPE, MAGNIFICATION, INSTALLED_ON),
+        id="step-reads-a-relation-an-init-draws-by-a-range",
+    ),
+    pytest.param(
+        with_step_sampler(
+            TELESCOPE,
+            MAGNIFICATION,
+            MAGNIFICATIONS_BY_INSTALL_DAY,
+            pack=RESCHEDULED_BY_A_STEP,
+        ),
+        (TELESCOPE, MAGNIFICATION, INSTALLED_ON),
+        id="step-reads-a-relation-stepped-by-a-step",
     ),
 ]
 
@@ -186,6 +317,21 @@ COVERS_WHAT_A_NESTED_BY_VALUE_DRAWS = with_init_sampler(
     pack=DRAWS_MIRRORS_BY_FINDER,
 )
 
+# The INIT draws only small mirrors. A step sampler may reach a large one,
+# but no MUTATE extends the mirror, so it never runs.
+IGNORES_A_STEP_NO_MUTATE_RUNS = _step_by(
+    MIRROR_SIZE,
+    SMALL,
+    pack=with_step_sampler(
+        TELESCOPE,
+        MIRROR_SIZE,
+        Choice((LARGE,)),
+        pack=with_init_sampler(
+            INSTALL_TELESCOPE, MIRROR_SIZE, Choice((SMALL,))
+        ),
+    ),
+)
+
 PASSING_PACKS = [
     pytest.param(
         _magnification_by(MOUNT_CODE, NORTH, SOUTH, EAST),
@@ -195,10 +341,28 @@ PASSING_PACKS = [
         COVERS_WHAT_A_NESTED_BY_VALUE_DRAWS,
         id="covers-what-a-nested-by-value-draws",
     ),
+    pytest.param(
+        # No INIT or move reaches a stored telescope.
+        _step_by(CONDITION, OBSERVING, REPAIRING, RETIRED),
+        id="step-covers-every-status-an-init-or-move-reaches",
+    ),
+    pytest.param(
+        _step_by(MAGNIFICATION, LOW, HIGH, EXTREME),
+        id="step-reads-its-own-relation-covering-every-value",
+    ),
+    pytest.param(
+        # Followed, the copy would reach the telescope's refractor.
+        _rezoomed_by_optics(REFLECTOR),
+        id="step-does-not-follow-a-copy",
+    ),
+    pytest.param(
+        IGNORES_A_STEP_NO_MUTATE_RUNS, id="step-ignores-a-step-no-mutate-runs"
+    ),
 ]
 
-# A mirror drawn from a bad pool, which a `ByValue` reads. The pool's
-# check refuses it, and a `ByValue` takes nothing from it.
+# A mirror or mount code drawn from a bad pool, which a `ByValue`, first or
+# step, reads. The pool's check refuses it, and a `ByValue` takes nothing
+# from it.
 BAD_POOLS = [
     pytest.param(
         with_init_sampler(
@@ -225,6 +389,27 @@ BAD_POOLS = [
             ),
         ),
         id="reads-a-relation-drawn-from-a-pool-of-another-class",
+    ),
+    pytest.param(
+        _step_by(
+            MIRROR_SIZE,
+            SMALL,
+            pack=with_init_sampler(
+                INSTALL_TELESCOPE, MIRROR_SIZE, Choice(NO_SUCH_POOL)
+            ),
+        ),
+        id="step-reads-a-relation-drawn-from-a-missing-pool",
+    ),
+    pytest.param(
+        _step_by(
+            MOUNT_CODE,
+            NORTH,
+            SOUTH,
+            pack=with_init_sampler(
+                INSTALL_TELESCOPE, MOUNT_CODE, Choice(MIRROR_SIZES)
+            ),
+        ),
+        id="step-reads-a-relation-drawn-from-a-pool-of-another-class",
     ),
 ]
 
