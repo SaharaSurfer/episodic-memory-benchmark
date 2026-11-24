@@ -63,6 +63,11 @@ BROKEN_PACKS = [
         id="step-by-value-with-a-range-branch",
     ),
     pytest.param(
+        refocused_by(_by_lens(REFOCUS, _by_lens(REFOCUS, FOCAL_LENGTHS))),
+        (TELESCOPE, FOCAL_LENGTH),
+        id="step-nested-by-value-with-a-range-branch",
+    ),
+    pytest.param(
         # `BRANCH_FOR_EVERY_VALUE` skips the magnification's read: the
         # mistake is the `Step` drawing a first value.
         with_init_sampler(

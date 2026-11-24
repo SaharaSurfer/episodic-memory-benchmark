@@ -25,7 +25,18 @@ from mbench.packs.declared import (
     Values,
     Wording,
 )
-from mbench.packs.sampler_trees import Copied, Given, Open, leaves, starts
+from mbench.packs.sampler_trees import (
+    Copied,
+    Given,
+    Open,
+    draws_from_a_range,
+    inline_options,
+    leaves,
+    needs_current,
+    pools,
+    reads,
+    starts,
+)
 from mbench.packs.spec import (
     ActionType,
     ByType,
@@ -718,7 +729,7 @@ def _inits_by_name(actions: ActionsByType) -> dict[str, InitAction]:
 def _reads(sampler: Block[Any]) -> set[str]:
     """The relations a sampler reads, through every nested `ByValue`."""
 
-    return {read.relation for read in sampler.reads()}
+    return {read.relation for read in reads(sampler)}
 
 
 def _pool_failures(pack: Pack) -> Iterator[Failure]:
@@ -744,7 +755,7 @@ def _pool_failures(pack: Pack) -> Iterator[Failure]:
 
     for owner, relation, sampler, block in samplers_by_type:
         cls = block.relations[relation].cls
-        for pool in sorted(sampler.pools()):
+        for pool in sorted(pools(sampler)):
             if not _pool_holds(pack.values, pool, cls):
                 yield Failure(
                     Check.POOL_OF_THE_RELATIONS_CLASS, (owner, relation, pool)
@@ -782,7 +793,7 @@ def _first_branch_failures(
 
         # A `ByValue` met twice in one sampler is reported once.
         broken = set[tuple[str, ...]]()
-        for read_by in sampler.reads():
+        for read_by in reads(sampler):
             read = read_by.relation
             # A read of what is not yet set is the reads' check to report.
             if read not in init.fixes and read not in drawn[name]:
@@ -841,7 +852,7 @@ def _step_branch_failures(
 
         # A `ByValue` met twice in one sampler is reported once.
         broken = set[tuple[str, ...]]()
-        for read_by in sampler.reads():
+        for read_by in reads(sampler):
             read = read_by.relation
             # A read of a relation the type lacks is the reads' check to
             # report.
@@ -872,11 +883,11 @@ def _step_only_failures(pack: Pack) -> Iterator[Failure]:
     """Each first-value sampler with a `Step`, each step one with a `Range`."""
 
     for (name, relation), sampler in pack.values.init_samplers.items():
-        if sampler.needs_current():
+        if needs_current(sampler):
             yield Failure(Check.STEP_ONLY_IN_STEP_SAMPLERS, (name, relation))
 
     for (entity_type, relation), sampler in pack.values.step_samplers.items():
-        if sampler.draws_from_a_range():
+        if draws_from_a_range(sampler):
             yield Failure(
                 Check.STEP_ONLY_IN_STEP_SAMPLERS, (entity_type, relation)
             )
@@ -916,7 +927,7 @@ def _listed_values(values: Values) -> Iterator[ValueClass]:
     for sampler in chain(
         values.init_samplers.values(), values.step_samplers.values()
     ):
-        yield from sampler.inline_options()
+        yield from inline_options(sampler)
 
 
 def _held_at_step(

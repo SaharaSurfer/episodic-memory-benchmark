@@ -2,7 +2,6 @@ import random
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
-from itertools import chain
 from typing import Any, Protocol, cast
 
 from mbench.core.values.protocol import DecimalValueClass, ValueClass
@@ -31,45 +30,11 @@ class DrawContext:
     exclude: frozenset[ValueClass] = frozenset()
 
 
-@dataclass(frozen=True)
-class Read:
-    """A relation a sampler reads, and the values it has a branch for."""
-
-    relation: str
-    branches: frozenset[ValueClass]
-
-
 class Sampler[V: ValueClass](Protocol):
     """A block that draws one value from a seeded stream."""
 
     def draw(self, stream: random.Random, context: DrawContext) -> V | None:
         """A value not excluded, or None when nothing is left to draw."""
-        ...
-
-    def reads(self) -> tuple[Read, ...]:
-        """Each `ByValue` read in the tree, in its order, repeats kept."""
-        ...
-
-    def pools(self) -> frozenset[str]:
-        """The pools named, through every branch."""
-        ...
-
-    def inline_options(self) -> frozenset[ValueClass]:
-        """The values of every inline list, through every branch."""
-        ...
-
-    def producible(
-        self, pools: Mapping[str, PoolMembers]
-    ) -> frozenset[V] | None:
-        """What can be drawn from these pools; None if it is open-ended."""
-        ...
-
-    def needs_current(self) -> bool:
-        """Whether some draw moves from the current value."""
-        ...
-
-    def draws_from_a_range(self) -> bool:
-        """Whether some draw picks freely from a range, not by a step."""
         ...
 
 
@@ -121,7 +86,7 @@ class Choice[V: ValueClass]:
     def draw(self, stream: random.Random, context: DrawContext) -> V | None:
         """A weighted pick among the options not excluded."""
 
-        options = self._options(context.pools)
+        options = self.options_in(context.pools)
         if options is None:
             raise LookupError(f"no pool named {self.options!r}")
 
@@ -144,43 +109,12 @@ class Choice[V: ValueClass]:
 
         return stream.choices(free, weights=free_weights)[0]
 
-    def reads(self) -> tuple[Read, ...]:
-        """Nothing: a choice reads no relation."""
-
-        return ()
-
-    def pools(self) -> frozenset[str]:
-        """The pool the options name, if they name one."""
-
-        name, _ = self._split()
-        return frozenset() if name is None else frozenset({name})
-
-    def inline_options(self) -> frozenset[ValueClass]:
-        """The inline options, if the options are a list."""
-
-        _, inline = self._split()
-        return frozenset(inline)
-
-    def producible(self, pools: Mapping[str, PoolMembers]) -> frozenset[V]:
-        """Every option, a pool not given among them adding none."""
-
-        options = self._options(pools)
-        return frozenset() if options is None else frozenset(options)
-
-    def needs_current(self) -> bool:
-        """False: a choice picks among its options, wherever it stands."""
-
-        return False
-
-    def draws_from_a_range(self) -> bool:
-        """False: a choice picks among its options, not from a range."""
-
-        return False
-
-    def _options(self, pools: Mapping[str, PoolMembers]) -> Sequence[V] | None:
+    def options_in(
+        self, pools: Mapping[str, PoolMembers]
+    ) -> Sequence[V] | None:
         """The inline options or the named pool's members; None if no pool."""
 
-        name, inline = self._split()
+        name, inline = self.pool_or_inline()
         if name is None:
             return inline
 
@@ -191,7 +125,7 @@ class Choice[V: ValueClass]:
         # The pack's load checks hold a pool to its samplers' class.
         return cast(Sequence[V], pool.members)
 
-    def _split(self) -> tuple[str | None, Sequence[V]]:
+    def pool_or_inline(self) -> tuple[str | None, Sequence[V]]:
         """The pool's name and no inline list, or no name and the list."""
 
         # A pool's name is a sequence too, of letters, not values.
@@ -234,36 +168,6 @@ class Range[D: DecimalValueClass]:
             index += 1
 
         return self.at(index)
-
-    def reads(self) -> tuple[Read, ...]:
-        """Nothing: a range reads no relation."""
-
-        return ()
-
-    def pools(self) -> frozenset[str]:
-        """Nothing: a range names no pool."""
-
-        return frozenset()
-
-    def inline_options(self) -> frozenset[ValueClass]:
-        """Nothing: a range lists no values."""
-
-        return frozenset()
-
-    def producible(self, pools: Mapping[str, PoolMembers]) -> None:
-        """None, as a range\'s values are open-ended."""
-
-        return None
-
-    def needs_current(self) -> bool:
-        """False: a range picks any of its points, wherever it stands."""
-
-        return False
-
-    def draws_from_a_range(self) -> bool:
-        """True: a range picks freely among its points."""
-
-        return True
 
     def size(self) -> int:
         """How many points the range holds."""
@@ -354,36 +258,6 @@ class Step[D: DecimalValueClass]:
 
         return stream.choice(candidates)
 
-    def reads(self) -> tuple[Read, ...]:
-        """Nothing: a step reads no relation."""
-
-        return ()
-
-    def pools(self) -> frozenset[str]:
-        """Nothing: a step names no pool."""
-
-        return frozenset()
-
-    def inline_options(self) -> frozenset[ValueClass]:
-        """Nothing: a step lists no values."""
-
-        return frozenset()
-
-    def producible(self, pools: Mapping[str, PoolMembers]) -> None:
-        """None, as a step\'s values are open-ended."""
-
-        return None
-
-    def needs_current(self) -> bool:
-        """True: a step moves from the current value."""
-
-        return True
-
-    def draws_from_a_range(self) -> bool:
-        """False: it moves among its range's points, not picks one."""
-
-        return False
-
     def _reachable(self, index: int) -> list[D]:
         """Every value one move from a point's index, in a fixed order."""
 
@@ -427,54 +301,6 @@ class ByValue[V: ValueClass]:
             )
 
         return branch.draw(stream, context)
-
-    def reads(self) -> tuple[Read, ...]:
-        """Its own read, then each branch's, in branch order."""
-
-        own = Read(self.relation, frozenset(self.branches))
-        nested = (branch.reads() for branch in self.branches.values())
-        return (own, *chain.from_iterable(nested))
-
-    def pools(self) -> frozenset[str]:
-        """The pools every branch names."""
-
-        return frozenset().union(
-            *(branch.pools() for branch in self.branches.values())
-        )
-
-    def inline_options(self) -> frozenset[ValueClass]:
-        """The inline values of every branch."""
-
-        return frozenset().union(
-            *(branch.inline_options() for branch in self.branches.values())
-        )
-
-    def producible(
-        self, pools: Mapping[str, PoolMembers]
-    ) -> frozenset[V] | None:
-        """What any branch can draw; None if some branch is open-ended."""
-
-        produced = [
-            branch.producible(pools) for branch in self.branches.values()
-        ]
-        if any(values is None for values in produced):
-            return None
-
-        return frozenset().union(
-            *(values for values in produced if values is not None)
-        )
-
-    def needs_current(self) -> bool:
-        """Whether any branch moves from the current value."""
-
-        return any(branch.needs_current() for branch in self.branches.values())
-
-    def draws_from_a_range(self) -> bool:
-        """Whether any branch picks freely from a range."""
-
-        return any(
-            branch.draws_from_a_range() for branch in self.branches.values()
-        )
 
 
 def _decimal_payload(value: ValueClass) -> Decimal | None:

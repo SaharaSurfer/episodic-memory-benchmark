@@ -1,5 +1,5 @@
 import random
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
 from typing import Any, cast
@@ -27,8 +27,6 @@ from mbench.core.values.samplers import (
     ByValue,
     Choice,
     DrawContext,
-    PoolMembers,
-    Read,
     Sampler,
 )
 from mbench.packs.spec import (
@@ -543,40 +541,6 @@ class Scripted:
         self.draws += 1
 
         return value
-
-    # Only the load checks call these, and these packs skip them, so the
-    # answers just satisfy the protocol.
-    def reads(self) -> tuple[Read, ...]:
-        """Nothing: the script reads no relation."""
-
-        return ()
-
-    def pools(self) -> frozenset[str]:
-        """Nothing: the script names no pool."""
-
-        return frozenset()
-
-    def inline_options(self) -> frozenset[ValueClass]:
-        """Nothing: the script is no inline `Choice` list."""
-
-        return frozenset()
-
-    def producible(
-        self, pools: Mapping[str, PoolMembers]
-    ) -> frozenset[ValueClass]:
-        """The listed values."""
-
-        return frozenset(self.values)
-
-    def needs_current(self) -> bool:
-        """False: the script ignores the current value."""
-
-        return False
-
-    def draws_from_a_range(self) -> bool:
-        """False: the script is no range."""
-
-        return False
 
 
 MAIN = BranchName("Main")

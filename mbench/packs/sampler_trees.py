@@ -14,6 +14,15 @@ from mbench.core.values.samplers import (
 from mbench.packs.declared import Pack, TypeBlock, Values
 from mbench.packs.spec import ByType, Copy, InitAction
 
+
+@dataclass(frozen=True)
+class Read:
+    """A relation a sampler reads, and the values it has a branch for."""
+
+    relation: str
+    branches: frozenset[ValueClass]
+
+
 # A block a draw ends at: every block but a `ByValue`, which picks another.
 type Leaf = Choice[Any] | Range[Any] | Step[Any]
 
@@ -82,13 +91,15 @@ def starts(
     # With `every_branch`, each branch of the sampler is a path, whatever the
     # INIT reads, so a path's reads may name a branch the INIT never takes;
     # without it, only the branches its reads can choose.
-    pools = _pools_of(pack.values, block.relations[relation].cls)
+    class_pools = _pools_of(pack.values, block.relations[relation].cls)
     for read, _, leaf in leaves(
         first, fixes, pack, block, init, every_branch=every_branch
     ):
         match leaf:
             case Choice():
-                yield read, Given(leaf.producible(pools))
+                # A pool not given adds no values.
+                options = leaf.options_in(class_pools)
+                yield read, Given(frozenset(options or ()))
             case Range():
                 yield read, Open(leaf)
             case Step():
@@ -183,3 +194,89 @@ def _pools_of(values: Values, cls: type[ValueClass]) -> dict[str, PoolMembers]:
     return {
         name: pool for name, pool in values.pools.items() if pool.cls is cls
     }
+
+
+def reads(sampler: Block[Any]) -> frozenset[Read]:
+    """Each `ByValue` read in the tree."""
+
+    match sampler:
+        case Choice() | Range() | Step():
+            return frozenset()
+        case ByValue():
+            own = Read(sampler.relation, frozenset(sampler.branches))
+            return frozenset({own}).union(
+                *(reads(branch) for branch in sampler.branches.values())
+            )
+        case _:
+            assert_never(sampler)
+
+
+def pools(sampler: Block[Any]) -> frozenset[str]:
+    """The pools named, through every branch."""
+
+    match sampler:
+        case Choice():
+            name, _ = sampler.pool_or_inline()
+            return frozenset() if name is None else frozenset({name})
+        case Range() | Step():
+            return frozenset()
+        case ByValue():
+            return frozenset().union(
+                *(pools(branch) for branch in sampler.branches.values())
+            )
+        case _:
+            assert_never(sampler)
+
+
+def inline_options(sampler: Block[Any]) -> frozenset[ValueClass]:
+    """The values of every inline `Choice` list, through every branch."""
+
+    match sampler:
+        case Choice():
+            _, inline = sampler.pool_or_inline()
+            return frozenset(inline)
+        case Range() | Step():
+            return frozenset()
+        case ByValue():
+            return frozenset().union(
+                *(
+                    inline_options(branch)
+                    for branch in sampler.branches.values()
+                )
+            )
+        case _:
+            assert_never(sampler)
+
+
+def needs_current(sampler: Block[Any]) -> bool:
+    """Whether some draw moves from the current value: a `Step` anywhere."""
+
+    match sampler:
+        case Choice() | Range():
+            return False
+        case Step():
+            return True
+        case ByValue():
+            return any(
+                needs_current(branch) for branch in sampler.branches.values()
+            )
+        case _:
+            assert_never(sampler)
+
+
+def draws_from_a_range(sampler: Block[Any]) -> bool:
+    """Whether some draw picks freely from a `Range`, not by a `Step`."""
+
+    match sampler:
+        case Choice() | Step():
+            # A step moves among its range's points, not picks one.
+            return False
+        case Range():
+            return True
+        case ByValue():
+            return any(
+                draws_from_a_range(branch)
+                for branch in sampler.branches.values()
+            )
+        case _:
+            assert_never(sampler)
