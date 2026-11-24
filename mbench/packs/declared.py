@@ -1,4 +1,5 @@
-from collections.abc import Iterator, Mapping
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import KW_ONLY, dataclass, field
 from enum import Enum, auto
 from pathlib import Path
@@ -378,13 +379,59 @@ type Step = EventStep | DisclosureStep
 
 
 @dataclass(frozen=True)
+class Alt:
+    """One alternative of a `one_of`: steps run together, and a weight."""
+
+    # In order, all in the session the `one_of` runs in.
+    steps: tuple[Step, ...]
+    # Read by the draw among the alternatives that can run.
+    weight: int = 1
+
+
+@dataclass(frozen=True)
+class OneOf:
+    """An intent step running exactly one of its alternatives."""
+
+    alternatives: tuple[Alt, ...]
+    _: KW_ONLY
+    # The window and ETA of the step it stands for, as on an `EventStep`;
+    # its alternatives' steps carry none of their own.
+    after: tuple[int, int] | None = None
+    then: Then | None = None
+    eta: EtaBounds | None = None
+
+
+def one_of(
+    alternatives: Iterable[Alt],
+    *,
+    after: tuple[int, int] | None = None,
+    then: Then | None = None,
+    eta: EtaBounds | None = None,
+) -> OneOf:
+    """A step running one of the alternatives, windowed as given."""
+
+    return OneOf(tuple(alternatives), after=after, then=then, eta=eta)
+
+
+type IntentStep = Step | OneOf
+
+
+def _created(steps: Iterable[Step]) -> Iterator[str]:
+    """The roles the steps create, in order, a role created twice twice."""
+
+    for step in steps:
+        if isinstance(step, EventStep) and step.creates is not None:
+            yield step.creates
+
+
+@dataclass(frozen=True)
 class Intent:
     """A named errand: roles an entity fills each, and steps over them."""
 
     name: str
     roles: Mapping[str, Role]
-    # In order; a step's number is its place here.
-    steps: tuple[Step, ...]
+    # In order; a step's number is its place here, a `one_of` one step.
+    steps: tuple[IntentStep, ...]
 
     def __post_init__(self) -> None:
         """Hold the roles read-only."""
@@ -395,8 +442,26 @@ class Intent:
         """The roles its steps create, in order, a role created twice twice."""
 
         for step in self.steps:
-            if isinstance(step, EventStep) and step.creates is not None:
-                yield step.creates
+            if not isinstance(step, OneOf):
+                yield from _created((step,))
+                continue
+
+            # Only one alternative runs, so a role each creates is created
+            # once; one created twice in one alternative, twice.
+            counts = Counter[str]()
+            for alternative in step.alternatives:
+                counts |= Counter(_created(alternative.steps))
+            yield from counts.elements()
+
+    def every_step(self) -> Iterator[Step]:
+        """Its steps in order, each alternative's in place of its `one_of`."""
+
+        for step in self.steps:
+            if isinstance(step, OneOf):
+                for alternative in step.alternatives:
+                    yield from alternative.steps
+            else:
+                yield step
 
 
 @dataclass(frozen=True)

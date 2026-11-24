@@ -23,6 +23,8 @@ from mbench.packs.declared import (
     EventStep,
     Init,
     Intent,
+    IntentStep,
+    OneOf,
     Pack,
     Sampled,
     Step,
@@ -149,8 +151,20 @@ class Check(Enum):
     WINDOW_WELL_FORMED = (
         "a step has both a window `after=(min, max)` and its `then=`, or"
         " neither; a window has `1 <= min <= max`, as no window already means"
-        " the previous step's session; an ETA comes only with a window; and"
-        " an intent's first step has none, having no step to count from"
+        " the previous step's session; an ETA comes only with a window; an"
+        " intent's first step has none, having no step to count from; and a"
+        " step inside a `one_of` alternative has none, as its `one_of`"
+        " carries it"
+    )
+    ONE_OF_WELL_FORMED = (
+        "a `one_of` has at least one alternative, each of at least one step"
+        " and a weight of at least 1, so the draw always has a step group to"
+        " draw by weight"
+    )
+    CREATED_BEFORE_USE = (
+        "a step uses a role the intent creates only after an earlier step"
+        " creates it, in at least one alternative of a `one_of` it follows,"
+        " so a role is never used before its entity can exist"
     )
     ETA_READS_A_DAY_OFFSET = (
         "an ETA bound read `from_value` names a `DayOffset` relation of the"
@@ -309,6 +323,8 @@ def _run_checks(resolved: _ResolvedPack) -> None:
             _wording_failures(resolved),
             _anchorless_failures(resolved),
             _window_failures(resolved),
+            _one_of_failures(resolved),
+            _created_before_use_failures(resolved),
             _eta_read_failures(resolved),
             _each_type_failures(resolved),
         )
@@ -511,7 +527,7 @@ def _intent_failures(
     # A name several steps use dangles once, where it first appears.
     dangling = dict.fromkeys(
         name
-        for step in intent.steps
+        for step in intent.every_step()
         for name in chain(
             _missing(_step_roles(step), roles),
             _missing(_step_links(step), declared.links),
@@ -603,7 +619,7 @@ def _role_blocks(
     makers = {
         init.name: block for block in blocks.values() for init in block.inits
     }
-    for step in intent.steps:
+    for step in intent.every_step():
         if (
             isinstance(step, EventStep)
             and step.creates is not None
@@ -614,13 +630,20 @@ def _role_blocks(
     return found
 
 
-def _referent(step: Step) -> str | None:
+def _referent(step: IntentStep) -> str | None:
     """The role whose entity the step acts on or states, none for an INIT."""
 
-    return step.role if isinstance(step, DisclosureStep) else step.referent
+    match step:
+        case DisclosureStep():
+            return step.role
+        case EventStep():
+            return step.referent
+        # Its alternatives may act on different roles.
+        case OneOf():
+            return None
 
 
-def _read_relation(step: Step) -> str | None:
+def _read_relation(step: IntentStep) -> str | None:
     """The relation the step's ETA reads its lower bound from, if it does."""
 
     if step.eta is None:
@@ -660,26 +683,115 @@ def _missing(names: Iterable[str], declared: Set[str]) -> Iterator[str]:
 
 
 def _window_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
-    """Each step whose window is half given, empty, or has nothing before it."""
+    """Each step whose window is malformed, or sits inside an alternative."""
 
     for intent in resolved.pack.intents:
         for number, step in enumerate(intent.steps):
+            where = (intent.name, f"step {number}")
             if not _window_well_formed(step, first=number == 0):
-                yield Failure(
-                    Check.WINDOW_WELL_FORMED, (intent.name, f"step {number}")
-                )
+                yield Failure(Check.WINDOW_WELL_FORMED, where)
+
+            for place, inner in _alternative_steps(step):
+                if not _unwindowed(inner):
+                    yield Failure(Check.WINDOW_WELL_FORMED, (*where, *place))
 
 
-def _window_well_formed(step: Step, first: bool) -> bool:
-    """Whether the step's window, ETA and `then` fit together and its place."""
+def _alternative_steps(
+    step: IntentStep,
+) -> Iterator[tuple[tuple[str, str], Step]]:
+    """Each step inside the `one_of`'s alternatives, after where it sits."""
+
+    if not isinstance(step, OneOf):
+        return
+
+    for index, alternative in enumerate(step.alternatives):
+        for number, inner in enumerate(alternative.steps):
+            yield (f"alternative {index}", f"step {number}"), inner
+
+
+def _unwindowed(step: IntentStep) -> bool:
+    """Whether the step has no window, no `then` and no bounded ETA."""
 
     # An ETA with no bound is no ETA, so it needs no window.
+    return (
+        step.after is None
+        and step.then is None
+        and step.eta in (None, (None, None))
+    )
+
+
+def _window_well_formed(step: IntentStep, first: bool) -> bool:
+    """Whether the step's window, ETA and `then` fit together and its place."""
+
     if step.after is None:
-        return step.then is None and step.eta in (None, (None, None))
+        return _unwindowed(step)
 
     fewest, most = step.after
 
     return step.then is not None and not first and 1 <= fewest <= most
+
+
+def _one_of_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+    """Each `one_of` with no alternative, and each empty or unweighted one."""
+
+    for intent in resolved.pack.intents:
+        for number, step in enumerate(intent.steps):
+            if not isinstance(step, OneOf):
+                continue
+
+            where = (intent.name, f"step {number}")
+            if not step.alternatives:
+                yield Failure(Check.ONE_OF_WELL_FORMED, where)
+
+            for index, alternative in enumerate(step.alternatives):
+                if not alternative.steps or alternative.weight < 1:
+                    yield Failure(
+                        Check.ONE_OF_WELL_FORMED,
+                        (*where, f"alternative {index}"),
+                    )
+
+
+def _created_before_use_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+    """Each use of a created role that no earlier step may have created."""
+
+    for intent in resolved.pack.intents:
+        created = set(intent.created())
+        # The created roles that may hold an entity by the current step.
+        made: set[str] = set()
+
+        for number, step in enumerate(intent.steps):
+            where = (intent.name, f"step {number}")
+            if not isinstance(step, OneOf):
+                yield from _unmade_uses(where, step, created, made)
+                continue
+
+            # Only one alternative runs, so each starts from what came
+            # before, and a later step may use what any of them made.
+            made_by_any: set[str] = set()
+            for index, alternative in enumerate(step.alternatives):
+                inside = set(made)
+                for inner_number, inner in enumerate(alternative.steps):
+                    place = (
+                        *where,
+                        f"alternative {index}",
+                        f"step {inner_number}",
+                    )
+                    yield from _unmade_uses(place, inner, created, inside)
+                made_by_any |= inside
+            made |= made_by_any
+
+
+def _unmade_uses(
+    where: tuple[str, ...], step: Step, created: Set[str], made: set[str]
+) -> Iterator[Failure]:
+    """Each created role the step uses before it is made; adds what it makes."""
+
+    for role in dict.fromkeys(_step_roles(step)):
+        if role in created and role not in made:
+            yield Failure(Check.CREATED_BEFORE_USE, (*where, role))
+
+    if isinstance(step, EventStep) and step.creates is not None:
+        made.add(step.creates)
 
 
 def _eta_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:

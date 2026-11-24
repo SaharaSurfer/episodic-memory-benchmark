@@ -331,13 +331,35 @@ type LoadedStep = LoadedEventStep | LoadedDisclosureStep
 
 
 @dataclass(frozen=True)
+class LoadedAlt:
+    """One alternative of a `one_of`: its steps, in order, and its weight."""
+
+    steps: tuple[LoadedStep, ...]
+    # At least 1; the draw reads it under every chooser.
+    weight: int
+
+
+@dataclass(frozen=True)
+class LoadedOneOf:
+    """An intent step running one of its alternatives, drawn by weight."""
+
+    alternatives: tuple[LoadedAlt, ...]
+    # The step's own, as on any step; its alternatives' steps carry none.
+    window: Window | None = None
+    eta: Eta | None = None
+
+
+type LoadedIntentStep = LoadedStep | LoadedOneOf
+
+
+@dataclass(frozen=True)
 class LoadedIntent:
     """A named errand: its roles by name and its steps in order."""
 
     name: str
     roles: Mapping[str, LoadedRole]
-    # A step's number is its place here.
-    steps: tuple[LoadedStep, ...]
+    # A step's number is its place here, a `one_of` one step.
+    steps: tuple[LoadedIntentStep, ...]
 
     def __post_init__(self) -> None:
         """Hold the roles read-only."""

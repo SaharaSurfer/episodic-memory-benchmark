@@ -10,7 +10,9 @@ from mbench.packs.declared import (
     Fixed,
     Init,
     Intent,
+    IntentStep,
     Move,
+    OneOf,
     Pack,
     Role,
     Sampled,
@@ -26,9 +28,12 @@ from mbench.packs.spec import (
     Eta,
     Framing,
     InitAction,
+    LoadedAlt,
     LoadedDisclosureStep,
     LoadedEventStep,
     LoadedIntent,
+    LoadedIntentStep,
+    LoadedOneOf,
     LoadedPack,
     LoadedRole,
     LoadedStep,
@@ -222,7 +227,7 @@ def _loaded_intent(intent: Intent) -> LoadedIntent:
             name: LoadedRole(_loaded_type(role), each=isinstance(role, Each))
             for name, role in intent.roles.items()
         },
-        steps=tuple(_loaded_step(step) for step in intent.steps),
+        steps=tuple(_loaded_intent_step(step) for step in intent.steps),
     )
 
 
@@ -243,7 +248,7 @@ def _framings(
 
     # A READ is the core's, so a `DisclosureStep` frames no ActionType.
     for intent in intents:
-        for step in intent.steps:
+        for step in intent.every_step():
             if isinstance(step, EventStep):
                 source = default_source(
                     step.initiator, step.source, speaking, documents
@@ -253,6 +258,23 @@ def _framings(
                 framings.setdefault(step.action_type, {})[framing] = None
 
     return {name: tuple(group) for name, group in framings.items()}
+
+
+def _loaded_intent_step(step: IntentStep) -> LoadedIntentStep:
+    """The step, or the `one_of` with each alternative's steps, for the core."""
+
+    if not isinstance(step, OneOf):
+        return _loaded_step(step)
+
+    alternatives = tuple(
+        LoadedAlt(
+            tuple(_loaded_step(inner) for inner in alternative.steps),
+            weight=alternative.weight,
+        )
+        for alternative in step.alternatives
+    )
+
+    return LoadedOneOf(alternatives, window=_window(step), eta=_eta(step))
 
 
 def _loaded_step(step: Step) -> LoadedStep:
@@ -279,7 +301,7 @@ def _loaded_step(step: Step) -> LoadedStep:
     )
 
 
-def _window(step: Step) -> Window | None:
+def _window(step: IntentStep) -> Window | None:
     """The step's window, None for a step running with the one before it."""
 
     # The window check makes `after` and `then` both given or both not.
@@ -291,7 +313,7 @@ def _window(step: Step) -> Window | None:
     return Window(fewest, most, step.then)
 
 
-def _eta(step: Step) -> Eta | None:
+def _eta(step: IntentStep) -> Eta | None:
     """The step's ETA, None for one with no bound."""
 
     if step.eta is None or step.eta == (None, None):

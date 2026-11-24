@@ -3,6 +3,7 @@ from dataclasses import replace
 from mbench.packs.declared import (
     DROP,
     FORCE,
+    Alt,
     Behaviour,
     EventStep,
     Existing,
@@ -10,6 +11,7 @@ from mbench.packs.declared import (
     Pack,
     live,
     no_live_linked,
+    one_of,
     value,
 )
 from tests.packs.base.pack import (
@@ -23,6 +25,7 @@ from tests.packs.base.pack import (
     OBSERVATORY,
     REFOCUS_TELESCOPE,
     REPAIR_TELESCOPE,
+    RETIRE_TELESCOPE,
     RETURN_TELESCOPE,
     TELESCOPE,
 )
@@ -124,6 +127,46 @@ INSTALL_AND_REFOCUS = Intent(
     ),
 )
 
+RETURN_AND_ATTACH = Alt(
+    (
+        EventStep(
+            RETURN_TELESCOPE,
+            referent=SCOPE,
+            initiator=OBSERVATORY.name,
+            source=LOGBOOK,
+        ),
+        EventStep(
+            ATTACH_CAMERA,
+            creates=CAMERA_ROLE,
+            links={MOUNTED_ON: SCOPE},
+            initiator=OBSERVATORY.name,
+            source=LOGBOOK,
+        ),
+    ),
+    weight=4,
+)
+RETIRE = Alt(
+    (
+        EventStep(
+            RETIRE_TELESCOPE,
+            referent=SCOPE,
+            initiator=OBSERVATORY.name,
+            source=LOGBOOK,
+        ),
+    ),
+)
+DECISION_STEP = one_of(
+    (RETURN_AND_ATTACH, RETIRE), after=(1, 3), then=FORCE, eta=(1, 10)
+)
+
+# A decision arc: within a few sessions of the repair the observatory either
+# brings the telescope back with a camera on it, or retires it.
+REPAIR_OR_RETIRE = Intent(
+    "repair_or_retire",
+    roles={SCOPE: Existing(TELESCOPE)},
+    steps=(REPAIR_STEP, DECISION_STEP),
+)
+
 BEHAVIOUR = Behaviour(
     intents=(
         INSTALL,
@@ -132,6 +175,7 @@ BEHAVIOUR = Behaviour(
         ATTACH,
         REPAIR_AND_RETURN,
         INSTALL_AND_REFOCUS,
+        REPAIR_OR_RETIRE,
     )
 )
 
