@@ -20,7 +20,7 @@ from mbench.core.legality._clauses import (
     refuse_unchanged_value,
 )
 from mbench.core.legality._disclosures import disclosure_source, disclosures
-from mbench.core.legality._refusal import Reason, Refusal
+from mbench.core.legality._refusal import Refusal
 from mbench.core.records.commands import (
     AgreeingDoubleDisclosureCommand,
     MutateCommand,
@@ -110,11 +110,11 @@ def _resolve_referent(
 
     entry = registry.entry(command.referent)
     if entry is None:
-        return Refusal(Reason.REFERENT_MISSING)
+        return Refusal.REFERENT_MISSING
     if entry.type != action.referent_type:
-        return Refusal(Reason.REFERENT_WRONG_TYPE)
+        return Refusal.REFERENT_WRONG_TYPE
     if not passes(entry, action.gate):
-        return Refusal(Reason.GATE_FAILED)
+        return Refusal.GATE_FAILED
 
     # A gate that reads the status has named the statuses it admits, a
     # terminal one included, so it, not liveness, decides. An undecided
@@ -122,7 +122,7 @@ def _resolve_referent(
     # command writes the status, else ENTITY_SEALED by `refuse_sealed_entity`.
     status = pack.entity_types[entry.type].status
     if status not in action.gate and liveness(entry, pack) is Liveness.TERMINAL:
-        return Refusal(Reason.NOT_LIVE)
+        return Refusal.NOT_LIVE
 
     return Mutate(
         command, writes, sources, entry, current_values(entry, writes)

@@ -11,7 +11,7 @@ from mbench.core.legality._clauses import (
     refuse_taken_identifier,
 )
 from mbench.core.legality._disclosures import disclosure_source, disclosures
-from mbench.core.legality._refusal import Reason, Refusal
+from mbench.core.legality._refusal import Refusal
 from mbench.core.legality.role_filters import Verdict, judge
 from mbench.core.records.commands import InitCommand
 from mbench.core.records.ids import IdAllocator, NodeId
@@ -183,15 +183,15 @@ def _resolve_endpoints(
         entry = registry.entry(endpoint)
 
         if entry is None:
-            return Refusal(Reason.ENDPOINT_MISSING)
+            return Refusal.ENDPOINT_MISSING
         if entry.type not in targets[link]:
-            return Refusal(Reason.ENDPOINT_WRONG_TYPE)
+            return Refusal.ENDPOINT_WRONG_TYPE
         if not passes(entry, action.links[link]):
-            return Refusal(Reason.ENDPOINT_GATE_FAILED)
+            return Refusal.ENDPOINT_GATE_FAILED
 
         verdict = _filter_verdict(command, link, entry, registry, pack)
         if verdict is Verdict.FAIL:
-            return Refusal(Reason.ENDPOINT_FILTER_FAILED)
+            return Refusal.ENDPOINT_FILTER_FAILED
         if verdict is Verdict.UNDECIDED:
             undecided.add(link)
 
@@ -243,7 +243,7 @@ def _refuse_init_on_conflict(
         for target in init.copied.values()
     )
 
-    return Refusal(Reason.ENTITY_SEALED) if sealed else None
+    return Refusal.ENTITY_SEALED if sealed else None
 
 
 def _linked_entry(target: NodeId, registry: Registry) -> Entry:
@@ -273,7 +273,7 @@ def _refuse_anchor(
         if entry.type == entity_type.name and all(
             _same_part(writes, entry, part) for part in entity_type.anchor
         ):
-            return Refusal(Reason.ANCHOR_SAME_ZONE)
+            return Refusal.ANCHOR_SAME_ZONE
 
     return None
 

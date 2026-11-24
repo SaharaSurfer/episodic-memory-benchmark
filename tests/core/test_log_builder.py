@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 from mbench.core.folds.registry import Registry, fold_world
-from mbench.core.legality.predicate import Reason, Refusal
+from mbench.core.legality.predicate import Refusal
 from mbench.core.log_builder import DryRun, LogBuilder
 from mbench.core.records.commands import Command, EventCommand, MutateCommand
 from mbench.core.records.log import AcceptedCommand, Log
@@ -14,7 +14,6 @@ from mbench.core.values.factory import (
     ConflictDraft,
     Factory,
     Fillable,
-    FillReason,
     FillRefusal,
 )
 from tests.core.world import (
@@ -164,7 +163,7 @@ def test_a_refusal_is_returned_and_adds_nothing_to_the_run() -> None:
 
     outcome = run.decide(_step_on_missing_account())
 
-    assert outcome == Refusal(Reason.REFERENT_MISSING)
+    assert outcome == Refusal.REFERENT_MISSING
     assert run.accepted == ()
 
 
@@ -342,7 +341,7 @@ def test_a_fill_refusal_is_returned_and_ends_the_run() -> None:
 
     outcome = run.fill_and_decide(unfillable, Factory(0, LOADED_PACK))
 
-    assert outcome == FillRefusal(FillReason.NO_CURRENT_VALUE)
+    assert outcome == FillRefusal.NO_CURRENT_VALUE
     with pytest.raises(ValueError, match="refused"):
         run.decide(open_account(OPENED_IN))
     with pytest.raises(ValueError, match="refused"):

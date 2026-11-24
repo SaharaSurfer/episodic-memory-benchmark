@@ -4,7 +4,7 @@ from typing import ClassVar
 
 import pytest
 
-from mbench.core.legality.predicate import Reason, Refusal
+from mbench.core.legality.predicate import Refusal
 from mbench.core.values.protocol import UniquenessScope, Zone
 from mbench.packs.spec import EntityType, LoadedPack
 from tests.core.world import (
@@ -26,7 +26,7 @@ from tests.testpack.values import (
     ReferenceNumber,
 )
 
-SAME_ZONE = Refusal(Reason.ANCHOR_SAME_ZONE)
+SAME_ZONE = Refusal.ANCHOR_SAME_ZONE
 
 
 @dataclass(frozen=True)
@@ -151,7 +151,7 @@ def test_an_anchor_clash_that_is_also_invalid_is_refused_as_invalid() -> None:
 
     outcome = world.decide(open_account(2, productName=DepositKind("savings")))
 
-    assert outcome == Refusal(Reason.INVALID_VALUE)
+    assert outcome == Refusal.INVALID_VALUE
 
 
 def _anchored_on_product_name() -> World:

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from mbench.core.legality.predicate import Reason, Refusal, check
+from mbench.core.legality.predicate import Refusal, check
 from mbench.core.records.commands import Command, InitCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, Disclosure, MutateEvent
@@ -59,19 +59,19 @@ def test_the_check_finds_nothing_against_a_legal_command(
     [
         (
             lambda _: open_account(2),
-            Refusal(Reason.ANCHOR_SAME_ZONE),
+            Refusal.ANCHOR_SAME_ZONE,
         ),
         (
             lambda _: issue(MISSING, 2),
-            Refusal(Reason.ENDPOINT_MISSING),
+            Refusal.ENDPOINT_MISSING,
         ),
         (
             lambda account: reprice(account, OPENED_IN, "3.90"),
-            Refusal(Reason.PAIR_ALREADY_WRITTEN),
+            Refusal.PAIR_ALREADY_WRITTEN,
         ),
         (
             lambda _: read(MISSING, 2),
-            Refusal(Reason.REFERENT_MISSING),
+            Refusal.REFERENT_MISSING,
         ),
     ],
     ids=["init", "init with a link", "mutate", "read"],

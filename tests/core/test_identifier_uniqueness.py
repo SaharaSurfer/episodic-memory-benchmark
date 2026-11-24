@@ -1,5 +1,5 @@
 from mbench.core.folds.registry import fold_world
-from mbench.core.legality.predicate import Reason, Refusal, decide
+from mbench.core.legality.predicate import Refusal, decide
 from mbench.core.legality.replay import IllegalPosition, replay
 from mbench.core.records.commands import (
     ConflictingDoubleDisclosureCommand,
@@ -25,7 +25,7 @@ from tests.core.world import (
 )
 from tests.testpack.values import ReferenceNumber
 
-TAKEN = Refusal(Reason.IDENTIFIER_TAKEN)
+TAKEN = Refusal.IDENTIFIER_TAKEN
 CARD_FOUR = CARD_WRITES["lastFour"]
 
 # The default case number, which the world's cases all take.

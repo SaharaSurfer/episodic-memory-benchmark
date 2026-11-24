@@ -7,7 +7,7 @@ from mbench.core.folds.registry import (
     contested_relations,
     held_values,
 )
-from mbench.core.legality._refusal import Reason, Refusal
+from mbench.core.legality._refusal import Refusal
 from mbench.core.legality.role_filters import Verdict, judge_gate
 from mbench.core.values.contested import WorldValue
 from mbench.core.values.protocol import UniquenessScope, ValueClass
@@ -31,7 +31,7 @@ def refuse_second_write(
 
     for stamped in current.values():
         if stamped.session == session:
-            return Refusal(Reason.PAIR_ALREADY_WRITTEN)
+            return Refusal.PAIR_ALREADY_WRITTEN
 
     return None
 
@@ -44,7 +44,7 @@ def refuse_invalid_values(
 
     for relation, value in stated:
         if not fits(relations, relation, value):
-            return Refusal(Reason.INVALID_VALUE)
+            return Refusal.INVALID_VALUE
 
     return None
 
@@ -63,7 +63,7 @@ def refuse_sealed(entry: Entry, relations: Iterable[str]) -> Refusal | None:
     """Refuse a command touching these relations if any is contested."""
 
     if not contested_relations(entry).isdisjoint(relations):
-        return Refusal(Reason.PAIR_SEALED)
+        return Refusal.PAIR_SEALED
 
     return None
 
@@ -71,9 +71,7 @@ def refuse_sealed(entry: Entry, relations: Iterable[str]) -> Refusal | None:
 def refuse_sealed_entity(entry: Entry, pack: LoadedPack) -> Refusal | None:
     """Refuse a write to an entity with no truth to read in its gates."""
 
-    return (
-        Refusal(Reason.ENTITY_SEALED) if entity_is_sealed(entry, pack) else None
-    )
+    return Refusal.ENTITY_SEALED if entity_is_sealed(entry, pack) else None
 
 
 def entity_is_sealed(entry: Entry, pack: LoadedPack) -> bool:
@@ -93,7 +91,7 @@ def refuse_unchanged_value(
 
     for relation, stamped in current.items():
         if writes[relation] == stamped.value:
-            return Refusal(Reason.UNCHANGED_VALUE)
+            return Refusal.UNCHANGED_VALUE
 
     return None
 
@@ -119,7 +117,7 @@ def refuse_taken_identifier(
         value for value in written if value.scope is not UniquenessScope.NONE
     ]
     if len(set(identifiers)) < len(identifiers):
-        return Refusal(Reason.IDENTIFIER_TAKEN)
+        return Refusal.IDENTIFIER_TAKEN
 
     # Terminal entities count, as the registry keeps them: a closed card's
     # number still names that card. Either side of a conflict may be what
@@ -132,6 +130,6 @@ def refuse_taken_identifier(
                     held.scope is UniquenessScope.SCENARIO
                     or entry.type == entity_type
                 ):
-                    return Refusal(Reason.IDENTIFIER_TAKEN)
+                    return Refusal.IDENTIFIER_TAKEN
 
     return None

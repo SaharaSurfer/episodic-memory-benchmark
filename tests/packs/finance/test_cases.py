@@ -1,6 +1,6 @@
 import pytest
 
-from mbench.core.legality.predicate import Reason, Refusal
+from mbench.core.legality.predicate import Refusal
 from mbench.core.records.commands import InitCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand
@@ -147,4 +147,4 @@ def test_decide_refuses_a_case_about_a_card_account(
 ) -> None:
     outcome = _decided(loaded, init, CARD_ACCOUNT)
 
-    assert outcome == Refusal(Reason.ENDPOINT_WRONG_TYPE)
+    assert outcome == Refusal.ENDPOINT_WRONG_TYPE

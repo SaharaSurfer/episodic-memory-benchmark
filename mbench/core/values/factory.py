@@ -1,10 +1,10 @@
 import random
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
-from enum import Enum
+from enum import Enum, unique
 
 from mbench.core.folds.registry import Entry, Registry, true_values
-from mbench.core.legality.predicate import Reason, check
+from mbench.core.legality.predicate import Refusal, check
 from mbench.core.legality.role_filters import Verdict, judge_gate
 from mbench.core.records.commands import (
     AgreeingDoubleDisclosureCommand,
@@ -57,41 +57,33 @@ class ConflictDraft:
 type Fillable = InitCommand | MutateCommand | AgreeingDraft | ConflictDraft
 
 
-class FillReason(Enum):
-    """Why a command could not be filled, a stable code."""
+@unique
+class FillRefusal(Enum):
+    """Why the factory could not fill a command, a stable code.
+
+    Refusals of both kinds are counted by code, so none repeats a `Refusal`'s.
+    """
 
     NOTHING_LEFT_TO_DRAW = "nothing_left_to_draw"
     EXCLUSION_LIST_EMPTY = "exclusion_list_empty"
     NO_CURRENT_VALUE = "no_current_value"
     NO_VALUE_TO_READ = "no_value_to_read"
-    # The refusals below are the ones that remained when the redraws ran out.
-    IDENTIFIER_TAKEN = "identifier_taken"
-    ANCHOR_SAME_ZONE = "anchor_same_zone"
-    NO_WRITER = "no_writer"
-    WRITER_GATE_FAILED = "writer_gate_failed"
-    NO_CONTESTABLE_FRAMING = "no_contestable_framing"
-    INITIATOR_NOT_SHARED = "initiator_not_shared"
 
 
-# The refusals a new draw can clear, each with the reason the factory gives
-# when the redraws run out. Any other refusal leaves the command to `decide`.
-# The framing refusals arise only for a conflict, where another pair of
-# values may have writers that share a framing.
-_REDRAWN: Mapping[Reason, FillReason] = {
-    Reason.IDENTIFIER_TAKEN: FillReason.IDENTIFIER_TAKEN,
-    Reason.ANCHOR_SAME_ZONE: FillReason.ANCHOR_SAME_ZONE,
-    Reason.NO_WRITER: FillReason.NO_WRITER,
-    Reason.WRITER_GATE_FAILED: FillReason.WRITER_GATE_FAILED,
-    Reason.NO_CONTESTABLE_FRAMING: FillReason.NO_CONTESTABLE_FRAMING,
-    Reason.INITIATOR_NOT_SHARED: FillReason.INITIATOR_NOT_SHARED,
-}
-
-
-@dataclass(frozen=True)
-class FillRefusal:
-    """A command the factory could not fill, and why."""
-
-    reason: FillReason
+# The refusals a new draw can clear. When the redraws run out, the fill is
+# refused with the last of them. Any other refusal leaves the command to
+# `decide`. The framing refusals arise only for a conflict, where another pair
+# of values may have writers that share a framing.
+_REDRAWN: frozenset[Refusal] = frozenset(
+    {
+        Refusal.IDENTIFIER_TAKEN,
+        Refusal.ANCHOR_SAME_ZONE,
+        Refusal.NO_WRITER,
+        Refusal.WRITER_GATE_FAILED,
+        Refusal.NO_CONTESTABLE_FRAMING,
+        Refusal.INITIATOR_NOT_SHARED,
+    }
+)
 
 
 class _Refused(Exception):
@@ -100,7 +92,7 @@ class _Refused(Exception):
     def __init__(self, refusal: FillRefusal) -> None:
         """Carry the refusal the fill ends with."""
 
-        super().__init__(refusal.reason.value)
+        super().__init__(refusal.value)
         self.refusal = refusal
 
 
@@ -128,7 +120,7 @@ class Factory:
         command: Fillable,
         registry: Registry,
         avoid: AvoidList | None = None,
-    ) -> EventCommand | FillRefusal:
+    ) -> EventCommand | Refusal | FillRefusal:
         """The command with its values set, or why it cannot have them.
 
         A fill holds only at the registry it was drawn against, so the caller
@@ -155,10 +147,10 @@ class Factory:
 
     def _redrawn(
         self, fill_once: Callable[[], EventCommand], registry: Registry
-    ) -> EventCommand | FillRefusal:
+    ) -> EventCommand | Refusal | FillRefusal:
         """Fill and check until no redraw could clear the refusal, if any."""
 
-        clash: FillReason | None = None
+        clash: Refusal | None = None
 
         # Every value is drawn again, not just the one that clashed, since a
         # later sampler may have read it.
@@ -169,12 +161,12 @@ class Factory:
                 return refused.refusal
 
             refusal = check(filled, registry, self._pack)
-            if refusal is None or refusal.reason not in _REDRAWN:
+            if refusal is None or refusal not in _REDRAWN:
                 return filled
-            clash = _REDRAWN[refusal.reason]
+            clash = refusal
 
         assert clash is not None
-        return FillRefusal(clash)
+        return clash
 
     def _fill_init(
         self,
@@ -182,7 +174,7 @@ class Factory:
         action: InitAction,
         registry: Registry,
         avoid: AvoidList,
-    ) -> EventCommand | FillRefusal:
+    ) -> EventCommand | Refusal | FillRefusal:
         """The INIT with values that keep identifiers and anchors unique."""
 
         if command.writes:
@@ -225,7 +217,7 @@ class Factory:
         action: MutateAction,
         registry: Registry,
         avoid: AvoidList,
-    ) -> EventCommand | FillRefusal:
+    ) -> EventCommand | Refusal | FillRefusal:
         """The MUTATE or agreeing pair with a step from the current value."""
 
         if isinstance(command, AgreeingDraft):
@@ -244,11 +236,11 @@ class Factory:
 
         entry = registry.entry(command.referent)
         if entry is None or entry.type != action.referent_type:
-            return FillRefusal(FillReason.NO_CURRENT_VALUE)
+            return FillRefusal.NO_CURRENT_VALUE
 
         stepper = self._stepper(entry, action.relation, avoid)
         if stepper is None:
-            return FillRefusal(FillReason.NO_CURRENT_VALUE)
+            return FillRefusal.NO_CURRENT_VALUE
 
         def fill_once() -> EventCommand:
             """The command with one value stepped to."""
@@ -270,16 +262,16 @@ class Factory:
 
     def _fill_conflict(
         self, draft: ConflictDraft, registry: Registry, avoid: AvoidList
-    ) -> EventCommand | FillRefusal:
+    ) -> EventCommand | Refusal | FillRefusal:
         """The conflict with two different values the pair could move to."""
 
         entry = registry.entry(draft.referent)
         if entry is None:
-            return FillRefusal(FillReason.NO_CURRENT_VALUE)
+            return FillRefusal.NO_CURRENT_VALUE
 
         stepper = self._stepper(entry, draft.relation, avoid)
         if stepper is None:
-            return FillRefusal(FillReason.NO_CURRENT_VALUE)
+            return FillRefusal.NO_CURRENT_VALUE
 
         def fill_once() -> EventCommand:
             """The conflict with two values stepped to, b avoiding a."""
@@ -364,7 +356,7 @@ class _Stepper:
                 exclude=exclude,
             )
         except MissingRead:
-            raise _Refused(FillRefusal(FillReason.NO_VALUE_TO_READ)) from None
+            raise _Refused(FillRefusal.NO_VALUE_TO_READ) from None
 
         if value is None:
             raise _Refused(_nothing_left(self.avoided))
@@ -397,10 +389,8 @@ def _moves(
 def _nothing_left(avoided: Collection[ValueClass]) -> FillRefusal:
     """The refusal of an empty draw, blaming the avoid-list if any."""
 
-    reason = (
-        FillReason.EXCLUSION_LIST_EMPTY
+    return (
+        FillRefusal.EXCLUSION_LIST_EMPTY
         if avoided
-        else FillReason.NOTHING_LEFT_TO_DRAW
+        else FillRefusal.NOTHING_LEFT_TO_DRAW
     )
-
-    return FillRefusal(reason)

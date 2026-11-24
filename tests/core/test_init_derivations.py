@@ -4,12 +4,12 @@ import pytest
 
 from mbench.core.folds.graph import Edge, EdgeKind
 from mbench.core.folds.registry import Entry, Registry, fold_world
-from mbench.core.legality.predicate import Reason, Refusal, check
+from mbench.core.legality.predicate import Refusal, check
 from mbench.core.records.commands import InitCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import CONTEST, InitEvent, MutateEvent
 from mbench.core.values.contested import Contested
-from mbench.core.values.factory import Factory, FillReason, FillRefusal
+from mbench.core.values.factory import Factory
 from mbench.packs.spec import ByType, Copy, CopyLink, InitAction, LoadedPack
 from tests.core.world import (
     BANK_MAY_CLOSE,
@@ -43,8 +43,8 @@ DEBIT = CardType("debit")
 CREDIT = CardType("credit")
 CONTESTED_IN = 7
 LATER = CONTESTED_IN + 2
-ENTITY_SEALED = Refusal(Reason.ENTITY_SEALED)
-SAME_ZONE = Refusal(Reason.ANCHOR_SAME_ZONE)
+ENTITY_SEALED = Refusal.ENTITY_SEALED
+SAME_ZONE = Refusal.ANCHOR_SAME_ZONE
 
 
 def _init_action(pack: LoadedPack, name: str) -> InitAction:
@@ -271,7 +271,7 @@ def test_a_replacement_counts_as_a_live_card_on_the_account() -> None:
 
     world.replace_card(card)
 
-    assert world.decide(command) == Refusal(Reason.ENDPOINT_FILTER_FAILED)
+    assert world.decide(command) == Refusal.ENDPOINT_FILTER_FAILED
 
 
 def test_a_closed_card_can_be_replaced() -> None:
@@ -391,7 +391,7 @@ def test_the_factory_redraw_sees_a_derived_anchor_part() -> None:
 
     filled = Factory(0, pack).fill(_unfilled_replacement(card), world.registry)
 
-    assert filled == FillRefusal(FillReason.ANCHOR_SAME_ZONE)
+    assert filled == Refusal.ANCHOR_SAME_ZONE
 
 
 def test_the_factory_fills_a_replacement_of_a_missing_card() -> None:
@@ -402,4 +402,4 @@ def test_the_factory_fills_a_replacement_of_a_missing_card() -> None:
     )
 
     assert isinstance(filled, InitCommand)
-    assert world.decide(filled) == Refusal(Reason.ENDPOINT_MISSING)
+    assert world.decide(filled) == Refusal.ENDPOINT_MISSING

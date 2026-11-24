@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from mbench.core.legality.predicate import Reason, Refusal
+from mbench.core.legality.predicate import Refusal
 from mbench.core.records.commands import InitCommand, MutateCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent, MutateEvent
@@ -132,7 +132,7 @@ def test_a_move_from_outside_its_source_statuses_fails_the_gate(
 
     outcome = world.decide(move(account, 3, action_type))
 
-    assert outcome == Refusal(Reason.GATE_FAILED)
+    assert outcome == Refusal.GATE_FAILED
 
 
 def test_a_closed_entity_stays_in_the_registry() -> None:
@@ -145,27 +145,27 @@ def test_a_closed_entity_stays_in_the_registry() -> None:
 
 
 @pytest.mark.parametrize(
-    ("command", "reason"),
+    ("command", "refusal"),
     [
-        (lambda account: reprice(account, 3, "3.90"), Reason.NOT_LIVE),
-        (lambda account: change_fee(account, 3, "0"), Reason.NOT_LIVE),
+        (lambda account: reprice(account, 3, "3.90"), Refusal.NOT_LIVE),
+        (lambda account: change_fee(account, 3, "0"), Refusal.NOT_LIVE),
         (
             lambda account: move(account, 3, "FREEZE_DEPOSIT_ACCOUNT"),
-            Reason.GATE_FAILED,
+            Refusal.GATE_FAILED,
         ),
         (
             lambda account: move(account, 3, "UNFREEZE_DEPOSIT_ACCOUNT"),
-            Reason.GATE_FAILED,
+            Refusal.GATE_FAILED,
         ),
         (
             lambda account: move(account, 3, "CLOSE_DEPOSIT_ACCOUNT"),
-            Reason.GATE_FAILED,
+            Refusal.GATE_FAILED,
         ),
     ],
     ids=["reprice", "change fee", "freeze", "unfreeze", "close again"],
 )
 def test_every_mutate_on_a_closed_entity_is_refused(
-    command: Callable[[NodeId], MutateCommand], reason: Reason
+    command: Callable[[NodeId], MutateCommand], refusal: Refusal
 ) -> None:
     world = World()
     account = world.open()
@@ -173,7 +173,7 @@ def test_every_mutate_on_a_closed_entity_is_refused(
 
     outcome = world.decide(command(account))
 
-    assert outcome == Refusal(reason)
+    assert outcome == refusal
 
 
 def test_a_gate_admitting_a_terminal_status_lets_a_closed_entity_act() -> None:
@@ -204,7 +204,7 @@ def test_a_gate_admitting_a_terminal_status_lets_a_closed_entity_act() -> None:
 
     outcome = world.decide(waive(3))
 
-    assert refused_while_open == Refusal(Reason.GATE_FAILED)
+    assert refused_while_open == Refusal.GATE_FAILED
     assert not isinstance(outcome, Refusal)
 
 
@@ -229,7 +229,7 @@ def test_terminal_statuses_are_read_from_the_pack() -> None:
     changed_outcome = reprice_when_frozen(World(pack))
 
     assert not isinstance(usual_outcome, Refusal)
-    assert changed_outcome == Refusal(Reason.NOT_LIVE)
+    assert changed_outcome == Refusal.NOT_LIVE
 
 
 def test_a_command_whose_referent_does_not_exist_is_refused() -> None:
@@ -238,7 +238,7 @@ def test_a_command_whose_referent_does_not_exist_is_refused() -> None:
 
     outcome = world.decide(reprice(MISSING, 2, "3.90"))
 
-    assert outcome == Refusal(Reason.REFERENT_MISSING)
+    assert outcome == Refusal.REFERENT_MISSING
 
 
 def test_a_command_whose_referent_has_another_type_is_refused() -> None:
@@ -247,7 +247,7 @@ def test_a_command_whose_referent_has_another_type_is_refused() -> None:
 
     outcome = world.decide(reprice(counter, 2, "3.90"))
 
-    assert outcome == Refusal(Reason.REFERENT_WRONG_TYPE)
+    assert outcome == Refusal.REFERENT_WRONG_TYPE
 
 
 def test_an_entity_of_a_type_with_no_status_is_live() -> None:
@@ -276,7 +276,7 @@ def test_the_referent_clause_comes_before_the_write_clauses() -> None:
     # Also a second write of the pair in its session.
     outcome = world.decide(move(account, 2, "FREEZE_DEPOSIT_ACCOUNT"))
 
-    assert outcome == Refusal(Reason.GATE_FAILED)
+    assert outcome == Refusal.GATE_FAILED
 
 
 @pytest.mark.parametrize(
@@ -290,7 +290,7 @@ def test_an_inactive_card_cannot_be_locked_or_unlocked(
 
     outcome = world.decide(move(card, 3, action_type))
 
-    assert outcome == Refusal(Reason.GATE_FAILED)
+    assert outcome == Refusal.GATE_FAILED
 
 
 def test_a_case_moves_through_review_appeal_and_closing() -> None:
@@ -319,7 +319,7 @@ def test_a_case_is_decided_only_under_review(action: str) -> None:
 
     outcome = world.decide(move(case, REPORTED_IN + 1, action))
 
-    assert outcome == Refusal(Reason.GATE_FAILED)
+    assert outcome == Refusal.GATE_FAILED
 
 
 def test_a_card_returning_to_active_has_a_status_node_per_write() -> None:

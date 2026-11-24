@@ -7,7 +7,7 @@ from typing import Any, cast
 import pytest
 
 from mbench.core.folds.registry import Registry, fold_world
-from mbench.core.legality.predicate import Reason, Refusal, decide
+from mbench.core.legality.predicate import Refusal, decide
 from mbench.core.records.commands import (
     ConflictingDoubleDisclosureCommand,
     InitCommand,
@@ -16,9 +16,9 @@ from mbench.core.records.commands import (
 from mbench.core.records.ids import IdAllocator, NodeId
 from mbench.core.records.log import Record
 from mbench.core.values.factory import (
+    DEFAULT_REDRAW_LIMIT,
     ConflictDraft,
     Factory,
-    FillReason,
     FillRefusal,
 )
 from mbench.core.values.protocol import ValueClass
@@ -263,7 +263,7 @@ def test_an_opening_with_nothing_left_to_draw_is_refused() -> None:
 
     outcome = Factory(0, pack).fill(unfilled_opening(), Registry())
 
-    assert outcome == FillRefusal(FillReason.NOTHING_LEFT_TO_DRAW)
+    assert outcome == FillRefusal.NOTHING_LEFT_TO_DRAW
 
 
 def test_a_command_already_holding_values_raises() -> None:
@@ -402,7 +402,7 @@ def test_a_mutate_on_no_such_entity_is_refused() -> None:
         _unfilled_reprice(MISSING), Registry()
     )
 
-    assert outcome == FillRefusal(FillReason.NO_CURRENT_VALUE)
+    assert outcome == FillRefusal.NO_CURRENT_VALUE
 
 
 def test_a_mutate_on_an_entity_of_another_type_is_refused() -> None:
@@ -419,7 +419,7 @@ def test_a_mutate_on_an_entity_of_another_type_is_refused() -> None:
 
     outcome = Factory(0, pack).fill(command, world.registry)
 
-    assert outcome == FillRefusal(FillReason.NO_CURRENT_VALUE)
+    assert outcome == FillRefusal.NO_CURRENT_VALUE
 
 
 def test_a_mutate_of_a_relation_the_entity_lacks_is_refused() -> None:
@@ -430,7 +430,7 @@ def test_a_mutate_of_a_relation_the_entity_lacks_is_refused() -> None:
         _unfilled_reprice(account), world.registry
     )
 
-    assert outcome == FillRefusal(FillReason.NO_CURRENT_VALUE)
+    assert outcome == FillRefusal.NO_CURRENT_VALUE
 
 
 def test_a_mutate_of_a_contested_value_is_refused() -> None:
@@ -442,7 +442,7 @@ def test_a_mutate_of_a_contested_value_is_refused() -> None:
         _unfilled_reprice(account, 3), world.registry
     )
 
-    assert outcome == FillRefusal(FillReason.NO_CURRENT_VALUE)
+    assert outcome == FillRefusal.NO_CURRENT_VALUE
 
 
 def test_a_contested_value_does_not_stop_a_step_of_another_relation() -> None:
@@ -464,7 +464,7 @@ def test_a_step_reading_a_relation_the_entity_lacks_is_refused() -> None:
         _unfilled_reprice(account), world.registry
     )
 
-    assert outcome == FillRefusal(FillReason.NO_VALUE_TO_READ)
+    assert outcome == FillRefusal.NO_VALUE_TO_READ
 
 
 def test_a_step_reading_a_contested_value_is_refused() -> None:
@@ -483,7 +483,7 @@ def test_a_step_reading_a_contested_value_is_refused() -> None:
         _unfilled_reprice(account, 3), world.registry
     )
 
-    assert outcome == FillRefusal(FillReason.NO_VALUE_TO_READ)
+    assert outcome == FillRefusal.NO_VALUE_TO_READ
 
 
 def test_a_step_with_nothing_left_to_draw_is_refused() -> None:
@@ -499,7 +499,7 @@ def test_a_step_with_nothing_left_to_draw_is_refused() -> None:
         unfilled_fee_change(account), world.registry
     )
 
-    assert outcome == FillRefusal(FillReason.NOTHING_LEFT_TO_DRAW)
+    assert outcome == FillRefusal.NOTHING_LEFT_TO_DRAW
 
 
 def test_a_mutate_already_holding_a_value_raises() -> None:
@@ -839,7 +839,7 @@ def test_an_init_is_refused_past_the_redraw_limit(limit: int) -> None:
         _unfilled_branch(), world.registry
     )
 
-    assert outcome == FillRefusal(FillReason.ANCHOR_SAME_ZONE)
+    assert outcome == Refusal.ANCHOR_SAME_ZONE
     assert sampler.draws == limit + 1
 
 
@@ -854,7 +854,7 @@ def test_a_refusal_names_the_clash_of_the_last_draw() -> None:
         _unfilled_branch(), world.registry
     )
 
-    assert outcome == FillRefusal(FillReason.IDENTIFIER_TAKEN)
+    assert outcome == Refusal.IDENTIFIER_TAKEN
 
 
 @pytest.mark.parametrize("limit", [0, 2])
@@ -883,18 +883,20 @@ def test_a_mutate_is_refused_past_the_redraw_limit(limit: int) -> None:
         _recoding(branch), world.registry
     )
 
-    assert outcome == FillRefusal(FillReason.IDENTIFIER_TAKEN)
+    assert outcome == Refusal.IDENTIFIER_TAKEN
     assert sampler.draws == limit + 1
 
 
 def test_a_pool_of_taken_identifiers_ends_in_a_refusal() -> None:
-    pack = _with_sampler("ISSUE_CARD", "lastFour", Choice((TAKEN_FOUR,)))
+    sampler = Scripted(TAKEN_FOUR)
+    pack = _with_sampler("ISSUE_CARD", "lastFour", sampler)
     world = World(pack)
     account = world.open(lastFour=TAKEN_FOUR)
 
     outcome = Factory(0, pack).fill(unfilled_card(account), world.registry)
 
-    assert outcome == FillRefusal(FillReason.IDENTIFIER_TAKEN)
+    assert outcome == Refusal.IDENTIFIER_TAKEN
+    assert sampler.draws == DEFAULT_REDRAW_LIMIT + 1
 
 
 def test_an_init_whose_links_do_not_match_its_action_raises() -> None:
@@ -919,12 +921,20 @@ def test_an_init_with_a_missing_endpoint_is_left_to_decide() -> None:
 
     filled = Factory(0, pack).fill(unfilled_card(MISSING), world.registry)
 
-    assert clashing == FillRefusal(FillReason.ANCHOR_SAME_ZONE)
+    assert clashing == Refusal.ANCHOR_SAME_ZONE
 
     assert isinstance(filled, InitCommand)
-    assert world.decide(filled) == Refusal(Reason.ENDPOINT_MISSING)
+    assert world.decide(filled) == Refusal.ENDPOINT_MISSING
 
 
 def test_a_negative_redraw_limit_raises() -> None:
     with pytest.raises(ValueError, match="redraw limit"):
         Factory(0, LOADED_PACK, redraw_limit=-1)
+
+
+def test_a_fill_refusal_shares_no_code_with_a_refusal() -> None:
+    # Both kinds are counted by code, so a shared code would merge two counts.
+    refusal_codes = {refusal.value for refusal in Refusal}
+    fill_codes = {refusal.value for refusal in FillRefusal}
+
+    assert fill_codes & refusal_codes == set()

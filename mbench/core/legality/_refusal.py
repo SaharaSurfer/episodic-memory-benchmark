@@ -1,8 +1,8 @@
-from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, unique
 
 
-class Reason(Enum):
+@unique
+class Refusal(Enum):
     """Why a command was refused, a stable code the refusals are counted by."""
 
     REFERENT_MISSING = "referent_missing"
@@ -29,10 +29,3 @@ class Reason(Enum):
     ANCHOR_SAME_ZONE = "anchor_same_zone"
     UNCHANGED_VALUE = "unchanged_value"
     IDENTIFIER_TAKEN = "identifier_taken"
-
-
-@dataclass(frozen=True)
-class Refusal:
-    """Why a command was refused: the reason its first failing clause gives."""
-
-    reason: Reason

@@ -5,7 +5,7 @@ import pytest
 
 from mbench.core.folds.graph import EdgeKind, EntityNode, fold_trace
 from mbench.core.folds.registry import Registry, Stamped, fold_world
-from mbench.core.legality.predicate import Reason, Refusal, decide
+from mbench.core.legality.predicate import Refusal, decide
 from mbench.core.records.ids import IdAllocator
 from mbench.core.records.log import Disclosure, InitEvent, Record
 from mbench.core.values.protocol import ValueClass
@@ -156,7 +156,7 @@ def test_a_value_the_relation_does_not_hold_is_refused_not_raised(
 ) -> None:
     outcome = World().decide(open_account(OPENED_IN, **changes))
 
-    assert outcome == Refusal(Reason.INVALID_VALUE)
+    assert outcome == Refusal.INVALID_VALUE
 
 
 def test_a_refused_command_allocates_no_id() -> None:

@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 from mbench.core.folds.registry import Entry, Registry, true_value
 from mbench.core.legality._clauses import refuse_sealed
-from mbench.core.legality._refusal import Reason, Refusal
+from mbench.core.legality._refusal import Refusal
 from mbench.core.records.commands import ReadCommand
 from mbench.core.records.ids import IdAllocator
 from mbench.core.records.log import READ, Disclosure, Record
@@ -42,7 +42,7 @@ def checked(command: ReadCommand, registry: Registry) -> Refusal | Read:
 
     entry = registry.entry(command.entity)
     if entry is None:
-        return Refusal(Reason.REFERENT_MISSING)
+        return Refusal.REFERENT_MISSING
 
     # A READ states every value of its entity, so one contested pair is enough.
     return refuse_sealed(entry, entry.values.keys()) or Read(command, entry)

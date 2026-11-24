@@ -18,7 +18,7 @@ from mbench.core.legality._clauses import (
     refuse_taken_identifier,
     refuse_unchanged_value,
 )
-from mbench.core.legality._refusal import Reason, Refusal
+from mbench.core.legality._refusal import Refusal
 from mbench.core.records.commands import ConflictingDoubleDisclosureCommand
 from mbench.core.records.ids import IdAllocator
 from mbench.core.records.log import CONTEST, Disclosure, MutateEvent, Record
@@ -122,14 +122,14 @@ def _contested_referent(
 
     entry = registry.entry(command.referent)
     if entry is None:
-        return Refusal(Reason.REFERENT_MISSING)
+        return Refusal.REFERENT_MISSING
 
     # It names no ActionType, so it has no referent type or gate of its own.
     # An undecided status passes here and is refused as sealed: by
     # `refuse_sealed` if the command contests the status, else ENTITY_SEALED
     # by `refuse_sealed_entity`.
     if liveness(entry, pack) is Liveness.TERMINAL:
-        return Refusal(Reason.NOT_LIVE)
+        return Refusal.NOT_LIVE
 
     return entry
 
@@ -142,12 +142,12 @@ def _refuse_contest_sources(
     first, second = (pack.sources[source] for source in command.sources)
 
     if first.authority != second.authority:
-        return Refusal(Reason.UNEQUAL_AUTHORITY)
+        return Refusal.UNEQUAL_AUTHORITY
 
     # Two letters are two messages, one person giving two figures is a
     # self-correction.
     if first.id == second.id and first.kind is SourceKind.SPEAKER:
-        return Refusal(Reason.SPEAKER_TWICE)
+        return Refusal.SPEAKER_TWICE
 
     return None
 
@@ -158,13 +158,13 @@ def _refuse_contest_values(
     """Refuse two equal values, or one the pair already holds."""
 
     if command.a == command.b:
-        return Refusal(Reason.CONTESTED_VALUES_EQUAL)
+        return Refusal.CONTESTED_VALUES_EQUAL
 
     # Only the current value: the registry keeps no earlier versions, so
     # whoever draws the two values must avoid those.
     current = entry.values.get(command.relation)
     if current is not None and current.value in (command.a, command.b):
-        return Refusal(Reason.CONTESTED_VALUE_IS_CURRENT)
+        return Refusal.CONTESTED_VALUE_IS_CURRENT
 
     return None
 
@@ -180,17 +180,17 @@ def _contest_writers(
     for value in (command.a, command.b):
         writer = _find_writer(entry, command.relation, value, pack)
         if writer is None:
-            return Refusal(Reason.NO_WRITER)
+            return Refusal.NO_WRITER
         if not passes(entry, writer.gate):
-            return Refusal(Reason.WRITER_GATE_FAILED)
+            return Refusal.WRITER_GATE_FAILED
         if not pack.passes_owner_rule(writer.name):
-            return Refusal(Reason.NO_CONTESTABLE_FRAMING)
+            return Refusal.NO_CONTESTABLE_FRAMING
         writers.append(writer)
 
     # The command names the initiator, since two framings may share several.
     first, second = writers
     if command.initiator not in pack.shared_initiators(first.name, second.name):
-        return Refusal(Reason.INITIATOR_NOT_SHARED)
+        return Refusal.INITIATOR_NOT_SHARED
 
     return first, second
 

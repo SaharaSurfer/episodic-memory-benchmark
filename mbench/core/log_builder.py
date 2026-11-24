@@ -84,7 +84,7 @@ class DryRun:
         self._check_step(command)
 
         filled = factory.fill(command, self._registry)
-        if isinstance(filled, FillRefusal):
+        if isinstance(filled, Refusal | FillRefusal):
             self._refused = True
             return filled
 

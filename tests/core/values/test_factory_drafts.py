@@ -16,7 +16,6 @@ from mbench.core.values.factory import (
     AgreeingDraft,
     ConflictDraft,
     Factory,
-    FillReason,
     FillRefusal,
 )
 from mbench.core.values.samplers import Choice
@@ -129,7 +128,7 @@ def test_an_init_whose_avoid_list_leaves_nothing_is_refused() -> None:
         avoid={"lastFour": [FIRST_FOUR, SECOND_FOUR]},
     )
 
-    assert outcome == FillRefusal(FillReason.EXCLUSION_LIST_EMPTY)
+    assert outcome == FillRefusal.EXCLUSION_LIST_EMPTY
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -181,7 +180,7 @@ def test_a_mutate_whose_avoid_list_leaves_nothing_is_refused() -> None:
         avoid={FEE: _fees("0", "10", "12", "15")},
     )
 
-    assert outcome == FillRefusal(FillReason.EXCLUSION_LIST_EMPTY)
+    assert outcome == FillRefusal.EXCLUSION_LIST_EMPTY
 
 
 def test_an_empty_avoid_list_with_nothing_to_draw_is_nothing_left() -> None:
@@ -197,7 +196,7 @@ def test_an_empty_avoid_list_with_nothing_to_draw_is_nothing_left() -> None:
         unfilled_fee_change(account), world.registry, avoid={FEE: []}
     )
 
-    assert outcome == FillRefusal(FillReason.NOTHING_LEFT_TO_DRAW)
+    assert outcome == FillRefusal.NOTHING_LEFT_TO_DRAW
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -291,7 +290,7 @@ def test_a_conflict_with_one_value_left_is_refused() -> None:
         avoid={FEE: _fees("0", "10", "12")},
     )
 
-    assert outcome == FillRefusal(FillReason.EXCLUSION_LIST_EMPTY)
+    assert outcome == FillRefusal.EXCLUSION_LIST_EMPTY
 
 
 def test_a_conflict_on_no_such_entity_is_refused() -> None:
@@ -301,7 +300,7 @@ def test_a_conflict_on_no_such_entity_is_refused() -> None:
         _conflict(MISSING, FEE), world.registry
     )
 
-    assert outcome == FillRefusal(FillReason.NO_CURRENT_VALUE)
+    assert outcome == FillRefusal.NO_CURRENT_VALUE
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -356,7 +355,7 @@ def test_a_status_conflict_no_framing_allows_is_refused() -> None:
         _conflict(account, STATUS), world.registry
     )
 
-    assert outcome == FillRefusal(FillReason.NO_CONTESTABLE_FRAMING)
+    assert outcome == Refusal.NO_CONTESTABLE_FRAMING
 
 
 @pytest.mark.parametrize("seed", SEEDS)

@@ -1,4 +1,4 @@
-from mbench.core.legality.predicate import Reason, Refusal
+from mbench.core.legality.predicate import Refusal
 from mbench.core.records.commands import InitCommand, MutateCommand
 from mbench.core.records.ids import NodeId
 from tests.core.world import World, created_id
@@ -14,7 +14,7 @@ from tests.valuegate.pack import (
     WickLength,
 )
 
-GATE_FAILED = Refusal(Reason.GATE_FAILED)
+GATE_FAILED = Refusal.GATE_FAILED
 
 
 def _light_lantern(world: World, wick: WickLength) -> NodeId:

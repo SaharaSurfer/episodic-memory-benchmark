@@ -6,7 +6,7 @@ import pytest
 
 from mbench.core.folds.graph import fold_trace
 from mbench.core.folds.registry import Stamped
-from mbench.core.legality.predicate import Reason, Refusal
+from mbench.core.legality.predicate import Refusal
 from mbench.core.records.commands import AgreeingDoubleDisclosureCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Disclosure, MutateEvent
@@ -123,22 +123,22 @@ def test_the_second_disclosure_adds_nothing_to_the_graph() -> None:
     [
         (
             lambda _: agree(MISSING, 2, FRESH_RATE),
-            Refusal(Reason.REFERENT_MISSING),
+            Refusal.REFERENT_MISSING,
         ),
         (
             lambda account: agree(account, OPENED_IN, FRESH_RATE),
-            Refusal(Reason.PAIR_ALREADY_WRITTEN),
+            Refusal.PAIR_ALREADY_WRITTEN,
         ),
         (
             lambda account: replace(
                 agree(account, 2, FRESH_RATE),
                 value=MonetaryAmount(Decimal("1")),
             ),
-            Refusal(Reason.INVALID_VALUE),
+            Refusal.INVALID_VALUE,
         ),
         (
             lambda account: agree(account, 3, OPENING_RATE),
-            Refusal(Reason.UNCHANGED_VALUE),
+            Refusal.UNCHANGED_VALUE,
         ),
     ],
     ids=[

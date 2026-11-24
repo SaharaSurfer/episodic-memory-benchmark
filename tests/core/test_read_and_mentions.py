@@ -6,7 +6,6 @@ import pytest
 
 from mbench.core.folds.graph import Edge, EdgeKind, Graph, fold_trace
 from mbench.core.legality.predicate import (
-    Reason,
     Refusal,
     refuse_untrue_disclosure,
 )
@@ -188,7 +187,7 @@ def test_a_read_of_an_entity_that_does_not_exist_is_refused() -> None:
 
     outcome = world.decide(read(MISSING, 3))
 
-    assert outcome == Refusal(Reason.REFERENT_MISSING)
+    assert outcome == Refusal.REFERENT_MISSING
 
 
 def _stating(entity: NodeId, rate: str) -> Disclosure:
@@ -217,8 +216,9 @@ def test_a_disclosure_of_a_value_not_current_is_refused(rate: str) -> None:
 
     disclosure = _stating(account, rate)
 
-    assert refuse_untrue_disclosure(disclosure, registry) == Refusal(
-        Reason.UNTRUE_DISCLOSURE
+    assert (
+        refuse_untrue_disclosure(disclosure, registry)
+        == Refusal.UNTRUE_DISCLOSURE
     )
 
 
@@ -241,6 +241,7 @@ def test_a_disclosure_about_a_pair_the_world_lacks_is_refused(
 
     disclosure = missing(account)
 
-    assert refuse_untrue_disclosure(disclosure, registry) == Refusal(
-        Reason.UNTRUE_DISCLOSURE
+    assert (
+        refuse_untrue_disclosure(disclosure, registry)
+        == Refusal.UNTRUE_DISCLOSURE
     )
