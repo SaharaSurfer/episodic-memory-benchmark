@@ -14,6 +14,8 @@ from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import can_say, needs_writing_date, say
 from mbench.core.values.samplers import Block
 from mbench.packs.declared import (
+    ANY,
+    AnyType,
     Dialogue,
     EventStep,
     Init,
@@ -22,6 +24,7 @@ from mbench.packs.declared import (
     Sampled,
     TypeBlock,
     Values,
+    Where,
     Wording,
 )
 from mbench.packs.personas import MalformedPersonaFile, Persona, read_personas
@@ -42,6 +45,7 @@ from mbench.packs.spec import (
     ByType,
     Copy,
     CopyLink,
+    Gate,
     InitAction,
     MutateAction,
 )
@@ -465,9 +469,18 @@ def _intent_failures(
 ) -> Iterator[Failure]:
     """The undeclared types, links, roles, actors and sources of an intent."""
 
+    # An `of` reads a binding made before its own role's.
+    earlier: set[str] = set()
     for name, role in intent.roles.items():
-        if role.entity_type not in blocks:
+        if role.entity_type is not ANY and role.entity_type not in blocks:
             yield _undeclared(intent.name, name, role.entity_type)
+        if role.where is not None:
+            failures = _filter_failures(
+                role.where, role.entity_type, blocks, frozenset(earlier)
+            )
+            for names in failures:
+                yield _undeclared(intent.name, name, *names)
+        earlier.add(name)
 
     roles = intent.roles.keys() | set(intent.created())
 
@@ -486,6 +499,54 @@ def _intent_failures(
     )
     for name in dangling:
         yield _undeclared(intent.name, name)
+
+
+def _filter_failures(
+    where: Where,
+    entity_type: str | AnyType,
+    blocks: Mapping[str, TypeBlock],
+    earlier: Set[str],
+) -> Iterator[tuple[str, ...]]:
+    """The undeclared names in a role's filter, each after what locates it."""
+
+    # A role of any type may bind an entity of every type, so a relation or
+    # value dangles only if no type could hold it. A role of an undeclared
+    # type is already reported, and nothing is known of its relations.
+    if entity_type is ANY:
+        yield from _value_failures(where.values, blocks.values())
+    elif entity_type in blocks:
+        yield from _value_failures(where.values, (blocks[entity_type],))
+
+    for linker in where.no_live_linkers:
+        if linker.entity_type not in blocks:
+            yield (linker.entity_type,)
+        elif linker.link not in blocks[linker.entity_type].links:
+            yield linker.entity_type, linker.link
+
+    if where.of is not None and where.of not in earlier:
+        yield (where.of,)
+
+
+def _value_failures(
+    values: Gate, candidates: Iterable[TypeBlock]
+) -> Iterator[tuple[str, ...]]:
+    """Each relation no candidate type has, and each value none can hold."""
+
+    candidates = tuple(candidates)
+
+    for relation, admitted in values.items():
+        classes = tuple(
+            block.relations[relation].cls
+            for block in candidates
+            if relation in block.relations
+        )
+        if not classes:
+            yield (relation,)
+            continue
+
+        for value in sorted(admitted, key=repr):
+            if not isinstance(value, classes):
+                yield relation, repr(value)
 
 
 def _step_roles(step: EventStep) -> Iterator[str]:

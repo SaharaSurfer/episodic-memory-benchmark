@@ -1,10 +1,21 @@
 from dataclasses import replace
 
-from mbench.packs.declared import Behaviour, EventStep, Existing, Intent, Pack
+from mbench.packs.declared import (
+    Behaviour,
+    EventStep,
+    Existing,
+    Intent,
+    Pack,
+    live,
+    no_live_linked,
+    value,
+)
 from tests.packs.base.pack import (
     ASTRONOMER,
     ATTACH_CAMERA,
     BASE_PACK,
+    CAMERA,
+    CONDITION,
     INSTALL_TELESCOPE,
     MOUNTED_ON,
     OBSERVATORY,
@@ -12,6 +23,7 @@ from tests.packs.base.pack import (
     RETURN_TELESCOPE,
     TELESCOPE,
 )
+from tests.packs.base.values import REPAIRING
 
 LOGBOOK = "logbook"
 SCOPE = "scope"
@@ -35,10 +47,11 @@ SEND_FOR_REPAIR = Intent(
     ),
 )
 
-# A status move by the observatory, stated by its logbook in writing.
+# A status move by the observatory, stated by its logbook in writing, on a
+# telescope away for repair.
 RETURN_FROM_REPAIR = Intent(
     "return_from_repair",
-    roles={SCOPE: Existing(TELESCOPE)},
+    roles={SCOPE: Existing(TELESCOPE, where=value(CONDITION, REPAIRING))},
     steps=(
         EventStep(
             RETURN_TELESCOPE,
@@ -49,10 +62,15 @@ RETURN_FROM_REPAIR = Intent(
     ),
 )
 
-# An INIT whose new camera links to an existing telescope.
+# An INIT whose new camera links to an existing telescope in use that has
+# no camera yet.
 ATTACH = Intent(
     "attach_camera",
-    roles={SCOPE: Existing(TELESCOPE)},
+    roles={
+        SCOPE: Existing(
+            TELESCOPE, where=live & no_live_linked(CAMERA, MOUNTED_ON)
+        )
+    },
     steps=(
         EventStep(
             ATTACH_CAMERA,

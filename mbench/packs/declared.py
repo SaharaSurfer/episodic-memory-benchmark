@@ -13,6 +13,7 @@ from mbench.packs.spec import (
     Copy,
     CopyLink,
     Gate,
+    Linker,
     Pool,
     Source,
 )
@@ -210,10 +211,90 @@ class Wording:
 
 
 @dataclass(frozen=True)
-class Existing:
-    """A role an entity already in the world fills."""
+class Where:
+    """A role filter as written: conditions an entity must all meet.
 
-    entity_type: str
+    Each field is one of the loaded filter's, which is a conjunction only,
+    so the join `&` refuses what one filter can't hold.
+    """
+
+    # The values the entity must hold, one of each set, per relation.
+    values: Gate = field(default_factory=dict)
+    # Whether the entity's current status must be non-terminal.
+    live: bool = False
+    # The ways no live entity may point at the entity.
+    no_live_linkers: tuple[Linker, ...] = ()
+    # A role the entity must link to the binding of.
+    of: str | None = None
+
+    def __post_init__(self) -> None:
+        """Hold the required values read-only."""
+
+        freeze_fields(self)
+
+    def __and__(self, other: "Where") -> "Where":
+        """Both filters' conditions, refusing a second set for a relation."""
+
+        # Two sets for one relation would be their intersection, which the
+        # author should write as one.
+        twice = sorted(self.values.keys() & other.values.keys())
+        if twice:
+            raise ValueError(f"a filter names relations twice: {twice}")
+        if self.of is not None and other.of is not None:
+            raise ValueError(
+                f"a filter refers to two roles: {self.of}, {other.of}"
+            )
+
+        return Where(
+            values={**self.values, **other.values},
+            live=self.live or other.live,
+            no_live_linkers=self.no_live_linkers + other.no_live_linkers,
+            of=self.of if other.of is None else other.of,
+        )
+
+
+# The entity is live: its current status is non-terminal.
+live = Where(live=True)
+
+
+def value(relation: str, *values: ValueClass) -> Where:
+    """The entity holds one of the values for a relation, its status or not."""
+
+    if not values:
+        raise ValueError(f"a filter requires {relation} to hold no value")
+
+    return Where(values={relation: frozenset(values)})
+
+
+def no_live_linked(entity_type: str, link: str) -> Where:
+    """No live entity of the type points at the entity by the link."""
+
+    return Where(no_live_linkers=(Linker(entity_type, link),))
+
+
+def of(role: str) -> Where:
+    """The entity links to the entity bound to the role, declared earlier."""
+
+    return Where(of=role)
+
+
+class AnyType(Enum):
+    """A role's type left open, so its filter names no type."""
+
+    ANY = auto()
+
+
+ANY = AnyType.ANY
+
+
+@dataclass(frozen=True)
+class Existing:
+    """A role an entity already in the world fills, if its filter passes."""
+
+    # `ANY` on this role only: an entity of any type may fill it.
+    entity_type: str | AnyType
+    # None binds any entity of the type.
+    where: Where | None = None
 
 
 @dataclass(frozen=True)

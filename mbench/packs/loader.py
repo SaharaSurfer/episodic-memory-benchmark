@@ -3,7 +3,9 @@ from collections.abc import Iterator
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.checks import check_pack
 from mbench.packs.declared import (
+    ANY,
     EventStep,
+    Existing,
     Fixed,
     Init,
     Intent,
@@ -24,6 +26,7 @@ from mbench.packs.spec import (
     LoadedPack,
     LoadedRole,
     MutateAction,
+    RoleFilter,
     Speaker,
 )
 
@@ -49,6 +52,11 @@ def load(pack: Pack) -> LoadedPack:
         },
         sources={source.id: source for source in dialogue.sources},
         owner=dialogue.owner,
+        role_filters={
+            role_filter.name: role_filter
+            for intent in pack.intents
+            for role_filter in _role_filters(intent)
+        },
         intents={
             intent.name: _loaded_intent(intent) for intent in pack.intents
         },
@@ -164,13 +172,37 @@ def _init_action(block: TypeBlock, init: Init) -> InitAction:
     )
 
 
+def _role_filters(intent: Intent) -> Iterator[RoleFilter]:
+    """A filter per role with one, named by the intent and the role."""
+
+    for name, role in intent.roles.items():
+        where = role.where
+        if where is None:
+            continue
+
+        yield RoleFilter(
+            f"{intent.name}.{name}",
+            _loaded_type(role),
+            values=where.values,
+            live=where.live,
+            no_live_linkers=where.no_live_linkers,
+            of=where.of,
+        )
+
+
+def _loaded_type(role: Existing) -> str | None:
+    """The role's type, None for one left open."""
+
+    return None if role.entity_type is ANY else role.entity_type
+
+
 def _loaded_intent(intent: Intent) -> LoadedIntent:
     """The intent with its roles' types and its steps, in order."""
 
     return LoadedIntent(
         intent.name,
         roles={
-            name: LoadedRole(role.entity_type)
+            name: LoadedRole(_loaded_type(role))
             for name, role in intent.roles.items()
         },
         steps=tuple(_loaded_step(step) for step in intent.steps),

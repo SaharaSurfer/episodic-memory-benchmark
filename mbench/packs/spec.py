@@ -249,7 +249,8 @@ class RoleFilter:
 class LoadedRole:
     """A role of an intent, filled by one existing entity of a type."""
 
-    entity_type: str
+    # None for a role an entity of any type may fill.
+    entity_type: str | None
 
 
 @dataclass(frozen=True)
