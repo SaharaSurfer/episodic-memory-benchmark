@@ -311,7 +311,30 @@ class Each:
     where: Where | None = None
 
 
-type Role = Existing | Each
+@dataclass(frozen=True)
+class Created:
+    """A filter on a role a step creates, for later INIT steps to name."""
+
+    # No type: the role's entity is of the type its INIT makes.
+    _: KW_ONLY
+    where: Where
+
+
+type Role = Existing | Each | Created
+
+
+@dataclass(frozen=True)
+class Unchecked:
+    """A link's role, its filter left unnamed by the INIT step's command."""
+
+    role: str
+
+
+def unchecked(role: str) -> Unchecked:
+    """The role, its link opting out of naming the role's filter."""
+
+    return Unchecked(role)
+
 
 FORCE = Then.FORCE
 DROP = Then.DROP
@@ -338,8 +361,9 @@ class EventStep:
     referent: str | None = None
     # The role the step names its new entity, for a step that makes one.
     creates: str | None = None
-    # Per link of the new entity, the role whose entity it points at.
-    links: Mapping[str, str] = field(default_factory=dict)
+    # Per link of the new entity, the role whose entity it points at,
+    # `unchecked` where the command names no filter for it.
+    links: Mapping[str, str | Unchecked] = field(default_factory=dict)
     # None states the step by the initiator's default source.
     source: str | None = None
     # The window: the step runs `min` to `max` sessions after the previous
@@ -354,6 +378,25 @@ class EventStep:
         """Hold the links read-only."""
 
         freeze_fields(self)
+
+    @property
+    def linked_roles(self) -> Mapping[str, str]:
+        """Per link, the role it points at, checked or not."""
+
+        return {
+            link: role.role if isinstance(role, Unchecked) else role
+            for link, role in self.links.items()
+        }
+
+    @property
+    def checked_links(self) -> Mapping[str, str]:
+        """Per link not opted out of its filter, the role it points at."""
+
+        return {
+            link: role
+            for link, role in self.links.items()
+            if not isinstance(role, Unchecked)
+        }
 
 
 @dataclass(frozen=True)

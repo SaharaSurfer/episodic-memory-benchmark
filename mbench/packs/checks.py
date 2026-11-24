@@ -16,7 +16,7 @@ from mbench.core.values.rendering import can_say, needs_writing_date, say
 from mbench.core.values.samplers import Block
 from mbench.packs.declared import (
     ANY,
-    AnyType,
+    Created,
     Dialogue,
     DisclosureStep,
     Each,
@@ -175,6 +175,11 @@ class Check(Enum):
         "an `Each` role names its type, as only an `Existing` role may leave"
         " it open, so every step over it fits each entity it expands to"
     )
+    ENDPOINT_FILTER_NAMEABLE = (
+        "every link of an INIT step names its role's filter or opts out with"
+        " `unchecked`, and a named filter refers to no other role (`of`) and"
+        " is not an `Each` role's, as the command stores no bindings"
+    )
     # A warning, not an error: a pack may leave a type out of the world on
     # purpose.
     INIT_ON_EVERY_TYPE = (
@@ -327,6 +332,7 @@ def _run_checks(resolved: _ResolvedPack) -> None:
             _created_before_use_failures(resolved),
             _eta_read_failures(resolved),
             _each_type_failures(resolved),
+            _endpoint_filter_failures(resolved),
         )
     )
 
@@ -372,7 +378,13 @@ def _role_declaration_failures(pack: Pack) -> Iterator[Failure]:
     """Each role an intent both declares and creates, or creates twice."""
 
     for intent in pack.intents:
-        counts = Counter(chain(intent.roles, intent.created()))
+        # A `Created` entry filters a created role, declaring nothing more.
+        declared = (
+            name
+            for name, role in intent.roles.items()
+            if not isinstance(role, Created)
+        )
+        counts = Counter(chain(declared, intent.created()))
         for role in sorted(role for role, count in counts.items() if count > 1):
             yield Failure(Check.ONE_DECLARATION_PER_ROLE, (intent.name, role))
 
@@ -508,21 +520,30 @@ def _intent_failures(
 ) -> Iterator[Failure]:
     """The undeclared types, links, roles, actors and sources of an intent."""
 
+    created = set(intent.created())
+    role_blocks = _role_blocks(intent, blocks)
+
     # An `of` reads a binding made before its own role's.
     earlier: set[str] = set()
     for name, role in intent.roles.items():
-        if role.entity_type is not ANY and role.entity_type not in blocks:
+        if isinstance(role, Created):
+            if name not in created:
+                yield _undeclared(intent.name, name)
+        elif role.entity_type is not ANY and role.entity_type not in blocks:
             yield _undeclared(intent.name, name, role.entity_type)
+
         if role.where is not None:
             failures = _filter_failures(
-                role.where, role.entity_type, blocks, frozenset(earlier)
+                role.where,
+                role_blocks.get(name, ()),
+                blocks,
+                frozenset(earlier),
             )
             for names in failures:
                 yield _undeclared(intent.name, name, *names)
         earlier.add(name)
 
-    roles = intent.roles.keys() | set(intent.created())
-    role_blocks = _role_blocks(intent, blocks)
+    roles = intent.roles.keys() | created
 
     # A name several steps use dangles once, where it first appears.
     dangling = dict.fromkeys(
@@ -544,7 +565,7 @@ def _intent_failures(
 
 def _filter_failures(
     where: Where,
-    entity_type: str | AnyType,
+    candidates: tuple[TypeBlock, ...],
     blocks: Mapping[str, TypeBlock],
     earlier: Set[str],
 ) -> Iterator[tuple[str, ...]]:
@@ -552,11 +573,10 @@ def _filter_failures(
 
     # A role of any type may bind an entity of every type, so a relation or
     # value dangles only if no type could hold it. A role of an undeclared
-    # type is already reported, and nothing is known of its relations.
-    if entity_type is ANY:
-        yield from _value_failures(where.values, blocks.values())
-    elif entity_type in blocks:
-        yield from _value_failures(where.values, (blocks[entity_type],))
+    # type is already reported, and nothing is known of its relations; nor
+    # of a created role's whose step is no INIT, which the step checks own.
+    if candidates:
+        yield from _value_failures(where.values, candidates)
 
     for linker in where.no_live_linkers:
         if linker.entity_type not in blocks:
@@ -599,7 +619,7 @@ def _step_roles(step: Step) -> Iterator[str]:
 
     if step.referent is not None:
         yield step.referent
-    yield from step.links.values()
+    yield from step.linked_roles.values()
 
 
 def _role_blocks(
@@ -610,12 +630,15 @@ def _role_blocks(
     found: dict[str, tuple[TypeBlock, ...]] = {}
 
     for name, role in intent.roles.items():
+        if isinstance(role, Created):
+            continue
         if role.entity_type is ANY:
             found[name] = tuple(blocks.values())
         elif role.entity_type in blocks:
             found[name] = (blocks[role.entity_type],)
 
-    # A created role is of the type its INIT makes, once that INIT resolves.
+    # A created role is of the type the first INIT creating it makes, once
+    # that INIT resolves; a role also declared keeps its declared type.
     makers = {
         init.name: block for block in blocks.values() for init in block.inits
     }
@@ -625,7 +648,7 @@ def _role_blocks(
             and step.creates is not None
             and step.action_type in makers
         ):
-            found[step.creates] = (makers[step.action_type],)
+            found.setdefault(step.creates, (makers[step.action_type],))
 
     return found
 
@@ -835,6 +858,44 @@ def _each_type_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
         for name, role in intent.roles.items():
             if isinstance(role, Each) and role.entity_type is ANY:
                 yield Failure(Check.EACH_ROLE_HAS_A_TYPE, (intent.name, name))
+
+
+def _endpoint_filter_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+    """Each checked link of an INIT step whose role's filter can't be named."""
+
+    for intent in resolved.pack.intents:
+        for where, step in _placed_steps(intent):
+            if (
+                not isinstance(step, EventStep)
+                or step.action_type not in resolved.inits
+            ):
+                continue
+
+            for link, role_name in step.checked_links.items():
+                role = intent.roles.get(role_name)
+                if role is None:
+                    continue
+                # One command per entity names no binding to judge `of` by.
+                if isinstance(role, Each) or (
+                    role.where is not None and role.where.of is not None
+                ):
+                    yield Failure(
+                        Check.ENDPOINT_FILTER_NAMEABLE, (*where, link)
+                    )
+
+
+def _placed_steps(
+    intent: Intent,
+) -> Iterator[tuple[tuple[str, ...], Step]]:
+    """Each step of the intent, inside alternatives too, after where it sits."""
+
+    for number, step in enumerate(intent.steps):
+        where = (intent.name, f"step {number}")
+        if isinstance(step, OneOf):
+            for place, inner in _alternative_steps(step):
+                yield (*where, *place), inner
+        else:
+            yield where, step
 
 
 def _sampler_key_failures(

@@ -24,6 +24,7 @@ from mbench.packs.spec import Linker, LoadedRole, RoleFilter
 from tests.packs.base.behaviour import (
     ATTACH,
     CAMERA_ROLE,
+    INSTALL_AND_ATTACH,
     RETURN_FROM_REPAIR,
     SCOPE,
     SEND_FOR_REPAIR,
@@ -161,6 +162,7 @@ def test_the_synthetic_pack_holds_a_filter_per_filtered_role_only() -> None:
     assert set(loaded.role_filters) == {
         f"{RETURN_FROM_REPAIR.name}.{SCOPE}",
         f"{ATTACH.name}.{SCOPE}",
+        f"{INSTALL_AND_ATTACH.name}.{SCOPE}",
     }
 
 

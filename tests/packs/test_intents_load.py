@@ -62,6 +62,7 @@ def test_an_intent_loads_with_its_roles_and_its_step() -> None:
                 initiator=ASTRONOMER.name,
                 creates=CAMERA_ROLE,
                 links={MOUNTED_ON: SCOPE},
+                filters={MOUNTED_ON: f"{ATTACH.name}.{SCOPE}"},
             ),
         ),
     )

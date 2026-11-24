@@ -5,6 +5,7 @@ from mbench.packs.declared import (
     FORCE,
     Alt,
     Behaviour,
+    Created,
     EventStep,
     Existing,
     Intent,
@@ -167,6 +168,26 @@ REPAIR_OR_RETIRE = Intent(
     steps=(REPAIR_STEP, DECISION_STEP),
 )
 
+# An arc whose later INIT links to the entity its first step created: the
+# observatory must mount a camera on the new telescope, if it is still live.
+INSTALL_AND_ATTACH = Intent(
+    "install_and_attach",
+    roles={SCOPE: Created(where=live)},
+    steps=(
+        EventStep(INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name),
+        EventStep(
+            ATTACH_CAMERA,
+            creates=CAMERA_ROLE,
+            links={MOUNTED_ON: SCOPE},
+            initiator=OBSERVATORY.name,
+            source=LOGBOOK,
+            after=(1, 2),
+            then=FORCE,
+            eta=(1, 7),
+        ),
+    ),
+)
+
 BEHAVIOUR = Behaviour(
     intents=(
         INSTALL,
@@ -176,6 +197,7 @@ BEHAVIOUR = Behaviour(
         REPAIR_AND_RETURN,
         INSTALL_AND_REFOCUS,
         REPAIR_OR_RETIRE,
+        INSTALL_AND_ATTACH,
     )
 )
 

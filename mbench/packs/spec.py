@@ -302,6 +302,9 @@ class LoadedEventStep:
     creates: str | None = None
     # Per link of the new entity, the role whose entity it points at.
     links: Mapping[str, str] = field(default_factory=dict)
+    # Per link of an INIT step, the filter of the role it points at, which
+    # its command names; none for a link opted out or to an unfiltered role.
+    filters: Mapping[str, str] = field(default_factory=dict)
     # None states the step by the initiator's default source.
     source: str | None = None
     # None runs the step in the same session as the previous one.
@@ -309,7 +312,7 @@ class LoadedEventStep:
     eta: Eta | None = None
 
     def __post_init__(self) -> None:
-        """Hold the links read-only."""
+        """Hold the links and filters read-only."""
 
         freeze_fields(self)
 

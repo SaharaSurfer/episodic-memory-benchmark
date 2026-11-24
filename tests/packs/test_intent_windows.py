@@ -41,6 +41,7 @@ from tests.packs.base.behaviour import (
     with_intents,
 )
 from tests.packs.base.errors import load_error
+from tests.packs.base.loaded import loaded_event_step
 from tests.packs.base.pack import (
     ASTRONOMER,
     CAMERA,
@@ -102,10 +103,7 @@ def _returning(
 def _loaded_return(intent: Intent) -> LoadedEventStep:
     """The return step of the repair arc, as the loader gives it."""
 
-    step = load(_dated(intent)).intents[intent.name].steps[1]
-    assert isinstance(step, LoadedEventStep)
-
-    return step
+    return loaded_event_step(load(_dated(intent)).intents[intent.name].steps[1])
 
 
 def _repairs(*windows: tuple[int, int] | None) -> Intent:
