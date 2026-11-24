@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
@@ -7,6 +8,7 @@ from mbench.core.values.contested import Contested
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import UniquenessScope
 from mbench.core.values.samplers import Range
+from mbench.packs.finance import values
 from mbench.packs.finance.counterparties import (
     BILLERS,
     MERCHANTS,
@@ -29,6 +31,8 @@ from mbench.packs.finance.values import (
     ProductName,
     ReferenceNumber,
     TransactionKind,
+    _Member,
+    _seal,
 )
 from tests.value_class_contract import (
     ClassCase,
@@ -276,6 +280,24 @@ def test_no_product_list_repeats_a_name() -> None:
     lists = (CHECKING_PRODUCTS, SAVINGS_PRODUCTS, CARD_PRODUCTS)
 
     assert all(len(set(names)) == len(names) for names in lists)
+
+
+def test_every_member_constant_in_the_module_is_valid() -> None:
+    constants = [v for v in vars(values).values() if isinstance(v, _Member)]
+
+    assert constants
+    assert [c for c in constants if not c.is_valid()] == []
+
+
+def test_sealing_counts_no_parent_constants_and_raises_when_none_remain() -> (
+    None
+):
+    @dataclass(frozen=True)
+    class Unlisted(LifecycleStatus):
+        pass
+
+    with pytest.raises(ValueError, match="Unlisted"):
+        _seal(Unlisted, {"ACTIVE": LifecycleStatus("active")})
 
 
 @pytest.mark.parametrize(

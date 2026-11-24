@@ -300,96 +300,33 @@ class CounterpartyName(_Member):
         return self.payload
 
 
+def _seal(cls: type[_Member], namespace: Mapping[str, object]) -> None:
+    """Set the class's members to the payloads of its constants."""
+
+    # Members set in the class body, or a second seal, would list them twice.
+    if "MEMBERS" in vars(cls):
+        raise TypeError(f"{cls.__name__} already has its members")
+
+    # Exactly the class: a subclass's constants are not its members.
+    members = frozenset(
+        value.payload for value in namespace.values() if type(value) is cls
+    )
+    if not members:
+        raise ValueError(f"{cls.__name__} has no constants to seal")
+
+    cls.MEMBERS = members
+
+
 @dataclass(frozen=True)
 class LifecycleStatus(_Member):
-    """Where an entity is in its life. Every type's statuses are here."""
+    """
+    Where an entity is in its life. Every type's statuses are here.
+
+    Members are the constants that follow.
+    """
 
     tag: ClassVar[str] = "lifecycle_status"
-    MEMBERS: ClassVar[frozenset[str]] = frozenset(
-        {
-            "active",
-            "frozen",
-            "closed",
-            "inactive",
-            "locked",
-            "scheduled",
-            "pending",
-            "posted",
-            "reversed",
-            "cancelled",
-            "open",
-            "under_review",
-            "approved",
-            "denied",
-        }
-    )
 
-
-@dataclass(frozen=True)
-class _Classification(ZonedValueClass, _Member):
-    """One of a short list of kinds, none of which looks like another."""
-
-    # Kinds whose words are not just the member with spaces for underscores.
-    SAID_AS: ClassVar[Mapping[str, str]] = {}
-
-    def render(self) -> str:
-        """The kind as words: "fraud report", "bill payment"."""
-
-        return self.SAID_AS.get(self.payload) or super().render()
-
-    def zone(self, other: Self) -> Zone:
-        """Same if equal, far otherwise: no kind looks like another."""
-
-        return Zone.SAME if other == self else Zone.FAR
-
-    def near(self) -> Iterator[Self]:
-        """Nothing: the near zone is empty."""
-
-        yield from ()
-
-
-@dataclass(frozen=True)
-class DepositKind(_Classification):
-    """Whether a deposit account is checking or savings."""
-
-    tag: ClassVar[str] = "deposit_kind"
-    MEMBERS: ClassVar[frozenset[str]] = frozenset({"checking", "savings"})
-
-
-@dataclass(frozen=True)
-class CardType(_Classification):
-    """Whether a payment card is a credit or a debit card."""
-
-    tag: ClassVar[str] = "card_type"
-    MEMBERS: ClassVar[frozenset[str]] = frozenset({"credit", "debit"})
-
-
-@dataclass(frozen=True)
-class TransactionKind(_Classification):
-    """How money moved in a transaction."""
-
-    tag: ClassVar[str] = "transaction_kind"
-    MEMBERS: ClassVar[frozenset[str]] = frozenset(
-        {"purchase", "deposit", "p2p", "wire", "bill_pay"}
-    )
-    SAID_AS: ClassVar[Mapping[str, str]] = {
-        "p2p": "p2p transfer",
-        "bill_pay": "bill payment",
-    }
-
-
-@dataclass(frozen=True)
-class CaseKind(_Classification):
-    """What a service case is opened for."""
-
-    tag: ClassVar[str] = "case_kind"
-    MEMBERS: ClassVar[frozenset[str]] = frozenset(
-        {"dispute", "fraud_report", "card_request"}
-    )
-
-
-CHECKING = DepositKind("checking")
-SAVINGS = DepositKind("savings")
 
 ACTIVE = LifecycleStatus("active")
 FROZEN = LifecycleStatus("frozen")
@@ -405,16 +342,96 @@ OPEN = LifecycleStatus("open")
 UNDER_REVIEW = LifecycleStatus("under_review")
 APPROVED = LifecycleStatus("approved")
 DENIED = LifecycleStatus("denied")
+_seal(LifecycleStatus, vars())
+
+
+@dataclass(frozen=True)
+class _Classification(ZonedValueClass, _Member):
+    """One of a short list of kinds, none of which looks like another."""
+
+    # Kinds whose words are not just the member with spaces for underscores.
+    SAID_AS: ClassVar[Mapping["_Classification", str]] = {}
+
+    def render(self) -> str:
+        """The kind as words: "fraud report", "bill payment"."""
+
+        return self.SAID_AS.get(self) or super().render()
+
+    def zone(self, other: Self) -> Zone:
+        """Same if equal, far otherwise: no kind looks like another."""
+
+        return Zone.SAME if other == self else Zone.FAR
+
+    def near(self) -> Iterator[Self]:
+        """Nothing: the near zone is empty."""
+
+        yield from ()
+
+
+@dataclass(frozen=True)
+class DepositKind(_Classification):
+    """
+    Whether a deposit account is checking or savings.
+
+    Members are the constants that follow.
+    """
+
+    tag: ClassVar[str] = "deposit_kind"
+
+
+CHECKING = DepositKind("checking")
+SAVINGS = DepositKind("savings")
+_seal(DepositKind, vars())
+
+
+@dataclass(frozen=True)
+class CardType(_Classification):
+    """
+    Whether a payment card is a credit or a debit card.
+
+    Members are the constants that follow.
+    """
+
+    tag: ClassVar[str] = "card_type"
+
 
 CREDIT = CardType("credit")
 DEBIT = CardType("debit")
+_seal(CardType, vars())
+
+
+@dataclass(frozen=True)
+class TransactionKind(_Classification):
+    """
+    How money moved in a transaction.
+
+    Members are the constants that follow.
+    """
+
+    tag: ClassVar[str] = "transaction_kind"
+
 
 PURCHASE = TransactionKind("purchase")
 DEPOSIT = TransactionKind("deposit")
 P2P = TransactionKind("p2p")
 WIRE = TransactionKind("wire")
 BILL_PAY = TransactionKind("bill_pay")
+_seal(TransactionKind, vars())
+TransactionKind.SAID_AS = {P2P: "p2p transfer", BILL_PAY: "bill payment"}
+
+
+@dataclass(frozen=True)
+class CaseKind(_Classification):
+    """
+    What a service case is opened for.
+
+    Members are the constants that follow.
+    """
+
+    tag: ClassVar[str] = "case_kind"
+
 
 DISPUTE = CaseKind("dispute")
 FRAUD_REPORT = CaseKind("fraud_report")
 CARD_REQUEST = CaseKind("card_request")
+_seal(CaseKind, vars())
