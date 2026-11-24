@@ -11,9 +11,8 @@ from typing import Any, Self, assert_never
 
 from mbench.core.records.log import CONTEST, READ
 from mbench.core.values import samplers
-from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
-from mbench.core.values.rendering import say
+from mbench.core.values.rendering import can_say, needs_writing_date, say
 from mbench.core.values.samplers import Block
 from mbench.packs.declared import (
     Dialogue,
@@ -613,7 +612,7 @@ def _day_offset_writer_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
 
     for block in pack.types:
         for relation in sorted(_extended(actions[block.name])):
-            if issubclass(block.relations[relation].cls, DayOffset):
+            if needs_writing_date(block.relations[relation].cls):
                 yield Failure(
                     Check.NO_WRITER_ON_DAY_OFFSET, (block.name, relation)
                 )
@@ -655,10 +654,7 @@ def _wording_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
                 and (block.name, relation) not in wording.noun_phrases
             ):
                 yield Failure(Check.WORDING_COMPLETE, (block.name, relation))
-            # The core says a day offset as a date, so it needs no hint.
-            if not issubclass(rel.cls, DayOffset) and not _has_render_hint(
-                rel.cls
-            ):
+            if not can_say(rel.cls):
                 yield Failure(
                     Check.WORDING_COMPLETE,
                     (block.name, relation, rel.cls.__name__),
@@ -682,12 +678,6 @@ def _type_wording_failures(
 
     if block.name not in wording.type_nouns:
         yield Failure(Check.WORDING_COMPLETE, (block.name, "noun"))
-
-
-def _has_render_hint(cls: type[ValueClass]) -> bool:
-    """Whether the class says its values through its own `render()`."""
-
-    return callable(getattr(cls, "render", None))
 
 
 def _slots(template: str) -> set[str]:
@@ -949,9 +939,9 @@ def _persona_name_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
         say(value).casefold()
         for value in _listed_values(pack.values)
         # A day offset is said as a date counted from the writing date, so
-        # it has no one string a name could clash with; a value with no
-        # render hint is the wording check's to report.
-        if _has_render_hint(type(value))
+        # it has no one string a name could clash with; a value the core
+        # can't say is the wording check's to report.
+        if can_say(type(value)) and not needs_writing_date(type(value))
     }
 
     for speaker in pack.dialogue.speakers:

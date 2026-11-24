@@ -1,7 +1,13 @@
 from datetime import date, timedelta
+from typing import cast
 
 from mbench.core.values.day_offset import DayOffset
-from mbench.core.values.protocol import PackValueClass, ValueClass
+from mbench.core.values.protocol import (
+    PACK_VALUE_CLASS_METHODS,
+    PackValueClass,
+    ValueClass,
+    provides,
+)
 
 # Spelled out, since strftime's month names follow the machine's locale.
 MONTHS = (
@@ -23,16 +29,31 @@ MONTHS = (
 def say(value: ValueClass, writing_date: date | None = None) -> str:
     """The exact string every reader says for a value."""
 
-    if isinstance(value, DayOffset):
+    cls = type(value)
+
+    if needs_writing_date(cls):
         if writing_date is None:
             raise ValueError(f"{value} has no writing date to count from")
 
-        return _header_date(writing_date + timedelta(days=int(value.payload)))
+        offset = cast(DayOffset, value)
+        return _header_date(writing_date + timedelta(days=int(offset.payload)))
 
-    if not isinstance(value, PackValueClass):
-        raise TypeError(f"{type(value).__name__} has no render hint")
+    if not can_say(cls):
+        raise TypeError(f"{cls.__name__} has no render hint")
 
-    return value.render()
+    return cast(PackValueClass, value).render()
+
+
+def can_say(cls: type[ValueClass]) -> bool:
+    """Whether `say` can say the class's values, given a writing date."""
+
+    return needs_writing_date(cls) or provides(cls, PACK_VALUE_CLASS_METHODS)
+
+
+def needs_writing_date(cls: type[ValueClass]) -> bool:
+    """Whether the class's values are said counting from a writing date."""
+
+    return issubclass(cls, DayOffset)
 
 
 def _header_date(day: date) -> str:

@@ -4,7 +4,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any
 
-from mbench.core.values.protocol import ValueClass
+from mbench.core.values.protocol import ValueClass, has_zones
 from mbench.core.values.samplers import Block
 
 type Gate = Mapping[str, frozenset[ValueClass]]
@@ -25,14 +25,6 @@ def _frozen_gates(gates: Mapping[str, Gate]) -> Mapping[str, Gate]:
     return MappingProxyType(
         {key: _frozen_gate(gate) for key, gate in gates.items()}
     )
-
-
-def _has_zones(cls: type[ValueClass]) -> bool:
-    """Whether the class gives zones and a near generator."""
-
-    # Not `issubclass` with ZonedValueClass: a protocol with data members,
-    # as its class tag, cannot be checked against a class.
-    return all(callable(getattr(cls, name, None)) for name in ("zone", "near"))
 
 
 @dataclass(frozen=True)
@@ -90,7 +82,7 @@ class EntityType:
         unzoned = [
             part
             for part in self.anchor
-            if self.nameable and not _has_zones(self.relations[part])
+            if self.nameable and not has_zones(self.relations[part])
         ]
         if unzoned:
             raise ValueError(

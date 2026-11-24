@@ -12,6 +12,7 @@ from mbench.core.values.protocol import (
     Zone,
     ZonedValueClass,
 )
+from mbench.core.values.rendering import can_say, needs_writing_date
 
 
 @dataclass(frozen=True)
@@ -179,7 +180,7 @@ def checks_for(case: ClassCase[ValueClass]) -> list[ContractCheck]:
     decimal = bool(case.valid) and all(map(_holds_decimal, case.valid))
 
     checks = list(VALUE_CHECKS)
-    if _has_render_hint(case.cls):
+    if can_say(case.cls) and not needs_writing_date(case.cls):
         checks += RENDER_CHECKS
     if zoned or case.near_pairs or case.far_pairs:
         checks += ZONE_CHECKS
@@ -207,14 +208,6 @@ def _assert_examples_are_of_the_class(case: ClassCase[ValueClass]) -> None:
 
     strays = [v for v in case.examples() if type(v) is not case.cls]
     assert strays == [], f"not a value of {case.cls.__name__}: {strays}"
-
-
-def _has_render_hint(cls: type[ValueClass]) -> bool:
-    """Whether the class says its values through `render()`."""
-
-    # Not `issubclass` with PackValueClass: a protocol with data members,
-    # as its class tag, cannot be checked against a class.
-    return callable(getattr(cls, "render", None))
 
 
 def _rendered(value: ValueClass) -> PackValueClass:

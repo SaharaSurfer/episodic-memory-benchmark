@@ -7,7 +7,7 @@ import pytest
 
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
-from mbench.core.values.rendering import say
+from mbench.core.values.rendering import can_say, needs_writing_date, say
 from tests.testpack.values import MonetaryAmount
 
 WRITTEN_ON = date(2026, 3, 3)
@@ -69,3 +69,44 @@ class Unrendered(ValueClass):
 def test_a_value_whose_class_has_no_render_hint_is_refused() -> None:
     with pytest.raises(TypeError, match="no render hint"):
         say(Unrendered(3), WRITTEN_ON)
+
+
+class RenderIsNotAMethod(Unrendered):
+    """A class whose `render` is a string, not a render hint."""
+
+    render: ClassVar[str] = "three"
+
+
+class NamedDayOffset(DayOffset):
+    """A day offset under another name, still said from a writing date."""
+
+
+@pytest.mark.parametrize(
+    ("cls", "expected"),
+    [
+        pytest.param(DayOffset, True, id="a-day-offset"),
+        pytest.param(MonetaryAmount, True, id="a-render-hint"),
+        pytest.param(Unrendered, False, id="no-render-hint"),
+        pytest.param(
+            RenderIsNotAMethod, False, id="a-render-that-is-no-method"
+        ),
+    ],
+)
+def test_the_core_can_say_a_day_offset_or_a_class_with_a_render_hint(
+    cls: type[ValueClass], expected: bool
+) -> None:
+    assert can_say(cls) is expected
+
+
+@pytest.mark.parametrize(
+    ("cls", "expected"),
+    [
+        pytest.param(DayOffset, True, id="a-day-offset"),
+        pytest.param(NamedDayOffset, True, id="a-day-offset-subclass"),
+        pytest.param(MonetaryAmount, False, id="a-render-hint"),
+    ],
+)
+def test_a_day_offset_or_its_subclass_needs_a_writing_date(
+    cls: type[ValueClass], expected: bool
+) -> None:
+    assert needs_writing_date(cls) is expected

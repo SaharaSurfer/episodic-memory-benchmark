@@ -40,6 +40,15 @@ class ValueClass(Protocol):
         ...
 
 
+# Each protocol below spells out its methods, so a class, not only a value,
+# can be asked whether it follows the protocol. Not `issubclass`: a protocol
+# with data members, as the class tag, cannot be checked against a class.
+def provides(cls: type[ValueClass], methods: tuple[str, ...]) -> bool:
+    """Whether the class gives every one of the named methods."""
+
+    return all(callable(getattr(cls, name, None)) for name in methods)
+
+
 @runtime_checkable
 class PackValueClass(ValueClass, Protocol):
     """A pack's value class, which says itself through its render hint."""
@@ -47,6 +56,9 @@ class PackValueClass(ValueClass, Protocol):
     def render(self) -> str:
         """The exact string the dialogue says for this value."""
         ...
+
+
+PACK_VALUE_CLASS_METHODS = ("render",)
 
 
 @runtime_checkable
@@ -60,6 +72,15 @@ class ZonedValueClass(ValueClass, Protocol):
     def near(self) -> Iterator[Self]:
         """Every valid value in this value's near zone, never itself."""
         ...
+
+
+ZONED_VALUE_CLASS_METHODS = ("zone", "near")
+
+
+def has_zones(cls: type[ValueClass]) -> bool:
+    """Whether the class gives zones and a near generator."""
+
+    return provides(cls, ZONED_VALUE_CLASS_METHODS)
 
 
 @runtime_checkable
