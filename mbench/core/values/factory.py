@@ -121,12 +121,10 @@ class Factory:
         registry: Registry,
         avoid: AvoidList | None = None,
     ) -> EventCommand | Refusal | FillRefusal:
-        """The command with its values set, or why it cannot have them.
+        """The command with its values set, or why it cannot have them."""
 
-        A fill holds only at the registry it was drawn against, so the caller
-        decides the command there, and a new placement needs a new fill.
-        """
-
+        # A fill holds only at the registry it was drawn against, so the caller
+        # decides the command there, and a new placement needs a new fill.
         avoid = avoid or {}
 
         if isinstance(command, ConflictDraft):
