@@ -1,11 +1,9 @@
-import json
 import warnings
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from itertools import chain
-from pathlib import Path
 from string import Formatter
 from typing import Any, Self, assert_never
 
@@ -19,11 +17,11 @@ from mbench.packs.declared import (
     Init,
     Pack,
     Sampled,
-    SpeakerBlock,
     TypeBlock,
     Values,
     Wording,
 )
+from mbench.packs.personas import MalformedPersonaFile, Persona, read_personas
 from mbench.packs.sampler_trees import (
     Copied,
     Given,
@@ -47,6 +45,8 @@ from mbench.packs.spec import (
 
 # Per type, the ActionTypes the loader derives from its block.
 type ActionsByType = Mapping[str, tuple[ActionType, ...]]
+# Per speaker id, the personas its file holds.
+type PersonasBySpeaker = Mapping[str, tuple[Persona, ...]]
 
 
 class Check(Enum):
@@ -185,20 +185,29 @@ class _ResolvedPack:
 
     Its names are resolved, so a type, INIT or relation the pack names is
     declared, once: the checks index `blocks` and `inits` without guards.
+    Its persona files are parsed, so `personas` holds each speaker's
+    personas by speaker id.
     """
 
     pack: Pack
     actions: ActionsByType
+    personas: PersonasBySpeaker
     blocks: Mapping[str, TypeBlock]
     inits: Mapping[str, InitAction]
 
     @classmethod
-    def of(cls, pack: Pack, actions: ActionsByType) -> Self:
-        """The pack, its derived ActionTypes, and the lookups over both."""
+    def of(
+        cls,
+        pack: Pack,
+        actions: ActionsByType,
+        personas: PersonasBySpeaker,
+    ) -> Self:
+        """The pack, its ActionTypes and personas, and lookups over them."""
 
         return cls(
             pack=pack,
             actions=actions,
+            personas=personas,
             blocks={block.name: block for block in pack.types},
             inits={
                 init.name: init
@@ -216,25 +225,28 @@ def check_pack(
     # The checks and the derivation read resolved names, so a dangling one,
     # a type name given twice, or a persona file the pack lacks, stops the
     # load first.
-    _resolve_names(pack)
+    personas = _resolve_names(pack)
     # Derived once, so the checks and the loaded pack read the same writes.
     actions = {block.name: tuple(derive(block)) for block in pack.types}
-    _run_checks(_ResolvedPack.of(pack, actions))
+    _run_checks(_ResolvedPack.of(pack, actions, personas))
     _run_warnings(pack)
 
     return actions
 
 
-def _resolve_names(pack: Pack) -> None:
-    """Refuse a pack naming anything it lacks or twice, persona files too."""
+def _resolve_names(pack: Pack) -> dict[str, tuple[Persona, ...]]:
+    """Refuse a pack naming anything it lacks or twice; return its personas."""
 
+    personas, persona_failures = _read_personas(pack)
     _refuse(
         chain(
             _type_name_failures(pack),
             _undeclared_names(pack),
-            _persona_failures(pack),
+            persona_failures,
         )
     )
+
+    return personas
 
 
 def _run_checks(resolved: _ResolvedPack) -> None:
@@ -458,43 +470,27 @@ def _wording_key_failures(
         yield _undeclared(actor)
 
 
-def _persona_failures(pack: Pack) -> Iterator[Failure]:
-    """Each persona file missing, and each line of one not a persona."""
+def _read_personas(
+    pack: Pack,
+) -> tuple[dict[str, tuple[Persona, ...]], list[Failure]]:
+    """Each speaker's personas by its id, and each persona file failure."""
+
+    personas: dict[str, tuple[Persona, ...]] = {}
+    failures: list[Failure] = []
 
     for speaker in pack.dialogue.speakers:
-        yield from _persona_file_failures(pack.folder, speaker)
+        names = (speaker.id, str(speaker.personas))
+        try:
+            personas[speaker.id] = read_personas(pack.folder / speaker.personas)
+        except (OSError, UnicodeDecodeError):
+            failures.append(Failure(Check.PERSONA_FILE, names))
+        except MalformedPersonaFile as malformed:
+            failures.extend(
+                Failure(Check.PERSONA_FILE, (*names, f"line {number}"))
+                for number in malformed.lines
+            )
 
-
-def _persona_file_failures(
-    folder: Path, speaker: SpeakerBlock
-) -> Iterator[Failure]:
-    """The speaker's persona file if unreadable, else each malformed line."""
-
-    names = (speaker.id, str(speaker.personas))
-    try:
-        text = (folder / speaker.personas).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        yield Failure(Check.PERSONA_FILE, names)
-        return
-
-    for number, line in enumerate(text.splitlines(), start=1):
-        if not _is_persona(line):
-            yield Failure(Check.PERSONA_FILE, (*names, f"line {number}"))
-
-
-def _is_persona(line: str) -> bool:
-    """Whether the line is one JSON object of exactly `name` and `text`."""
-
-    try:
-        persona = json.loads(line)
-    except json.JSONDecodeError:
-        return False
-
-    return (
-        isinstance(persona, dict)
-        and persona.keys() == {"name", "text"}
-        and all(isinstance(field, str) for field in persona.values())
-    )
+    return personas, failures
 
 
 def _recipe_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
@@ -945,14 +941,11 @@ def _persona_name_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     }
 
     for speaker in pack.dialogue.speakers:
-        # Name resolution already refused a malformed persona file.
-        text = (pack.folder / speaker.personas).read_text(encoding="utf-8")
-        for line in text.splitlines():
-            name = json.loads(line)["name"]
-            if name.casefold() in rendered:
+        for persona in resolved.personas[speaker.id]:
+            if persona.name.casefold() in rendered:
                 yield Failure(
                     Check.PERSONA_NAMED_LIKE_A_VALUE,
-                    (speaker.id, str(speaker.personas), name),
+                    (speaker.id, str(speaker.personas), persona.name),
                 )
 
 
