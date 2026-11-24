@@ -385,6 +385,15 @@ class LoadedIntent:
         return tuple(tuple(group) for group in groups)
 
 
+@dataclass(frozen=True)
+class LiveCapRange:
+    """The fewest and most live entities a type's cap is drawn between."""
+
+    # Both included, and 1 <= lo <= hi.
+    lo: int
+    hi: int
+
+
 type _Reads = Mapping[str, frozenset[str]]
 
 
@@ -405,6 +414,9 @@ class LoadedPack:
     framings: Mapping[str, tuple[Framing, ...]] = field(default_factory=dict)
     # The pack's errands by name, none for a pack built by hand.
     intents: Mapping[str, LoadedIntent] = field(default_factory=dict)
+    # Per type with a live cap, the range it is drawn from; a type absent
+    # has no cap.
+    live_caps: Mapping[str, LiveCapRange] = field(default_factory=dict)
     pools: Mapping[str, Pool[Any]] = field(default_factory=dict)
     # First values per (INIT, relation). An INIT's run in this order, so one
     # may read the relations declared before it.

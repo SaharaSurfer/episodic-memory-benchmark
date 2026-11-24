@@ -180,6 +180,10 @@ class Check(Enum):
         " `unchecked`, and a named filter refers to no other role (`of`) and"
         " is not an `Each` role's, as the command stores no bindings"
     )
+    LIVE_CAP_RANGE_WELL_FORMED = (
+        "a live cap's range has `1 <= lo <= hi`, so every cap drawn is a"
+        " number of entities and lets at least one of its type live"
+    )
     # A warning, not an error: a pack may leave a type out of the world on
     # purpose.
     INIT_ON_EVERY_TYPE = (
@@ -333,6 +337,7 @@ def _run_checks(resolved: _ResolvedPack) -> None:
             _eta_read_failures(resolved),
             _each_type_failures(resolved),
             _endpoint_filter_failures(resolved),
+            _live_cap_failures(resolved),
         )
     )
 
@@ -407,6 +412,10 @@ def _undeclared_names(pack: Pack) -> Iterator[Failure]:
     )
     for intent in pack.intents:
         yield from _intent_failures(intent, blocks, declared)
+
+    for entity_type in pack.live_caps:
+        if entity_type not in blocks:
+            yield _undeclared("live caps", entity_type)
 
 
 def _undeclared(*names: str) -> Failure:
@@ -882,6 +891,18 @@ def _endpoint_filter_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
                     yield Failure(
                         Check.ENDPOINT_FILTER_NAMEABLE, (*where, link)
                     )
+
+
+def _live_cap_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+    """Each type whose live-cap range is empty or allows no entity."""
+
+    for entity_type, bounds in resolved.pack.live_caps.items():
+        if bounds is None:
+            continue
+
+        lo, hi = bounds
+        if not 1 <= lo <= hi:
+            yield Failure(Check.LIVE_CAP_RANGE_WELL_FORMED, (entity_type,))
 
 
 def _placed_steps(

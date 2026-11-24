@@ -507,11 +507,25 @@ class Intent:
                 yield step
 
 
+# The fewest and most live entities of a type a scenario's cap is drawn
+# between, both included.
+type LiveCapBounds = tuple[int, int]
+
+
 @dataclass(frozen=True)
 class Behaviour:
-    """What a client of the pack's world does, as errands."""
+    """What a client of the pack's world does, as errands, and how much."""
 
     intents: tuple[Intent, ...]
+    # Per type, the range its live cap is drawn from. None and a type left
+    # out both mean no cap; None says so in writing, for a type any cap
+    # would block the world at.
+    live_caps: Mapping[str, LiveCapBounds | None] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Hold the live-cap ranges read-only."""
+
+        freeze_fields(self)
 
 
 @dataclass(frozen=True)
@@ -532,3 +546,9 @@ class Pack:
         """The pack's errands, none if it has no behaviour block."""
 
         return () if self.behaviour is None else self.behaviour.intents
+
+    @property
+    def live_caps(self) -> Mapping[str, LiveCapBounds | None]:
+        """The pack's live-cap ranges, none if it has no behaviour block."""
+
+        return {} if self.behaviour is None else self.behaviour.live_caps

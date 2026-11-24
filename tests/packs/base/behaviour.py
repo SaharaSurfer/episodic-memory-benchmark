@@ -9,6 +9,7 @@ from mbench.packs.declared import (
     EventStep,
     Existing,
     Intent,
+    LiveCapBounds,
     Pack,
     live,
     no_live_linked,
@@ -198,7 +199,9 @@ BEHAVIOUR = Behaviour(
         INSTALL_AND_REFOCUS,
         REPAIR_OR_RETIRE,
         INSTALL_AND_ATTACH,
-    )
+    ),
+    # A camera is left uncapped, to load as a type with no cap.
+    live_caps={TELESCOPE: (1, 3), CAMERA: None},
 )
 
 SYNTHETIC_PACK = replace(BASE_PACK, behaviour=BEHAVIOUR)
@@ -207,4 +210,30 @@ SYNTHETIC_PACK = replace(BASE_PACK, behaviour=BEHAVIOUR)
 def with_intents(*intents: Intent) -> Pack:
     """The synthetic pack with these intents in place of its own."""
 
-    return replace(SYNTHETIC_PACK, behaviour=Behaviour(intents=intents))
+    return replace(
+        SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, intents=intents)
+    )
+
+
+def with_live_cap(entity_type: str, bounds: LiveCapBounds | None) -> Pack:
+    """The synthetic pack with this live-cap range set for the type."""
+
+    live_caps = {**BEHAVIOUR.live_caps, entity_type: bounds}
+
+    return replace(
+        SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, live_caps=live_caps)
+    )
+
+
+def without_live_cap(entity_type: str) -> Pack:
+    """The synthetic pack with the type left out of its live caps."""
+
+    live_caps = {
+        name: bounds
+        for name, bounds in BEHAVIOUR.live_caps.items()
+        if name != entity_type
+    }
+
+    return replace(
+        SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, live_caps=live_caps)
+    )

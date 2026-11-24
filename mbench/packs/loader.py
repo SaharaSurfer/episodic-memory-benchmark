@@ -14,6 +14,7 @@ from mbench.packs.declared import (
     Init,
     Intent,
     IntentStep,
+    LiveCapBounds,
     Move,
     OneOf,
     Pack,
@@ -30,6 +31,7 @@ from mbench.packs.spec import (
     Eta,
     Framing,
     InitAction,
+    LiveCapRange,
     LoadedAlt,
     LoadedDisclosureStep,
     LoadedEventStep,
@@ -91,10 +93,23 @@ def load(pack: Pack) -> LoadedPack:
             intent.name: _loaded_intent(intent, init_types)
             for intent in pack.intents
         },
+        live_caps={
+            entity_type: _live_cap_range(bounds)
+            for entity_type, bounds in pack.live_caps.items()
+            if bounds is not None
+        },
         pools=pack.values.pools,
         init_samplers=pack.values.init_samplers,
         step_samplers=pack.values.step_samplers,
     )
+
+
+def _live_cap_range(bounds: LiveCapBounds) -> LiveCapRange:
+    """The range a type's live cap is drawn from, both bounds included."""
+
+    lo, hi = bounds
+
+    return LiveCapRange(lo, hi)
 
 
 def _entity_type(
