@@ -1,6 +1,6 @@
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import Enum, auto
 from pathlib import Path
 from typing import Any
 
@@ -147,8 +147,8 @@ class Values:
 class Draw(Enum):
     """How often a speaker draws a new persona from its pool."""
 
-    PER_SCENARIO = "per scenario"
-    PER_SESSION = "per session"
+    PER_SCENARIO = auto()
+    PER_SESSION = auto()
 
 
 @dataclass(frozen=True)
@@ -180,9 +180,9 @@ class Direction(Enum):
     """Which way a question's hop walks a link."""
 
     # From the type declaring the link to the type it points at.
-    FORWARD = "forward"
+    FORWARD = auto()
     # From the type pointed at back to the type declaring the link.
-    BACKWARD = "backward"
+    BACKWARD = auto()
 
 
 @dataclass(frozen=True)

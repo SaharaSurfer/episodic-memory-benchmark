@@ -1,7 +1,7 @@
 import random
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
-from enum import Enum, unique
+from enum import StrEnum, auto, unique
 
 from mbench.core.folds.registry import Entry, Registry, true_values
 from mbench.core.legality.predicate import Refusal, check
@@ -58,16 +58,16 @@ type Fillable = InitCommand | MutateCommand | AgreeingDraft | ConflictDraft
 
 
 @unique
-class FillRefusal(Enum):
+class FillRefusal(StrEnum):
     """Why the factory could not fill a command, a stable code.
 
     Refusals of both kinds are counted by code, so none repeats a `Refusal`'s.
     """
 
-    NOTHING_LEFT_TO_DRAW = "nothing_left_to_draw"
-    EXCLUSION_LIST_EMPTY = "exclusion_list_empty"
-    NO_CURRENT_VALUE = "no_current_value"
-    NO_VALUE_TO_READ = "no_value_to_read"
+    NOTHING_LEFT_TO_DRAW = auto()
+    EXCLUSION_LIST_EMPTY = auto()
+    NO_CURRENT_VALUE = auto()
+    NO_VALUE_TO_READ = auto()
 
 
 # The refusals a new draw can clear. When the redraws run out, the fill is

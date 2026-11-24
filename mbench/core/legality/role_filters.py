@@ -1,5 +1,5 @@
 from collections.abc import Iterable, Iterator, Mapping
-from enum import Enum
+from enum import Enum, auto
 
 from mbench.core.folds.registry import (
     Entry,
@@ -18,10 +18,10 @@ from mbench.packs.spec import Gate, Linker, LoadedPack, RoleFilter
 class Verdict(Enum):
     """A filter's or gate's answer on one entity."""
 
-    PASS = "pass"
-    FAIL = "fail"
+    PASS = auto()
+    FAIL = auto()
     # The answer would rest on a contested value, which has no truth to read.
-    UNDECIDED = "undecided"
+    UNDECIDED = auto()
 
 
 _NO_BINDINGS: Mapping[str, NodeId] = freeze({})

@@ -1,31 +1,31 @@
-from enum import Enum, unique
+from enum import StrEnum, auto, unique
 
 
 @unique
-class Refusal(Enum):
+class Refusal(StrEnum):
     """Why a command was refused, a stable code the refusals are counted by."""
 
-    REFERENT_MISSING = "referent_missing"
-    REFERENT_WRONG_TYPE = "referent_wrong_type"
-    GATE_FAILED = "gate_failed"
-    NOT_LIVE = "not_live"
-    ENDPOINT_MISSING = "endpoint_missing"
-    ENDPOINT_WRONG_TYPE = "endpoint_wrong_type"
-    ENDPOINT_GATE_FAILED = "endpoint_gate_failed"
-    ENDPOINT_FILTER_FAILED = "endpoint_filter_failed"
-    PAIR_ALREADY_WRITTEN = "pair_already_written"
-    INVALID_VALUE = "invalid_value"
-    UNTRUE_DISCLOSURE = "untrue_disclosure"
-    UNEQUAL_AUTHORITY = "unequal_authority"
-    SPEAKER_TWICE = "speaker_twice"
-    CONTESTED_VALUES_EQUAL = "contested_values_equal"
-    CONTESTED_VALUE_IS_CURRENT = "contested_value_is_current"
-    NO_WRITER = "no_writer"
-    WRITER_GATE_FAILED = "writer_gate_failed"
-    NO_CONTESTABLE_FRAMING = "no_contestable_framing"
-    INITIATOR_NOT_SHARED = "initiator_not_shared"
-    PAIR_SEALED = "pair_sealed"
-    ENTITY_SEALED = "entity_sealed"
-    ANCHOR_SAME_ZONE = "anchor_same_zone"
-    UNCHANGED_VALUE = "unchanged_value"
-    IDENTIFIER_TAKEN = "identifier_taken"
+    REFERENT_MISSING = auto()
+    REFERENT_WRONG_TYPE = auto()
+    GATE_FAILED = auto()
+    NOT_LIVE = auto()
+    ENDPOINT_MISSING = auto()
+    ENDPOINT_WRONG_TYPE = auto()
+    ENDPOINT_GATE_FAILED = auto()
+    ENDPOINT_FILTER_FAILED = auto()
+    PAIR_ALREADY_WRITTEN = auto()
+    INVALID_VALUE = auto()
+    UNTRUE_DISCLOSURE = auto()
+    UNEQUAL_AUTHORITY = auto()
+    SPEAKER_TWICE = auto()
+    CONTESTED_VALUES_EQUAL = auto()
+    CONTESTED_VALUE_IS_CURRENT = auto()
+    NO_WRITER = auto()
+    WRITER_GATE_FAILED = auto()
+    NO_CONTESTABLE_FRAMING = auto()
+    INITIATOR_NOT_SHARED = auto()
+    PAIR_SEALED = auto()
+    ENTITY_SEALED = auto()
+    ANCHOR_SAME_ZONE = auto()
+    UNCHANGED_VALUE = auto()
+    IDENTIFIER_TAKEN = auto()

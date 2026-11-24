@@ -1,6 +1,6 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import Enum, auto
 from typing import Any
 
 from mbench.core.records.frozen import freeze, freeze_fields, freeze_nested
@@ -166,8 +166,8 @@ class Speaker:
 class SourceKind(Enum):
     """Whether a source is a speaker talking or a document quoted."""
 
-    SPEAKER = "speaker"
-    DOCUMENT = "document"
+    SPEAKER = auto()
+    DOCUMENT = auto()
 
 
 @dataclass(frozen=True)

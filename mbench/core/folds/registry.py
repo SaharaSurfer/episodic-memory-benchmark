@@ -1,6 +1,6 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from enum import Enum
+from enum import Enum, auto
 
 from mbench.core.records.frozen import freeze, freeze_fields
 from mbench.core.records.ids import NodeId
@@ -64,10 +64,10 @@ class Registry:
 class Liveness(Enum):
     """Whether an entity's status leaves it in the world's play."""
 
-    LIVE = "live"
-    TERMINAL = "terminal"
+    LIVE = auto()
+    TERMINAL = auto()
     # A contested status has no true value, so neither answer can be read.
-    UNDECIDED = "undecided"
+    UNDECIDED = auto()
 
 
 def liveness(entry: Entry, pack: LoadedPack) -> Liveness:

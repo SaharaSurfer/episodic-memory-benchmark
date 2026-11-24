@@ -1,6 +1,6 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from enum import Enum
+from enum import Enum, auto
 
 from mbench.core.records.frozen import freeze
 from mbench.core.records.ids import NodeId
@@ -12,10 +12,10 @@ from mbench.packs.spec import LoadedPack
 class EdgeKind(Enum):
     """What an edge joins: an entity to a value node or entity, or a session."""
 
-    VALUE = "value"
-    STRUCTURAL = "structural"
-    OCCURRED_IN = "occurredIn"
-    SAID_IN = "saidIn"
+    VALUE = auto()
+    STRUCTURAL = auto()
+    OCCURRED_IN = auto()
+    SAID_IN = auto()
 
 
 @dataclass(frozen=True)

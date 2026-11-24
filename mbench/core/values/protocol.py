@@ -1,23 +1,23 @@
 from collections.abc import Iterator
 from decimal import Decimal
-from enum import Enum
+from enum import Enum, auto
 from typing import ClassVar, Protocol, Self, runtime_checkable
 
 
 class UniquenessScope(Enum):
     """Where no two values of an identifier class may be equal."""
 
-    NONE = "none"
-    SCENARIO = "scenario"
-    TYPE = "type"
+    NONE = auto()
+    SCENARIO = auto()
+    TYPE = auto()
 
 
 class Zone(Enum):
     """How alike two values are: indistinguishable, lookalikes, or neither."""
 
-    SAME = "same"
-    NEAR = "near"
-    FAR = "far"
+    SAME = auto()
+    NEAR = auto()
+    FAR = auto()
 
 
 class ValueClass(Protocol):
