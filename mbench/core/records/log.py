@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from itertools import chain
 
 from mbench.core.records.commands import Command
-from mbench.core.records.frozen import freeze
+from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.core.values.contested import WorldValue
 from mbench.core.values.protocol import ValueClass
@@ -35,13 +35,12 @@ class InitEvent:
     new_id: NodeId
     writes: Mapping[str, ValueClass]
     # The entity each structural link points at, written here and never again.
-    links: Mapping[str, NodeId] = field(default_factory=lambda: freeze({}))
+    links: Mapping[str, NodeId] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Hold the writes and links read-only."""
 
-        object.__setattr__(self, "writes", freeze(self.writes))
-        object.__setattr__(self, "links", freeze(self.links))
+        freeze_fields(self)
 
 
 @dataclass(frozen=True)
@@ -57,12 +56,12 @@ class MutateEvent:
     def __post_init__(self) -> None:
         """Hold the one write read-only, refusing any other number of them."""
 
+        freeze_fields(self)
+
         if len(self.writes) != 1:
             raise ValueError(
                 f"a MUTATE writes one value, not {len(self.writes)}"
             )
-
-        object.__setattr__(self, "writes", freeze(self.writes))
 
 
 @dataclass(frozen=True)
@@ -106,14 +105,12 @@ class Log:
     """The accepted commands in order, and the sessions named by index."""
 
     accepted: tuple[AcceptedCommand, ...] = ()
-    sessions: Mapping[int, SessionRow] = field(
-        default_factory=lambda: freeze({})
-    )
+    sessions: Mapping[int, SessionRow] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Hold the session table read-only."""
 
-        object.__setattr__(self, "sessions", freeze(self.sessions))
+        freeze_fields(self)
 
     @property
     def records(self) -> tuple[Record, ...]:

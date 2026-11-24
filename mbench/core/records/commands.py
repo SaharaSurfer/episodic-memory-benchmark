@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from mbench.core.records.frozen import freeze
+from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.core.values.protocol import ValueClass
 
@@ -16,17 +16,15 @@ class InitCommand:
     writes: Mapping[str, ValueClass]
     # None leaves the source of its disclosures to the default.
     source: str | None = None
-    links: Mapping[str, NodeId] = field(default_factory=lambda: freeze({}))
+    links: Mapping[str, NodeId] = field(default_factory=dict)
     # The name of the pack's role filter per link endpoint, beside the
     # ActionType's gate: which entity may be picked, not what the action allows.
-    filters: Mapping[str, str] = field(default_factory=lambda: freeze({}))
+    filters: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Hold the writes, links and filters read-only."""
 
-        object.__setattr__(self, "writes", freeze(self.writes))
-        object.__setattr__(self, "links", freeze(self.links))
-        object.__setattr__(self, "filters", freeze(self.filters))
+        freeze_fields(self)
 
 
 @dataclass(frozen=True)

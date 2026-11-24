@@ -2,7 +2,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
-from mbench.core.records.frozen import freeze
+from mbench.core.records.frozen import freeze, freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
     Event,
@@ -31,13 +31,12 @@ class Entry:
     id: NodeId
     values: Mapping[str, Stamped]
     # The entity each structural link points at, fixed since the INIT.
-    links: Mapping[str, NodeId] = field(default_factory=lambda: freeze({}))
+    links: Mapping[str, NodeId] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Hold the values and links read-only."""
 
-        object.__setattr__(self, "values", freeze(self.values))
-        object.__setattr__(self, "links", freeze(self.links))
+        freeze_fields(self)
 
 
 @dataclass(frozen=True)

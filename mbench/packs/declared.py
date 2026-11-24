@@ -2,9 +2,9 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any
 
+from mbench.core.records.frozen import freeze_fields
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import Block
 from mbench.packs.spec import (
@@ -44,7 +44,12 @@ class Rel:
     # The name of the relation's only MUTATE, none for a chain of one value.
     extended_by: str | None = None
     # The values the referent must hold, per relation, for that MUTATE.
-    gate: Gate = field(default_factory=lambda: MappingProxyType({}))
+    gate: Gate = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Hold the gate read-only."""
+
+        freeze_fields(self)
 
 
 @dataclass(frozen=True)
@@ -55,7 +60,12 @@ class Move:
     from_: tuple[ValueClass, ...]
     to: ValueClass
     # Values other relations must hold too, as a MUTATE's gate.
-    gate: Gate = field(default_factory=lambda: MappingProxyType({}))
+    gate: Gate = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Hold the gate read-only."""
+
+        freeze_fields(self)
 
 
 @dataclass(frozen=True)
@@ -68,9 +78,12 @@ class Init:
     # The status the INIT starts its entity at, none for a type without one.
     entry: ValueClass | None = None
     # The links its command names, each with the gate its endpoint must pass.
-    links: Mapping[str, Gate] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    links: Mapping[str, Gate] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Hold the recipes, links and their gates read-only."""
+
+        freeze_fields(self)
 
 
 @dataclass(frozen=True)
@@ -83,13 +96,16 @@ class TypeBlock:
     anchor: tuple[str, ...] = ()
     nameable: bool = False
     # Per link, the types it may point at.
-    links: Mapping[str, frozenset[str]] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    links: Mapping[str, frozenset[str]] = field(default_factory=dict)
     # The relation holding the status, which only the moves extend.
     status: str | None = None
     status_moves: tuple[Move, ...] = ()
     inits: tuple[Init, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Hold the relations and links read-only."""
+
+        freeze_fields(self)
 
     def action_type_names(self) -> Iterator[str]:
         """The ActionType names given, equal to the derived ones if it loads."""
@@ -114,15 +130,18 @@ class Values:
 
     # First values per (INIT, relation), drawn in this order.
     init_samplers: Mapping[tuple[str, str], Block[Any]] = field(
-        default_factory=lambda: MappingProxyType({})
+        default_factory=dict
     )
     # Next values per (entity type, relation).
     step_samplers: Mapping[tuple[str, str], Block[Any]] = field(
-        default_factory=lambda: MappingProxyType({})
+        default_factory=dict
     )
-    pools: Mapping[str, Pool[Any]] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    pools: Mapping[str, Pool[Any]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Hold the samplers and pools read-only."""
+
+        freeze_fields(self)
 
 
 class Draw(Enum):
@@ -182,9 +201,12 @@ class Wording:
     actor_nouns: Mapping[str, str]
     # Per (link, direction), a phrase for where the core's own hop phrase
     # reads badly.
-    hops: Mapping[tuple[str, Direction], str] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    hops: Mapping[tuple[str, Direction], str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Hold every phrase table read-only."""
+
+        freeze_fields(self)
 
 
 @dataclass(frozen=True)

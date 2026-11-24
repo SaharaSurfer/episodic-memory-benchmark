@@ -7,6 +7,7 @@ from itertools import chain
 from string import Formatter
 from typing import Any, Self, assert_never
 
+from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.log import CONTEST, READ
 from mbench.core.values import samplers
 from mbench.core.values.protocol import ValueClass
@@ -194,6 +195,11 @@ class _ResolvedPack:
     personas: PersonasBySpeaker
     blocks: Mapping[str, TypeBlock]
     inits: Mapping[str, InitAction]
+
+    def __post_init__(self) -> None:
+        """Hold the ActionTypes, personas and lookups read-only."""
+
+        freeze_fields(self)
 
     @classmethod
     def of(

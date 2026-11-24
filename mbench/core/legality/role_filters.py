@@ -1,6 +1,5 @@
 from collections.abc import Iterable, Iterator, Mapping
 from enum import Enum
-from types import MappingProxyType
 
 from mbench.core.folds.registry import (
     Entry,
@@ -10,6 +9,7 @@ from mbench.core.folds.registry import (
     liveness,
     true_value,
 )
+from mbench.core.records.frozen import freeze
 from mbench.core.records.ids import NodeId
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import Gate, Linker, LoadedPack, RoleFilter
@@ -24,9 +24,9 @@ class Verdict(Enum):
     UNDECIDED = "undecided"
 
 
-_NO_BINDINGS: Mapping[str, NodeId] = MappingProxyType({})
+_NO_BINDINGS: Mapping[str, NodeId] = freeze({})
 
-_LIVENESS_VERDICTS: Mapping[Liveness, Verdict] = MappingProxyType(
+_LIVENESS_VERDICTS: Mapping[Liveness, Verdict] = freeze(
     {
         Liveness.LIVE: Verdict.PASS,
         Liveness.TERMINAL: Verdict.FAIL,

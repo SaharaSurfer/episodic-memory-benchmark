@@ -1,30 +1,14 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from types import MappingProxyType
 from typing import Any
 
+from mbench.core.records.frozen import freeze, freeze_fields, freeze_nested
 from mbench.core.values.protocol import ValueClass, has_zones
 from mbench.core.values.samplers import Block
 
 type Gate = Mapping[str, frozenset[ValueClass]]
 type Transition = tuple[ValueClass, ValueClass]
-
-
-def _frozen_gate(gate: Gate) -> Gate:
-    """A read-only copy of the gate, each admitted set a frozen set."""
-
-    return MappingProxyType(
-        {relation: frozenset(admitted) for relation, admitted in gate.items()}
-    )
-
-
-def _frozen_gates(gates: Mapping[str, Gate]) -> Mapping[str, Gate]:
-    """A read-only copy of a gate per key, each gate frozen too."""
-
-    return MappingProxyType(
-        {key: _frozen_gate(gate) for key, gate in gates.items()}
-    )
 
 
 @dataclass(frozen=True)
@@ -46,9 +30,7 @@ class EntityType:
     status: str | None = None
     terminal: frozenset[ValueClass] = frozenset()
     # Per link, the types it may point at: one target, set by the INIT.
-    links: Mapping[str, frozenset[str]] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    links: Mapping[str, frozenset[str]] = field(default_factory=dict)
     # The relations said to name an entity in words, no two entities of the
     # type may hold them all in one same zone. Empty for a type never named.
     anchor: tuple[str, ...] = ()
@@ -59,17 +41,8 @@ class EntityType:
     def __post_init__(self) -> None:
         """Hold the tables read-only, and refuse an anchor it cannot check."""
 
-        object.__setattr__(
-            self, "relations", MappingProxyType(dict(self.relations))
-        )
+        freeze_fields(self)
         object.__setattr__(self, "terminal", frozenset(self.terminal))
-        object.__setattr__(
-            self,
-            "links",
-            MappingProxyType(
-                {link: frozenset(types) for link, types in self.links.items()}
-            ),
-        )
 
         strays = set(self.anchor) - self.relations.keys()
         if strays:
@@ -109,7 +82,7 @@ class ByType:
     def __post_init__(self) -> None:
         """Hold the values read-only."""
 
-        object.__setattr__(self, "values", MappingProxyType(dict(self.values)))
+        freeze_fields(self)
 
 
 @dataclass(frozen=True)
@@ -127,32 +100,20 @@ class InitAction:
     name: str
     referent_type: str
     # The links the command names, each with the gate its endpoint must pass.
-    links: Mapping[str, Gate] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    links: Mapping[str, Gate] = field(default_factory=dict)
     # The values the INIT itself sets, never chosen per command. Its entry
     # status is one: for variety a pack adds another INIT.
-    fixes: Mapping[str, ValueClass] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    fixes: Mapping[str, ValueClass] = field(default_factory=dict)
     # The values computed from the linked entities when the INIT is decided,
     # so a command never carries them.
-    derives: Mapping[str, Copy | ByType] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    derives: Mapping[str, Copy | ByType] = field(default_factory=dict)
     # The links computed the same way, which a command does not name.
-    copied_links: Mapping[str, CopyLink] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    copied_links: Mapping[str, CopyLink] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Hold the links, their gates and the INIT's recipe read-only."""
 
-        object.__setattr__(self, "links", _frozen_gates(self.links))
-        for table in ("fixes", "derives", "copied_links"):
-            object.__setattr__(
-                self, table, MappingProxyType(dict(getattr(self, table)))
-            )
+        freeze_fields(self)
 
 
 @dataclass(frozen=True)
@@ -163,7 +124,7 @@ class MutateAction:
     referent_type: str
     relation: str
     # The values the referent must hold, per relation, to take the action.
-    gate: Gate = field(default_factory=lambda: MappingProxyType({}))
+    gate: Gate = field(default_factory=dict)
     # A status action writes the status it fixes, so its command names none,
     # and its gate is its source statuses.
     fixes: ValueClass | None = None
@@ -171,7 +132,7 @@ class MutateAction:
     def __post_init__(self) -> None:
         """Hold the gate read-only."""
 
-        object.__setattr__(self, "gate", _frozen_gate(self.gate))
+        freeze_fields(self)
 
     def takes(self, transition: Transition) -> bool:
         """Whether the action can make this change to the relation it writes."""
@@ -270,7 +231,7 @@ class RoleFilter:
     # None admits an entity of any type.
     entity_type: str | None
     # The values the entity must hold, per relation.
-    values: Gate = field(default_factory=lambda: MappingProxyType({}))
+    values: Gate = field(default_factory=dict)
     # Whether the entity's current status must be non-terminal.
     live: bool = False
     # The entity must have no live entity pointing at it in any of these ways.
@@ -281,7 +242,7 @@ class RoleFilter:
     def __post_init__(self) -> None:
         """Hold the required values read-only."""
 
-        object.__setattr__(self, "values", _frozen_gate(self.values))
+        freeze_fields(self)
 
 
 type _Reads = Mapping[str, frozenset[str]]
@@ -299,24 +260,18 @@ class LoadedPack:
     sources: Mapping[str, Source]
     # The actor whose world this is.
     owner: str
-    role_filters: Mapping[str, RoleFilter] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    role_filters: Mapping[str, RoleFilter] = field(default_factory=dict)
     # Per ActionType name, every way the pack has it occur.
-    framings: Mapping[str, tuple[Framing, ...]] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
-    pools: Mapping[str, Pool[Any]] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
+    framings: Mapping[str, tuple[Framing, ...]] = field(default_factory=dict)
+    pools: Mapping[str, Pool[Any]] = field(default_factory=dict)
     # First values per (INIT, relation). An INIT's run in this order, so one
     # may read the relations declared before it.
     init_samplers: Mapping[tuple[str, str], Block[Any]] = field(
-        default_factory=lambda: MappingProxyType({})
+        default_factory=dict
     )
     # Next values per (entity type, relation).
     step_samplers: Mapping[tuple[str, str], Block[Any]] = field(
-        default_factory=lambda: MappingProxyType({})
+        default_factory=dict
     )
 
     # The tables below are derived from the declarations on construction, so
@@ -350,21 +305,7 @@ class LoadedPack:
     def __post_init__(self) -> None:
         """Hold every table read-only, refuse bad names, derive the queries."""
 
-        for table in (
-            "entity_types",
-            "action_types",
-            "actors",
-            "speakers",
-            "sources",
-            "role_filters",
-            "framings",
-            "pools",
-            "init_samplers",
-            "step_samplers",
-        ):
-            object.__setattr__(
-                self, table, MappingProxyType(dict(getattr(self, table)))
-            )
+        freeze_fields(self)
 
         # A speaker's disclosures cite its source, so each needs the other.
         speaking = {
@@ -425,16 +366,14 @@ class LoadedPack:
         defaults = _default_sources(self.actors, self.speakers, self.sources)
 
         set_table = object.__setattr__
-        set_table(self, "filter_reads", MappingProxyType(filter_reads))
-        set_table(self, "derivation_reads", MappingProxyType(derivation_reads))
+        set_table(self, "filter_reads", freeze_nested(filter_reads))
+        set_table(self, "derivation_reads", freeze_nested(derivation_reads))
         set_table(
-            self, "relations_legality_reads", MappingProxyType(legality_reads)
+            self, "relations_legality_reads", freeze_nested(legality_reads)
         )
-        set_table(self, "contestable_initiators", MappingProxyType(contestable))
-        set_table(self, "default_sources", MappingProxyType(defaults))
-        set_table(
-            self, "_writers", MappingProxyType(_writers(self.action_types))
-        )
+        set_table(self, "contestable_initiators", freeze_nested(contestable))
+        set_table(self, "default_sources", freeze_nested(defaults))
+        set_table(self, "_writers", freeze_nested(_writers(self.action_types)))
 
     def action_for(
         self, entity_type: str, relation: str, transition: Transition
@@ -538,7 +477,7 @@ def _filter_reads(
         )
 
     # Read-only itself, as the pack's table holds it under the filter's name.
-    return MappingProxyType(
+    return freeze(
         {
             entity_type: frozenset(relations)
             for entity_type, relations in reads.items()
