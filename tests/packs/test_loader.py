@@ -138,8 +138,8 @@ def test_the_dialogue_is_the_declared_one_in_order() -> None:
     assert LOADED.owner == declared.owner
 
 
-def test_framings_and_role_filters_are_left_empty() -> None:
-    assert LOADED.framings == {}
+def test_a_pack_with_no_intents_has_no_framings_and_no_role_filters() -> None:
+    assert LOADED.framings == dict.fromkeys(LOADED.action_types, ())
     assert LOADED.role_filters == {}
 
 

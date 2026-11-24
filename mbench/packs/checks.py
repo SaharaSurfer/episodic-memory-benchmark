@@ -17,11 +17,12 @@ from mbench.packs.declared import (
     ANY,
     AnyType,
     Dialogue,
-    EventStep,
+    DisclosureStep,
     Init,
     Intent,
     Pack,
     Sampled,
+    Step,
     TypeBlock,
     Values,
     Where,
@@ -490,7 +491,7 @@ def _intent_failures(
         for step in intent.steps
         for name in chain(
             _missing(_step_roles(step), roles),
-            _missing(step.links, declared.links),
+            _missing(_step_links(step), declared.links),
             _missing((step.initiator,), declared.actors),
             _missing(
                 () if step.source is None else (step.source,), declared.sources
@@ -549,12 +550,22 @@ def _value_failures(
                 yield relation, repr(value)
 
 
-def _step_roles(step: EventStep) -> Iterator[str]:
+def _step_roles(step: Step) -> Iterator[str]:
     """The roles a step uses, but not the one it creates."""
+
+    if isinstance(step, DisclosureStep):
+        yield step.role
+        return
 
     if step.referent is not None:
         yield step.referent
     yield from step.links.values()
+
+
+def _step_links(step: Step) -> Iterable[str]:
+    """The links a step names, none for a READ."""
+
+    return () if isinstance(step, DisclosureStep) else step.links
 
 
 def _missing(names: Iterable[str], declared: Set[str]) -> Iterator[str]:

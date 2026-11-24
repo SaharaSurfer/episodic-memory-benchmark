@@ -275,13 +275,26 @@ class LoadedEventStep:
 
 
 @dataclass(frozen=True)
+class LoadedDisclosureStep:
+    """An intent step stating all a role's current values: a READ."""
+
+    role: str
+    # Who asks for the READ.
+    initiator: str
+    source: str
+
+
+type LoadedStep = LoadedEventStep | LoadedDisclosureStep
+
+
+@dataclass(frozen=True)
 class LoadedIntent:
     """A named errand: its roles by name and its steps in order."""
 
     name: str
     roles: Mapping[str, LoadedRole]
     # A step's number is its place here.
-    steps: tuple[LoadedEventStep, ...]
+    steps: tuple[LoadedStep, ...]
 
     def __post_init__(self) -> None:
         """Hold the roles read-only."""

@@ -314,10 +314,11 @@ def test_each_transition_finds_its_move(
     assert found.name == move
 
 
-def test_the_pack_has_no_framings_and_no_role_filters(
+def test_the_pack_has_empty_framings_and_no_role_filters(
     loaded: LoadedPack,
 ) -> None:
-    assert not loaded.framings
+    # No intent frames an ActionType until the pack has a behaviour block.
+    assert loaded.framings == dict.fromkeys(loaded.action_types, ())
     assert not loaded.role_filters
 
 

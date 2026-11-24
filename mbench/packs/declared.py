@@ -320,13 +320,31 @@ class EventStep:
 
 
 @dataclass(frozen=True)
+class DisclosureStep:
+    """An intent step stating all a role's current values, with no event.
+
+    It names no relations: a READ states every current value, and can
+    express nothing else.
+    """
+
+    role: str
+    _: KW_ONLY
+    # Who asks for the READ.
+    initiator: str
+    source: str
+
+
+type Step = EventStep | DisclosureStep
+
+
+@dataclass(frozen=True)
 class Intent:
     """A named errand: roles an entity fills each, and steps over them."""
 
     name: str
     roles: Mapping[str, Existing]
     # In order; a step's number is its place here.
-    steps: tuple[EventStep, ...]
+    steps: tuple[Step, ...]
 
     def __post_init__(self) -> None:
         """Hold the roles read-only."""
@@ -337,7 +355,7 @@ class Intent:
         """The roles its steps create, in order, a role created twice twice."""
 
         for step in self.steps:
-            if step.creates is not None:
+            if isinstance(step, EventStep) and step.creates is not None:
                 yield step.creates
 
 

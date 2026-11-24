@@ -1,9 +1,10 @@
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.checks import check_pack
 from mbench.packs.declared import (
     ANY,
+    DisclosureStep,
     EventStep,
     Existing,
     Fixed,
@@ -12,6 +13,7 @@ from mbench.packs.declared import (
     Move,
     Pack,
     Sampled,
+    Step,
     TypeBlock,
 )
 from mbench.packs.spec import (
@@ -20,14 +22,19 @@ from mbench.packs.spec import (
     Copy,
     CopyLink,
     EntityType,
+    Framing,
     InitAction,
+    LoadedDisclosureStep,
     LoadedEventStep,
     LoadedIntent,
     LoadedPack,
     LoadedRole,
+    LoadedStep,
     MutateAction,
     RoleFilter,
+    Source,
     Speaker,
+    default_source,
 )
 
 
@@ -41,15 +48,16 @@ def load(pack: Pack) -> LoadedPack:
     ]
     action_types = [action for typed in actions.values() for action in typed]
     dialogue = pack.dialogue
+    speakers = {
+        speaker.id: Speaker(speaker.id, speaker.represents)
+        for speaker in dialogue.speakers
+    }
 
     return LoadedPack(
         entity_types={entity.name: entity for entity in entity_types},
         action_types={action.name: action for action in action_types},
         actors={actor.name: actor for actor in dialogue.actors},
-        speakers={
-            speaker.id: Speaker(speaker.id, speaker.represents)
-            for speaker in dialogue.speakers
-        },
+        speakers=speakers,
         sources={source.id: source for source in dialogue.sources},
         owner=dialogue.owner,
         role_filters={
@@ -57,6 +65,12 @@ def load(pack: Pack) -> LoadedPack:
             for intent in pack.intents
             for role_filter in _role_filters(intent)
         },
+        framings=_framings(
+            (action.name for action in action_types),
+            pack.intents,
+            speakers.values(),
+            dialogue.sources,
+        ),
         intents={
             intent.name: _loaded_intent(intent) for intent in pack.intents
         },
@@ -209,8 +223,42 @@ def _loaded_intent(intent: Intent) -> LoadedIntent:
     )
 
 
-def _loaded_step(step: EventStep) -> LoadedEventStep:
-    """The step's ActionType, roles, links and framing, as the core reads."""
+def _framings(
+    action_names: Iterable[str],
+    intents: Iterable[Intent],
+    speakers: Iterable[Speaker],
+    sources: Iterable[Source],
+) -> Mapping[str, tuple[Framing, ...]]:
+    """Per ActionType, the distinct ways its intent steps frame it."""
+
+    # Dicts as ordered sets, so the framings keep the order first written.
+    framings: dict[str, dict[Framing, None]] = {
+        name: {} for name in action_names
+    }
+    speaking = tuple(speakers)
+    documents = tuple(sources)
+
+    # A READ is the core's, so a `DisclosureStep` frames no ActionType.
+    for intent in intents:
+        for step in intent.steps:
+            if isinstance(step, EventStep):
+                source = default_source(
+                    step.initiator, step.source, speaking, documents
+                )
+                framing = Framing(step.initiator, source)
+                # An undeclared ActionType is kept, for the pack to refuse.
+                framings.setdefault(step.action_type, {})[framing] = None
+
+    return {name: tuple(group) for name, group in framings.items()}
+
+
+def _loaded_step(step: Step) -> LoadedStep:
+    """The step's ActionType or role, its roles and framing, for the core."""
+
+    if isinstance(step, DisclosureStep):
+        return LoadedDisclosureStep(
+            step.role, initiator=step.initiator, source=step.source
+        )
 
     return LoadedEventStep(
         step.action_type,

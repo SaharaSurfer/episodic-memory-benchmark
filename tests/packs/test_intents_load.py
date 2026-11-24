@@ -94,11 +94,10 @@ def test_an_intents_steps_load_in_the_order_written() -> None:
 
     loaded = load(with_intents(intent))
 
-    assert [step.action_type for step in loaded.intents["service"].steps] == [
-        REPAIR_TELESCOPE,
-        RETURN_TELESCOPE,
-        RETIRE_TELESCOPE,
-    ]
+    assert loaded.intents["service"].steps == tuple(
+        LoadedEventStep(action, initiator=ASTRONOMER.name, referent=SCOPE)
+        for action in (REPAIR_TELESCOPE, RETURN_TELESCOPE, RETIRE_TELESCOPE)
+    )
 
 
 def test_a_pack_with_no_behaviour_block_loads_with_no_intents() -> None:
