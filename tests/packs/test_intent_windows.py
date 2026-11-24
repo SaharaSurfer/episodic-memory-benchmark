@@ -7,7 +7,6 @@ from mbench.packs.declared import (
     ANY,
     DROP,
     FORCE,
-    Behaviour,
     DisclosureStep,
     Each,
     EtaBounds,
@@ -79,13 +78,9 @@ INSPECT_CAMERAS = Intent(
 
 
 def _dated(*intents: Intent) -> Pack:
-    """The synthetic pack, its telescope recording its install day, with
-    these intents in place of its own."""
+    """The synthetic pack with an install day, these intents added."""
 
-    return replace(
-        drawing_the_install_day(INSTALL_DAYS),
-        behaviour=Behaviour(intents=intents),
-    )
+    return with_intents(*intents, base=drawing_the_install_day(INSTALL_DAYS))
 
 
 def _returning(

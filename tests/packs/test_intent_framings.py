@@ -4,14 +4,14 @@ from mbench.packs.loader import load
 from mbench.packs.spec import Framing, LoadedDisclosureStep
 from tests.packs.base.behaviour import (
     LOGBOOK,
-    RETURN_FROM_REPAIR,
     SCOPE,
-    SEND_FOR_REPAIR,
+    SYNTHETIC_PACK,
     with_intents,
 )
 from tests.packs.base.errors import load_error
 from tests.packs.base.pack import (
     ASTRONOMER,
+    BASE_PACK,
     INSTALL_TELESCOPE,
     OBSERVATORY,
     REFOCUS_TELESCOPE,
@@ -76,8 +76,8 @@ def test_a_step_naming_a_source_keeps_it_as_a_framing_of_its_own() -> None:
     )
 
 
-def test_an_action_type_no_intent_uses_has_an_empty_framing_list() -> None:
-    loaded = load(with_intents(SEND_FOR_REPAIR))
+def test_a_pack_with_no_behaviour_block_has_empty_framing_lists() -> None:
+    loaded = load(BASE_PACK)
 
     assert loaded.framings[REFOCUS_TELESCOPE] == ()
 
@@ -93,11 +93,13 @@ def test_a_disclosure_step_loads_with_its_role_source_and_initiator() -> None:
 
 
 def test_a_disclosure_step_adds_no_framing() -> None:
-    step = DisclosureStep(SCOPE, initiator=OBSERVATORY.name, source=LOGBOOK)
+    # The pack's steps never pair the astronomer with the logbook, so a
+    # framing taken from the disclosure could not hide among them.
+    step = DisclosureStep(SCOPE, initiator=ASTRONOMER.name, source=LOGBOOK)
 
     loaded = load(with_intents(_asking(step)))
 
-    assert set(loaded.framings.values()) == {()}
+    assert loaded.framings == load(SYNTHETIC_PACK).framings
 
 
 def test_a_role_a_disclosure_step_reads_but_lacks_is_undeclared() -> None:
@@ -131,9 +133,9 @@ def test_a_disclosure_step_may_read_a_role_another_step_creates() -> None:
 def test_the_contestable_initiators_read_the_framings_the_intents_give() -> (
     None
 ):
-    # The astronomer owns the world and its speaker states the repair; the
-    # logbook states the observatory's return.
-    loaded = load(with_intents(SEND_FOR_REPAIR, RETURN_FROM_REPAIR))
+    # The astronomer owns the world and its speaker states every repair; the
+    # logbook states every return, the observatory's.
+    loaded = load(SYNTHETIC_PACK)
 
     assert loaded.contestable_initiators[REPAIR_TELESCOPE] == frozenset()
     assert loaded.contestable_initiators[RETURN_TELESCOPE] == {OBSERVATORY.name}

@@ -6,9 +6,9 @@ from mbench.packs.checks import Check
 from mbench.packs.declared import (
     FORCE,
     Alt,
-    Behaviour,
     DisclosureStep,
     EventStep,
+    Existing,
     Intent,
     IntentStep,
     from_value,
@@ -46,6 +46,7 @@ from tests.packs.base.pack import (
     RETIRE_TELESCOPE,
     RETURN_TELESCOPE,
     STARGAZER,
+    TELESCOPE,
 )
 from tests.packs.base.samplers import (
     INSTALL_DAYS,
@@ -78,6 +79,13 @@ REFOCUS_LATER = EventStep(
     initiator=ASTRONOMER.name,
     after=(1, 2),
     then=FORCE,
+)
+
+
+# The telescope's retirement on its own, so a decision arc losing its retire
+# alternative leaves no ActionType unused.
+RETIRE_ALONE = Intent(
+    "retire", roles={SCOPE: Existing(TELESCOPE)}, steps=RETIRE.steps
 )
 
 
@@ -151,12 +159,19 @@ def test_a_check_names_a_step_after_a_one_of_by_its_top_level_number() -> None:
 
 
 def test_the_framing_lists_hold_the_framings_of_steps_in_alternatives() -> None:
-    loaded = load(with_intents(REPAIR_OR_RETIRE))
-
-    assert loaded.framings[RETIRE_TELESCOPE] == (
-        Framing(OBSERVATORY.name, LOGBOOK),
+    # The astronomer logging the camera is a framing no other step gives, so
+    # each alternative shows its own: the first by it, the second by retiring.
+    returning, attaching = RETURN_AND_ATTACH.steps
+    logged_by_astronomer = replace(attaching, initiator=ASTRONOMER.name)
+    decision = replace(
+        DECISION_STEP,
+        alternatives=(Alt((returning, logged_by_astronomer)), RETIRE),
     )
-    assert loaded.framings[ATTACH_CAMERA] == (
+
+    loaded = load(with_intents(_deciding(REPAIR_STEP, decision)))
+
+    assert Framing(ASTRONOMER.name, LOGBOOK) in loaded.framings[ATTACH_CAMERA]
+    assert loaded.framings[RETIRE_TELESCOPE] == (
         Framing(OBSERVATORY.name, LOGBOOK),
     )
 
@@ -221,10 +236,7 @@ def test_from_value_on_a_role_created_in_an_alternative_reads_its_type() -> (
         eta=(from_value(INSTALLED_ON), None),
     )
     intent = _deciding(REPAIR_STEP, DECISION_STEP, asked)
-    pack = replace(
-        drawing_the_install_day(INSTALL_DAYS),
-        behaviour=Behaviour(intents=(intent,)),
-    )
+    pack = with_intents(intent, base=drawing_the_install_day(INSTALL_DAYS))
 
     error = load_error(pack)
 
@@ -257,7 +269,9 @@ def test_from_value_on_a_role_created_in_an_alternative_reads_its_type() -> (
 def test_a_malformed_one_of_is_refused(
     decision: IntentStep, names: tuple[str, ...]
 ) -> None:
-    error = load_error(with_intents(_deciding(REPAIR_STEP, decision)))
+    intent = _deciding(REPAIR_STEP, decision)
+
+    error = load_error(with_intents(intent, RETIRE_ALONE))
 
     (failure,) = error.failures
     assert error.checks == {Check.ONE_OF_WELL_FORMED}

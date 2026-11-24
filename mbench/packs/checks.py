@@ -78,6 +78,10 @@ class Check(Enum):
     DISTINCT_INTENT_NAMES = (
         "intent names are distinct, so an intent's name finds one intent"
     )
+    STEP_ACTION_TYPE_DECLARED = (
+        "every event step names an ActionType some type block declares, so a"
+        " misspelt name stops the load"
+    )
     ONE_DECLARATION_PER_ROLE = (
         "an intent declares each role once, in its roles or by the one step"
         " creating it, so a role's name finds one entity"
@@ -183,6 +187,11 @@ class Check(Enum):
     LIVE_CAP_RANGE_WELL_FORMED = (
         "a live cap's range has `1 <= lo <= hi`, so every cap drawn is a"
         " number of entities and lets at least one of its type live"
+    )
+    EVERY_ACTION_TYPE_USED = (
+        "every ActionType appears in some intent's event step, an"
+        " alternative's included, so every ActionType can occur; judged only"
+        " in a pack with a behaviour block"
     )
     # A warning, not an error: a pack may leave a type out of the world on
     # purpose.
@@ -305,6 +314,7 @@ def _resolve_names(pack: Pack) -> dict[str, tuple[Persona, ...]]:
             _type_name_failures(pack),
             _intent_name_failures(pack),
             _role_declaration_failures(pack),
+            _step_action_type_failures(pack),
             _undeclared_names(pack),
             persona_failures,
         )
@@ -338,6 +348,7 @@ def _run_checks(resolved: _ResolvedPack) -> None:
             _each_type_failures(resolved),
             _endpoint_filter_failures(resolved),
             _live_cap_failures(resolved),
+            _unused_action_type_failures(resolved),
         )
     )
 
@@ -392,6 +403,26 @@ def _role_declaration_failures(pack: Pack) -> Iterator[Failure]:
         counts = Counter(chain(declared, intent.created()))
         for role in sorted(role for role, count in counts.items() if count > 1):
             yield Failure(Check.ONE_DECLARATION_PER_ROLE, (intent.name, role))
+
+
+def _step_action_type_failures(pack: Pack) -> Iterator[Failure]:
+    """Each event step naming an ActionType no type block declares."""
+
+    declared = _declared_action_types(pack)
+
+    for intent in pack.intents:
+        for where, step in _placed_steps(intent):
+            if isinstance(step, EventStep) and step.action_type not in declared:
+                yield Failure(
+                    Check.STEP_ACTION_TYPE_DECLARED,
+                    (*where, step.action_type),
+                )
+
+
+def _declared_action_types(pack: Pack) -> set[str]:
+    """The ActionType names the pack's type blocks give."""
+
+    return {name for block in pack.types for name in block.action_type_names()}
 
 
 def _undeclared_names(pack: Pack) -> Iterator[Failure]:
@@ -905,6 +936,27 @@ def _live_cap_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
             yield Failure(Check.LIVE_CAP_RANGE_WELL_FORMED, (entity_type,))
 
 
+def _unused_action_type_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+    """Each ActionType no intent's event step names, in a behaviour pack."""
+
+    # A pack with no behaviour block, such as a test fixture, has no errands
+    # to use its ActionTypes in.
+    if resolved.pack.behaviour is None:
+        return
+
+    used = {
+        step.action_type
+        for intent in resolved.pack.intents
+        for step in intent.every_step()
+        if isinstance(step, EventStep)
+    }
+
+    for typed in resolved.actions.values():
+        for action in typed:
+            if action.name not in used:
+                yield Failure(Check.EVERY_ACTION_TYPE_USED, (action.name,))
+
+
 def _placed_steps(
     intent: Intent,
 ) -> Iterator[tuple[tuple[str, ...], Step]]:
@@ -957,9 +1009,7 @@ def _wording_key_failures(
     """Each ActionType, type, relation, link or actor wording keys dangle on."""
 
     wording = pack.wording
-    action_types = {
-        name for block in pack.types for name in block.action_type_names()
-    }
+    action_types = _declared_action_types(pack)
     links = {link for block in pack.types for link in block.links}
     actors = {actor.name for actor in pack.dialogue.actors}
 

@@ -207,12 +207,24 @@ BEHAVIOUR = Behaviour(
 SYNTHETIC_PACK = replace(BASE_PACK, behaviour=BEHAVIOUR)
 
 
-def with_intents(*intents: Intent) -> Pack:
-    """The synthetic pack with these intents in place of its own."""
+def with_intents(*intents: Intent, base: Pack = BASE_PACK) -> Pack:
+    """The synthetic behaviour on `base`, these intents replacing namesakes."""
 
-    return replace(
-        SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, intents=intents)
+    # Its other intents stay, so every ActionType is still used.
+    names = {intent.name for intent in intents}
+    kept = tuple(
+        intent for intent in BEHAVIOUR.intents if intent.name not in names
     )
+
+    return replace(base, behaviour=replace(BEHAVIOUR, intents=kept + intents))
+
+
+def without_intent(name: str) -> Pack:
+    """The synthetic pack with its intent of this name left out."""
+
+    kept = tuple(intent for intent in BEHAVIOUR.intents if intent.name != name)
+
+    return replace(SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, intents=kept))
 
 
 def with_live_cap(entity_type: str, bounds: LiveCapBounds | None) -> Pack:
