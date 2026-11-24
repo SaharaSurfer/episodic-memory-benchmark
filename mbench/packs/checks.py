@@ -804,8 +804,19 @@ def _branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
 def _first_branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each value a first-value `ByValue` can meet with no branch for it."""
 
+    for broken in _first_branch_gaps(resolved).values():
+        for names in sorted(broken):
+            yield Failure(Check.BRANCH_FOR_EVERY_VALUE, names)
+
+
+def _first_branch_gaps(
+    resolved: _ResolvedPack,
+) -> dict[tuple[str, str], set[tuple[str, ...]]]:
+    """Each first-value sampler's `ByValue` gaps, keyed as `init_samplers`."""
+
     pack, blocks, inits = resolved.pack, resolved.blocks, resolved.inits
 
+    gaps = dict[tuple[str, str], set[tuple[str, ...]]]()
     drawn = {name: set[str]() for name in inits}
 
     for (name, relation), sampler in pack.values.init_samplers.items():
@@ -831,8 +842,10 @@ def _first_branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
             }
 
         drawn[name].add(relation)
-        for names in sorted(broken):
-            yield Failure(Check.BRANCH_FOR_EVERY_VALUE, names)
+        if broken:
+            gaps[name, relation] = broken
+
+    return gaps
 
 
 def _starts_at(
@@ -863,8 +876,19 @@ def _starts_at(
 def _step_branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each value a step `ByValue` can meet with no branch, each open read."""
 
+    for broken in _step_branch_gaps(resolved).values():
+        for names in sorted(broken):
+            yield Failure(Check.BRANCH_FOR_EVERY_VALUE, names)
+
+
+def _step_branch_gaps(
+    resolved: _ResolvedPack,
+) -> dict[tuple[str, str], set[tuple[str, ...]]]:
+    """Each step sampler's `ByValue` gaps, keyed as `step_samplers`."""
+
     pack, actions, blocks = resolved.pack, resolved.actions, resolved.blocks
 
+    gaps = dict[tuple[str, str], set[tuple[str, ...]]]()
     for (entity_type, relation), sampler in pack.values.step_samplers.items():
         block = blocks[entity_type]
         extended = _extended(actions[entity_type])
@@ -894,8 +918,10 @@ def _step_branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
                 for value in held - read_by.branches
             }
 
-        for names in sorted(broken):
-            yield Failure(Check.BRANCH_FOR_EVERY_VALUE, names)
+        if broken:
+            gaps[entity_type, relation] = broken
+
+    return gaps
 
 
 def _step_only_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
@@ -977,17 +1003,14 @@ def _first_value_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
 
     pack, actions, blocks = resolved.pack, resolved.actions, resolved.blocks
 
-    # A sampler `BRANCH_FOR_EVERY_VALUE` refuses is its to report, as one
-    # mistake there could put a first value against the wrong branch here.
-    refused_first = {
-        failure.names[:2] for failure in _first_branch_failures(resolved)
-    }
-    refused_steps = {
-        failure.names[:2] for failure in _step_branch_failures(resolved)
-    }
+    # A sampler with a `ByValue` gap is `BRANCH_FOR_EVERY_VALUE`'s to
+    # report, as one gap there could put a first value against the wrong
+    # branch here.
+    first_gaps = _first_branch_gaps(resolved)
+    step_gaps = _step_branch_gaps(resolved)
 
     for (entity_type, relation), step in pack.values.step_samplers.items():
-        if (entity_type, relation) in refused_steps:
+        if (entity_type, relation) in step_gaps:
             continue
 
         block = blocks[entity_type]
@@ -996,7 +1019,7 @@ def _first_value_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
             # A derived relation is never extended, so no `Step` moves it.
             if relation in init.derives:
                 continue
-            if (init.name, relation) in refused_first:
+            if (init.name, relation) in first_gaps:
                 continue
             broken |= {
                 (entity_type, relation, init.name, *names)
