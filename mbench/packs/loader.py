@@ -5,13 +5,14 @@ from mbench.packs.checks import check_pack
 from mbench.packs.declared import (
     ANY,
     DisclosureStep,
+    Each,
     EventStep,
-    Existing,
     Fixed,
     Init,
     Intent,
     Move,
     Pack,
+    Role,
     Sampled,
     Step,
     TypeBlock,
@@ -22,6 +23,7 @@ from mbench.packs.spec import (
     Copy,
     CopyLink,
     EntityType,
+    Eta,
     Framing,
     InitAction,
     LoadedDisclosureStep,
@@ -34,6 +36,7 @@ from mbench.packs.spec import (
     RoleFilter,
     Source,
     Speaker,
+    Window,
     default_source,
 )
 
@@ -204,7 +207,7 @@ def _role_filters(intent: Intent) -> Iterator[RoleFilter]:
         )
 
 
-def _loaded_type(role: Existing) -> str | None:
+def _loaded_type(role: Role) -> str | None:
     """The role's type, None for one left open."""
 
     return None if role.entity_type is ANY else role.entity_type
@@ -216,7 +219,7 @@ def _loaded_intent(intent: Intent) -> LoadedIntent:
     return LoadedIntent(
         intent.name,
         roles={
-            name: LoadedRole(_loaded_type(role))
+            name: LoadedRole(_loaded_type(role), each=isinstance(role, Each))
             for name, role in intent.roles.items()
         },
         steps=tuple(_loaded_step(step) for step in intent.steps),
@@ -257,7 +260,11 @@ def _loaded_step(step: Step) -> LoadedStep:
 
     if isinstance(step, DisclosureStep):
         return LoadedDisclosureStep(
-            step.role, initiator=step.initiator, source=step.source
+            step.role,
+            initiator=step.initiator,
+            source=step.source,
+            window=_window(step),
+            eta=_eta(step),
         )
 
     return LoadedEventStep(
@@ -267,4 +274,29 @@ def _loaded_step(step: Step) -> LoadedStep:
         creates=step.creates,
         links=step.links,
         source=step.source,
+        window=_window(step),
+        eta=_eta(step),
     )
+
+
+def _window(step: Step) -> Window | None:
+    """The step's window, None for a step running with the one before it."""
+
+    # The window check makes `after` and `then` both given or both not.
+    if step.after is None or step.then is None:
+        return None
+
+    fewest, most = step.after
+
+    return Window(fewest, most, step.then)
+
+
+def _eta(step: Step) -> Eta | None:
+    """The step's ETA, None for one with no bound."""
+
+    if step.eta is None or step.eta == (None, None):
+        return None
+
+    lo, hi = step.eta
+
+    return Eta(lo, hi)

@@ -7,7 +7,6 @@ from tests.packs.base.behaviour import (
     RETURN_FROM_REPAIR,
     SCOPE,
     SEND_FOR_REPAIR,
-    SYNTHETIC_PACK,
     with_intents,
 )
 from tests.packs.base.errors import load_error
@@ -78,7 +77,7 @@ def test_a_step_naming_a_source_keeps_it_as_a_framing_of_its_own() -> None:
 
 
 def test_an_action_type_no_intent_uses_has_an_empty_framing_list() -> None:
-    loaded = load(SYNTHETIC_PACK)
+    loaded = load(with_intents(SEND_FOR_REPAIR))
 
     assert loaded.framings[REFOCUS_TELESCOPE] == ()
 

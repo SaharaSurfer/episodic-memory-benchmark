@@ -10,8 +10,8 @@ from mbench.packs.loader import load
 from mbench.packs.spec import LoadedEventStep, LoadedIntent, LoadedRole
 from tests.packs.base.behaviour import (
     ATTACH,
+    BEHAVIOUR,
     CAMERA_ROLE,
-    INSTALL,
     LOGBOOK,
     RETURN_FROM_REPAIR,
     SCOPE,
@@ -47,12 +47,7 @@ def test_the_synthetic_pack_loads_with_no_error_and_no_warning() -> None:
 def test_the_loaded_pack_holds_every_intent_by_name() -> None:
     loaded = load(SYNTHETIC_PACK)
 
-    assert list(loaded.intents) == [
-        INSTALL.name,
-        SEND_FOR_REPAIR.name,
-        RETURN_FROM_REPAIR.name,
-        ATTACH.name,
-    ]
+    assert list(loaded.intents) == [intent.name for intent in BEHAVIOUR.intents]
 
 
 def test_an_intent_loads_with_its_roles_and_its_step() -> None:

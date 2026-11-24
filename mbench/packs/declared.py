@@ -12,10 +12,12 @@ from mbench.packs.spec import (
     ByType,
     Copy,
     CopyLink,
+    FromValue,
     Gate,
     Linker,
     Pool,
     Source,
+    Then,
 )
 
 
@@ -298,6 +300,33 @@ class Existing:
 
 
 @dataclass(frozen=True)
+class Each:
+    """A role every entity already in the world fills, if its filter passes."""
+
+    # Never `ANY`: a step over the role expands to one per entity it binds,
+    # and each needs the same type to fit the step.
+    entity_type: str | AnyType
+    # None binds every entity of the type.
+    where: Where | None = None
+
+
+type Role = Existing | Each
+
+FORCE = Then.FORCE
+DROP = Then.DROP
+
+
+def from_value(relation: str) -> FromValue:
+    """An ETA's lower bound, read from a `DayOffset` of the step's referent."""
+
+    return FromValue(relation)
+
+
+# An ETA's bounds in days, either left out with None.
+type EtaBounds = tuple[int | FromValue | None, int | None]
+
+
+@dataclass(frozen=True)
 class EventStep:
     """An intent step running one ActionType, framed by who does it."""
 
@@ -312,6 +341,13 @@ class EventStep:
     links: Mapping[str, str] = field(default_factory=dict)
     # None states the step by the initiator's default source.
     source: str | None = None
+    # The window: the step runs `min` to `max` sessions after the previous
+    # step's, and `then` says what becomes of it if it hasn't by the last.
+    # None for both runs it in the same session as the previous step.
+    after: tuple[int, int] | None = None
+    then: Then | None = None
+    # Only on a windowed step.
+    eta: EtaBounds | None = None
 
     def __post_init__(self) -> None:
         """Hold the links read-only."""
@@ -332,6 +368,10 @@ class DisclosureStep:
     # Who asks for the READ.
     initiator: str
     source: str
+    # The window and ETA, as on an `EventStep`.
+    after: tuple[int, int] | None = None
+    then: Then | None = None
+    eta: EtaBounds | None = None
 
 
 type Step = EventStep | DisclosureStep
@@ -342,7 +382,7 @@ class Intent:
     """A named errand: roles an entity fills each, and steps over them."""
 
     name: str
-    roles: Mapping[str, Existing]
+    roles: Mapping[str, Role]
     # In order; a step's number is its place here.
     steps: tuple[Step, ...]
 

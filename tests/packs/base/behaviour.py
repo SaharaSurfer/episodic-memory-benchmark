@@ -1,6 +1,8 @@
 from dataclasses import replace
 
 from mbench.packs.declared import (
+    DROP,
+    FORCE,
     Behaviour,
     EventStep,
     Existing,
@@ -19,6 +21,7 @@ from tests.packs.base.pack import (
     INSTALL_TELESCOPE,
     MOUNTED_ON,
     OBSERVATORY,
+    REFOCUS_TELESCOPE,
     REPAIR_TELESCOPE,
     RETURN_TELESCOPE,
     TELESCOPE,
@@ -81,8 +84,55 @@ ATTACH = Intent(
     ),
 )
 
+REPAIR_STEP = EventStep(
+    REPAIR_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name
+)
+# The observatory must bring the telescope back within a few sessions, and
+# within ten days.
+RETURN_STEP = EventStep(
+    RETURN_TELESCOPE,
+    referent=SCOPE,
+    initiator=OBSERVATORY.name,
+    source=LOGBOOK,
+    after=(1, 3),
+    then=FORCE,
+    eta=(1, 10),
+)
+
+# An arc with an obligation.
+REPAIR_AND_RETURN = Intent(
+    "repair_and_return",
+    roles={SCOPE: Existing(TELESCOPE)},
+    steps=(REPAIR_STEP, RETURN_STEP),
+)
+
+# An arc with an option: the astronomer may refocus the new telescope some
+# sessions later, or never.
+INSTALL_AND_REFOCUS = Intent(
+    "install_and_refocus",
+    roles={},
+    steps=(
+        EventStep(INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name),
+        EventStep(
+            REFOCUS_TELESCOPE,
+            referent=SCOPE,
+            initiator=ASTRONOMER.name,
+            after=(1, 2),
+            then=DROP,
+            eta=(2, None),
+        ),
+    ),
+)
+
 BEHAVIOUR = Behaviour(
-    intents=(INSTALL, SEND_FOR_REPAIR, RETURN_FROM_REPAIR, ATTACH)
+    intents=(
+        INSTALL,
+        SEND_FOR_REPAIR,
+        RETURN_FROM_REPAIR,
+        ATTACH,
+        REPAIR_AND_RETURN,
+        INSTALL_AND_REFOCUS,
+    )
 )
 
 SYNTHETIC_PACK = replace(BASE_PACK, behaviour=BEHAVIOUR)

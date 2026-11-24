@@ -247,10 +247,47 @@ class RoleFilter:
 
 @dataclass(frozen=True)
 class LoadedRole:
-    """A role of an intent, filled by one existing entity of a type."""
+    """A role of an intent, filled by existing entities of a type."""
 
     # None for a role an entity of any type may fill.
     entity_type: str | None
+    # Whether the role binds every entity its filter passes, not one.
+    each: bool = False
+
+
+class Then(Enum):
+    """What becomes of a windowed step still unrun when its window ends."""
+
+    # An obligation: it runs on its own at the window's last session.
+    FORCE = auto()
+    # An option: the actor didn't follow through, so it is dropped.
+    DROP = auto()
+
+
+@dataclass(frozen=True)
+class Window:
+    """The sessions after the previous step's that a step may run in."""
+
+    # Both at least 1: a step with no window runs in the previous one's.
+    min_sessions: int
+    max_sessions: int
+    then: Then
+
+
+@dataclass(frozen=True)
+class FromValue:
+    """An ETA bound read from a `DayOffset` of the step's referent entity."""
+
+    relation: str
+
+
+@dataclass(frozen=True)
+class Eta:
+    """A step's gap in days from the previous step's session."""
+
+    # None leaves that side of the gap unbounded.
+    lo: int | FromValue | None = None
+    hi: int | None = None
 
 
 @dataclass(frozen=True)
@@ -267,6 +304,9 @@ class LoadedEventStep:
     links: Mapping[str, str] = field(default_factory=dict)
     # None states the step by the initiator's default source.
     source: str | None = None
+    # None runs the step in the same session as the previous one.
+    window: Window | None = None
+    eta: Eta | None = None
 
     def __post_init__(self) -> None:
         """Hold the links read-only."""
@@ -282,6 +322,9 @@ class LoadedDisclosureStep:
     # Who asks for the READ.
     initiator: str
     source: str
+    # None runs the step in the same session as the previous one.
+    window: Window | None = None
+    eta: Eta | None = None
 
 
 type LoadedStep = LoadedEventStep | LoadedDisclosureStep
@@ -300,6 +343,21 @@ class LoadedIntent:
         """Hold the roles read-only."""
 
         freeze_fields(self)
+
+    @property
+    def step_groups(self) -> tuple[tuple[int, ...], ...]:
+        """The step numbers landing in each session the intent runs in."""
+
+        groups: list[list[int]] = []
+
+        # A windowed step waits for a later session; any other runs with
+        # the step before it.
+        for number, step in enumerate(self.steps):
+            if step.window is not None or not groups:
+                groups.append([])
+            groups[-1].append(number)
+
+        return tuple(tuple(group) for group in groups)
 
 
 type _Reads = Mapping[str, frozenset[str]]

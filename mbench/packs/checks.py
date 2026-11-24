@@ -10,6 +10,7 @@ from typing import Any, Self, assert_never
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.log import CONTEST, READ
 from mbench.core.values import samplers
+from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import can_say, needs_writing_date, say
 from mbench.core.values.samplers import Block
@@ -18,6 +19,8 @@ from mbench.packs.declared import (
     AnyType,
     Dialogue,
     DisclosureStep,
+    Each,
+    EventStep,
     Init,
     Intent,
     Pack,
@@ -46,6 +49,7 @@ from mbench.packs.spec import (
     ByType,
     Copy,
     CopyLink,
+    FromValue,
     Gate,
     InitAction,
     MutateAction,
@@ -141,6 +145,21 @@ class Check(Enum):
     )
     ANCHOR_ON_EVERY_TYPE = (
         "every type has an anchor, so an entity of it can always be named"
+    )
+    WINDOW_WELL_FORMED = (
+        "a step has both a window `after=(min, max)` and its `then=`, or"
+        " neither; a window has `1 <= min <= max`, as no window already means"
+        " the previous step's session; an ETA comes only with a window; and"
+        " an intent's first step has none, having no step to count from"
+    )
+    ETA_READS_A_DAY_OFFSET = (
+        "an ETA bound read `from_value` names a `DayOffset` relation of the"
+        " step's referent, so the bound is a number of days an entity the"
+        " step acts on holds"
+    )
+    EACH_ROLE_HAS_A_TYPE = (
+        "an `Each` role names its type, as only an `Existing` role may leave"
+        " it open, so every step over it fits each entity it expands to"
     )
     # A warning, not an error: a pack may leave a type out of the world on
     # purpose.
@@ -289,6 +308,9 @@ def _run_checks(resolved: _ResolvedPack) -> None:
             _persona_name_failures(resolved),
             _wording_failures(resolved),
             _anchorless_failures(resolved),
+            _window_failures(resolved),
+            _eta_read_failures(resolved),
+            _each_type_failures(resolved),
         )
     )
 
@@ -484,6 +506,7 @@ def _intent_failures(
         earlier.add(name)
 
     roles = intent.roles.keys() | set(intent.created())
+    role_blocks = _role_blocks(intent, blocks)
 
     # A name several steps use dangles once, where it first appears.
     dangling = dict.fromkeys(
@@ -496,6 +519,7 @@ def _intent_failures(
             _missing(
                 () if step.source is None else (step.source,), declared.sources
             ),
+            _unread_relations(step, role_blocks),
         )
     )
     for name in dangling:
@@ -562,6 +586,67 @@ def _step_roles(step: Step) -> Iterator[str]:
     yield from step.links.values()
 
 
+def _role_blocks(
+    intent: Intent, blocks: Mapping[str, TypeBlock]
+) -> dict[str, tuple[TypeBlock, ...]]:
+    """Per role of a declared type, the type blocks its entity may be of."""
+
+    found: dict[str, tuple[TypeBlock, ...]] = {}
+
+    for name, role in intent.roles.items():
+        if role.entity_type is ANY:
+            found[name] = tuple(blocks.values())
+        elif role.entity_type in blocks:
+            found[name] = (blocks[role.entity_type],)
+
+    # A created role is of the type its INIT makes, once that INIT resolves.
+    makers = {
+        init.name: block for block in blocks.values() for init in block.inits
+    }
+    for step in intent.steps:
+        if (
+            isinstance(step, EventStep)
+            and step.creates is not None
+            and step.action_type in makers
+        ):
+            found[step.creates] = (makers[step.action_type],)
+
+    return found
+
+
+def _referent(step: Step) -> str | None:
+    """The role whose entity the step acts on or states, none for an INIT."""
+
+    return step.role if isinstance(step, DisclosureStep) else step.referent
+
+
+def _read_relation(step: Step) -> str | None:
+    """The relation the step's ETA reads its lower bound from, if it does."""
+
+    if step.eta is None:
+        return None
+
+    lo, _ = step.eta
+
+    return lo.relation if isinstance(lo, FromValue) else None
+
+
+def _unread_relations(
+    step: Step, role_blocks: Mapping[str, tuple[TypeBlock, ...]]
+) -> Iterator[str]:
+    """The relation an ETA reads, if no type its referent may be has it."""
+
+    relation, referent = _read_relation(step), _referent(step)
+
+    # A step with no referent, or a referent of an unknown type, is reported
+    # by the ETA read check or by its own dangling name.
+    if relation is None or referent is None or referent not in role_blocks:
+        return
+
+    if not any(relation in block.relations for block in role_blocks[referent]):
+        yield relation
+
+
 def _step_links(step: Step) -> Iterable[str]:
     """The links a step names, none for a READ."""
 
@@ -572,6 +657,72 @@ def _missing(names: Iterable[str], declared: Set[str]) -> Iterator[str]:
     """The names, in order, that are not among those declared."""
 
     return (name for name in names if name not in declared)
+
+
+def _window_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+    """Each step whose window is half given, empty, or has nothing before it."""
+
+    for intent in resolved.pack.intents:
+        for number, step in enumerate(intent.steps):
+            if not _window_well_formed(step, first=number == 0):
+                yield Failure(
+                    Check.WINDOW_WELL_FORMED, (intent.name, f"step {number}")
+                )
+
+
+def _window_well_formed(step: Step, first: bool) -> bool:
+    """Whether the step's window, ETA and `then` fit together and its place."""
+
+    # An ETA with no bound is no ETA, so it needs no window.
+    if step.after is None:
+        return step.then is None and step.eta in (None, (None, None))
+
+    fewest, most = step.after
+
+    return step.then is not None and not first and 1 <= fewest <= most
+
+
+def _eta_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+    """Each ETA reading a relation not a `DayOffset`, or with no referent."""
+
+    blocks = resolved.blocks
+
+    for intent in resolved.pack.intents:
+        role_blocks = _role_blocks(intent, blocks)
+        for number, step in enumerate(intent.steps):
+            relation, referent = _read_relation(step), _referent(step)
+            if relation is None:
+                continue
+
+            if referent is None:
+                yield Failure(
+                    Check.ETA_READS_A_DAY_OFFSET,
+                    (intent.name, f"step {number}", relation),
+                )
+                continue
+
+            # A role of any type reads the relation wherever a type has it.
+            # A created role whose step is no INIT has no type here, which
+            # the step fit check reports.
+            classes = (
+                block.relations[relation].cls
+                for block in role_blocks.get(referent, ())
+                if relation in block.relations
+            )
+            if not all(issubclass(cls, DayOffset) for cls in classes):
+                yield Failure(
+                    Check.ETA_READS_A_DAY_OFFSET,
+                    (intent.name, f"step {number}", relation),
+                )
+
+
+def _each_type_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+    """Each `Each` role left open to any type."""
+
+    for intent in resolved.pack.intents:
+        for name, role in intent.roles.items():
+            if isinstance(role, Each) and role.entity_type is ANY:
+                yield Failure(Check.EACH_ROLE_HAS_A_TYPE, (intent.name, name))
 
 
 def _sampler_key_failures(
