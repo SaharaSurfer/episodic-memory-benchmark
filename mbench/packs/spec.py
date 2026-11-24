@@ -5,7 +5,7 @@ from types import MappingProxyType
 from typing import Any
 
 from mbench.core.values.protocol import ValueClass
-from mbench.core.values.samplers import Sampler
+from mbench.core.values.samplers import Block
 
 type Gate = Mapping[str, frozenset[ValueClass]]
 type Transition = tuple[ValueClass, ValueClass]
@@ -319,11 +319,11 @@ class LoadedPack:
     )
     # First values per (INIT, relation). An INIT's run in this order, so one
     # may read the relations declared before it.
-    init_samplers: Mapping[tuple[str, str], Sampler[Any]] = field(
+    init_samplers: Mapping[tuple[str, str], Block[Any]] = field(
         default_factory=lambda: MappingProxyType({})
     )
     # Next values per (entity type, relation).
-    step_samplers: Mapping[tuple[str, str], Sampler[Any]] = field(
+    step_samplers: Mapping[tuple[str, str], Block[Any]] = field(
         default_factory=lambda: MappingProxyType({})
     )
 

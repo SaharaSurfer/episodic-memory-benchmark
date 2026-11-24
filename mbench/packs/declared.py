@@ -6,7 +6,7 @@ from types import MappingProxyType
 from typing import Any
 
 from mbench.core.values.protocol import ValueClass
-from mbench.core.values.samplers import Sampler
+from mbench.core.values.samplers import Block
 from mbench.packs.spec import (
     Actor,
     ByType,
@@ -113,11 +113,11 @@ class Values:
     """The samplers and pools a pack draws its values from."""
 
     # First values per (INIT, relation), drawn in this order.
-    init_samplers: Mapping[tuple[str, str], Sampler[Any]] = field(
+    init_samplers: Mapping[tuple[str, str], Block[Any]] = field(
         default_factory=lambda: MappingProxyType({})
     )
     # Next values per (entity type, relation).
-    step_samplers: Mapping[tuple[str, str], Sampler[Any]] = field(
+    step_samplers: Mapping[tuple[str, str], Block[Any]] = field(
         default_factory=lambda: MappingProxyType({})
     )
     pools: Mapping[str, Pool[Any]] = field(

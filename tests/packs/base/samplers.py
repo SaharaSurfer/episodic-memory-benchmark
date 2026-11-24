@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Any
 
 from mbench.core.values.day_offset import DayOffset
-from mbench.core.values.samplers import ByValue, Choice, Range, Sampler, Step
+from mbench.core.values.samplers import Block, ByValue, Choice, Range, Step
 from mbench.packs.declared import Pack, Rel, Sampled
 from tests.packs.base.pack import (
     BASE_PACK,
@@ -31,7 +31,7 @@ MAGNIFICATIONS_BY_FOCAL_LENGTH = ByValue(
 
 
 def with_init_sampler(
-    init: str, relation: str, sampler: Sampler[Any], pack: Pack = BASE_PACK
+    init: str, relation: str, sampler: Block[Any], pack: Pack = BASE_PACK
 ) -> Pack:
     """The pack, the base one by default, whose INIT draws with this sampler."""
 
@@ -45,7 +45,7 @@ def with_init_sampler(
 def with_step_sampler(
     entity_type: str,
     relation: str,
-    sampler: Sampler[Any],
+    sampler: Block[Any],
     pack: Pack = BASE_PACK,
 ) -> Pack:
     """The pack, the base one by default, whose type steps with this sampler."""
@@ -57,7 +57,7 @@ def with_step_sampler(
 
 
 def drawing_the_install_day(
-    sampler: Sampler[DayOffset], extended_by: str | None = None
+    sampler: Block[DayOffset], extended_by: str | None = None
 ) -> Pack:
     """The base pack whose telescope draws its install day by this sampler."""
 
@@ -67,7 +67,7 @@ def drawing_the_install_day(
 
 
 def drawing_a_telescope_relation(
-    relation: str, rel: Rel, sampler: Sampler[Any]
+    relation: str, rel: Rel, sampler: Block[Any]
 ) -> Pack:
     """The base pack whose telescope gains a relation drawn by this sampler."""
 
@@ -97,7 +97,7 @@ def drawing_a_telescope_relation(
     )
 
 
-def refocused_by(sampler: Sampler[FocalLength]) -> Pack:
+def refocused_by(sampler: Block[FocalLength]) -> Pack:
     """The base pack whose telescope's focal length steps by this sampler."""
 
     # The first focal length is a plain `Choice`, so only the step can break.

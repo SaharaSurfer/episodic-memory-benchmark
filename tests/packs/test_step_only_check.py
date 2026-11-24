@@ -1,6 +1,6 @@
 import pytest
 
-from mbench.core.values.samplers import ByValue, Choice, Sampler
+from mbench.core.values.samplers import Block, ByValue, Choice
 from mbench.packs.checks import Check
 from mbench.packs.declared import Pack, Rel
 from mbench.packs.loader import load
@@ -25,15 +25,15 @@ from tests.packs.base.values import REFLECTOR, REFRACTOR, FocalLength
 SHORTEST = Choice((FOCAL_LENGTHS.at(0),))
 
 
-def _first_focal_length_by(sampler: Sampler[FocalLength]) -> Pack:
+def _first_focal_length_by(sampler: Block[FocalLength]) -> Pack:
     """The base pack whose telescope draws its first focal length so."""
 
     return drawing_a_telescope_relation(FOCAL_LENGTH, Rel(FocalLength), sampler)
 
 
 def _by_lens(
-    reflector: Sampler[FocalLength], refractor: Sampler[FocalLength]
-) -> Sampler[FocalLength]:
+    reflector: Block[FocalLength], refractor: Block[FocalLength]
+) -> Block[FocalLength]:
     """A focal length by the finder lens, both lens kinds branched."""
 
     return ByValue(FINDER_LENS, {REFLECTOR: reflector, REFRACTOR: refractor})

@@ -7,20 +7,14 @@ from enum import Enum
 from itertools import chain
 from pathlib import Path
 from string import Formatter
-from typing import Any
+from typing import Any, assert_never
 
 from mbench.core.records.log import CONTEST, READ
+from mbench.core.values import samplers
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import say
-from mbench.core.values.samplers import (
-    ByValue,
-    Choice,
-    PoolMembers,
-    Range,
-    Sampler,
-    Step,
-)
+from mbench.core.values.samplers import Block
 from mbench.packs.declared import (
     Dialogue,
     Init,
@@ -31,6 +25,7 @@ from mbench.packs.declared import (
     Values,
     Wording,
 )
+from mbench.packs.sampler_trees import Copied, Given, Open, leaves, starts
 from mbench.packs.spec import (
     ActionType,
     ByType,
@@ -720,7 +715,7 @@ def _inits_by_name(actions: ActionsByType) -> dict[str, InitAction]:
     }
 
 
-def _reads(sampler: Sampler[Any]) -> set[str]:
+def _reads(sampler: Block[Any]) -> set[str]:
     """The relations a sampler reads, through every nested `ByValue`."""
 
     return {read.relation for read in sampler.reads()}
@@ -763,16 +758,6 @@ def _pool_holds(values: Values, name: str, cls: type[ValueClass]) -> bool:
     return pool is not None and pool.cls is cls
 
 
-def _pools_of(values: Values, cls: type[ValueClass]) -> dict[str, PoolMembers]:
-    """The pools declared of exactly this class, by name."""
-
-    # A pool the pools' check refuses is left out, so a sampler naming it
-    # produces nothing and the one mistake is reported by that check alone.
-    return {
-        name: pool for name, pool in values.pools.items() if pool.cls is cls
-    }
-
-
 def _branch_failures(pack: Pack, actions: ActionsByType) -> Iterator[Failure]:
     """Each value a `ByValue` can meet with no branch, and each open read."""
 
@@ -789,7 +774,7 @@ def _first_branch_failures(
 
     blocks = {block.name: block for block in pack.types}
     inits = _inits_by_name(actions)
-    drawn = {name: dict[str, Sampler[Any]]() for name in inits}
+    drawn = {name: set[str]() for name in inits}
 
     for (name, relation), sampler in pack.values.init_samplers.items():
         init = inits[name]
@@ -799,23 +784,13 @@ def _first_branch_failures(
         broken = set[tuple[str, ...]]()
         for read_by in sampler.reads():
             read = read_by.relation
-            if read in init.fixes:
-                produced = frozenset({init.fixes[read]})
-            elif read in drawn[name]:
-                cls = block.relations[read].cls
-                source = drawn[name][read]
-                # A `Range` can give values no branch list names.
-                if source.draws_from_a_range():
-                    broken.add((name, relation, read))
-                    continue
-                drawn_from = source.producible(_pools_of(pack.values, cls))
-                # Open only through a `Step`, which a first-value sampler
-                # never holds: `STEP_ONLY_IN_STEP_SAMPLERS` reports it.
-                if drawn_from is None:
-                    continue
-                produced = drawn_from
-            else:
-                # A read of what is not yet set is the reads' check to report.
+            # A read of what is not yet set is the reads' check to report.
+            if read not in init.fixes and read not in drawn[name]:
+                continue
+
+            produced = _starts_at(pack, block, init, read)
+            if produced is None:
+                broken.add((name, relation, read))
                 continue
 
             broken |= {
@@ -823,9 +798,34 @@ def _first_branch_failures(
                 for value in produced - read_by.branches
             }
 
-        drawn[name][relation] = sampler
+        drawn[name].add(relation)
         for names in sorted(broken):
             yield Failure(Check.BRANCH_FOR_EVERY_VALUE, names)
+
+
+def _starts_at(
+    pack: Pack, block: TypeBlock, init: InitAction, relation: str
+) -> set[ValueClass] | None:
+    """What an INIT can start a relation at; None if it is open-ended."""
+
+    # Every branch of the sampler drawing it, whatever the INIT fixes, so a
+    # `ByValue` covers all its read relation's sampler can draw.
+    held = set[ValueClass]()
+    for _, start in starts(pack, block, init, relation, every_branch=True):
+        match start:
+            case Given(values):
+                held |= values
+            case Open():
+                # A `Range` can give values no branch list names.
+                return None
+            case Copied():
+                # A copied value comes from another entity, perhaps of this
+                # type, so it is not followed and adds nothing.
+                pass
+            case _:
+                assert_never(start)
+
+    return held
 
 
 def _step_branch_failures(
@@ -853,7 +853,7 @@ def _step_branch_failures(
             held = (
                 None
                 if read in extended
-                else _given_by_inits(pack, block, actions[entity_type], read)
+                else _held_at_step(pack, block, actions[entity_type], read)
             )
             if held is None:
                 broken.add((entity_type, relation, read))
@@ -919,48 +919,23 @@ def _listed_values(values: Values) -> Iterator[ValueClass]:
         yield from sampler.inline_options()
 
 
-def _given_by_inits(
+def _held_at_step(
     pack: Pack,
     block: TypeBlock,
     actions: tuple[ActionType, ...],
     relation: str,
 ) -> set[ValueClass] | None:
-    """What a relation of a type starts at; None if it is open-ended."""
+    """What a relation holds when a step meets it; None if open-ended."""
 
+    # Never extended, a relation holds at every step what its INIT gave it.
     held = set[ValueClass]()
     for init in _inits(actions):
-        given = _given(pack, block, init, relation)
+        given = _starts_at(pack, block, init, relation)
         if given is None:
             return None
         held |= given
 
     return held
-
-
-def _given(
-    pack: Pack, block: TypeBlock, init: InitAction, relation: str
-) -> frozenset[ValueClass] | None:
-    """What an INIT can start a relation at; None if it is open-ended."""
-
-    if relation in init.fixes:
-        return frozenset({init.fixes[relation]})
-
-    derivation = init.derives.get(relation)
-    if isinstance(derivation, ByType):
-        return frozenset(derivation.values.values())
-    if derivation is not None:
-        # A copied value comes from another entity, perhaps of this type,
-        # so it is not followed and adds nothing.
-        return frozenset()
-
-    # A sampler missing for its relation is the recipes' check to report.
-    first = pack.values.init_samplers.get((init.name, relation))
-    if first is None:
-        return frozenset()
-
-    return first.producible(
-        _pools_of(pack.values, block.relations[relation].cls)
-    )
 
 
 def _first_value_failures(
@@ -1004,106 +979,39 @@ def _off_the_points(
     block: TypeBlock,
     init: InitAction,
     relation: str,
-    step: Sampler[Any],
+    step: Block[Any],
 ) -> Iterator[tuple[str, ...]]:
     """Each first value, or first-value range, its `Step` can't move on."""
 
     # A value is named by itself; a range, its values too many to name, by
     # the values its `Step` was chosen by.
-    for read, start in _starts(pack, block, init, relation):
-        for _, chosen_by, leaf in _leaves(step, read, pack, block, init):
-            # A `Choice` moves to another member of its list, never off it.
-            if not isinstance(leaf, Step):
-                continue
+    for read, start in starts(pack, block, init, relation):
+        for _, chosen_by, leaf in leaves(step, read, pack, block, init):
+            match leaf:
+                case samplers.Step(within=within):
+                    pass
+                case samplers.Choice():
+                    # A `Choice` moves to another member of its list, never
+                    # off it.
+                    continue
+                case samplers.Range():
+                    # A step sampler drawing from a bare `Range` is
+                    # `STEP_ONLY_IN_STEP_SAMPLERS`'s to report.
+                    continue
+                case _:
+                    assert_never(leaf)
 
-            if isinstance(start, Range):
-                if not _on_the_points(start, leaf.within):
-                    yield tuple(map(str, chosen_by))
-                continue
-
-            for value in start:
-                if leaf.within.index_of(value) is None:
-                    yield (str(value),)
-
-
-def _starts(
-    pack: Pack, block: TypeBlock, init: InitAction, relation: str
-) -> Iterator[
-    tuple[Mapping[str, ValueClass], Range[Any] | frozenset[ValueClass]]
-]:
-    """Each range or set of values an INIT starts a relation from, and reads."""
-
-    # What the INIT has read by then: what it fixes, and what its sampler
-    # chose a branch by.
-    fixes = dict(init.fixes)
-    if relation in fixes:
-        yield fixes, frozenset({fixes[relation]})
-        return
-
-    # A sampler missing for its relation is the recipes' check to report.
-    first = pack.values.init_samplers.get((init.name, relation))
-    if first is None:
-        return
-
-    pools = _pools_of(pack.values, block.relations[relation].cls)
-    for read, _, leaf in _leaves(first, fixes, pack, block, init):
-        # A `Step` drawing a first value is `STEP_ONLY_IN_STEP_SAMPLERS`'s.
-        if isinstance(leaf, Range):
-            yield read, leaf
-        elif isinstance(leaf, Choice):
-            yield read, leaf.producible(pools)
-
-
-def _leaves(
-    sampler: Sampler[Any],
-    read: Mapping[str, ValueClass],
-    pack: Pack,
-    block: TypeBlock,
-    init: InitAction,
-) -> Iterator[
-    tuple[Mapping[str, ValueClass], tuple[ValueClass, ...], Sampler[Any]]
-]:
-    """Each sampler a draw can end at after an INIT, and the values read."""
-
-    # The values read are given twice: every one so far, by relation, and
-    # the ones this sampler's own `ByValue`s chose by, in order. A `ByValue`
-    # reading a relation already read takes that value's branch; any other
-    # takes each branch for a value the INIT can give it.
-    if not isinstance(sampler, ByValue):
-        yield read, (), sampler
-        return
-
-    relation = sampler.relation
-    if relation in read:
-        meets: Iterable[ValueClass] = (read[relation],)
-    elif relation not in block.relations:
-        # A read of a relation the type lacks is the reads' check to report.
-        return
-    else:
-        given = _given(pack, block, init, relation)
-        # A copied value may be any the branches name.
-        copied = isinstance(init.derives.get(relation), Copy)
-        meets = sampler.branches if given is None or copied else given
-
-    for value in meets:
-        # A value with no branch is `BRANCH_FOR_EVERY_VALUE`'s to report.
-        branch = sampler.branches.get(value)
-        if branch is None:
-            continue
-
-        branch_read = {**read, relation: value}
-        for leaf_read, chosen_by, leaf in _leaves(
-            branch, branch_read, pack, block, init
-        ):
-            yield leaf_read, (value, *chosen_by), leaf
-
-
-def _on_the_points(first: Range[Any], within: Range[Any]) -> bool:
-    """Whether every point of a first-value range is a point of `within`."""
-
-    # `index_of` finds no point for a value of another class.
-    return (
-        within.index_of(first.at(0)) is not None
-        and first.high <= within.high
-        and first.step % within.step == 0
-    )
+            match start:
+                case Given(values):
+                    for value in values:
+                        if within.index_of(value) is None:
+                            yield (str(value),)
+                case Open(first):
+                    if not within.holds_every_point_of(first):
+                        yield tuple(map(str, chosen_by))
+                case Copied():
+                    # A derived relation is never extended, so no caller
+                    # asks after a copied one.
+                    pass
+                case _:
+                    assert_never(start)

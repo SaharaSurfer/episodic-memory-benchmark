@@ -2,7 +2,7 @@ from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
-from mbench.core.values.samplers import ByValue, Choice, Range, Sampler, Step
+from mbench.core.values.samplers import Block, ByValue, Choice, Range, Step
 from tests.testpack.values import (
     DepositKind,
     InterestRate,
@@ -33,7 +33,7 @@ CASE_NUMBERS = Choice(
 
 # First values, keyed by (INIT, relation), drawn in this order: an INIT's
 # kind comes first so the samplers after it can read it.
-INIT_SAMPLERS: Mapping[tuple[str, str], Sampler[Any]] = {
+INIT_SAMPLERS: Mapping[tuple[str, str], Block[Any]] = {
     ("OPEN_DEPOSIT_ACCOUNT", "kind"): Choice(
         (CHECKING, SAVINGS), weights=(0.6, 0.4)
     ),
@@ -56,7 +56,7 @@ INIT_SAMPLERS: Mapping[tuple[str, str], Sampler[Any]] = {
 }
 
 # Next values, keyed by (entity type, relation)
-STEP_SAMPLERS: Mapping[tuple[str, str], Sampler[Any]] = {
+STEP_SAMPLERS: Mapping[tuple[str, str], Block[Any]] = {
     ("DEPOSIT_ACCOUNT", "hasInterestRate"): ByValue(
         "kind",
         {

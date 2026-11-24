@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from mbench.core.values.samplers import ByValue, Choice, Sampler
+from mbench.core.values.samplers import Block, ByValue, Choice
 from mbench.packs.checks import Check
 from mbench.packs.declared import Pack
 from mbench.packs.loader import load
@@ -45,7 +45,7 @@ NAMES_A_POOL_OF_ANOTHER_CLASS = with_init_sampler(
 
 # Annotated, as a branch beside a plain `Choice` needs a common type. Both
 # branches name the mirror sizes for a magnification.
-MIRROR_SIZES_BY_LENS: Sampler[Magnification] = ByValue(
+MIRROR_SIZES_BY_LENS: Block[Magnification] = ByValue(
     LENS_KIND,
     {REFRACTOR: Choice(MIRROR_SIZES), REFLECTOR: Choice(MIRROR_SIZES)},
 )

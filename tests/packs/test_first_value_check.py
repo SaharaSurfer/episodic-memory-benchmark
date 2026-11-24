@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from mbench.core.values.samplers import ByValue, Choice, Range, Sampler, Step
+from mbench.core.values.samplers import Block, ByValue, Choice, Range, Step
 from mbench.packs.checks import Check
 from mbench.packs.declared import Fixed, Pack, Provenance, Rel, Sampled
 from mbench.packs.loader import load
@@ -70,7 +70,7 @@ def _refocus(within: Range[FocalLength]) -> Step[FocalLength]:
     return Step(within, within.step, within.step)
 
 
-def _stepped(provenance: Provenance, step: Sampler[Any]) -> Pack:
+def _stepped(provenance: Provenance, step: Block[Any]) -> Pack:
     """The base pack whose telescope starts a focal length so, steps it so.
 
     A sampled focal length is drawn last, so its sampler may read any
@@ -96,7 +96,7 @@ def _stepped(provenance: Provenance, step: Sampler[Any]) -> Pack:
     return with_step_sampler(TELESCOPE, FOCAL_LENGTH, step, pack=pack)
 
 
-def _first(sampler: Sampler[Any], step: Sampler[Any]) -> Pack:
+def _first(sampler: Block[Any], step: Block[Any]) -> Pack:
     """The pack whose focal length is drawn first by this sampler."""
 
     pack = _stepped(Sampled(), step)
@@ -107,7 +107,7 @@ def _first(sampler: Sampler[Any], step: Sampler[Any]) -> Pack:
 
 
 def _camera_stepped(
-    provenance: Provenance, first: Sampler[Any], step: Sampler[Any]
+    provenance: Provenance, first: Block[Any], step: Block[Any]
 ) -> Pack:
     """The pack whose camera starts a focal length so, then steps it so."""
 
@@ -140,7 +140,7 @@ LARGE_LENGTHS = _lengths(1000, 1500, 100)
 GIANT_LENGTHS = _lengths(2000, 3000, 500)
 
 # The mirror is drawn from the pool, so each of its sizes can be met.
-REFOCUS_BY_MIRROR = ByValue(
+REFOCUS_BY_MIRROR: ByValue[FocalLength] = ByValue(
     MIRROR_SIZE,
     {
         SMALL: _refocus(SMALL_LENGTHS),
@@ -148,7 +148,7 @@ REFOCUS_BY_MIRROR = ByValue(
         GIANT: _refocus(GIANT_LENGTHS),
     },
 )
-FIRST_BY_MIRROR: dict[Any, Sampler[FocalLength]] = {
+FIRST_BY_MIRROR: dict[Any, Block[FocalLength]] = {
     SMALL: SMALL_LENGTHS,
     LARGE: Choice((_mm(1000), _mm(1200))),
     GIANT: GIANT_LENGTHS,

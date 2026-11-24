@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from mbench.core.values.samplers import ByValue, Choice, Sampler
+from mbench.core.values.samplers import Block, ByValue, Choice
 from mbench.packs.checks import Check
 from mbench.packs.declared import Pack
 from mbench.packs.loader import load
@@ -54,7 +54,7 @@ MAGNIFICATIONS_BY_MIRROR = ByValue(
     {SMALL: MAGNIFICATIONS, LARGE: MAGNIFICATIONS, GIANT: MAGNIFICATIONS},
 )
 # Annotated, as a branch beside a plain `Choice` needs a common type.
-MOUNT_CODES_BY_MIRROR: Sampler[MountCode] = ByValue(
+MOUNT_CODES_BY_MIRROR: Block[MountCode] = ByValue(
     MIRROR_SIZE, {SMALL: MOUNT_CODES, LARGE: MOUNT_CODES, GIANT: MOUNT_CODES}
 )
 

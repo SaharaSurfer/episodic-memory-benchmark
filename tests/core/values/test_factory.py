@@ -2,7 +2,7 @@ import random
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -23,6 +23,7 @@ from mbench.core.values.factory import (
 )
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import (
+    Block,
     ByValue,
     Choice,
     DrawContext,
@@ -599,7 +600,10 @@ def _with_sampler(
 
     return replace(
         pack,
-        init_samplers={**pack.init_samplers, (action, relation): sampler},
+        init_samplers={
+            **pack.init_samplers,
+            (action, relation): _as_block(sampler),
+        },
     )
 
 
@@ -609,7 +613,7 @@ def _branch_pack(**samplers: Sampler[Any]) -> LoadedPack:
     return replace(
         BRANCH_PACK,
         init_samplers={
-            (OPEN_BRANCH, relation): sampler
+            (OPEN_BRANCH, relation): _as_block(sampler)
             for relation, sampler in samplers.items()
         },
     )
@@ -636,7 +640,17 @@ def _recoding(branch: NodeId) -> MutateCommand:
 def _recode_pack(sampler: Sampler[Any]) -> LoadedPack:
     """The branch pack, recoding a branch by the sampler."""
 
-    return replace(BRANCH_PACK, step_samplers={("BRANCH", "code"): sampler})
+    return replace(
+        BRANCH_PACK, step_samplers={("BRANCH", "code"): _as_block(sampler)}
+    )
+
+
+def _as_block(sampler: Sampler[Any]) -> Block[Any]:
+    """The sampler as a pack holds it, a scripted one included."""
+
+    # A scripted sampler draws as a block does but is none of them; the
+    # factory only draws, so it never notices.
+    return cast(Block[Any], sampler)
 
 
 def _second_branch(world: World) -> NodeId:

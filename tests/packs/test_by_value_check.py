@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 
 from mbench.core.values.protocol import ValueClass
-from mbench.core.values.samplers import ByValue, Choice, Sampler
+from mbench.core.values.samplers import Block, ByValue, Choice
 from mbench.packs.checks import Check
 from mbench.packs.declared import Pack, Rel, Sampled
 from mbench.packs.loader import load
@@ -146,7 +146,7 @@ def _rezoomed_by_optics(*optics: ValueClass) -> Pack:
 
 # Annotated, as a branch beside a plain `Choice` needs a common type. The
 # mirror is drawn from a pool, and the giant one has no branch.
-MAGNIFICATIONS_BY_SMALL_MIRRORS: Sampler[Magnification] = ByValue(
+MAGNIFICATIONS_BY_SMALL_MIRRORS: Block[Magnification] = ByValue(
     MIRROR_SIZE, {SMALL: MAGNIFICATIONS, LARGE: MAGNIFICATIONS}
 )
 

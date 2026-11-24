@@ -5,11 +5,11 @@ from typing import Any
 import pytest
 
 from mbench.core.values.samplers import (
+    Block,
     ByValue,
     Choice,
     Range,
     Read,
-    Sampler,
     Step,
     draw,
     draw_step,
@@ -48,6 +48,14 @@ def _amount(text: str) -> MonetaryAmount:
 
 def _stream(seed: int = 0) -> random.Random:
     return random.Random(seed)
+
+
+def _rates(low: str, high: str, step: str) -> Range[InterestRate]:
+    return Range(InterestRate, Decimal(low), Decimal(high), Decimal(step))
+
+
+def _amounts(low: str, high: str, step: str) -> Range[MonetaryAmount]:
+    return Range(MonetaryAmount, Decimal(low), Decimal(high), Decimal(step))
 
 
 def test_a_choice_draws_only_from_its_inline_list_and_reaches_each() -> None:
@@ -209,7 +217,7 @@ def test_a_choice_as_a_step_draws_another_member_of_its_list() -> None:
 
 
 def test_a_step_reads_earlier_values_through_by_value() -> None:
-    sampler = ByValue(
+    sampler: ByValue[InterestRate] = ByValue(
         "kind",
         {
             CHECKING: Step(
@@ -366,6 +374,37 @@ def test_a_step_with_every_candidate_excluded_cannot_draw() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("first", "holds"),
+    [
+        (_rates("1.00", "2.00", "0.05"), True),
+        (_rates("1.00", "2.00", "0.10"), True),
+        (_rates("1.00", "2.00", "0.01"), False),
+        (_rates("1.01", "2.01", "0.05"), False),
+        (_rates("1.20", "1.50", "0.10"), True),
+        (_rates("1.00", "1.80", "0.05"), True),
+        (_rates("1.00", "2.05", "0.05"), False),
+        (_amounts("1.00", "2.00", "0.05"), False),
+    ],
+    ids=[
+        "same-points",
+        "coarser-first",
+        "finer-first",
+        "offset-start",
+        "later-start",
+        "earlier-end",
+        "past-high",
+        "another-class",
+    ],
+)
+def test_a_range_holds_every_point_of_another_only_if_each_lands_on_it(
+    first: Range[Any], holds: bool
+) -> None:
+    within = _rates("1.00", "2.00", "0.05")
+
+    assert within.holds_every_point_of(first) is holds
+
+
 def test_by_value_passes_exclusions_to_its_branch() -> None:
     sampler: ByValue[MonetaryAmount] = ByValue("kind", {CHECKING: Choice(FEES)})
 
@@ -384,7 +423,7 @@ def test_by_value_passes_exclusions_to_its_branch() -> None:
     ],
     ids=["choice", "weighted-choice", "range"],
 )
-def test_the_same_seed_gives_the_same_draws(sampler: Sampler[Any]) -> None:
+def test_the_same_seed_gives_the_same_draws(sampler: Block[Any]) -> None:
     def draws(seed: int) -> list[Any]:
         stream = _stream(seed)
         return [draw(sampler, stream) for _ in range(50)]
@@ -437,7 +476,7 @@ def test_an_inline_choice_lists_its_options_and_names_no_pool() -> None:
     "sampler", [SAVINGS_RATES, RATE_STEP], ids=["range", "step"]
 )
 def test_a_range_or_step_answers_nothing_and_is_open_ended(
-    sampler: Sampler[Any],
+    sampler: Block[Any],
 ) -> None:
     assert sampler.reads() == ()
     assert sampler.pools() == frozenset()
@@ -475,7 +514,7 @@ def test_by_value_leaves_out_a_branch_pool_not_given() -> None:
     "open_branch", [SAVINGS_RATES, RATE_STEP], ids=["range", "step"]
 )
 def test_by_value_with_an_open_ended_branch_is_open_ended(
-    open_branch: Sampler[InterestRate],
+    open_branch: Block[InterestRate],
 ) -> None:
     sampler = ByValue[InterestRate](
         "kind", {CHECKING: Choice((_rate("0.01"),)), SAVINGS: open_branch}
@@ -501,7 +540,7 @@ def test_by_value_reads_every_nested_by_value_in_tree_order() -> None:
     )
 
 
-def _savings_by_kind(savings: Sampler[InterestRate]) -> Sampler[InterestRate]:
+def _savings_by_kind(savings: Block[InterestRate]) -> Block[InterestRate]:
     """A rate by deposit kind, checking a plain `Choice`."""
 
     return ByValue[InterestRate](
@@ -509,7 +548,7 @@ def _savings_by_kind(savings: Sampler[InterestRate]) -> Sampler[InterestRate]:
     )
 
 
-def _nested(leaf: Sampler[InterestRate]) -> Sampler[InterestRate]:
+def _nested(leaf: Block[InterestRate]) -> Block[InterestRate]:
     """The leaf one `ByValue` below the savings branch."""
 
     return _savings_by_kind(
@@ -541,7 +580,7 @@ def _nested(leaf: Sampler[InterestRate]) -> Sampler[InterestRate]:
     ],
 )
 def test_a_sampler_says_whether_it_steps_or_draws_from_a_range(
-    sampler: Sampler[Any], needs_current: bool, draws_from_a_range: bool
+    sampler: Block[Any], needs_current: bool, draws_from_a_range: bool
 ) -> None:
     assert sampler.needs_current() is needs_current
     assert sampler.draws_from_a_range() is draws_from_a_range

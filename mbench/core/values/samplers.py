@@ -3,7 +3,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from itertools import chain
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 from mbench.core.values.protocol import DecimalValueClass, ValueClass
 
@@ -289,6 +289,16 @@ class Range[D: DecimalValueClass]:
         # Equality, not the payload alone, keeps out other classes.
         return int(index) if self.at(int(index)) == value else None
 
+    def holds_every_point_of(self, first: "Range[Any]") -> bool:
+        """Whether every point of another range is a point of this one."""
+
+        # `index_of` finds no point for a value of another class.
+        return (
+            self.index_of(first.at(0)) is not None
+            and first.high <= self.high
+            and first.step % self.step == 0
+        )
+
 
 @dataclass(frozen=True)
 class Step[D: DecimalValueClass]:
@@ -391,12 +401,17 @@ class Step[D: DecimalValueClass]:
         return list(dict.fromkeys(reachable))
 
 
+# Every block a sampler is built from. `Range` and `Step` take any decimal
+# class, as their parameter is bound to decimals and `V` is not.
+type Block[V: ValueClass] = Choice[V] | ByValue[V] | Range[Any] | Step[Any]
+
+
 @dataclass(frozen=True)
 class ByValue[V: ValueClass]:
     """A sampler chosen by the value an earlier relation holds."""
 
     relation: str
-    branches: Mapping[ValueClass, Sampler[V]]
+    branches: Mapping[ValueClass, Block[V]]
 
     def draw(self, stream: random.Random, context: DrawContext) -> V | None:
         """Draw with the branch for the value read."""

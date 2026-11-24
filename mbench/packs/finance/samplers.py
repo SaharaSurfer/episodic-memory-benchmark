@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Any
 
 from mbench.core.values.day_offset import DayOffset
-from mbench.core.values.samplers import ByValue, Choice, Range, Sampler, Step
+from mbench.core.values.samplers import Block, ByValue, Choice, Range, Step
 from mbench.packs.finance.pools import (
     BILLERS_POOL,
     CARD_PRODUCTS_POOL,
@@ -105,7 +105,7 @@ COUNTERPARTIES = ByValue[CounterpartyName](
     },
 )
 CENT = Decimal("0.01")
-AMOUNTS = ByValue(
+AMOUNTS: ByValue[MonetaryAmount] = ByValue(
     KIND,
     {
         PURCHASE: Range(MonetaryAmount, Decimal("3"), Decimal("400"), CENT),
@@ -122,7 +122,7 @@ DAYS_AHEAD = Range(DayOffset, Decimal("1"), Decimal("30"), Decimal("1"))
 
 # First values, keyed by (INIT, relation), drawn in this order: an INIT's
 # kind comes first so the samplers after it can read it.
-INIT_SAMPLERS: Mapping[tuple[str, str], Sampler[Any]] = {
+INIT_SAMPLERS: Mapping[tuple[str, str], Block[Any]] = {
     (OPEN_DEPOSIT_ACCOUNT, KIND): Choice(
         (CHECKING, SAVINGS), weights=(0.6, 0.4)
     ),
@@ -171,7 +171,7 @@ INIT_SAMPLERS: Mapping[tuple[str, str], Sampler[Any]] = {
 }
 
 # Next values, keyed by (entity type, relation).
-STEP_SAMPLERS: Mapping[tuple[str, str], Sampler[Any]] = {
+STEP_SAMPLERS: Mapping[tuple[str, str], Block[Any]] = {
     (DEPOSIT_ACCOUNT, HAS_INTEREST_RATE): ByValue(
         KIND,
         {
