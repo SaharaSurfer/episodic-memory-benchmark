@@ -28,16 +28,22 @@ def available_packs() -> tuple[str, ...]:
     )
 
 
-def find_pack(name: str) -> Pack:
-    """The declared `Pack` of the concrete pack with this name."""
+def check_pack_name(name: str) -> None:
+    """Refuse a name no concrete pack has, without importing any pack."""
 
-    # Checked before importing: an `ImportError` from inside a pack is that
-    # pack's own error, not a sign that no such pack exists.
     available = available_packs()
     if name not in available:
         raise UnknownPack(
             f"no pack named {name!r}; available: {', '.join(available)}"
         )
+
+
+def find_pack(name: str) -> Pack:
+    """The declared `Pack` of the concrete pack with this name."""
+
+    # Checked before importing: an `ImportError` from inside a pack is that
+    # pack's own error, not a sign that no such pack exists.
+    check_pack_name(name)
 
     module = import_module(f"{mbench.packs.__name__}.{name}")
 

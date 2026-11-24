@@ -1,0 +1,15 @@
+# The concrete pack a run uses, by its name under mbench/packs/.
+pack = "finance"
+
+[tiers]
+# Tier k takes sessions whose backbone disclosures end in [edges[k],
+# edges[k+1]). The short band's upper edge must exceed the largest opening
+# step group (6-7 disclosures), or the first session can start nothing.
+edges = [8, 16, 28, 44]
+# Integer shares of the sessions, one per tier: short, medium, long.
+mix = [1, 2, 1]
+
+[grid]
+# Every level must be a positive multiple of the mix's sum, so each tier gets
+# a whole number of sessions.
+num_sessions = [8, 20, 32]

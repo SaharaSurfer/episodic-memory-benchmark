@@ -100,6 +100,12 @@ def test_no_module_outside_a_concrete_pack_imports_one() -> None:
             "mbench.core.legality",
             "mbench.packs.finance",
         ),
+        (
+            "config.py",
+            "from .packs import finance\n",
+            "mbench.config",
+            "mbench.packs.finance",
+        ),
     ],
     ids=[
         "absolute",
@@ -108,6 +114,7 @@ def test_no_module_outside_a_concrete_pack_imports_one() -> None:
         "relative_from_packs",
         "relative_in_package_init",
         "nested_in_function",
+        "top_level_module",
     ],
 )
 def test_an_import_of_a_concrete_pack_is_reported_however_written(
