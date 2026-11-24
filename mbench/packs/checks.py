@@ -7,7 +7,7 @@ from enum import Enum
 from itertools import chain
 from pathlib import Path
 from string import Formatter
-from typing import Any, assert_never
+from typing import Any, Self, assert_never
 
 from mbench.core.records.log import CONTEST, READ
 from mbench.core.values import samplers
@@ -180,6 +180,35 @@ class PackLoadWarning(UserWarning):
         super().__init__(str(failure))
 
 
+@dataclass(frozen=True)
+class _ResolvedPack:
+    """A pack past name resolution, with the lookups its checks share.
+
+    Its names are resolved, so a type, INIT or relation the pack names is
+    declared, once: the checks index `blocks` and `inits` without guards.
+    """
+
+    pack: Pack
+    actions: ActionsByType
+    blocks: Mapping[str, TypeBlock]
+    inits: Mapping[str, InitAction]
+
+    @classmethod
+    def of(cls, pack: Pack, actions: ActionsByType) -> Self:
+        """The pack, its derived ActionTypes, and the lookups over both."""
+
+        return cls(
+            pack=pack,
+            actions=actions,
+            blocks={block.name: block for block in pack.types},
+            inits={
+                init.name: init
+                for typed in actions.values()
+                for init in _inits(typed)
+            },
+        )
+
+
 def check_pack(
     pack: Pack, derive: Callable[[TypeBlock], Iterable[ActionType]]
 ) -> ActionsByType:
@@ -191,7 +220,7 @@ def check_pack(
     _resolve_names(pack)
     # Derived once, so the checks and the loaded pack read the same writes.
     actions = {block.name: tuple(derive(block)) for block in pack.types}
-    _run_checks(pack, actions)
+    _run_checks(_ResolvedPack.of(pack, actions))
     _run_warnings(pack)
 
     return actions
@@ -209,24 +238,24 @@ def _resolve_names(pack: Pack) -> None:
     )
 
 
-def _run_checks(pack: Pack, actions: ActionsByType) -> None:
+def _run_checks(resolved: _ResolvedPack) -> None:
     """Refuse a pack, its names resolved, that breaks a structural rule."""
 
     _refuse(
         chain(
-            _recipe_failures(pack),
-            _anchor_writer_failures(pack, actions),
-            _derived_writer_failures(pack, actions),
-            _day_offset_writer_failures(pack, actions),
-            _action_name_failures(pack),
-            _sampler_read_failures(pack, actions),
-            _pool_failures(pack),
-            _branch_failures(pack, actions),
-            _step_only_failures(pack),
-            _first_value_failures(pack, actions),
-            _persona_name_failures(pack),
-            _wording_failures(pack),
-            _anchorless_failures(pack),
+            _recipe_failures(resolved),
+            _anchor_writer_failures(resolved),
+            _derived_writer_failures(resolved),
+            _day_offset_writer_failures(resolved),
+            _action_name_failures(resolved),
+            _sampler_read_failures(resolved),
+            _pool_failures(resolved),
+            _branch_failures(resolved),
+            _step_only_failures(resolved),
+            _first_value_failures(resolved),
+            _persona_name_failures(resolved),
+            _wording_failures(resolved),
+            _anchorless_failures(resolved),
         )
     )
 
@@ -469,8 +498,10 @@ def _is_persona(line: str) -> bool:
     )
 
 
-def _recipe_failures(pack: Pack) -> Iterator[Failure]:
+def _recipe_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each relation set never, twice or by the wrong means, once each."""
+
+    pack = resolved.pack
 
     broken = set[tuple[str, ...]]()
     sampled = set[tuple[str, ...]]()
@@ -545,10 +576,10 @@ def _inits(actions: Iterable[ActionType]) -> Iterator[InitAction]:
     return (action for action in actions if isinstance(action, InitAction))
 
 
-def _anchor_writer_failures(
-    pack: Pack, actions: ActionsByType
-) -> Iterator[Failure]:
+def _anchor_writer_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each anchor part that some ActionType extends."""
+
+    pack, actions = resolved.pack, resolved.actions
 
     for block in pack.types:
         extended = _extended(actions[block.name])
@@ -556,10 +587,10 @@ def _anchor_writer_failures(
             yield Failure(Check.NO_WRITER_ON_ANCHOR, (block.name, part))
 
 
-def _derived_writer_failures(
-    pack: Pack, actions: ActionsByType
-) -> Iterator[Failure]:
+def _derived_writer_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each relation some INIT derives and some ActionType extends."""
+
+    pack, actions = resolved.pack, resolved.actions
 
     for block in pack.types:
         block_actions = actions[block.name]
@@ -575,10 +606,10 @@ def _derived_writer_failures(
             yield Failure(Check.NO_WRITER_ON_DERIVED, (block.name, relation))
 
 
-def _day_offset_writer_failures(
-    pack: Pack, actions: ActionsByType
-) -> Iterator[Failure]:
+def _day_offset_writer_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each relation of class `DayOffset` that some ActionType extends."""
+
+    pack, actions = resolved.pack, resolved.actions
 
     for block in pack.types:
         for relation in sorted(_extended(actions[block.name])):
@@ -588,8 +619,10 @@ def _day_offset_writer_failures(
                 )
 
 
-def _action_name_failures(pack: Pack) -> Iterator[Failure]:
+def _action_name_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each ActionType name given twice or taken from the core, once each."""
+
+    pack = resolved.pack
 
     counts = Counter(
         name for block in pack.types for name in block.action_type_names()
@@ -601,8 +634,10 @@ def _action_name_failures(pack: Pack) -> Iterator[Failure]:
         yield Failure(Check.DISTINCT_ACTION_TYPE_NAMES, (name,))
 
 
-def _wording_failures(pack: Pack) -> Iterator[Failure]:
+def _wording_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each ActionType, relation, type or actor the wording can't say."""
+
+    pack = resolved.pack
 
     wording = pack.wording
 
@@ -668,28 +703,27 @@ def _slots(template: str) -> set[str]:
         return set()
 
 
-def _anchorless_failures(pack: Pack) -> Iterator[Failure]:
+def _anchorless_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each type with no anchor parts."""
+
+    pack = resolved.pack
 
     for block in pack.types:
         if not block.anchor:
             yield Failure(Check.ANCHOR_ON_EVERY_TYPE, (block.name,))
 
 
-def _sampler_read_failures(
-    pack: Pack, actions: ActionsByType
-) -> Iterator[Failure]:
+def _sampler_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each read of a relation not set by the time its sampler draws."""
 
-    return chain(_first_read_failures(pack, actions), _step_read_failures(pack))
+    return chain(_first_read_failures(resolved), _step_read_failures(resolved))
 
 
-def _first_read_failures(
-    pack: Pack, actions: ActionsByType
-) -> Iterator[Failure]:
+def _first_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each read of a relation its INIT has not set before the draw."""
 
-    inits = _inits_by_name(actions)
+    pack, inits = resolved.pack, resolved.inits
+
     drawn = {name: set[str]() for name in inits}
 
     for (name, relation), sampler in pack.values.init_samplers.items():
@@ -703,10 +737,10 @@ def _first_read_failures(
             )
 
 
-def _step_read_failures(pack: Pack) -> Iterator[Failure]:
+def _step_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each read, by a step sampler, of a relation its type lacks."""
 
-    blocks = {block.name: block for block in pack.types}
+    pack, blocks = resolved.pack, resolved.blocks
 
     # Every INIT sets every relation of its type, so at step time each one
     # is set, the stepped relation itself included.
@@ -718,31 +752,21 @@ def _step_read_failures(pack: Pack) -> Iterator[Failure]:
             )
 
 
-def _inits_by_name(actions: ActionsByType) -> dict[str, InitAction]:
-    """Every type's INITs, by name."""
-
-    return {
-        init.name: init for typed in actions.values() for init in _inits(typed)
-    }
-
-
 def _reads(sampler: Block[Any]) -> set[str]:
     """The relations a sampler reads, through every nested `ByValue`."""
 
     return {read.relation for read in reads(sampler)}
 
 
-def _pool_failures(pack: Pack) -> Iterator[Failure]:
+def _pool_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each pool a sampler names that is missing or of another class."""
 
-    blocks = {block.name: block for block in pack.types}
-    init_types = {
-        init.name: block for block in pack.types for init in block.inits
-    }
+    pack, blocks, inits = resolved.pack, resolved.blocks, resolved.inits
+
     # Each sampler with its key's owner and relation, and the owner's type.
     samplers_by_type = chain(
         (
-            (init, relation, sampler, init_types[init])
+            (init, relation, sampler, blocks[inits[init].referent_type])
             for (init, relation), sampler in pack.values.init_samplers.items()
         ),
         (
@@ -769,22 +793,19 @@ def _pool_holds(values: Values, name: str, cls: type[ValueClass]) -> bool:
     return pool is not None and pool.cls is cls
 
 
-def _branch_failures(pack: Pack, actions: ActionsByType) -> Iterator[Failure]:
+def _branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each value a `ByValue` can meet with no branch, and each open read."""
 
     return chain(
-        _first_branch_failures(pack, actions),
-        _step_branch_failures(pack, actions),
+        _first_branch_failures(resolved), _step_branch_failures(resolved)
     )
 
 
-def _first_branch_failures(
-    pack: Pack, actions: ActionsByType
-) -> Iterator[Failure]:
+def _first_branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each value a first-value `ByValue` can meet with no branch for it."""
 
-    blocks = {block.name: block for block in pack.types}
-    inits = _inits_by_name(actions)
+    pack, blocks, inits = resolved.pack, resolved.blocks, resolved.inits
+
     drawn = {name: set[str]() for name in inits}
 
     for (name, relation), sampler in pack.values.init_samplers.items():
@@ -839,12 +860,10 @@ def _starts_at(
     return held
 
 
-def _step_branch_failures(
-    pack: Pack, actions: ActionsByType
-) -> Iterator[Failure]:
+def _step_branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each value a step `ByValue` can meet with no branch, each open read."""
 
-    blocks = {block.name: block for block in pack.types}
+    pack, actions, blocks = resolved.pack, resolved.actions, resolved.blocks
 
     for (entity_type, relation), sampler in pack.values.step_samplers.items():
         block = blocks[entity_type]
@@ -879,8 +898,10 @@ def _step_branch_failures(
             yield Failure(Check.BRANCH_FOR_EVERY_VALUE, names)
 
 
-def _step_only_failures(pack: Pack) -> Iterator[Failure]:
+def _step_only_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each first-value sampler with a `Step`, each step one with a `Range`."""
+
+    pack = resolved.pack
 
     for (name, relation), sampler in pack.values.init_samplers.items():
         if needs_current(sampler):
@@ -893,8 +914,10 @@ def _step_only_failures(pack: Pack) -> Iterator[Failure]:
             )
 
 
-def _persona_name_failures(pack: Pack) -> Iterator[Failure]:
+def _persona_name_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each persona named as a pool member or inline option is said."""
+
+    pack = resolved.pack
 
     rendered = {
         say(value).casefold()
@@ -949,19 +972,18 @@ def _held_at_step(
     return held
 
 
-def _first_value_failures(
-    pack: Pack, actions: ActionsByType
-) -> Iterator[Failure]:
+def _first_value_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each first value of a stepped relation off its `Step`'s points."""
 
-    blocks = {block.name: block for block in pack.types}
+    pack, actions, blocks = resolved.pack, resolved.actions, resolved.blocks
+
     # A sampler `BRANCH_FOR_EVERY_VALUE` refuses is its to report, as one
     # mistake there could put a first value against the wrong branch here.
     refused_first = {
-        failure.names[:2] for failure in _first_branch_failures(pack, actions)
+        failure.names[:2] for failure in _first_branch_failures(resolved)
     }
     refused_steps = {
-        failure.names[:2] for failure in _step_branch_failures(pack, actions)
+        failure.names[:2] for failure in _step_branch_failures(resolved)
     }
 
     for (entity_type, relation), step in pack.values.step_samplers.items():
