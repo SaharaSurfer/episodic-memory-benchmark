@@ -245,6 +245,49 @@ class RoleFilter:
         freeze_fields(self)
 
 
+@dataclass(frozen=True)
+class LoadedRole:
+    """A role of an intent, filled by one existing entity of a type."""
+
+    entity_type: str
+
+
+@dataclass(frozen=True)
+class LoadedEventStep:
+    """An intent step: its ActionType, the roles it reads, who frames it."""
+
+    action_type: str
+    initiator: str
+    # The role the step acts on, for a step that writes an existing entity.
+    referent: str | None = None
+    # The role the step names its new entity, for a step that makes one.
+    creates: str | None = None
+    # Per link of the new entity, the role whose entity it points at.
+    links: Mapping[str, str] = field(default_factory=dict)
+    # None states the step by the initiator's default source.
+    source: str | None = None
+
+    def __post_init__(self) -> None:
+        """Hold the links read-only."""
+
+        freeze_fields(self)
+
+
+@dataclass(frozen=True)
+class LoadedIntent:
+    """A named errand: its roles by name and its steps in order."""
+
+    name: str
+    roles: Mapping[str, LoadedRole]
+    # A step's number is its place here.
+    steps: tuple[LoadedEventStep, ...]
+
+    def __post_init__(self) -> None:
+        """Hold the roles read-only."""
+
+        freeze_fields(self)
+
+
 type _Reads = Mapping[str, frozenset[str]]
 
 
@@ -263,6 +306,8 @@ class LoadedPack:
     role_filters: Mapping[str, RoleFilter] = field(default_factory=dict)
     # Per ActionType name, every way the pack has it occur.
     framings: Mapping[str, tuple[Framing, ...]] = field(default_factory=dict)
+    # The pack's errands by name, none for a pack built by hand.
+    intents: Mapping[str, LoadedIntent] = field(default_factory=dict)
     pools: Mapping[str, Pool[Any]] = field(default_factory=dict)
     # First values per (INIT, relation). An INIT's run in this order, so one
     # may read the relations declared before it.

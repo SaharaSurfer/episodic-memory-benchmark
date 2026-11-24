@@ -1,5 +1,5 @@
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from enum import Enum, auto
 from pathlib import Path
 from typing import Any
@@ -210,6 +210,64 @@ class Wording:
 
 
 @dataclass(frozen=True)
+class Existing:
+    """A role an entity already in the world fills."""
+
+    entity_type: str
+
+
+@dataclass(frozen=True)
+class EventStep:
+    """An intent step running one ActionType, framed by who does it."""
+
+    action_type: str
+    _: KW_ONLY
+    initiator: str
+    # The role the step acts on, for a step that writes an existing entity.
+    referent: str | None = None
+    # The role the step names its new entity, for a step that makes one.
+    creates: str | None = None
+    # Per link of the new entity, the role whose entity it points at.
+    links: Mapping[str, str] = field(default_factory=dict)
+    # None states the step by the initiator's default source.
+    source: str | None = None
+
+    def __post_init__(self) -> None:
+        """Hold the links read-only."""
+
+        freeze_fields(self)
+
+
+@dataclass(frozen=True)
+class Intent:
+    """A named errand: roles an entity fills each, and steps over them."""
+
+    name: str
+    roles: Mapping[str, Existing]
+    # In order; a step's number is its place here.
+    steps: tuple[EventStep, ...]
+
+    def __post_init__(self) -> None:
+        """Hold the roles read-only."""
+
+        freeze_fields(self)
+
+    def created(self) -> Iterator[str]:
+        """The roles its steps create, in order, a role created twice twice."""
+
+        for step in self.steps:
+            if step.creates is not None:
+                yield step.creates
+
+
+@dataclass(frozen=True)
+class Behaviour:
+    """What a client of the pack's world does, as errands."""
+
+    intents: tuple[Intent, ...]
+
+
+@dataclass(frozen=True)
 class Pack:
     """A pack as its author writes it: one block per type, then the rest."""
 
@@ -219,3 +277,11 @@ class Pack:
     wording: Wording
     # The folder the pack's files, such as persona pools, are read from.
     folder: Path
+    # None for a pack that declares no errands, such as a test fixture.
+    behaviour: Behaviour | None = None
+
+    @property
+    def intents(self) -> tuple[Intent, ...]:
+        """The pack's errands, none if it has no behaviour block."""
+
+        return () if self.behaviour is None else self.behaviour.intents

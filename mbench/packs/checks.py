@@ -1,6 +1,6 @@
 import warnings
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass
 from enum import Enum
 from itertools import chain
@@ -15,7 +15,9 @@ from mbench.core.values.rendering import can_say, needs_writing_date, say
 from mbench.core.values.samplers import Block
 from mbench.packs.declared import (
     Dialogue,
+    EventStep,
     Init,
+    Intent,
     Pack,
     Sampled,
     TypeBlock,
@@ -61,6 +63,13 @@ class Check(Enum):
     UNDECLARED_NAME = "a name resolves to nothing the pack declares"
     DISTINCT_TYPE_NAMES = (
         "type names are distinct, so a type's name finds one type block"
+    )
+    DISTINCT_INTENT_NAMES = (
+        "intent names are distinct, so an intent's name finds one intent"
+    )
+    ONE_DECLARATION_PER_ROLE = (
+        "an intent declares each role once, in its roles or by the one step"
+        " creating it, so a role's name finds one entity"
     )
     PERSONA_FILE = (
         "each speaker's persona file exists, and each of its lines is one"
@@ -247,6 +256,8 @@ def _resolve_names(pack: Pack) -> dict[str, tuple[Persona, ...]]:
     _refuse(
         chain(
             _type_name_failures(pack),
+            _intent_name_failures(pack),
+            _role_declaration_failures(pack),
             _undeclared_names(pack),
             persona_failures,
         )
@@ -305,6 +316,24 @@ def _type_name_failures(pack: Pack) -> Iterator[Failure]:
         yield Failure(Check.DISTINCT_TYPE_NAMES, (name,))
 
 
+def _intent_name_failures(pack: Pack) -> Iterator[Failure]:
+    """Each intent name given to more than one intent, once each."""
+
+    counts = Counter(intent.name for intent in pack.intents)
+
+    for name in sorted(name for name, count in counts.items() if count > 1):
+        yield Failure(Check.DISTINCT_INTENT_NAMES, (name,))
+
+
+def _role_declaration_failures(pack: Pack) -> Iterator[Failure]:
+    """Each role an intent both declares and creates, or creates twice."""
+
+    for intent in pack.intents:
+        counts = Counter(chain(intent.roles, intent.created()))
+        for role in sorted(role for role, count in counts.items() if count > 1):
+            yield Failure(Check.ONE_DECLARATION_PER_ROLE, (intent.name, role))
+
+
 def _undeclared_names(pack: Pack) -> Iterator[Failure]:
     """Each name the pack uses but never declares."""
 
@@ -315,6 +344,14 @@ def _undeclared_names(pack: Pack) -> Iterator[Failure]:
     yield from _sampler_key_failures(pack.values, blocks)
     yield from _dialogue_failures(pack.dialogue)
     yield from _wording_key_failures(pack, blocks)
+
+    declared = _IntentNames(
+        links={link for block in pack.types for link in block.links},
+        actors={actor.name for actor in pack.dialogue.actors},
+        sources={source.id for source in pack.dialogue.sources},
+    )
+    for intent in pack.intents:
+        yield from _intent_failures(intent, blocks, declared)
 
 
 def _undeclared(*names: str) -> Failure:
@@ -412,6 +449,57 @@ def _reached_failures(
         declared = reached.links if copies_link else reached.relations
         if name not in declared:
             yield _undeclared(init.name, via, target, name)
+
+
+@dataclass(frozen=True)
+class _IntentNames:
+    """The names, beside types and roles, a pack declares for intents."""
+
+    links: Set[str]
+    actors: Set[str]
+    sources: Set[str]
+
+
+def _intent_failures(
+    intent: Intent, blocks: Mapping[str, TypeBlock], declared: _IntentNames
+) -> Iterator[Failure]:
+    """The undeclared types, links, roles, actors and sources of an intent."""
+
+    for name, role in intent.roles.items():
+        if role.entity_type not in blocks:
+            yield _undeclared(intent.name, name, role.entity_type)
+
+    roles = intent.roles.keys() | set(intent.created())
+
+    # A name several steps use dangles once, where it first appears.
+    dangling = dict.fromkeys(
+        name
+        for step in intent.steps
+        for name in chain(
+            _missing(_step_roles(step), roles),
+            _missing(step.links, declared.links),
+            _missing((step.initiator,), declared.actors),
+            _missing(
+                () if step.source is None else (step.source,), declared.sources
+            ),
+        )
+    )
+    for name in dangling:
+        yield _undeclared(intent.name, name)
+
+
+def _step_roles(step: EventStep) -> Iterator[str]:
+    """The roles a step uses, but not the one it creates."""
+
+    if step.referent is not None:
+        yield step.referent
+    yield from step.links.values()
+
+
+def _missing(names: Iterable[str], declared: Set[str]) -> Iterator[str]:
+    """The names, in order, that are not among those declared."""
+
+    return (name for name in names if name not in declared)
 
 
 def _sampler_key_failures(

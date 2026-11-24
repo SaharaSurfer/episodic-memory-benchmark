@@ -38,6 +38,7 @@ def declared_names(pack: LoadedPack) -> set[str]:
         *(link for t in types for link in t.links),
         *pack.action_types,
         *pack.role_filters,
+        *pack.intents,
         *pack.actors,
         *pack.speakers,
         *pack.sources,

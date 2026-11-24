@@ -2,7 +2,16 @@ from collections.abc import Iterator
 
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.checks import check_pack
-from mbench.packs.declared import Fixed, Init, Move, Pack, Sampled, TypeBlock
+from mbench.packs.declared import (
+    EventStep,
+    Fixed,
+    Init,
+    Intent,
+    Move,
+    Pack,
+    Sampled,
+    TypeBlock,
+)
 from mbench.packs.spec import (
     ActionType,
     ByType,
@@ -10,7 +19,10 @@ from mbench.packs.spec import (
     CopyLink,
     EntityType,
     InitAction,
+    LoadedEventStep,
+    LoadedIntent,
     LoadedPack,
+    LoadedRole,
     MutateAction,
     Speaker,
 )
@@ -37,6 +49,9 @@ def load(pack: Pack) -> LoadedPack:
         },
         sources={source.id: source for source in dialogue.sources},
         owner=dialogue.owner,
+        intents={
+            intent.name: _loaded_intent(intent) for intent in pack.intents
+        },
         pools=pack.values.pools,
         init_samplers=pack.values.init_samplers,
         step_samplers=pack.values.step_samplers,
@@ -146,4 +161,30 @@ def _init_action(block: TypeBlock, init: Init) -> InitAction:
         fixes=fixes,
         derives=derives,
         copied_links=copied_links,
+    )
+
+
+def _loaded_intent(intent: Intent) -> LoadedIntent:
+    """The intent with its roles' types and its steps, in order."""
+
+    return LoadedIntent(
+        intent.name,
+        roles={
+            name: LoadedRole(role.entity_type)
+            for name, role in intent.roles.items()
+        },
+        steps=tuple(_loaded_step(step) for step in intent.steps),
+    )
+
+
+def _loaded_step(step: EventStep) -> LoadedEventStep:
+    """The step's ActionType, roles, links and framing, as the core reads."""
+
+    return LoadedEventStep(
+        step.action_type,
+        initiator=step.initiator,
+        referent=step.referent,
+        creates=step.creates,
+        links=step.links,
+        source=step.source,
     )

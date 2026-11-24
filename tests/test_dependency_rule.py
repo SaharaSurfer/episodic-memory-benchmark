@@ -9,6 +9,7 @@ from mbench.packs.spec import (
     Actor,
     EntityType,
     InitAction,
+    LoadedIntent,
     LoadedPack,
     RoleFilter,
     Source,
@@ -208,6 +209,7 @@ def test_every_kind_of_name_a_pack_declares_is_listed() -> None:
         },
         owner="VISITOR",
         role_filters={"LIT_LAMP": RoleFilter("LIT_LAMP", lamp.name)},
+        intents={"light_lamp": LoadedIntent("light_lamp", roles={}, steps=())},
     )
 
     assert declared_names(pack) == {
@@ -221,6 +223,7 @@ def test_every_kind_of_name_a_pack_declares_is_listed() -> None:
         "lamp_log",
         "VISITOR",
         "LIT_LAMP",
+        "light_lamp",
     }
 
 
