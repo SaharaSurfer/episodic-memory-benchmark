@@ -25,6 +25,9 @@ POOLS: Mapping[str, tuple[int, str]] = {
 # Generous: a fresh name is many times likelier than a repeat.
 MAX_DRAWS = 10_000
 
+# Running this script imports the pack, and the pack imports this module.
+# So regenerate before changing what the pack imports from it. If the pack
+# already fails to import, restore the committed module, then rerun.
 MODULE = Path(__file__).with_name("counterparties.py")
 
 
@@ -72,12 +75,14 @@ def generate() -> dict[str, tuple[str, ...]]:
 
 
 def module_text(pools: Mapping[str, tuple[str, ...]]) -> str:
-    """The pools as a Python module of string tuples, formatted as ruff does."""
+    """The pools as a module of string tuples and a mapping, ruff-formatted."""
 
     lines = [
         f"# Written by {Path(__file__).name} with Faker {FAKER_VERSION}, "
         f"locale {LOCALE},",
         f"# seed {SEED}. Run that script to change it; do not edit by hand.",
+        "",
+        "from collections.abc import Mapping",
     ]
 
     for pool, names in pools.items():
@@ -86,6 +91,11 @@ def module_text(pools: Mapping[str, tuple[str, ...]]) -> str:
             f"    {json.dumps(name, ensure_ascii=False)}," for name in names
         ]
         lines.append(")")
+
+    # The pools by name, so readers never list the pools themselves.
+    lines += ["", "COUNTERPARTY_LISTS: Mapping[str, tuple[str, ...]] = {"]
+    lines += [f"    {json.dumps(pool)}: {pool.upper()}," for pool in pools]
+    lines.append("}")
 
     return "\n".join(lines) + "\n"
 

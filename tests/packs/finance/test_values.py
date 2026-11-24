@@ -15,6 +15,7 @@ from mbench.packs.finance.counterparties import (
     PAYERS,
     RECIPIENTS,
 )
+from mbench.packs.finance.pools import POOLS
 from mbench.packs.finance.values import (
     CARD_PRODUCTS,
     CHECKING_PRODUCTS,
@@ -287,6 +288,13 @@ def test_every_member_constant_in_the_module_is_valid() -> None:
 
     assert constants
     assert [c for c in constants if not c.is_valid()] == []
+
+
+def test_every_member_of_every_pool_is_valid() -> None:
+    members = [m for pool in POOLS.values() for m in pool.members]
+
+    assert members
+    assert [m for m in members if not m.is_valid()] == []
 
 
 def test_sealing_counts_no_parent_constants_and_raises_when_none_remain() -> (

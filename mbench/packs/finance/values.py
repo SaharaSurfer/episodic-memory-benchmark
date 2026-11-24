@@ -2,6 +2,7 @@ import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from itertools import chain
 from typing import ClassVar, Self
 
 from mbench.core.values.protocol import (
@@ -10,12 +11,7 @@ from mbench.core.values.protocol import (
     Zone,
     ZonedValueClass,
 )
-from mbench.packs.finance.counterparties import (
-    BILLERS,
-    MERCHANTS,
-    PAYERS,
-    RECIPIENTS,
-)
+from mbench.packs.finance.counterparties import COUNTERPARTY_LISTS
 from mbench.packs.finance.names import normalised
 
 _CENT = Decimal("0.01")
@@ -43,6 +39,12 @@ CARD_PRODUCTS = (
     "Low Rate Card",
     "Secured Card",
 )
+# The product pools by name, so readers never list the pools themselves.
+PRODUCT_LISTS: Mapping[str, tuple[str, ...]] = {
+    "checking_products": CHECKING_PRODUCTS,
+    "savings_products": SAVINGS_PRODUCTS,
+    "card_products": CARD_PRODUCTS,
+}
 
 # English ordinal suffixes by last digit. The teens all take "th".
 _ORDINAL_SUFFIXES = {1: "st", 2: "nd", 3: "rd"}
@@ -257,7 +259,7 @@ class ProductName(_Member):
 
     tag: ClassVar[str] = "product_name"
     MEMBERS: ClassVar[frozenset[str]] = frozenset(
-        CHECKING_PRODUCTS + SAVINGS_PRODUCTS + CARD_PRODUCTS
+        chain.from_iterable(PRODUCT_LISTS.values())
     )
 
     def render(self) -> str:
@@ -278,7 +280,7 @@ class CounterpartyName(_Member):
 
     tag: ClassVar[str] = "counterparty_name"
     MEMBERS: ClassVar[frozenset[str]] = frozenset(
-        MERCHANTS + PAYERS + BILLERS + RECIPIENTS
+        chain.from_iterable(COUNTERPARTY_LISTS.values())
     )
 
     def __eq__(self, other: object) -> bool:

@@ -1,6 +1,8 @@
 # Written by generate_counterparties.py with Faker 40.63.0, locale en_US,
 # seed 20261108. Run that script to change it; do not edit by hand.
 
+from collections.abc import Mapping
+
 MERCHANTS = (
     "Hayes-Walker",
     "Cruz-Smith",
@@ -97,3 +99,10 @@ RECIPIENTS = (
     "Andrew Gonzalez",
     "Laura Byrd",
 )
+
+COUNTERPARTY_LISTS: Mapping[str, tuple[str, ...]] = {
+    "merchants": MERCHANTS,
+    "payers": PAYERS,
+    "billers": BILLERS,
+    "recipients": RECIPIENTS,
+}

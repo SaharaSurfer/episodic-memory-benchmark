@@ -1,16 +1,10 @@
 from collections.abc import Mapping
 from typing import Any
 
-from mbench.packs.finance.counterparties import (
-    BILLERS,
-    MERCHANTS,
-    PAYERS,
-    RECIPIENTS,
-)
+from mbench.core.values.protocol import ValueClass
+from mbench.packs.finance.counterparties import COUNTERPARTY_LISTS
 from mbench.packs.finance.values import (
-    CARD_PRODUCTS,
-    CHECKING_PRODUCTS,
-    SAVINGS_PRODUCTS,
+    PRODUCT_LISTS,
     CounterpartyName,
     ProductName,
 )
@@ -24,24 +18,20 @@ PAYERS_POOL = "payers"
 BILLERS_POOL = "billers"
 RECIPIENTS_POOL = "recipients"
 
-# The name lists are the one source: the pools hold them as values, and
-# each class accepts exactly the union of its lists.
+
+def _pools[V: ValueClass](
+    cls: type[V], lists: Mapping[str, tuple[str, ...]]
+) -> dict[str, Pool[V]]:
+    """One pool of the class per named list, holding the list's values."""
+
+    return {
+        name: Pool(cls, tuple(map(cls, names))) for name, names in lists.items()
+    }
+
+
+# The name-keyed lists are the one source: each becomes a pool, and each
+# class accepts exactly the union of its lists.
 POOLS: Mapping[str, Pool[Any]] = {
-    CHECKING_PRODUCTS_POOL: Pool(
-        ProductName, tuple(map(ProductName, CHECKING_PRODUCTS))
-    ),
-    SAVINGS_PRODUCTS_POOL: Pool(
-        ProductName, tuple(map(ProductName, SAVINGS_PRODUCTS))
-    ),
-    CARD_PRODUCTS_POOL: Pool(
-        ProductName, tuple(map(ProductName, CARD_PRODUCTS))
-    ),
-    MERCHANTS_POOL: Pool(
-        CounterpartyName, tuple(map(CounterpartyName, MERCHANTS))
-    ),
-    PAYERS_POOL: Pool(CounterpartyName, tuple(map(CounterpartyName, PAYERS))),
-    BILLERS_POOL: Pool(CounterpartyName, tuple(map(CounterpartyName, BILLERS))),
-    RECIPIENTS_POOL: Pool(
-        CounterpartyName, tuple(map(CounterpartyName, RECIPIENTS))
-    ),
+    **_pools(ProductName, PRODUCT_LISTS),
+    **_pools(CounterpartyName, COUNTERPARTY_LISTS),
 }
