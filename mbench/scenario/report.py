@@ -73,6 +73,19 @@ class SkippedStep:
 
 
 @dataclass(frozen=True)
+class GroupTally:
+    """How one step group's dry runs fared over a scenario, and its runs."""
+
+    tried: int = 0
+    passed: int = 0
+    # Passing runs that fit the session's band, so were on the legal list. A
+    # forced run skips the band and the list, so it is never counted here.
+    offered: int = 0
+    # Times the group was committed to the log, picked or forced.
+    ran: int = 0
+
+
+@dataclass(frozen=True)
 class GenerationReport:
     """What generation logs beside the base log and the chooser log."""
 
@@ -91,6 +104,12 @@ class GenerationReport:
     # Per (intent, step) of a `one_of`, how many of its runs drew among
     # fewer alternatives than it has, one or more refused.
     blocked_one_ofs: Mapping[tuple[str, int], int] = field(default_factory=dict)
+    # Per (intent, step) of a step group's first step, how its dry runs fared:
+    # what tells a group never legal from one that never fit a band. A group
+    # never tried is left out.
+    step_groups: Mapping[tuple[str, int], GroupTally] = field(
+        default_factory=dict
+    )
 
     def __post_init__(self) -> None:
         """Hold the caps and counts read-only."""

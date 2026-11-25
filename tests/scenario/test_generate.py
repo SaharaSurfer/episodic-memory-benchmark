@@ -105,5 +105,10 @@ def test_the_report_holds_the_key_and_each_sessions_tier_and_band() -> None:
         ),
         # Drawn per key; what they may be is the live-cap tests' concern.
         live_caps=report.live_caps,
+        # The chooser is still offered the starts, so their dry runs are
+        # tallied; what the tallies count is the tally tests' concern.
+        step_groups=report.step_groups,
     )
     assert len(report.sessions) == 8
+    # Nothing is picked, so no group ran.
+    assert all(tally.ran == 0 for tally in report.step_groups.values())

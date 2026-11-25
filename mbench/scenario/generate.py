@@ -46,6 +46,7 @@ from mbench.scenario.report import (
     ArcOutcome,
     ArcStepReport,
     GenerationReport,
+    GroupTally,
     SchedulingReason,
     SessionReport,
     SkippedStep,
@@ -87,6 +88,7 @@ def generate(
         arc_steps=tuple(generation.arc_steps),
         skipped_steps=tuple(generation.skipped_steps),
         blocked_one_ofs=generation.blocked_one_ofs,
+        step_groups=generation.step_groups(),
     )
 
     return builder.log, ChooserLog(tuple(generation.picks)), report
@@ -202,6 +204,12 @@ class _Generation:
         # Per (intent, step) of a `one_of`, its runs that left out a refused
         # alternative.
         self.blocked_one_ofs: Counter[tuple[str, int]] = Counter()
+        # Per (intent, step) of a step group's first step: its dry runs, those
+        # that passed, those offered, and its runs.
+        self._tried: Counter[tuple[str, int]] = Counter()
+        self._passed: Counter[tuple[str, int]] = Counter()
+        self._offered: Counter[tuple[str, int]] = Counter()
+        self._ran: Counter[tuple[str, int]] = Counter()
 
     def fill(self, ctx: SessionContext) -> SessionReport:
         """Run the forced steps, then pick until the band or nothing fits."""
@@ -230,7 +238,13 @@ class _Generation:
                 raise ValueError(f"{pick} is not on the legal list")
 
             # As dry-run: nothing is drawn or checked a second time.
-            self._commit(pick.intent, pick.instance, legal[pick])
+            # A start's group is its intent's first; a due step names its own.
+            step = (
+                _first_step(self._pack.intents[pick.intent])
+                if pick.step is None
+                else pick.step
+            )
+            self._commit(pick.intent, step, pick.instance, legal[pick])
             if pick.instance is None:
                 self._start(pick, legal[pick], ctx.index)
                 started.add((pick.intent, pick.binding))
@@ -268,7 +282,12 @@ class _Generation:
                 self._drop(commitment, str(run), commitment.gap(session))
                 continue
 
-            self._commit(commitment.intent.name, commitment.instance, run)
+            self._commit(
+                commitment.intent.name,
+                commitment.step,
+                commitment.instance,
+                run,
+            )
             self._advance(commitment.instance, run, session, ArcOutcome.FORCED)
             said += count_disclosures(run.run)
 
@@ -339,15 +358,18 @@ class _Generation:
         if commitment.group < groups:
             self._pending[commitment.instance] = commitment
 
-    def _commit(self, intent: str, instance: int | None, run: GroupRun) -> None:
-        """Add the run to the log, and what its steps met to the report."""
+    def _commit(
+        self, intent: str, step: int, instance: int | None, run: GroupRun
+    ) -> None:
+        """Add the run of the step's group to the log, and to the report."""
 
         self._builder.commit(run.run)
+        self._ran[(intent, step)] += 1
 
         # A start's instance is numbered only once it is committed.
         number = self._started + 1 if instance is None else instance
-        for step in run.skipped:
-            self._skip(intent, number, step)
+        for skipped in run.skipped:
+            self._skip(intent, number, skipped)
         for step in run.blocked:
             self.blocked_one_ofs[(intent, step)] += 1
 
@@ -429,6 +451,7 @@ class _Generation:
                         intent.name, CandidateKind.START, binding, disclosures
                     )
                     legal[candidate] = run
+                    self._offered[(intent.name, _first_step(intent))] += 1
 
         # Due steps continue an errand already started, so none is left out
         # for having started this session.
@@ -458,6 +481,7 @@ class _Generation:
                     step=commitment.step,
                 )
                 legal[candidate] = run
+                self._offered[(commitment.intent.name, commitment.step)] += 1
 
         return legal
 
@@ -476,7 +500,7 @@ class _Generation:
             self._key.seed, "start", session, intent.name, *binding
         )
 
-        return dry_run_group(
+        run = dry_run_group(
             self._builder,
             self._pack,
             intent,
@@ -488,6 +512,8 @@ class _Generation:
             caps=self._caps,
             date_test=self._date_test(intent, 0, session, reserved),
         )
+
+        return self._tally(intent.name, _first_step(intent), run)
 
     def _dry_run_due(
         self, commitment: _Commitment, session: int
@@ -504,7 +530,7 @@ class _Generation:
             commitment.step,
         )
 
-        return dry_run_group(
+        run = dry_run_group(
             self._builder,
             self._pack,
             commitment.intent,
@@ -521,6 +547,32 @@ class _Generation:
                 self._reserved(continues=commitment.instance),
             ),
         )
+
+        return self._tally(commitment.intent.name, commitment.step, run)
+
+    def _tally(
+        self, intent: str, step: int, run: GroupRun | GroupRefusal
+    ) -> GroupRun | GroupRefusal:
+        """Count the dry run of the step's group, and whether it passed."""
+
+        self._tried[(intent, step)] += 1
+        if isinstance(run, GroupRun):
+            self._passed[(intent, step)] += 1
+
+        return run
+
+    def step_groups(self) -> dict[tuple[str, int], GroupTally]:
+        """Per step group tried, how its dry runs fared, in name order."""
+
+        return {
+            group: GroupTally(
+                tried=self._tried[group],
+                passed=self._passed[group],
+                offered=self._offered[group],
+                ran=self._ran[group],
+            )
+            for group in sorted(self._tried)
+        }
 
     def _committed(self) -> "_Committed":
         """The date bounds of the log as committed so far, and a dating."""
@@ -636,6 +688,12 @@ def _referent(
             return entities.get(step.referent)
         case _:
             return None
+
+
+def _first_step(intent: LoadedIntent) -> int:
+    """The number of the intent's first step, the one a start is tallied by."""
+
+    return intent.step_groups[0][0]
 
 
 def _draw_live_caps(key: ScenarioKey, pack: LoadedPack) -> dict[str, int]:
