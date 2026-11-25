@@ -7,6 +7,7 @@ from itertools import chain, product
 from string import Formatter
 from typing import Any, Self, assert_never
 
+from mbench.core.dates import DateConstraint, feasible
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.log import CONTEST, READ
 from mbench.core.values import samplers
@@ -56,6 +57,7 @@ from mbench.packs.spec import (
     Gate,
     InitAction,
     MutateAction,
+    Then,
 )
 
 # Per type, the ActionTypes the loader derives from its block.
@@ -175,6 +177,14 @@ class Check(Enum):
         "an ETA bound read `from_value` names a `DayOffset` relation of the"
         " step's referent, so the bound is a number of days an entity the"
         " step acts on holds"
+    )
+    DATES_CAN_BE_MET = (
+        "each windowed step's ETA can be met when every session is at least"
+        " a day after the one before and the step is placed where scenario"
+        " generation may have to run it: a `FORCE` step at its window's last"
+        " session, a `DROP` step at its first; only the bounds that exist"
+        " count, and a `from_value` bound, unknown at load, adds none; so no"
+        " arc is undatable by construction"
     )
     EACH_ROLE_HAS_A_TYPE = (
         "an `Each` role names its type, as only an `Existing` role may leave"
@@ -381,6 +391,7 @@ def _run_checks(resolved: _ResolvedPack) -> None:
             _one_of_failures(resolved),
             _created_before_use_failures(resolved),
             _eta_read_failures(resolved),
+            _date_failures(resolved),
             _each_type_failures(resolved),
             _endpoint_filter_failures(resolved),
             _step_fit_failures(resolved),
@@ -935,6 +946,48 @@ def _eta_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
                     Check.ETA_READS_A_DAY_OFFSET,
                     (intent.name, f"step {number}", relation),
                 )
+
+
+def _date_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+    """Each windowed step whose ETA its own window can't meet."""
+
+    for intent in resolved.pack.intents:
+        for number, step in enumerate(intent.steps):
+            # A malformed window places the step nowhere; the window check
+            # reports it.
+            if not _window_well_formed(step, first=number == 0):
+                continue
+
+            if not _eta_fits_window(step):
+                yield Failure(
+                    Check.DATES_CAN_BE_MET, (intent.name, f"step {number}")
+                )
+
+
+def _eta_fits_window(step: IntentStep) -> bool:
+    """Whether the step's ETA can be met where its window places it."""
+
+    if step.after is None or step.eta is None:
+        return True
+
+    # An ETA ties a step only to the step before it, and the sessions
+    # between two steps only to each other, so an intent's dates can be met
+    # iff each step's can, judged alone from the session before it.
+    fewest, most = step.after
+    sessions_after = most if step.then is Then.FORCE else fewest
+    placed = sessions_after + 1
+    lo, hi = step.eta
+    chain = (
+        DateConstraint(session, session + 1, lower=1)
+        for session in range(1, placed)
+    )
+    # A missing or `from_value` lower bound adds none; the chain already
+    # keeps the sessions in order.
+    eta = DateConstraint(
+        1, placed, lower=lo if isinstance(lo, int) else 0, upper=hi
+    )
+
+    return feasible(placed, (*chain, eta))
 
 
 def _each_type_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
