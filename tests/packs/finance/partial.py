@@ -2,17 +2,21 @@ from collections.abc import Iterator
 from dataclasses import replace
 from unittest.mock import patch
 
+from mbench.core.values.protocol import ValueClass
 from mbench.packs import checks
 from mbench.packs.checks import Check, PackLoadError
 from mbench.packs.declared import Behaviour, Intent, Pack
 from mbench.packs.finance import PACK
 from mbench.packs.finance.behaviour import (
+    ACCOUNT,
     CARD_ACCOUNT_INTENTS,
     CARD_INTENTS,
     DEPOSIT_ACCOUNT_INTENTS,
+    TRANSACTION_INTENTS,
 )
+from mbench.packs.finance.world import HAS_STATUS
 from mbench.packs.loader import load
-from mbench.packs.spec import LoadedPack
+from mbench.packs.spec import LoadedPack, LoadedRole, RoleFilter
 from tests.packs.base.errors import load_error
 
 # The checks a pack with only some of its intents may fail: the ActionTypes
@@ -22,7 +26,12 @@ LATER_INTENT_CHECKS = frozenset(
 )
 
 # The finance intents written so far; each ticket adding some appends them.
-INTENTS_SO_FAR = DEPOSIT_ACCOUNT_INTENTS + CARD_ACCOUNT_INTENTS + CARD_INTENTS
+INTENTS_SO_FAR = (
+    DEPOSIT_ACCOUNT_INTENTS
+    + CARD_ACCOUNT_INTENTS
+    + CARD_INTENTS
+    + TRANSACTION_INTENTS
+)
 
 # Spelled out, not imported, so a renamed actor or source fails here.
 CLIENT = "CLIENT"
@@ -35,6 +44,29 @@ def filter_name(intent: str, role: str) -> str:
     """The name the loader gives the role's filter."""
 
     return f"{intent}.{role}"
+
+
+def account_role(intent: str, account_type: str) -> LoadedRole:
+    """The intent's account role, filtered under its own name."""
+
+    return LoadedRole(account_type, filter=filter_name(intent, ACCOUNT))
+
+
+def account_filter(
+    intent: str,
+    account_type: str,
+    *,
+    live: bool = False,
+    statuses: frozenset[ValueClass] = frozenset(),
+) -> RoleFilter:
+    """The filter on the intent's account role: live, or in these statuses."""
+
+    return RoleFilter(
+        filter_name(intent, ACCOUNT),
+        account_type,
+        values={HAS_STATUS: statuses} if statuses else {},
+        live=live,
+    )
 
 
 def _attached(*intents: Intent) -> Pack:

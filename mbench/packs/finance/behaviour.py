@@ -6,6 +6,7 @@ from mbench.packs.declared import (
     EventStep,
     Existing,
     Intent,
+    from_value,
     live,
     no_live_linked,
     of,
@@ -19,9 +20,12 @@ from mbench.packs.finance.values import (
     FROZEN,
     INACTIVE,
     LOCKED,
+    SCHEDULED,
 )
 from mbench.packs.finance.world import (
     ACTIVATE_CARD,
+    APPLIES_TO_ACCOUNT,
+    CANCEL_SCHEDULED_PAYMENT,
     CARD_ACCOUNT,
     CHANGE_ACCOUNT_FEE,
     CHANGE_CREDIT_LIMIT,
@@ -29,6 +33,7 @@ from mbench.packs.finance.world import (
     CLOSE_CARD_ACCOUNT,
     CLOSE_DEPOSIT_ACCOUNT,
     DEPOSIT_ACCOUNT,
+    EFFECTIVE_DATE,
     FREEZE_CARD_ACCOUNT,
     FREEZE_DEPOSIT_ACCOUNT,
     HAS_CORRESPONDING_ACCOUNT,
@@ -40,9 +45,16 @@ from mbench.packs.finance.world import (
     OPEN_CARD_ACCOUNT,
     OPEN_DEPOSIT_ACCOUNT,
     PAYMENT_CARD,
+    POST_CARD_TRANSACTION,
+    POST_TRANSACTION,
+    PROCESS_SCHEDULED_PAYMENT,
     REPLACES,
     REPRICE_CARD_ACCOUNT,
     REPRICE_DEPOSIT_ACCOUNT,
+    SCHEDULE_PAYMENT,
+    SEND_PAYMENT,
+    SETTLE_TRANSACTION,
+    TRANSACTION,
     UNFREEZE_CARD_ACCOUNT,
     UNFREEZE_DEPOSIT_ACCOUNT,
     UNLOCK_CARD,
@@ -52,6 +64,7 @@ ACCOUNT = "acct"
 CARD = "card"
 CARDS = "cards"
 REPLACEMENT = "replacement"
+TXN = "txn"
 
 
 def changed_by_letter(name: str, account_type: str, action_type: str) -> Intent:
@@ -111,6 +124,17 @@ def closing(name: str, account_type: str, close: str) -> Intent:
             EventStep(CLOSE_CARD, referent=CARDS, initiator=CLIENT.name),
             EventStep(close, referent=ACCOUNT, initiator=CLIENT.name),
         ),
+    )
+
+
+def posting(action_type: str, initiator: str) -> EventStep:
+    """A transaction made on the intent's account."""
+
+    return EventStep(
+        action_type,
+        creates=TXN,
+        links={APPLIES_TO_ACCOUNT: ACCOUNT},
+        initiator=initiator,
     )
 
 
@@ -285,3 +309,68 @@ ISSUE_DEBIT_CARD = Intent(
 )
 
 CARD_INTENTS = (LOCK_CARD_INTENT, REPLACE_CARD, ISSUE_DEBIT_CARD)
+
+CARD_PURCHASE = Intent(
+    "card_purchase",
+    roles={ACCOUNT: Existing(CARD_ACCOUNT, where=live)},
+    steps=(posting(POST_CARD_TRANSACTION, BANK.name),),
+)
+
+DEPOSIT_ACCOUNT_TRANSACTION = Intent(
+    "deposit_account_transaction",
+    roles={ACCOUNT: Existing(DEPOSIT_ACCOUNT, where=live)},
+    steps=(posting(POST_TRANSACTION, BANK.name),),
+)
+
+# The bank settling a pending payment within days of the previous step.
+SETTLING = EventStep(
+    SETTLE_TRANSACTION,
+    referent=TXN,
+    initiator=BANK.name,
+    after=(1, 1),
+    then=FORCE,
+    eta=(1, 3),
+)
+
+SEND_PAYMENT_INTENT = Intent(
+    "send_payment",
+    roles={ACCOUNT: Existing(DEPOSIT_ACCOUNT, where=live)},
+    steps=(posting(SEND_PAYMENT, CLIENT.name), SETTLING),
+)
+
+SCHEDULE_PAYMENT_INTENT = Intent(
+    "schedule_payment",
+    roles={ACCOUNT: Existing(DEPOSIT_ACCOUNT, where=live)},
+    steps=(
+        posting(SCHEDULE_PAYMENT, CLIENT.name),
+        # Never processed before the date the payment was scheduled for. A
+        # cancellation (`cancel_scheduled_payment`) run first fails its gate.
+        EventStep(
+            PROCESS_SCHEDULED_PAYMENT,
+            referent=TXN,
+            initiator=BANK.name,
+            after=(1, 3),
+            then=FORCE,
+            eta=(from_value(EFFECTIVE_DATE), None),
+        ),
+        SETTLING,
+    ),
+)
+
+CANCEL_SCHEDULED_PAYMENT_INTENT = Intent(
+    "cancel_scheduled_payment",
+    roles={TXN: Existing(TRANSACTION, where=value(HAS_STATUS, SCHEDULED))},
+    steps=(
+        EventStep(
+            CANCEL_SCHEDULED_PAYMENT, referent=TXN, initiator=CLIENT.name
+        ),
+    ),
+)
+
+TRANSACTION_INTENTS = (
+    CARD_PURCHASE,
+    DEPOSIT_ACCOUNT_TRANSACTION,
+    SEND_PAYMENT_INTENT,
+    SCHEDULE_PAYMENT_INTENT,
+    CANCEL_SCHEDULED_PAYMENT_INTENT,
+)

@@ -1,6 +1,5 @@
 import pytest
 
-from mbench.core.values.protocol import ValueClass
 from mbench.packs.finance.behaviour import ACCOUNT, CARD, CARDS
 from mbench.packs.finance.values import ACTIVE, FROZEN
 from mbench.packs.finance.world import (
@@ -15,7 +14,6 @@ from mbench.packs.finance.world import (
     FREEZE_CARD_ACCOUNT,
     FREEZE_DEPOSIT_ACCOUNT,
     HAS_CORRESPONDING_ACCOUNT,
-    HAS_STATUS,
     ISSUE_CARD,
     OPEN_CARD_ACCOUNT,
     OPEN_DEPOSIT_ACCOUNT,
@@ -40,31 +38,10 @@ from tests.packs.finance.partial import (
     CLIENT,
     LETTER,
     OPERATOR,
+    account_filter,
+    account_role,
     filter_name,
 )
-
-
-def _account_role(intent: str, account_type: str) -> LoadedRole:
-    """The intent's account role, filtered under its own name."""
-
-    return LoadedRole(account_type, filter=filter_name(intent, ACCOUNT))
-
-
-def _account_filter(
-    intent: str,
-    account_type: str,
-    *,
-    live: bool = False,
-    statuses: frozenset[ValueClass] = frozenset(),
-) -> RoleFilter:
-    """The filter on the intent's account role: live, or in these statuses."""
-
-    return RoleFilter(
-        filter_name(intent, ACCOUNT),
-        account_type,
-        values={HAS_STATUS: statuses} if statuses else {},
-        live=live,
-    )
 
 
 def test_opening_a_deposit_account_creates_it_in_one_client_step(
@@ -116,7 +93,7 @@ def test_opening_a_card_account_forces_a_card_on_it_while_it_is_live(
     # The filter the card's link names, so the forced card is dropped if
     # the account closed meanwhile.
     assert partial.role_filters[filter_name(name, ACCOUNT)] == (
-        _account_filter(name, CARD_ACCOUNT, live=True)
+        account_filter(name, CARD_ACCOUNT, live=True)
     )
 
 
@@ -148,7 +125,7 @@ def test_the_bank_changes_a_live_accounts_terms_by_letter(
 ) -> None:
     assert partial.intents[name] == LoadedIntent(
         name,
-        roles={ACCOUNT: _account_role(name, account_type)},
+        roles={ACCOUNT: account_role(name, account_type)},
         steps=(
             LoadedEventStep(
                 action_type,
@@ -159,7 +136,7 @@ def test_the_bank_changes_a_live_accounts_terms_by_letter(
         ),
     )
     assert partial.role_filters[filter_name(name, ACCOUNT)] == (
-        _account_filter(name, account_type, live=True)
+        account_filter(name, account_type, live=True)
     )
 
 
@@ -170,7 +147,7 @@ def test_the_client_asks_and_the_operator_states_a_new_credit_limit(
 
     assert partial.intents[name] == LoadedIntent(
         name,
-        roles={ACCOUNT: _account_role(name, CARD_ACCOUNT)},
+        roles={ACCOUNT: account_role(name, CARD_ACCOUNT)},
         steps=(
             LoadedEventStep(
                 CHANGE_CREDIT_LIMIT,
@@ -181,7 +158,7 @@ def test_the_client_asks_and_the_operator_states_a_new_credit_limit(
         ),
     )
     assert partial.role_filters[filter_name(name, ACCOUNT)] == (
-        _account_filter(name, CARD_ACCOUNT, live=True)
+        account_filter(name, CARD_ACCOUNT, live=True)
     )
 
 
@@ -213,7 +190,7 @@ def test_a_freeze_on_an_active_account_forces_its_unfreeze(
 ) -> None:
     assert partial.intents[name] == LoadedIntent(
         name,
-        roles={ACCOUNT: _account_role(name, account_type)},
+        roles={ACCOUNT: account_role(name, account_type)},
         steps=(
             LoadedEventStep(freeze, initiator=BANK, referent=ACCOUNT),
             LoadedEventStep(
@@ -226,7 +203,7 @@ def test_a_freeze_on_an_active_account_forces_its_unfreeze(
         ),
     )
     assert partial.role_filters[filter_name(name, ACCOUNT)] == (
-        _account_filter(name, account_type, statuses=frozenset({ACTIVE}))
+        account_filter(name, account_type, statuses=frozenset({ACTIVE}))
     )
 
 
@@ -255,7 +232,7 @@ def test_closing_an_account_closes_each_live_card_on_it_first(
     assert intent == LoadedIntent(
         name,
         roles={
-            ACCOUNT: _account_role(name, account_type),
+            ACCOUNT: account_role(name, account_type),
             CARDS: LoadedRole(
                 PAYMENT_CARD, each=True, filter=filter_name(name, CARDS)
             ),
@@ -267,9 +244,7 @@ def test_closing_an_account_closes_each_live_card_on_it_first(
     )
     assert intent.step_groups == ((0, 1),)
     assert partial.role_filters[filter_name(name, ACCOUNT)] == (
-        _account_filter(
-            name, account_type, statuses=frozenset({ACTIVE, FROZEN})
-        )
+        account_filter(name, account_type, statuses=frozenset({ACTIVE, FROZEN}))
     )
     assert partial.role_filters[filter_name(name, CARDS)] == RoleFilter(
         filter_name(name, CARDS), PAYMENT_CARD, live=True, of=ACCOUNT
