@@ -1,5 +1,6 @@
 from collections.abc import Mapping, Set
 from dataclasses import fields
+from functools import cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, cast
 
@@ -37,11 +38,19 @@ def _freeze_value[T](value: T) -> T:
 def freeze_fields(record: "DataclassInstance") -> None:
     """Hold every mapping field read-only, nested maps and sets too."""
 
+    for name in _init_fields(type(record)):
+        value = getattr(record, name)
+        if isinstance(value, Mapping):
+            object.__setattr__(record, name, freeze_nested(value))
+
+
+# Kept per class: every record built asks for the same fields.
+@cache
+def _init_fields(cls: "type[DataclassInstance]") -> tuple[str, ...]:
+    """The names of the fields the class's init sets."""
+
     # A field set after init is the record's own to fill, not the caller's,
     # and may not be set yet.
-    for record_field in fields(record):
-        if not record_field.init:
-            continue
-        value = getattr(record, record_field.name)
-        if isinstance(value, Mapping):
-            object.__setattr__(record, record_field.name, freeze_nested(value))
+    return tuple(
+        record_field.name for record_field in fields(cls) if record_field.init
+    )

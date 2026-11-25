@@ -1,6 +1,7 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum, auto
+from functools import cached_property
 from typing import Any
 
 from mbench.core.records.frozen import freeze, freeze_fields, freeze_nested
@@ -372,7 +373,7 @@ class LoadedIntent:
 
         freeze_fields(self)
 
-    @property
+    @cached_property
     def step_groups(self) -> tuple[tuple[int, ...], ...]:
         """The step numbers landing in each session the intent runs in."""
 
