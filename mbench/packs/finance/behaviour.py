@@ -7,11 +7,19 @@ from mbench.packs.declared import (
     Existing,
     Intent,
     live,
+    no_live_linked,
     of,
+    unchecked,
     value,
 )
 from mbench.packs.finance.dialogue import BANK, CLIENT, LETTER, OPERATOR
-from mbench.packs.finance.values import ACTIVE, FROZEN
+from mbench.packs.finance.values import (
+    ACTIVE,
+    CHECKING,
+    FROZEN,
+    INACTIVE,
+    LOCKED,
+)
 from mbench.packs.finance.world import (
     ACTIVATE_CARD,
     CARD_ACCOUNT,
@@ -26,18 +34,24 @@ from mbench.packs.finance.world import (
     HAS_CORRESPONDING_ACCOUNT,
     HAS_STATUS,
     ISSUE_CARD,
+    ISSUE_REPLACEMENT_CARD,
+    KIND,
+    LOCK_CARD,
     OPEN_CARD_ACCOUNT,
     OPEN_DEPOSIT_ACCOUNT,
     PAYMENT_CARD,
+    REPLACES,
     REPRICE_CARD_ACCOUNT,
     REPRICE_DEPOSIT_ACCOUNT,
     UNFREEZE_CARD_ACCOUNT,
     UNFREEZE_DEPOSIT_ACCOUNT,
+    UNLOCK_CARD,
 )
 
 ACCOUNT = "acct"
 CARD = "card"
 CARDS = "cards"
+REPLACEMENT = "replacement"
 
 
 def changed_by_letter(name: str, account_type: str, action_type: str) -> Intent:
@@ -100,6 +114,19 @@ def closing(name: str, account_type: str, close: str) -> Intent:
     )
 
 
+def activating(card: str) -> EventStep:
+    """The client activating a new card, or never doing so."""
+
+    return EventStep(
+        ACTIVATE_CARD,
+        referent=card,
+        initiator=CLIENT.name,
+        after=(1, 2),
+        then=DROP,
+        eta=(5, None),
+    )
+
+
 OPEN_DEPOSIT_ACCOUNT_INTENT = Intent(
     "open_deposit_account",
     roles={},
@@ -152,14 +179,7 @@ OPEN_CARD_ACCOUNT_INTENT = Intent(
             then=FORCE,
             eta=(1, 10),
         ),
-        EventStep(
-            ACTIVATE_CARD,
-            referent=CARD,
-            initiator=CLIENT.name,
-            after=(1, 2),
-            then=DROP,
-            eta=(5, None),
-        ),
+        activating(CARD),
     ),
 )
 
@@ -200,3 +220,68 @@ CARD_ACCOUNT_INTENTS = (
     CARD_ACCOUNT_FREEZE,
     CLOSE_CARD_ACCOUNT_INTENT,
 )
+
+LOCK_CARD_INTENT = Intent(
+    "lock_card",
+    roles={CARD: Existing(PAYMENT_CARD, where=value(HAS_STATUS, ACTIVE))},
+    # A dropped unlock leaves the card locked, for `replace_card` to follow.
+    steps=(
+        EventStep(LOCK_CARD, referent=CARD, initiator=CLIENT.name),
+        EventStep(
+            UNLOCK_CARD,
+            referent=CARD,
+            initiator=CLIENT.name,
+            after=(1, 3),
+            then=DROP,
+            eta=(1, None),
+        ),
+    ),
+)
+
+REPLACE_CARD = Intent(
+    "replace_card",
+    roles={
+        CARD: Existing(
+            PAYMENT_CARD, where=value(HAS_STATUS, INACTIVE, ACTIVE, LOCKED)
+        )
+    },
+    steps=(
+        EventStep(CLOSE_CARD, referent=CARD, initiator=CLIENT.name),
+        # Same group: the card is closed by the time the replacement's
+        # command is judged, so `replaces` opts out of the card's filter.
+        # The INIT copies the account link from the card it replaces.
+        EventStep(
+            ISSUE_REPLACEMENT_CARD,
+            creates=REPLACEMENT,
+            links={REPLACES: unchecked(CARD)},
+            initiator=BANK.name,
+        ),
+        activating(REPLACEMENT),
+    ),
+)
+
+# The plain route to a debit card, with no service case opened for it and
+# no review: the client asks, the bank issues, so the operator states it.
+ISSUE_DEBIT_CARD = Intent(
+    "issue_debit_card",
+    roles={
+        ACCOUNT: Existing(
+            DEPOSIT_ACCOUNT,
+            where=value(KIND, CHECKING)
+            & live
+            & no_live_linked(PAYMENT_CARD, HAS_CORRESPONDING_ACCOUNT),
+        )
+    },
+    steps=(
+        EventStep(
+            ISSUE_CARD,
+            creates=CARD,
+            links={HAS_CORRESPONDING_ACCOUNT: ACCOUNT},
+            initiator=CLIENT.name,
+            source=OPERATOR.id,
+        ),
+        activating(CARD),
+    ),
+)
+
+CARD_INTENTS = (LOCK_CARD_INTENT, REPLACE_CARD, ISSUE_DEBIT_CARD)

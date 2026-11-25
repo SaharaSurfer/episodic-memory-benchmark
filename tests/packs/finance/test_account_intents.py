@@ -35,13 +35,13 @@ from mbench.packs.spec import (
     Then,
     Window,
 )
-from tests.packs.finance.partial import filter_name
-
-# Spelled out, not imported, so a renamed actor or source fails here.
-CLIENT = "CLIENT"
-BANK = "BANK"
-LETTER = "letter"
-OPERATOR = "operator"
+from tests.packs.finance.partial import (
+    BANK,
+    CLIENT,
+    LETTER,
+    OPERATOR,
+    filter_name,
+)
 
 
 def _account_role(intent: str, account_type: str) -> LoadedRole:

@@ -8,6 +8,7 @@ from mbench.packs.declared import Behaviour, Intent, Pack
 from mbench.packs.finance import PACK
 from mbench.packs.finance.behaviour import (
     CARD_ACCOUNT_INTENTS,
+    CARD_INTENTS,
     DEPOSIT_ACCOUNT_INTENTS,
 )
 from mbench.packs.loader import load
@@ -21,7 +22,13 @@ LATER_INTENT_CHECKS = frozenset(
 )
 
 # The finance intents written so far; each ticket adding some appends them.
-INTENTS_SO_FAR = DEPOSIT_ACCOUNT_INTENTS + CARD_ACCOUNT_INTENTS
+INTENTS_SO_FAR = DEPOSIT_ACCOUNT_INTENTS + CARD_ACCOUNT_INTENTS + CARD_INTENTS
+
+# Spelled out, not imported, so a renamed actor or source fails here.
+CLIENT = "CLIENT"
+BANK = "BANK"
+LETTER = "letter"
+OPERATOR = "operator"
 
 
 def filter_name(intent: str, role: str) -> str:
