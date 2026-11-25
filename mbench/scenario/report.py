@@ -18,12 +18,16 @@ class SessionReport:
     length: int
     # How far below its band's lower edge the session ended; 0 if it got there.
     shortfall: int
+    # How far forced steps pushed it past the most its band holds; 0 if not.
+    forced_overshoot: int
 
 
 class ArcOutcome(StrEnum):
     """What became of an arc's windowed step."""
 
     CHOSEN = auto()
+    # A `FORCE` step run first at its window's last session, never picked.
+    FORCED = auto()
     DROPPED = auto()
 
 

@@ -5,7 +5,7 @@ from random import Random
 from hypothesis import strategies as st
 
 from mbench.config import BenchmarkConfig, Grid, Tiers
-from mbench.core.records.log import InitEvent, Log
+from mbench.core.records.log import InitEvent, IntentStep, Log
 from mbench.packs.declared import Pack
 from mbench.packs.loader import load
 from mbench.packs.spec import LoadedPack
@@ -33,6 +33,9 @@ UNIFORM_CONFIG = BenchmarkConfig(
     grid=Grid(num_sessions=(4,)),
 )
 UNIFORM_KEYS = st.builds(ScenarioKey, seed=SEEDS, num_sessions=st.just(4))
+
+# Wide enough that a session ends only when the script picks nothing.
+WIDE = (50, 100)
 
 
 def uncapped(pack: Pack) -> LoadedPack:
@@ -221,4 +224,31 @@ def created(base_log: Log, action_type: str) -> list[InitEvent]:
         record
         for record in base_log.records
         if isinstance(record, InitEvent) and record.action_type == action_type
+    ]
+
+
+def due(intent: str, legal: tuple[Candidate, ...]) -> list[Candidate]:
+    """The intent's due steps on the list."""
+
+    return [
+        candidate
+        for candidate in legal
+        if (candidate.intent, candidate.kind) == (intent, CandidateKind.DUE)
+    ]
+
+
+def due_sessions(generated: Generated, intent: str) -> set[int]:
+    """The sessions in which the intent's step was offered as due."""
+
+    return {
+        offer.session for offer in generated.offers if due(intent, offer.legal)
+    }
+
+
+def intent_steps(base_log: Log) -> list[tuple[int, IntentStep | None]]:
+    """Per accepted command, its session and intent step."""
+
+    return [
+        (accepted.command.session, accepted.intent_step)
+        for accepted in base_log.accepted
     ]

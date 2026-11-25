@@ -98,6 +98,7 @@ def test_the_report_holds_the_key_and_each_sessions_tier_and_band() -> None:
                 band=BANDS[row.tier],
                 length=0,
                 shortfall=BANDS[row.tier].low,
+                forced_overshoot=0,
             )
             for index, row in sorted(base_log.sessions.items())
             if row.tier is not None

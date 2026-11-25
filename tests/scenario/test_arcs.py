@@ -10,7 +10,6 @@ from mbench.packs.declared import (
     Intent,
 )
 from mbench.packs.loader import load
-from mbench.scenario.choosers import Candidate, CandidateKind
 from mbench.scenario.intents import StepRefusal
 from mbench.scenario.report import (
     ArcOutcome,
@@ -21,6 +20,7 @@ from tests.packs.base.behaviour import (
     ATTACH,
     INSTALL,
     INSTALL_AND_ATTACH,
+    INSTALL_STEP,
     LOGBOOK,
     REPAIR_AND_RETURN,
     RETURN_FROM_REPAIR,
@@ -37,18 +37,18 @@ from tests.packs.base.pack import (
     TELESCOPE,
 )
 from tests.scenario.scripted import (
+    WIDE,
     Due,
     First,
     Generated,
     Last,
     Wish,
     created,
+    due,
+    due_sessions,
     generate_in_band,
+    intent_steps,
     uncapped,
-)
-
-INSTALL_STEP = EventStep(
-    INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name
 )
 
 
@@ -111,41 +111,11 @@ ARC_INTENTS = (REFOCUS_LATER, REFOCUS_TWICE, READ_LATER, READ_TWICE)
 # Uncapped, so a low drawn cap can't cut a script short.
 PACK = uncapped(with_intents(*ARC_INTENTS))
 
-# Wide enough that a session ends only when the script picks nothing.
-WIDE = (50, 100)
-
 
 def _generate(script: list[Wish], num_sessions: int) -> Generated:
     """Generate on the arcs' pack, every session in the wide band."""
 
     return generate_in_band(script, PACK, WIDE, num_sessions)
-
-
-def _due(intent: str, legal: tuple[Candidate, ...]) -> list[Candidate]:
-    """The intent's due steps on the list."""
-
-    return [
-        candidate
-        for candidate in legal
-        if (candidate.intent, candidate.kind) == (intent, CandidateKind.DUE)
-    ]
-
-
-def _due_sessions(generated: Generated, intent: str) -> set[int]:
-    """The sessions in which the intent's step was offered as due."""
-
-    return {
-        offer.session for offer in generated.offers if _due(intent, offer.legal)
-    }
-
-
-def _intent_steps(base_log: Log) -> list[tuple[int, IntentStep | None]]:
-    """Per accepted command, its session and intent step."""
-
-    return [
-        (accepted.command.session, accepted.intent_step)
-        for accepted in base_log.accepted
-    ]
 
 
 def _commands[C](base_log: Log, intent: str, kind: type[C]) -> list[C]:
@@ -170,12 +140,12 @@ def test_a_due_step_is_offered_from_its_windows_first_session_to_its_last() -> (
         num_sessions=5,
     )
 
-    assert _due_sessions(generated, REFOCUS_LATER.name) == {3, 4}
+    assert due_sessions(generated, REFOCUS_LATER.name) == {3, 4}
     # The chooser is shown the arc's instance and the step's number.
-    (due,) = _due(REFOCUS_LATER.name, generated.offers[3].legal)
-    assert (due.instance, due.step) == (1, 1)
+    (offered,) = due(REFOCUS_LATER.name, generated.offers[3].legal)
+    assert (offered.instance, offered.step) == (1, 1)
     # Picked, its command carries them too.
-    assert _intent_steps(generated.base_log) == [
+    assert intent_steps(generated.base_log) == [
         (1, IntentStep(REFOCUS_LATER.name, step=0, instance=1)),
         (4, IntentStep(REFOCUS_LATER.name, step=1, instance=1)),
     ]
@@ -234,8 +204,8 @@ def test_a_drop_step_never_picked_is_missed_and_ends_its_arc() -> None:
     generated = _generate([REFOCUS_TWICE.name, None, None, None, None], 4)
 
     # Offered in its one session only, and its arc's next step never.
-    assert _due_sessions(generated, REFOCUS_TWICE.name) == {2}
-    assert _intent_steps(generated.base_log) == [
+    assert due_sessions(generated, REFOCUS_TWICE.name) == {2}
+    assert intent_steps(generated.base_log) == [
         (1, IntentStep(REFOCUS_TWICE.name, step=0, instance=1))
     ]
     assert generated.report.arc_steps == (
@@ -268,7 +238,7 @@ def test_a_due_step_whose_gate_fails_is_dropped_at_once() -> None:
     )
 
     # Offered before the other intent's pick, and never again after it.
-    assert _due_sessions(generated, REPAIR_AND_RETURN.name) == {3}
+    assert due_sessions(generated, REPAIR_AND_RETURN.name) == {3}
     assert generated.report.arc_steps == (
         ArcStepReport(
             REPAIR_AND_RETURN.name,
@@ -306,7 +276,7 @@ def test_a_due_step_the_live_cap_refuses_is_dropped_at_once() -> None:
         num_sessions=3,
     )
 
-    assert _due_sessions(generated, INSTALL_AND_ATTACH.name) == {2}
+    assert due_sessions(generated, INSTALL_AND_ATTACH.name) == {2}
     assert generated.report.arc_steps == (
         ArcStepReport(
             INSTALL_AND_ATTACH.name,
@@ -339,7 +309,7 @@ def test_a_due_step_kept_out_by_the_band_alone_stays_pending() -> None:
     # a repair, after the camera, so its second call shows the read-out
     # left off.
     assert [
-        (offer.session, bool(_due(READ_LATER.name, offer.legal)))
+        (offer.session, bool(due(READ_LATER.name, offer.legal)))
         for offer in generated.offers
     ] == [
         (1, False),
@@ -373,7 +343,7 @@ def test_an_arc_whose_window_runs_past_the_last_session_ends_unfinished() -> (
     )
     # The commitment left nothing in the base log: it holds only the step
     # that ran, and replays clean.
-    assert _intent_steps(generated.base_log) == [
+    assert intent_steps(generated.base_log) == [
         (1, IntentStep(REFOCUS_LATER.name, step=0, instance=1))
     ]
     assert replay(generated.base_log, PACK) is None

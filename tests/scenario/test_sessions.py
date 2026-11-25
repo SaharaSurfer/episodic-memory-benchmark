@@ -265,7 +265,7 @@ def test_equal_keys_give_equal_outputs(key: ScenarioKey) -> None:
 
 
 @given(key=UNIFORM_KEYS)
-def test_every_session_says_less_than_its_bands_upper_edge(
+def test_every_session_ends_in_its_band_unless_forced_over_or_short(
     key: ScenarioKey,
 ) -> None:
     base_log, _, report = generate(key, WITH_CAMERA, UNIFORM_CONFIG, Uniform())
@@ -277,7 +277,40 @@ def test_every_session_says_less_than_its_bands_upper_edge(
     )
     for session in report.sessions:
         assert session.length == said[session.index]
-        assert session.length < session.band.high
+        # The overshoot is all a session says past the most its band holds.
+        assert session.length - session.forced_overshoot < session.band.high
+        if not (session.forced_overshoot or session.shortfall):
+            assert session.band.low <= session.length < session.band.high
+
+
+@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS])
+@given(key=UNIFORM_KEYS)
+def test_forced_steps_open_their_session(
+    pack: LoadedPack, key: ScenarioKey
+) -> None:
+    base_log, _, report = generate(key, pack, UNIFORM_CONFIG, Uniform())
+
+    forced = {
+        (arc_step.instance, arc_step.step)
+        for arc_step in report.arc_steps
+        if arc_step.outcome is ArcOutcome.FORCED
+    }
+    for index in base_log.sessions:
+        steps = [
+            (accepted.intent_step.instance, accepted.intent_step.step)
+            for accepted in base_log.accepted
+            if accepted.command.session == index
+            and accepted.intent_step is not None
+        ]
+        # Per arc forced here, its forced step; the rest of its step group
+        # runs with it, and the arc runs nothing else in the session.
+        forced_here = dict(pair for pair in steps if pair in forced)
+        opening = {
+            (instance, step)
+            for instance, step in steps
+            if instance in forced_here and step >= forced_here[instance]
+        }
+        assert set(steps[: len(opening)]) == opening
 
 
 @pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS])
@@ -291,8 +324,19 @@ def test_uniform_runs_arcs_for_some_seeds(pack: LoadedPack) -> None:
         )[1].picks
         if pick.chosen.kind is CandidateKind.DUE
     ]
+    # Uniform mostly picks a due step before its window ends, so a forced
+    # one is rarer and wants more seeds.
+    forced = [
+        arc_step
+        for seed in range(100)
+        for arc_step in generate(
+            ScenarioKey(seed, num_sessions=4), pack, UNIFORM_CONFIG, Uniform()
+        )[2].arc_steps
+        if arc_step.outcome is ArcOutcome.FORCED
+    ]
 
     assert due_picks
+    assert forced
 
 
 def _in_window(gap: int | None, window: Window) -> bool:
@@ -319,9 +363,11 @@ def test_arc_steps_settle_in_their_windows_and_a_drop_ends_the_arc(
     for arc_step in report.arc_steps:
         window = pack.intents[arc_step.intent].steps[arc_step.step].window
         assert isinstance(window, Window)
-        if arc_step.outcome is ArcOutcome.CHOSEN:
+        if arc_step.outcome is not ArcOutcome.DROPPED:
             assert (arc_step.instance, arc_step.step) in ran
             assert _in_window(arc_step.gap, window)
+            if arc_step.outcome is ArcOutcome.FORCED:
+                assert arc_step.gap == window.max_sessions
             continue
 
         # A dropped step ends its arc: no later step is settled or run.

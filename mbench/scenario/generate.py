@@ -11,7 +11,13 @@ from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log, SessionRow
 from mbench.core.records.seeds import fork_seed, fork_stream
 from mbench.core.values.factory import FillRefusal
-from mbench.packs.spec import LoadedIntent, LoadedOneOf, LoadedPack, Window
+from mbench.packs.spec import (
+    LoadedIntent,
+    LoadedOneOf,
+    LoadedPack,
+    Then,
+    Window,
+)
 from mbench.scenario.calendar import plan_calendar
 from mbench.scenario.choosers import (
     Binding,
@@ -140,6 +146,11 @@ class _Commitment:
 
         return session == self.previous + self.window.max_sessions
 
+    def forced(self, session: int) -> bool:
+        """Whether the step is an obligation whose window ends now."""
+
+        return self.window.then is Then.FORCE and self.last_session(session)
+
 
 class _Generation:
     """One scenario's sessions being filled, and what they log."""
@@ -169,9 +180,13 @@ class _Generation:
         self.arc_steps: list[ArcStepReport] = []
 
     def fill(self, ctx: SessionContext) -> SessionReport:
-        """Pick until the session reaches its band or nothing legal fits."""
+        """Run the forced steps, then pick until the band or nothing fits."""
 
-        said = 0
+        # Outside the band: an obligation runs however much it says.
+        said = self._force(ctx.index)
+        # Past the most the band holds, only forced steps can have put it.
+        overshoot = max(0, said - (ctx.band.high - 1))
+
         # The (intent, binding) pairs started in this session.
         started: set[tuple[str, Binding]] = set()
 
@@ -208,7 +223,32 @@ class _Generation:
             ctx.band,
             length=said,
             shortfall=max(0, ctx.band.low - said),
+            forced_overshoot=overshoot,
         )
+
+    def _force(self, session: int) -> int:
+        """Run each obligation whose window ends now; the disclosures said."""
+
+        said = 0
+
+        # By intent instance, then step, so the order hangs on no pick.
+        forced = sorted(
+            (c for c in self._pending.values() if c.forced(session)),
+            key=lambda c: (c.instance, c.step),
+        )
+
+        for commitment in forced:
+            run = self._dry_run_due(commitment, session)
+            if not isinstance(run, GroupRun):
+                # Refused, it can never run: the arc ends here.
+                self._drop(commitment, str(run), commitment.gap(session))
+                continue
+
+            self._builder.commit(run.run)
+            self._advance(commitment.instance, run, session, ArcOutcome.FORCED)
+            said += count_disclosures(run.run)
+
+        return said
 
     def end(self) -> None:
         """Drop every step still pending once the last session is filled."""
@@ -232,11 +272,17 @@ class _Generation:
                 previous=session,
             )
 
-    def _advance(self, instance: int, run: GroupRun, session: int) -> None:
-        """Report the due step chosen, and commit its arc's next, if any."""
+    def _advance(
+        self,
+        instance: int,
+        run: GroupRun,
+        session: int,
+        outcome: ArcOutcome = ArcOutcome.CHOSEN,
+    ) -> None:
+        """Report the due step run, and commit its arc's next, if any."""
 
         commitment = self._pending.pop(instance)
-        self._report(commitment, ArcOutcome.CHOSEN, commitment.gap(session))
+        self._report(commitment, outcome, commitment.gap(session))
 
         if commitment.group + 1 < len(commitment.intent.step_groups):
             self._pending[instance] = replace(
@@ -249,7 +295,8 @@ class _Generation:
     def _expire(self, session: int) -> None:
         """Drop each step whose window ends with the session, still unpicked."""
 
-        # Every windowed step is an option for now; forcing comes later.
+        # Only options are left: each obligation that ends now already ran
+        # or was dropped at the session's start.
         for commitment in list(self._pending.values()):
             if commitment.last_session(session):
                 self._drop(

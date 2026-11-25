@@ -39,14 +39,13 @@ LOGBOOK = "logbook"
 SCOPE = "scope"
 CAMERA_ROLE = "camera"
 
-# An INIT on its own: the astronomer sets up a new telescope.
-INSTALL = Intent(
-    "install_telescope",
-    roles={},
-    steps=(
-        EventStep(INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name),
-    ),
+# The astronomer sets up a new telescope, bound to the scope role.
+INSTALL_STEP = EventStep(
+    INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name
 )
+
+# An INIT on its own.
+INSTALL = Intent("install_telescope", roles={}, steps=(INSTALL_STEP,))
 
 # A status move on an existing telescope.
 SEND_FOR_REPAIR = Intent(
@@ -119,7 +118,7 @@ INSTALL_AND_REFOCUS = Intent(
     "install_and_refocus",
     roles={},
     steps=(
-        EventStep(INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name),
+        INSTALL_STEP,
         EventStep(
             REFOCUS_TELESCOPE,
             referent=SCOPE,
@@ -177,7 +176,7 @@ INSTALL_AND_ATTACH = Intent(
     "install_and_attach",
     roles={SCOPE: Created(where=live)},
     steps=(
-        EventStep(INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name),
+        INSTALL_STEP,
         EventStep(
             ATTACH_CAMERA,
             creates=CAMERA_ROLE,
