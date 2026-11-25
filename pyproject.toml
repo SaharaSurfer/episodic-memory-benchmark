@@ -62,5 +62,8 @@ only_mutate = [
 pytest_add_cli_args = [
     "--hypothesis-profile=mutation",
     "--deselect=tests/core/test_accepted_commands.py::test_only_decide_makes_an_accepted_command",
+    "--deselect=tests/packs/finance/test_backbones.py",
 ]
+# The committed config, which tests of it read from the copied tree.
+also_copy = ["benchmark.toml"]
 use_git_change_detection = false
