@@ -4,8 +4,9 @@ from typing import Any
 
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.samplers import Block, ByValue, Choice, Range, Step
-from mbench.packs.declared import Pack, Rel, Sampled
+from mbench.packs.declared import Pack, Rel, Sampled, TypeBlock
 from tests.packs.base.pack import (
+    ATTACH_CAMERA,
     BASE_PACK,
     CAMERA_BLOCK,
     INSTALL_TELESCOPE,
@@ -71,17 +72,7 @@ def drawing_a_telescope_relation(
 ) -> Pack:
     """The base pack whose telescope gains a relation drawn by this sampler."""
 
-    (install,) = TELESCOPE_BLOCK.inits
-    telescope = replace(
-        TELESCOPE_BLOCK,
-        relations={**TELESCOPE_BLOCK.relations, relation: rel},
-        inits=(
-            replace(
-                install,
-                provenance={**install.provenance, relation: Sampled()},
-            ),
-        ),
-    )
+    telescope = _gaining(TELESCOPE_BLOCK, relation, rel)
     # Drawn first, so the magnification may read it.
     init_samplers = {
         (INSTALL_TELESCOPE, relation): sampler,
@@ -94,6 +85,31 @@ def drawing_a_telescope_relation(
             types=(telescope, CAMERA_BLOCK),
             values=replace(BASE_PACK.values, init_samplers=init_samplers),
         )
+    )
+
+
+def drawing_a_camera_relation(
+    relation: str, rel: Rel, sampler: Block[Any]
+) -> Pack:
+    """The base pack whose camera gains a relation drawn by this sampler."""
+
+    camera = _gaining(CAMERA_BLOCK, relation, rel)
+    pack = replace(BASE_PACK, types=(TELESCOPE_BLOCK, camera))
+
+    return worded(with_init_sampler(ATTACH_CAMERA, relation, sampler, pack))
+
+
+def _gaining(block: TypeBlock, relation: str, rel: Rel) -> TypeBlock:
+    """The type, its one INIT drawing a new relation."""
+
+    (init,) = block.inits
+
+    return replace(
+        block,
+        relations={**block.relations, relation: rel},
+        inits=(
+            replace(init, provenance={**init.provenance, relation: Sampled()}),
+        ),
     )
 
 
