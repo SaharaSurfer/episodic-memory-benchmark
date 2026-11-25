@@ -249,6 +249,22 @@ def one_camera(base: Pack) -> Pack:
     )
 
 
+def ungated_cameras(base: Pack) -> Pack:
+    """`base` with a camera's link to its telescope left ungated."""
+
+    # As a finance card's link to its account: only a role filter can
+    # refuse the endpoint, so a camera may go on a retired telescope.
+    camera = next(block for block in base.types if block.name == CAMERA)
+    (attach,) = camera.inits
+    ungated = replace(attach, links={MOUNTED_ON: {}})
+    types = tuple(
+        replace(block, inits=(ungated,)) if block is camera else block
+        for block in base.types
+    )
+
+    return replace(base, types=types)
+
+
 def without_live_cap(entity_type: str) -> Pack:
     """The synthetic pack with the type left out of its live caps."""
 

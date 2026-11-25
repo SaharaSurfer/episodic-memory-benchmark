@@ -29,6 +29,7 @@ from tests.packs.base.behaviour import (
     RETIRE_LIVE,
     SCOPE,
     SYNTHETIC_PACK,
+    ungated_cameras,
     with_intents,
 )
 from tests.packs.base.pack import (
@@ -239,14 +240,17 @@ def test_a_pick_off_the_legal_list_is_a_choosers_bug() -> None:
         )
 
 
-# The packs the properties under Uniform run on. Both keep the synthetic
+# The packs the properties under Uniform run on. All keep the synthetic
 # arcs, so the properties hold with arcs too.
 # READs of any live entity, while telescopes are retired around them.
 WITH_READS = load(with_intents(ASK_ABOUT, RETIRE_LIVE))
 WITH_CAMERA = load(with_intents(INSTALL_WITH_CAMERA))
+# INITs whose telescope only a role filter guards, as a finance card's
+# account, while telescopes are retired around them.
+WITH_FILTERS = load(ungated_cameras(with_intents(RETIRE_LIVE)))
 
 
-@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS])
+@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS, WITH_FILTERS])
 @given(key=UNIFORM_KEYS)
 def test_a_uniform_base_log_replays_with_no_illegal_position(
     pack: LoadedPack, key: ScenarioKey
@@ -283,7 +287,7 @@ def test_every_session_ends_in_its_band_unless_forced_over_or_short(
             assert session.band.low <= session.length < session.band.high
 
 
-@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS])
+@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS, WITH_FILTERS])
 @given(key=UNIFORM_KEYS)
 def test_forced_steps_open_their_session(
     pack: LoadedPack, key: ScenarioKey
@@ -313,7 +317,7 @@ def test_forced_steps_open_their_session(
         assert set(steps[: len(opening)]) == opening
 
 
-@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS])
+@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS, WITH_FILTERS])
 def test_uniform_runs_arcs_for_some_seeds(pack: LoadedPack) -> None:
     # Else the properties would hold with no arc ever run.
     due_picks = [
@@ -345,7 +349,7 @@ def _in_window(gap: int | None, window: Window) -> bool:
     return gap is not None and window.min_sessions <= gap <= window.max_sessions
 
 
-@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS])
+@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS, WITH_FILTERS])
 @given(key=UNIFORM_KEYS)
 def test_arc_steps_settle_in_their_windows_and_a_drop_ends_the_arc(
     pack: LoadedPack, key: ScenarioKey
