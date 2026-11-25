@@ -1,7 +1,7 @@
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.checks import check_pack, terminal_statuses
+from mbench.packs.checks import check_pack, framings, terminal_statuses
 from mbench.packs.declared import (
     ANY,
     Created,
@@ -28,7 +28,6 @@ from mbench.packs.spec import (
     CopyLink,
     EntityType,
     Eta,
-    Framing,
     InitAction,
     LiveCapRange,
     LoadedAlt,
@@ -42,10 +41,8 @@ from mbench.packs.spec import (
     LoadedStep,
     MutateAction,
     RoleFilter,
-    Source,
     Speaker,
     Window,
-    default_source,
 )
 
 
@@ -82,12 +79,7 @@ def load(pack: Pack) -> LoadedPack:
             for intent in pack.intents
             for role_filter in _role_filters(intent, init_types)
         },
-        framings=_framings(
-            (action.name for action in action_types),
-            pack.intents,
-            speakers.values(),
-            dialogue.sources,
-        ),
+        framings=framings(pack, (action.name for action in action_types)),
         intents={
             intent.name: _loaded_intent(intent) for intent in pack.intents
         },
@@ -272,35 +264,6 @@ def _loaded_intent(intent: Intent) -> LoadedIntent:
             _loaded_intent_step(step, filters) for step in intent.steps
         ),
     )
-
-
-def _framings(
-    action_names: Iterable[str],
-    intents: Iterable[Intent],
-    speakers: Iterable[Speaker],
-    sources: Iterable[Source],
-) -> Mapping[str, tuple[Framing, ...]]:
-    """Per ActionType, the distinct ways its intent steps frame it."""
-
-    # Dicts as ordered sets, so the framings keep the order first written.
-    framings: dict[str, dict[Framing, None]] = {
-        name: {} for name in action_names
-    }
-    speaking = tuple(speakers)
-    documents = tuple(sources)
-
-    # A READ is the core's, so a `DisclosureStep` frames no ActionType.
-    for intent in intents:
-        for step in intent.every_step():
-            if isinstance(step, EventStep):
-                source = default_source(
-                    step.initiator, step.source, speaking, documents
-                )
-                framing = Framing(step.initiator, source)
-                # An undeclared ActionType is kept, for the pack to refuse.
-                framings.setdefault(step.action_type, {})[framing] = None
-
-    return {name: tuple(group) for name, group in framings.items()}
 
 
 def _loaded_intent_step(

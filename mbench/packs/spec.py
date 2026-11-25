@@ -695,6 +695,12 @@ def _legality_reads(
     }
 
 
+def owners_speakers(speakers: Iterable[Speaker], owner: str) -> set[str]:
+    """The ids of the speakers who talk for the owner."""
+
+    return {speaker.id for speaker in speakers if speaker.represents == owner}
+
+
 def _contestable_initiators(
     framings: Mapping[str, tuple[Framing, ...]],
     speakers: Mapping[str, Speaker],
@@ -703,17 +709,13 @@ def _contestable_initiators(
     """Per action, the initiators of its framings the owner does not state."""
 
     # The owner can't be unsure of a change it stated itself.
-    owners_speakers = {
-        speaker.id
-        for speaker in speakers.values()
-        if speaker.represents == owner
-    }
+    owners = owners_speakers(speakers.values(), owner)
 
     return {
         action: frozenset(
             framing.initiator
             for framing in group
-            if framing.source not in owners_speakers
+            if framing.source not in owners
         )
         for action, group in framings.items()
     }

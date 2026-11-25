@@ -44,6 +44,7 @@ from tests.packs.base.pack import (
     CONDITION,
     INSTALL_TELESCOPE,
     MOUNTED_ON,
+    OBSERVATORY,
     REFOCUS_TELESCOPE,
     REPAIR_TELESCOPE,
     RETIRE_TELESCOPE,
@@ -113,6 +114,9 @@ def _installing(*steps: IntentStep, role: Created | None = None) -> Intent:
 def _with_only(*intents: Intent) -> Pack:
     """The synthetic pack with these intents and no other."""
 
+    # A pack loads only if some move is stated by a source other than the
+    # astronomer's speaker, so the intents must hold one; `_never_walked`
+    # gives each test here its own.
     return replace(
         SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, intents=intents)
     )
@@ -299,10 +303,13 @@ def _warning(status: ValueClass) -> Failure:
 def _never_walked(action_type: str) -> Intent:
     """An intent using the move only on a stored telescope, which it can't."""
 
+    # The observatory's move, so its logbook states it, as `_with_only` needs.
+    step = replace(_step(action_type), initiator=OBSERVATORY.name)
+
     return Intent(
         f"{action_type.lower()}_stored",
         roles={SCOPE: Existing(TELESCOPE, _in_status(STORED))},
-        steps=(_step(action_type),),
+        steps=(step,),
     )
 
 

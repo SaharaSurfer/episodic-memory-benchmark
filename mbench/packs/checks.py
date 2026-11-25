@@ -53,11 +53,16 @@ from mbench.packs.spec import (
     ByType,
     Copy,
     CopyLink,
+    Framing,
     FromValue,
     Gate,
     InitAction,
     MutateAction,
+    SourceKind,
+    Speaker,
     Then,
+    default_source,
+    owners_speakers,
 )
 
 # Per type, the ActionTypes the loader derives from its block.
@@ -221,6 +226,12 @@ class Check(Enum):
         " the entry status of the INIT creating it, each status a gate admits"
         " must meet them, and a status move then sets its target; so no"
         " decision step is dead by construction"
+    )
+    EVERY_GRID_CELL_BUILDABLE = (
+        "some pair of sources, or one document twice, has equal authority,"
+        " and some value relation's MUTATE has a framing whose source is not"
+        " the owner's speaker, so a conflict has two sources to come from and"
+        " a value to contest; judged only in a pack with a behaviour block"
     )
     EVERY_ACTION_TYPE_USED = (
         "every ActionType appears in some intent's event step, an"
@@ -398,6 +409,7 @@ def _run_checks(resolved: _ResolvedPack) -> None:
             _double_write_failures(resolved),
             _live_cap_failures(resolved),
             _unused_action_type_failures(resolved),
+            _grid_cell_failures(resolved),
             _dead_one_of_failures(resolved),
         )
     )
@@ -1187,6 +1199,72 @@ def _unused_action_type_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
         for action in typed:
             if action.name not in used:
                 yield Failure(Check.EVERY_ACTION_TYPE_USED, (action.name,))
+
+
+def _grid_cell_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+    """Each way a behaviour pack can build no conflict, so no grid cell."""
+
+    pack = resolved.pack
+    # A pack with no behaviour block has no intents, so no framings.
+    if pack.behaviour is None:
+        return
+
+    sources = pack.dialogue.sources
+    authorities = [source.authority for source in sources]
+    has_document = any(source.kind is SourceKind.DOCUMENT for source in sources)
+    # One document twice is two messages, so it pairs with itself.
+    if not has_document and len(set(authorities)) == len(authorities):
+        yield Failure(
+            Check.EVERY_GRID_CELL_BUILDABLE,
+            ("no pair of sources has equal authority",),
+        )
+
+    owners = owners_speakers(_speakers(pack), pack.dialogue.owner)
+    # A conflict is drawn between two writers of one value relation, and
+    # every MUTATE writes one, a status move included.
+    framed = framings(pack, resolved.action_types)
+    contestable = any(
+        framing.source not in owners
+        for action in resolved.action_types.values()
+        if isinstance(action, MutateAction)
+        for framing in framed[action.name]
+    )
+    if not contestable:
+        yield Failure(
+            Check.EVERY_GRID_CELL_BUILDABLE,
+            ("no value relation is stated by another source",),
+        )
+
+
+def framings(
+    pack: Pack, action_names: Iterable[str]
+) -> Mapping[str, tuple[Framing, ...]]:
+    """Per ActionType, the distinct ways the pack's intent steps frame it."""
+
+    # Read only past name resolution, so every step's ActionType is named.
+    # Dicts as ordered sets, so the framings keep the order first written.
+    found: dict[str, dict[Framing, None]] = {name: {} for name in action_names}
+    dialogue = pack.dialogue
+    speakers = tuple(_speakers(pack))
+
+    # A READ is the core's, so a `DisclosureStep` frames no ActionType.
+    for intent in pack.intents:
+        for step in intent.every_step():
+            if isinstance(step, EventStep):
+                source = default_source(
+                    step.initiator, step.source, speakers, dialogue.sources
+                )
+                framing = Framing(step.initiator, source)
+                found[step.action_type][framing] = None
+
+    return {name: tuple(group) for name, group in found.items()}
+
+
+def _speakers(pack: Pack) -> Iterator[Speaker]:
+    """The pack's speakers as the core reads them: an id and an actor."""
+
+    for speaker in pack.dialogue.speakers:
+        yield Speaker(speaker.id, speaker.represents)
 
 
 def terminal_statuses(
