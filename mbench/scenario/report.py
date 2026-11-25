@@ -4,6 +4,7 @@ from enum import StrEnum, auto
 
 from mbench.config import Band
 from mbench.core.records.frozen import freeze_fields
+from mbench.scenario.intents import SkipReason
 from mbench.scenario.key import ScenarioKey
 
 
@@ -29,6 +30,9 @@ class ArcOutcome(StrEnum):
     # A `FORCE` step run first at its window's last session, never picked.
     FORCED = auto()
     DROPPED = auto()
+    # Every step of its group uses a role the arc never created, as when an
+    # earlier `one_of` drew an alternative that doesn't create it.
+    SKIPPED = auto()
 
 
 class SchedulingReason(StrEnum):
@@ -50,10 +54,22 @@ class ArcStepReport:
     step: int
     outcome: ArcOutcome
     # Sessions from the previous step group's to the one it ran or was
-    # dropped in; None for a step the scenario ended before.
+    # dropped in; None for a step the scenario ended before, or skipped.
     gap: int | None
-    # For a dropped step, its dry run's refusal or a `SchedulingReason`.
+    # For a dropped step, its dry run's refusal or a `SchedulingReason`; for
+    # a skipped one, why it was skipped.
     reason: str | None = None
+
+
+@dataclass(frozen=True)
+class SkippedStep:
+    """A step of an arc that never ran, though the steps after it did."""
+
+    intent: str
+    instance: int
+    # The step's number; for a step inside an alternative, its `one_of`'s.
+    step: int
+    reason: SkipReason
 
 
 @dataclass(frozen=True)
@@ -67,10 +83,16 @@ class GenerationReport:
     # Per (intent, reason), how many of its starts' dry runs were refused
     # for it. A refused due step is dropped, so `arc_steps` holds it.
     refusals: Mapping[tuple[str, str], int] = field(default_factory=dict)
-    # Every arc step chosen or dropped, in the order each was settled.
+    # Every arc step chosen, forced, dropped or skipped, in the order each
+    # was settled.
     arc_steps: tuple[ArcStepReport, ...] = ()
+    # Every step skipped in an arc, in the order each was settled.
+    skipped_steps: tuple[SkippedStep, ...] = ()
+    # Per (intent, step) of a `one_of`, how many of its runs drew among
+    # fewer alternatives than it has, one or more refused.
+    blocked_one_ofs: Mapping[tuple[str, int], int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Hold the caps and refusal counts read-only."""
+        """Hold the caps and counts read-only."""
 
         freeze_fields(self)

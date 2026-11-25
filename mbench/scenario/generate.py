@@ -4,20 +4,12 @@ from dataclasses import dataclass, replace
 from random import Random
 
 from mbench.config import Band, BenchmarkConfig
-from mbench.core.legality.predicate import Refusal
 from mbench.core.log_builder import LogBuilder
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log, SessionRow
 from mbench.core.records.seeds import fork_seed, fork_stream
-from mbench.core.values.factory import FillRefusal
-from mbench.packs.spec import (
-    LoadedIntent,
-    LoadedOneOf,
-    LoadedPack,
-    Then,
-    Window,
-)
+from mbench.packs.spec import LoadedIntent, LoadedPack, Then, Window
 from mbench.scenario.calendar import plan_calendar
 from mbench.scenario.choosers import (
     Binding,
@@ -29,12 +21,14 @@ from mbench.scenario.choosers import (
     SessionContext,
 )
 from mbench.scenario.intents import (
+    GroupRefusal,
     GroupRun,
-    StepRefusal,
+    SkipReason,
     bindings,
     bound_roles,
     count_disclosures,
     dry_run_group,
+    unbound,
 )
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import (
@@ -43,6 +37,7 @@ from mbench.scenario.report import (
     GenerationReport,
     SchedulingReason,
     SessionReport,
+    SkippedStep,
 )
 
 
@@ -79,6 +74,8 @@ def generate(
         live_caps=caps,
         refusals=generation.refusals,
         arc_steps=tuple(generation.arc_steps),
+        skipped_steps=tuple(generation.skipped_steps),
+        blocked_one_ofs=generation.blocked_one_ofs,
     )
 
     return builder.log, ChooserLog(tuple(generation.picks)), report
@@ -151,6 +148,15 @@ class _Commitment:
 
         return self.window.then is Then.FORCE and self.last_session(session)
 
+    @property
+    def unbound(self) -> bool:
+        """Whether every step of the group uses a role the arc never made."""
+
+        return all(
+            unbound(self.intent, self.intent.steps[number], self.entities)
+            for number in self.steps
+        )
+
 
 class _Generation:
     """One scenario's sessions being filled, and what they log."""
@@ -178,6 +184,10 @@ class _Generation:
         # Per (intent, reason), the starts' dry runs refused for it.
         self.refusals: Counter[tuple[str, str]] = Counter()
         self.arc_steps: list[ArcStepReport] = []
+        self.skipped_steps: list[SkippedStep] = []
+        # Per (intent, step) of a `one_of`, its runs that left out a refused
+        # alternative.
+        self.blocked_one_ofs: Counter[tuple[str, int]] = Counter()
 
     def fill(self, ctx: SessionContext) -> SessionReport:
         """Run the forced steps, then pick until the band or nothing fits."""
@@ -206,7 +216,7 @@ class _Generation:
                 raise ValueError(f"{pick} is not on the legal list")
 
             # As dry-run: nothing is drawn or checked a second time.
-            self._builder.commit(legal[pick].run)
+            self._commit(pick.intent, pick.instance, legal[pick])
             if pick.instance is None:
                 self._start(pick, legal[pick], ctx.index)
                 started.add((pick.intent, pick.binding))
@@ -244,7 +254,7 @@ class _Generation:
                 self._drop(commitment, str(run), commitment.gap(session))
                 continue
 
-            self._builder.commit(run.run)
+            self._commit(commitment.intent.name, commitment.instance, run)
             self._advance(commitment.instance, run, session, ArcOutcome.FORCED)
             said += count_disclosures(run.run)
 
@@ -262,8 +272,8 @@ class _Generation:
         self._started += 1
         intent = self._pack.intents[pick.intent]
 
-        if len(intent.step_groups) > 1:
-            self._pending[self._started] = _Commitment(
+        self._pend(
+            _Commitment(
                 intent,
                 self._started,
                 group=1,
@@ -271,6 +281,7 @@ class _Generation:
                 entities=run.entities,
                 previous=session,
             )
+        )
 
     def _advance(
         self,
@@ -284,13 +295,54 @@ class _Generation:
         commitment = self._pending.pop(instance)
         self._report(commitment, outcome, commitment.gap(session))
 
-        if commitment.group + 1 < len(commitment.intent.step_groups):
-            self._pending[instance] = replace(
+        self._pend(
+            replace(
                 commitment,
                 group=commitment.group + 1,
                 entities=run.entities,
                 previous=session,
             )
+        )
+
+    def _pend(self, commitment: _Commitment) -> None:
+        """Hold the arc's next step group pending, if it has one to run."""
+
+        groups = len(commitment.intent.step_groups)
+
+        # A group that can only be skipped is settled now, and the window
+        # of the one after it runs from the session the arc last ran in.
+        while commitment.group < groups and commitment.unbound:
+            for number in commitment.steps:
+                self._skip(commitment.intent.name, commitment.instance, number)
+            self._report(
+                commitment,
+                ArcOutcome.SKIPPED,
+                gap=None,
+                reason=SkipReason.ROLE_UNBOUND,
+            )
+            commitment = replace(commitment, group=commitment.group + 1)
+
+        if commitment.group < groups:
+            self._pending[commitment.instance] = commitment
+
+    def _commit(self, intent: str, instance: int | None, run: GroupRun) -> None:
+        """Add the run to the log, and what its steps met to the report."""
+
+        self._builder.commit(run.run)
+
+        # A start's instance is numbered only once it is committed.
+        number = self._started + 1 if instance is None else instance
+        for step in run.skipped:
+            self._skip(intent, number, step)
+        for step in run.blocked:
+            self.blocked_one_ofs[(intent, step)] += 1
+
+    def _skip(self, intent: str, instance: int, step: int) -> None:
+        """Report a step of an arc skipped for a role it never bound."""
+
+        self.skipped_steps.append(
+            SkippedStep(intent, instance, step, SkipReason.ROLE_UNBOUND)
+        )
 
     def _expire(self, session: int) -> None:
         """Drop each step whose window ends with the session, still unpicked."""
@@ -345,9 +397,6 @@ class _Generation:
         legal: dict[Candidate, GroupRun] = {}
 
         for intent in self._pack.intents.values():
-            if not _startable(intent):
-                continue
-
             # Every binding of its roles; one with none has the empty one.
             for binding in bindings(intent, self._builder.registry, self._pack):
                 if (intent.name, binding) in started:
@@ -395,7 +444,7 @@ class _Generation:
 
     def _dry_run(
         self, intent: LoadedIntent, binding: Binding, session: int
-    ) -> GroupRun | Refusal | FillRefusal | StepRefusal:
+    ) -> GroupRun | GroupRefusal:
         """The intent's first step group tried for the binding, or a refusal."""
 
         # Its own stream, so the same candidate draws the same values each
@@ -418,7 +467,7 @@ class _Generation:
 
     def _dry_run_due(
         self, commitment: _Commitment, session: int
-    ) -> GroupRun | Refusal | FillRefusal | StepRefusal:
+    ) -> GroupRun | GroupRefusal:
         """The arc's next step group tried as the arc left it, or a refusal."""
 
         # Its own stream, as a start's, keyed by the step rather than the
@@ -454,10 +503,3 @@ def _draw_live_caps(key: ScenarioKey, pack: LoadedPack) -> dict[str, int]:
         entity_type: stream.randint(bounds.lo, bounds.hi)
         for entity_type, bounds in sorted(pack.live_caps.items())
     }
-
-
-def _startable(intent: LoadedIntent) -> bool:
-    """Whether the loop starts the intent: one with no `one_of` step."""
-
-    # A `one_of` step's draw among its alternatives is not built yet.
-    return not any(isinstance(step, LoadedOneOf) for step in intent.steps)

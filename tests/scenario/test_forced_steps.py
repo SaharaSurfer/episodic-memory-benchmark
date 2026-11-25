@@ -25,12 +25,11 @@ from tests.packs.base.behaviour import (
     RETURN_FROM_REPAIR,
     RETURN_STEP,
     SCOPE,
+    one_camera,
     with_intents,
-    with_live_cap,
 )
 from tests.packs.base.pack import (
     ASTRONOMER,
-    CAMERA,
     OBSERVATORY,
     REFOCUS_TELESCOPE,
     TELESCOPE,
@@ -256,15 +255,7 @@ def test_a_forced_step_the_live_cap_refuses_is_dropped() -> None:
     attach_next_session = replace(
         INSTALL_AND_ATTACH, steps=(install, replace(attach, after=(1, 1)))
     )
-    pack = load(
-        with_live_cap(
-            TELESCOPE,
-            None,
-            base=with_live_cap(
-                CAMERA, (1, 1), base=with_intents(attach_next_session)
-            ),
-        )
-    )
+    pack = load(one_camera(with_intents(attach_next_session)))
     generated = generate_in_band(
         [
             INSTALL.name,

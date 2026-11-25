@@ -25,12 +25,11 @@ from tests.packs.base.behaviour import (
     REPAIR_AND_RETURN,
     RETURN_FROM_REPAIR,
     SCOPE,
+    one_camera,
     with_intents,
-    with_live_cap,
 )
 from tests.packs.base.pack import (
     ASTRONOMER,
-    CAMERA,
     INSTALL_TELESCOPE,
     OBSERVATORY,
     REFOCUS_TELESCOPE,
@@ -255,13 +254,7 @@ def test_a_due_step_the_live_cap_refuses_is_dropped_at_once() -> None:
     # One camera at most, and telescopes uncapped. The arc's camera falls
     # due in session 2, and another intent mounts one on the first
     # telescope first.
-    pack = load(
-        with_live_cap(
-            TELESCOPE,
-            None,
-            base=with_live_cap(CAMERA, (1, 1), base=with_intents(*ARC_INTENTS)),
-        )
-    )
+    pack = load(one_camera(with_intents(*ARC_INTENTS)))
     generated = generate_in_band(
         [
             INSTALL.name,

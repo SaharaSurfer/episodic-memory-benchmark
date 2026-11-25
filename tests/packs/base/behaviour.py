@@ -241,6 +241,14 @@ def with_live_cap(
     return replace(base, behaviour=replace(base.behaviour, live_caps=live_caps))
 
 
+def one_camera(base: Pack) -> Pack:
+    """`base` with one camera live at most, and telescopes uncapped."""
+
+    return with_live_cap(
+        TELESCOPE, None, base=with_live_cap(CAMERA, (1, 1), base=base)
+    )
+
+
 def without_live_cap(entity_type: str) -> Pack:
     """The synthetic pack with the type left out of its live caps."""
 

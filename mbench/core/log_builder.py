@@ -75,6 +75,20 @@ class DryRun:
             allocator=copy.copy(self._allocator),
         )
 
+    def fork(self) -> "DryRun":
+        """A run going on from this one as it is, on its own copies."""
+
+        self._check_not_refused()
+
+        forked = DryRun(
+            self._pack, self._log, self._registry, copy.copy(self._allocator)
+        )
+        # The registry and accepted commands are never changed in place, so
+        # sharing them leaves each run's later steps apart.
+        forked._accepted = self._accepted
+
+        return forked
+
     def decide(
         self, command: Command, intent_step: IntentStep | None = None
     ) -> AcceptedCommand | Refusal:

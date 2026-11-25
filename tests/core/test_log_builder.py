@@ -165,6 +165,54 @@ def _refused_run(builder: LogBuilder) -> DryRun:
     return run
 
 
+def test_a_fork_goes_on_from_the_run_and_commits_as_it() -> None:
+    builder = _builder()
+    run = builder.dry_run()
+    opened = _accepted(run, open_account(OPENED_IN))
+
+    fork = run.fork()
+    issued = _accepted(fork, issue(created_id(opened.records), ISSUED_IN))
+    builder.commit(fork)
+
+    assert fork.accepted == (opened, issued)
+    assert builder.log.accepted == (opened, issued)
+
+
+def test_steps_of_a_fork_shift_nothing_in_the_run_it_left() -> None:
+    other = open_account(ISSUED_IN, lastFour=LastFour("8203"))
+    alone = _builder()
+    _committed(alone, open_account(OPENED_IN))
+    builder = _builder()
+    run = builder.dry_run()
+    opened = _accepted(run, open_account(OPENED_IN))
+    registry = run.registry
+
+    _accepted(run.fork(), other)
+    builder.commit(run)
+
+    assert run.accepted == (opened,)
+    assert run.registry is registry
+    assert _committed(builder, other) == _committed(alone, other)
+
+
+def test_a_refused_fork_leaves_the_run_it_left_going() -> None:
+    builder = _builder()
+    run = builder.dry_run()
+
+    assert isinstance(run.fork().decide(_step_on_missing_account()), Refusal)
+    opened = _accepted(run, open_account(OPENED_IN))
+    builder.commit(run)
+
+    assert builder.log.accepted == (opened,)
+
+
+def test_forking_a_refused_run_raises() -> None:
+    run = _refused_run(_builder())
+
+    with pytest.raises(ValueError, match="refused"):
+        run.fork()
+
+
 def test_a_refusal_is_returned_and_adds_nothing_to_the_run() -> None:
     run = _builder().dry_run()
 
