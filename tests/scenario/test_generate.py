@@ -102,5 +102,7 @@ def test_the_report_holds_the_key_and_each_sessions_tier_and_band() -> None:
             for index, row in sorted(base_log.sessions.items())
             if row.tier is not None
         ),
+        # Drawn per key; what they may be is the live-cap tests' concern.
+        live_caps=report.live_caps,
     )
     assert len(report.sessions) == 8

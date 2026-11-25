@@ -1,4 +1,5 @@
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import replace
 from random import Random
 
@@ -19,7 +20,12 @@ from mbench.scenario.choosers import (
     Pick,
     SessionContext,
 )
-from mbench.scenario.intents import bindings, count_disclosures, dry_run_group
+from mbench.scenario.intents import (
+    StepRefusal,
+    bindings,
+    count_disclosures,
+    dry_run_group,
+)
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import GenerationReport, SessionReport
 
@@ -41,7 +47,8 @@ def generate(
         id_seed=fork_seed(key.seed, "ids"),
         sessions={index: SessionRow(index, tier) for index, tier in calendar},
     )
-    generation = _Generation(key, pack, builder, chooser)
+    caps = _draw_live_caps(key, pack)
+    generation = _Generation(key, pack, builder, chooser, caps)
 
     sessions = tuple(
         generation.fill(SessionContext(index, tier, tiers.band(tier), said=0))
@@ -49,7 +56,10 @@ def generate(
     )
 
     report = GenerationReport(
-        key=key, sessions=sessions, refusals=generation.refusals
+        key=key,
+        sessions=sessions,
+        live_caps=caps,
+        refusals=generation.refusals,
     )
 
     return builder.log, ChooserLog(tuple(generation.picks)), report
@@ -64,6 +74,7 @@ class _Generation:
         pack: LoadedPack,
         builder: LogBuilder,
         chooser: Chooser,
+        caps: Mapping[str, int],
     ) -> None:
         """Start with no intent started, no pick and no refusal."""
 
@@ -71,6 +82,7 @@ class _Generation:
         self._pack = pack
         self._builder = builder
         self._chooser = chooser
+        self._caps = caps
         self._chooser_stream: Random = fork_stream(key.seed, "chooser")
         self._started = 0
         self.picks: list[Pick] = []
@@ -150,7 +162,7 @@ class _Generation:
 
     def _dry_run(
         self, intent: LoadedIntent, binding: Binding, session: int
-    ) -> DryRun | Refusal | FillRefusal:
+    ) -> DryRun | Refusal | FillRefusal | StepRefusal:
         """The intent's first step group tried for the binding, or a refusal."""
 
         # Its own stream, so the same candidate draws the same values each
@@ -168,7 +180,20 @@ class _Generation:
             instance=self._started + 1,
             seed=seed,
             binding=binding,
+            caps=self._caps,
         )
+
+
+def _draw_live_caps(key: ScenarioKey, pack: LoadedPack) -> dict[str, int]:
+    """Per type with a range, the scenario's cap drawn from it."""
+
+    stream = fork_stream(key.seed, "caps")
+
+    # By name, so the draws don't hang on the order the pack declares types.
+    return {
+        entity_type: stream.randint(bounds.lo, bounds.hi)
+        for entity_type, bounds in sorted(pack.live_caps.items())
+    }
 
 
 def _startable(intent: LoadedIntent) -> bool:

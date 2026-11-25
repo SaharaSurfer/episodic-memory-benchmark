@@ -1,6 +1,7 @@
 from collections.abc import Mapping
+from enum import StrEnum, auto
 
-from mbench.core.folds.registry import Entry, Registry
+from mbench.core.folds.registry import Entry, Liveness, Registry, liveness
 from mbench.core.legality.predicate import Refusal
 from mbench.core.legality.role_filters import Verdict, judge
 from mbench.core.log_builder import DryRun, LogBuilder
@@ -26,6 +27,13 @@ from mbench.packs.spec import (
     LoadedRole,
 )
 from mbench.scenario.choosers import Binding
+
+
+class StepRefusal(StrEnum):
+    """Why generation refused a step legality would not judge, a stable code."""
+
+    # Its type already holds as many live entities as the scenario allows.
+    LIVE_CAP = auto()
 
 
 def bindings(
@@ -59,7 +67,8 @@ def dry_run_group(
     instance: int,
     seed: int,
     binding: Binding,
-) -> DryRun | Refusal | FillRefusal:
+    caps: Mapping[str, int],
+) -> DryRun | Refusal | FillRefusal | StepRefusal:
     """The steps of one group tried on copies, or why one was refused."""
 
     run = builder.dry_run()
@@ -87,6 +96,8 @@ def dry_run_group(
                     outcome = run.decide(
                         _read(step, session, bound), intent_step
                     )
+                case LoadedEventStep() if _at_cap(step, run, pack, caps):
+                    return StepRefusal.LIVE_CAP
                 case LoadedEventStep():
                     outcome = run.fill_and_decide(
                         _command(step, session, bound), factory, intent_step
@@ -98,6 +109,32 @@ def dry_run_group(
                 entities[step.creates] = _new_entity(outcome)
 
     return run
+
+
+def _at_cap(
+    step: LoadedEventStep,
+    run: DryRun,
+    pack: LoadedPack,
+    caps: Mapping[str, int],
+) -> bool:
+    """Whether the step creates an entity of a type already at its cap."""
+
+    if step.creates is None:
+        return False
+
+    entity_type = pack.action_types[step.action_type].referent_type
+    cap = caps.get(entity_type)
+    if cap is None:
+        return False
+
+    # Judged on the run's registry, so an INIT earlier in the group counts.
+    # A contested status might be live, so only a terminal one frees room.
+    held = sum(
+        entry.type == entity_type
+        and liveness(entry, pack) is not Liveness.TERMINAL
+        for entry in run.registry.entries()
+    )
+    return held >= cap
 
 
 def count_disclosures(run: DryRun) -> int:

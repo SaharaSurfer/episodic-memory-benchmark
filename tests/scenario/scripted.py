@@ -1,11 +1,13 @@
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from random import Random
 
 from hypothesis import strategies as st
 
 from mbench.config import BenchmarkConfig, Grid, Tiers
 from mbench.core.records.log import InitEvent, Log
+from mbench.packs.declared import Pack
+from mbench.packs.loader import load
 from mbench.packs.spec import LoadedPack
 from mbench.scenario.choosers import (
     Binding,
@@ -30,6 +32,14 @@ UNIFORM_CONFIG = BenchmarkConfig(
     grid=Grid(num_sessions=(4,)),
 )
 UNIFORM_KEYS = st.builds(ScenarioKey, seed=SEEDS, num_sessions=st.just(4))
+
+
+def uncapped(pack: Pack) -> LoadedPack:
+    """The pack loaded with no live caps, so none cuts a script short."""
+
+    assert pack.behaviour is not None
+
+    return load(replace(pack, behaviour=replace(pack.behaviour, live_caps={})))
 
 
 @dataclass(frozen=True)

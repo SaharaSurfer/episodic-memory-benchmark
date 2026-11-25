@@ -1,6 +1,5 @@
 from mbench.core.records.commands import ReadCommand
 from mbench.core.records.log import READ, Disclosure, IntentStep
-from mbench.packs.loader import load
 from tests.packs.base.behaviour import (
     ASK_ABOUT,
     ATTACH,
@@ -10,13 +9,13 @@ from tests.packs.base.behaviour import (
     with_intents,
 )
 from tests.packs.base.pack import ATTACH_CAMERA, INSTALL_TELESCOPE, OBSERVATORY
-from tests.scenario.scripted import First, created, generate_in_band
+from tests.scenario.scripted import First, created, generate_in_band, uncapped
 
 
 def test_a_picked_disclosure_step_reads_its_entity_with_its_framing() -> None:
     generated = generate_in_band(
         [INSTALL.name, First(ASK_ABOUT.name)],
-        load(with_intents(ASK_ABOUT)),
+        uncapped(with_intents(ASK_ABOUT)),
         (12, 20),
     )
 
@@ -53,7 +52,7 @@ def test_an_open_typed_role_binds_live_entities_of_any_type() -> None:
             First(RETIRE_LIVE.name),
             First(ATTACH.name),
         ],
-        load(with_intents(ASK_ABOUT, RETIRE_LIVE)),
+        uncapped(with_intents(ASK_ABOUT, RETIRE_LIVE)),
         (6, 7),
         num_sessions=4,
     )

@@ -25,10 +25,12 @@ class GenerationReport:
 
     key: ScenarioKey
     sessions: tuple[SessionReport, ...]
+    # Per type with a cap, the most live entities the backbone may hold.
+    live_caps: Mapping[str, int] = field(default_factory=dict)
     # Per (intent, reason), how many of its dry runs were refused for it.
     refusals: Mapping[tuple[str, str], int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Hold the refusal counts read-only."""
+        """Hold the caps and refusal counts read-only."""
 
         freeze_fields(self)

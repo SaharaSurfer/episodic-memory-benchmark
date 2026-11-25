@@ -48,6 +48,7 @@ from tests.scenario.scripted import (
     Wish,
     created,
     generate_in_band,
+    uncapped,
 )
 
 SCOPES = "scopes"
@@ -121,7 +122,7 @@ TWO_CAMERAS: tuple[Wish, ...] = (
 def test_a_step_over_an_each_role_runs_once_per_match_in_id_order() -> None:
     generated = generate_in_band(
         [INSTALL.name, INSTALL.name, SERVICE_ALL.name],
-        load(with_intents(SERVICE_ALL)),
+        uncapped(with_intents(SERVICE_ALL)),
         (6, 20),
         num_sessions=3,
     )
@@ -152,7 +153,7 @@ def test_a_step_over_an_each_role_runs_once_per_match_in_id_order() -> None:
 
 def test_a_step_over_an_each_role_binding_nothing_is_skipped() -> None:
     generated = generate_in_band(
-        [SERVICE_ALL.name], load(with_intents(SERVICE_ALL)), (6, 20)
+        [SERVICE_ALL.name], uncapped(with_intents(SERVICE_ALL)), (6, 20)
     )
 
     (install,) = _of_intent(generated.base_log, SERVICE_ALL.name)
@@ -163,7 +164,7 @@ def test_a_step_over_an_each_role_binding_nothing_is_skipped() -> None:
 
 
 def test_a_refused_expanded_step_refuses_the_whole_candidate() -> None:
-    pack = load(with_intents(REFOCUS_EVERY, RETIRE_LIVE))
+    pack = uncapped(with_intents(REFOCUS_EVERY, RETIRE_LIVE))
     installs = [INSTALL.name, INSTALL.name]
     # The ids the two installs draw, whatever is picked after them.
     installed = generate_in_band(installs, pack, (6, 7), num_sessions=4)
@@ -197,7 +198,7 @@ def test_a_refused_expanded_step_refuses_the_whole_candidate() -> None:
 def test_each_matches_do_not_multiply_the_candidates() -> None:
     generated = generate_in_band(
         [*TWO_CAMERAS, First(INSPECT_ALL.name)],
-        load(with_intents(INSPECT_ALL)),
+        uncapped(with_intents(INSPECT_ALL)),
         (6, 7),
         num_sessions=4,
     )
@@ -230,7 +231,7 @@ def test_each_matches_do_not_multiply_the_candidates() -> None:
 def test_an_each_role_with_of_reads_only_the_bound_roles_entities() -> None:
     generated = generate_in_band(
         [*TWO_CAMERAS, First(INSPECT_MOUNTED.name)],
-        load(with_intents(INSPECT_MOUNTED)),
+        uncapped(with_intents(INSPECT_MOUNTED)),
         (6, 7),
         num_sessions=4,
     )

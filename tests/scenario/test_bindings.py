@@ -41,6 +41,7 @@ from tests.scenario.scripted import (
     Wish,
     created,
     generate_in_band,
+    uncapped,
 )
 
 OTHER = "other"
@@ -124,7 +125,7 @@ def _telescope(name: str, condition: WorldValue) -> Entry:
 def test_an_intent_is_offered_once_per_entity_its_filter_passes() -> None:
     generated = _generate(
         [INSTALL.name, INSTALL.name, First(RETIRE_LIVE.name)],
-        load(with_intents(RETIRE_LIVE)),
+        uncapped(with_intents(RETIRE_LIVE)),
         num_sessions=4,
     )
 
@@ -146,7 +147,7 @@ def test_a_role_with_of_binds_only_entities_linked_to_an_earlier_one() -> None:
     # A camera on each telescope, as the attach's filter takes a bare one.
     generated = _generate(
         [INSTALL.name, INSTALL.name, First(ATTACH.name), First(ATTACH.name)],
-        load(with_intents(REFOCUS_MOUNTED)),
+        uncapped(with_intents(REFOCUS_MOUNTED)),
         num_sessions=4,
     )
 
@@ -163,7 +164,7 @@ def test_a_role_with_of_binds_only_entities_linked_to_an_earlier_one() -> None:
 def test_a_started_binding_is_not_offered_again_but_another_is() -> None:
     generated = _generate(
         [INSTALL.name, INSTALL.name, First(ATTACH_ANY.name)],
-        load(with_intents(ATTACH_ANY)),
+        uncapped(with_intents(ATTACH_ANY)),
         num_sessions=4,
     )
 
@@ -179,7 +180,7 @@ def test_a_started_binding_is_not_offered_again_but_another_is() -> None:
 
 
 def test_a_filter_whose_verdict_is_undecided_binds_nothing() -> None:
-    pack = load(with_intents(RETIRE_LIVE))
+    pack = uncapped(with_intents(RETIRE_LIVE))
     in_use = _telescope("in_use", OBSERVING)
     # Retired by one source and still in use by another: no truth to read.
     contested = _telescope("contested", Contested(OBSERVING, RETIRED))

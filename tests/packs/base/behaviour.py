@@ -229,14 +229,17 @@ def without_intent(name: str) -> Pack:
     return replace(SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, intents=kept))
 
 
-def with_live_cap(entity_type: str, bounds: LiveCapBounds | None) -> Pack:
-    """The synthetic pack with this live-cap range set for the type."""
+def with_live_cap(
+    entity_type: str,
+    bounds: LiveCapBounds | None,
+    base: Pack = SYNTHETIC_PACK,
+) -> Pack:
+    """`base`, the synthetic pack by default, with this type's range set."""
 
-    live_caps = {**BEHAVIOUR.live_caps, entity_type: bounds}
+    assert base.behaviour is not None
+    live_caps = {**base.behaviour.live_caps, entity_type: bounds}
 
-    return replace(
-        SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, live_caps=live_caps)
-    )
+    return replace(base, behaviour=replace(base.behaviour, live_caps=live_caps))
 
 
 def without_live_cap(entity_type: str) -> Pack:
