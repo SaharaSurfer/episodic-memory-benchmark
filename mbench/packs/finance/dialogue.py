@@ -23,6 +23,9 @@ OPERATOR = SpeakerBlock(
     draw=Draw.PER_SESSION,
 )
 
+# The bank's written notices, which state its changes to an account's terms.
+LETTER = "letter"
+
 # The bank's four documents tie, so a document is set only against another
 # document, and never against a speaker: a customer reads as unsure, an
 # operator as the correction.
@@ -30,7 +33,7 @@ SOURCES = (
     Source(CUSTOMER.id, SourceKind.SPEAKER, authority=1),
     Source("app_notification", SourceKind.DOCUMENT, authority=2),
     Source("email", SourceKind.DOCUMENT, authority=2),
-    Source("letter", SourceKind.DOCUMENT, authority=2),
+    Source(LETTER, SourceKind.DOCUMENT, authority=2),
     Source("statement", SourceKind.DOCUMENT, authority=2),
     Source(OPERATOR.id, SourceKind.SPEAKER, authority=3),
 )
