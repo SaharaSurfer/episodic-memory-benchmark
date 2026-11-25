@@ -1,3 +1,8 @@
+from functools import cache
+
+
+# Kept per name: equality and hashing of a name ask for it every time.
+@cache
 def normalised(name: str) -> str:
     """The name case folded, with punctuation and spaces stripped."""
 

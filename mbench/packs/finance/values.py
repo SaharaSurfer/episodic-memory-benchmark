@@ -2,6 +2,7 @@ import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from functools import cache
 from itertools import chain
 from typing import ClassVar, Self
 
@@ -217,7 +218,9 @@ class ReferenceNumber(_DigitString):
         return f"case {self.payload}"
 
 
-def _digit_lookalikes(digits: str) -> set[str]:
+# Kept per string: an anchor is compared with every one its type holds.
+@cache
+def _digit_lookalikes(digits: str) -> frozenset[str]:
     """Strings with one digit changed or two neighbours swapped."""
 
     lookalikes: set[str] = set()
@@ -232,7 +235,7 @@ def _digit_lookalikes(digits: str) -> set[str]:
         if swapped != digits:
             lookalikes.add(swapped)
 
-    return lookalikes
+    return frozenset(lookalikes)
 
 
 @dataclass(frozen=True)
