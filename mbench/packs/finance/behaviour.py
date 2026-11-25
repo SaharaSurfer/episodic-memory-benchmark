@@ -3,6 +3,7 @@ from mbench.packs.declared import (
     DROP,
     FORCE,
     Alt,
+    Behaviour,
     Created,
     DisclosureStep,
     Each,
@@ -534,4 +535,31 @@ CASE_INTENTS = (
     REPORT_CARD_FRAUD,
     APPEAL_DENIED_CASE,
     REQUEST_DEBIT_CARD,
+)
+
+# Per type, the range its live cap is drawn from. A posted transaction stays
+# live until a dispute reverses it, so any cap on transactions would block
+# every later purchase, payment and deposit; each still needs a live account.
+LIVE_CAPS = {
+    DEPOSIT_ACCOUNT: (2, 4),
+    CARD_ACCOUNT: (1, 3),
+    # About one card per account; a replacement closes the old card in the
+    # same step group.
+    PAYMENT_CARD: (2, 5),
+    # Every case arc ends in a forced close, so cases turn over.
+    SERVICE_CASE: (1, 3),
+    TRANSACTION: None,
+}
+
+# The twenty-two errands, and `ask_about`.
+BEHAVIOUR = Behaviour(
+    intents=(
+        *DEPOSIT_ACCOUNT_INTENTS,
+        *CARD_ACCOUNT_INTENTS,
+        *CARD_INTENTS,
+        *TRANSACTION_INTENTS,
+        *CASE_INTENTS,
+        ASK_ABOUT,
+    ),
+    live_caps=LIVE_CAPS,
 )

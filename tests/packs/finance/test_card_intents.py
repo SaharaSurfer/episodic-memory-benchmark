@@ -29,7 +29,7 @@ from mbench.packs.spec import (
     Then,
     Window,
 )
-from tests.packs.finance.partial import (
+from tests.packs.finance.helpers import (
     BANK,
     CLIENT,
     OPERATOR,
@@ -44,11 +44,11 @@ def _card_role(intent: str) -> LoadedRole:
 
 
 def test_a_locked_card_may_be_unlocked_by_the_client_or_stay_locked(
-    partial: LoadedPack,
+    loaded: LoadedPack,
 ) -> None:
     name = "lock_card"
 
-    assert partial.intents[name] == LoadedIntent(
+    assert loaded.intents[name] == LoadedIntent(
         name,
         roles={CARD: _card_role(name)},
         steps=(
@@ -62,7 +62,7 @@ def test_a_locked_card_may_be_unlocked_by_the_client_or_stay_locked(
             ),
         ),
     )
-    assert partial.role_filters[filter_name(name, CARD)] == RoleFilter(
+    assert loaded.role_filters[filter_name(name, CARD)] == RoleFilter(
         filter_name(name, CARD),
         PAYMENT_CARD,
         values={HAS_STATUS: frozenset({ACTIVE})},
@@ -70,10 +70,10 @@ def test_a_locked_card_may_be_unlocked_by_the_client_or_stay_locked(
 
 
 def test_replacing_a_card_closes_it_and_issues_its_replacement_at_once(
-    partial: LoadedPack,
+    loaded: LoadedPack,
 ) -> None:
     name = "replace_card"
-    intent = partial.intents[name]
+    intent = loaded.intents[name]
 
     assert intent == LoadedIntent(
         name,
@@ -98,9 +98,9 @@ def test_replacing_a_card_closes_it_and_issues_its_replacement_at_once(
         ),
     )
     # The close and the INIT share a session but write two roles, so no
-    # pair is written twice: the `partial` fixture runs that check.
+    # pair is written twice: loading the pack runs that check.
     assert intent.step_groups == ((0, 1), (2,))
-    assert partial.role_filters[filter_name(name, CARD)] == RoleFilter(
+    assert loaded.role_filters[filter_name(name, CARD)] == RoleFilter(
         filter_name(name, CARD),
         PAYMENT_CARD,
         values={HAS_STATUS: frozenset({INACTIVE, ACTIVE, LOCKED})},
@@ -108,11 +108,11 @@ def test_replacing_a_card_closes_it_and_issues_its_replacement_at_once(
 
 
 def test_a_debit_card_is_issued_on_a_live_checking_account_with_no_card(
-    partial: LoadedPack,
+    loaded: LoadedPack,
 ) -> None:
     name = "issue_debit_card"
 
-    assert partial.intents[name] == LoadedIntent(
+    assert loaded.intents[name] == LoadedIntent(
         name,
         roles={
             ACCOUNT: LoadedRole(
@@ -138,7 +138,7 @@ def test_a_debit_card_is_issued_on_a_live_checking_account_with_no_card(
             ),
         ),
     )
-    assert partial.role_filters[filter_name(name, ACCOUNT)] == RoleFilter(
+    assert loaded.role_filters[filter_name(name, ACCOUNT)] == RoleFilter(
         filter_name(name, ACCOUNT),
         DEPOSIT_ACCOUNT,
         values={KIND: frozenset({CHECKING})},

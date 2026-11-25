@@ -36,7 +36,7 @@ from mbench.packs.spec import (
     Then,
     Window,
 )
-from tests.packs.finance.partial import BANK, CLIENT, OPERATOR, filter_name
+from tests.packs.finance.helpers import BANK, CLIENT, OPERATOR, filter_name
 
 # The first alternative of every decision, approval, is drawn 4 : 1.
 APPROVAL_WEIGHT = 4
@@ -102,11 +102,11 @@ def _close() -> LoadedEventStep:
 
 
 def test_a_dispute_reverses_the_charge_if_approved(
-    partial: LoadedPack,
+    loaded: LoadedPack,
 ) -> None:
     name = "dispute_a_charge"
 
-    assert partial.intents[name] == LoadedIntent(
+    assert loaded.intents[name] == LoadedIntent(
         name,
         roles={TXN: LoadedRole(TRANSACTION, filter=filter_name(name, TXN))},
         steps=(
@@ -121,7 +121,7 @@ def test_a_dispute_reverses_the_charge_if_approved(
             _close(),
         ),
     )
-    assert partial.role_filters[filter_name(name, TXN)] == RoleFilter(
+    assert loaded.role_filters[filter_name(name, TXN)] == RoleFilter(
         filter_name(name, TXN),
         TRANSACTION,
         values={HAS_STATUS: frozenset({POSTED})},
@@ -129,10 +129,10 @@ def test_a_dispute_reverses_the_charge_if_approved(
 
 
 def test_a_fraud_report_has_the_bank_lock_the_card_as_the_case_opens(
-    partial: LoadedPack,
+    loaded: LoadedPack,
 ) -> None:
     name = "report_card_fraud"
-    intent = partial.intents[name]
+    intent = loaded.intents[name]
 
     assert intent == LoadedIntent(
         name,
@@ -146,7 +146,7 @@ def test_a_fraud_report_has_the_bank_lock_the_card_as_the_case_opens(
         ),
     )
     assert intent.step_groups == ((0, 1), (2,), (3,), (4,))
-    assert partial.role_filters[filter_name(name, CARD)] == RoleFilter(
+    assert loaded.role_filters[filter_name(name, CARD)] == RoleFilter(
         filter_name(name, CARD),
         PAYMENT_CARD,
         values={HAS_STATUS: frozenset({ACTIVE})},
@@ -154,11 +154,11 @@ def test_a_fraud_report_has_the_bank_lock_the_card_as_the_case_opens(
 
 
 def test_an_appeal_has_the_client_reopen_a_denied_case_for_a_decision(
-    partial: LoadedPack,
+    loaded: LoadedPack,
 ) -> None:
     name = "appeal_denied_case"
 
-    assert partial.intents[name] == LoadedIntent(
+    assert loaded.intents[name] == LoadedIntent(
         name,
         roles={CASE: LoadedRole(SERVICE_CASE, filter=filter_name(name, CASE))},
         steps=(
@@ -166,7 +166,7 @@ def test_an_appeal_has_the_client_reopen_a_denied_case_for_a_decision(
             _decision(Eta(3, 30)),
         ),
     )
-    assert partial.role_filters[filter_name(name, CASE)] == RoleFilter(
+    assert loaded.role_filters[filter_name(name, CASE)] == RoleFilter(
         filter_name(name, CASE),
         SERVICE_CASE,
         values={HAS_STATUS: frozenset({DENIED})},
@@ -174,11 +174,11 @@ def test_an_appeal_has_the_client_reopen_a_denied_case_for_a_decision(
 
 
 def test_a_debit_card_request_issues_the_card_only_on_approval(
-    partial: LoadedPack,
+    loaded: LoadedPack,
 ) -> None:
     name = "request_debit_card"
 
-    assert partial.intents[name] == LoadedIntent(
+    assert loaded.intents[name] == LoadedIntent(
         name,
         roles={
             ACCOUNT: LoadedRole(
@@ -212,7 +212,7 @@ def test_a_debit_card_request_issues_the_card_only_on_approval(
             ),
         ),
     )
-    assert partial.role_filters[filter_name(name, ACCOUNT)] == RoleFilter(
+    assert loaded.role_filters[filter_name(name, ACCOUNT)] == RoleFilter(
         filter_name(name, ACCOUNT),
         DEPOSIT_ACCOUNT,
         values={KIND: frozenset({CHECKING})},
@@ -222,17 +222,17 @@ def test_a_debit_card_request_issues_the_card_only_on_approval(
 
 
 def test_asking_about_binds_any_live_entity_with_the_operator_as_source(
-    partial: LoadedPack,
+    loaded: LoadedPack,
 ) -> None:
     name = "ask_about"
 
-    assert partial.intents[name] == LoadedIntent(
+    assert loaded.intents[name] == LoadedIntent(
         name,
         roles={ENTITY: LoadedRole(None, filter=filter_name(name, ENTITY))},
         steps=(
             LoadedDisclosureStep(ENTITY, initiator=CLIENT, source=OPERATOR),
         ),
     )
-    assert partial.role_filters[filter_name(name, ENTITY)] == RoleFilter(
+    assert loaded.role_filters[filter_name(name, ENTITY)] == RoleFilter(
         filter_name(name, ENTITY), None, live=True
     )

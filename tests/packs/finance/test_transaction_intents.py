@@ -28,7 +28,7 @@ from mbench.packs.spec import (
     Then,
     Window,
 )
-from tests.packs.finance.partial import (
+from tests.packs.finance.helpers import (
     BANK,
     CLIENT,
     account_filter,
@@ -69,39 +69,39 @@ def _settling() -> LoadedEventStep:
     ],
 )
 def test_the_bank_posts_a_transaction_to_a_live_account(
-    partial: LoadedPack, name: str, account_type: str, action_type: str
+    loaded: LoadedPack, name: str, account_type: str, action_type: str
 ) -> None:
-    assert partial.intents[name] == LoadedIntent(
+    assert loaded.intents[name] == LoadedIntent(
         name,
         roles={ACCOUNT: account_role(name, account_type)},
         steps=(_posting(name, action_type, BANK),),
     )
-    assert partial.role_filters[filter_name(name, ACCOUNT)] == (
+    assert loaded.role_filters[filter_name(name, ACCOUNT)] == (
         account_filter(name, account_type, live=True)
     )
 
 
 def test_a_sent_payment_is_settled_by_the_bank_in_the_next_session(
-    partial: LoadedPack,
+    loaded: LoadedPack,
 ) -> None:
     name = "send_payment"
 
-    assert partial.intents[name] == LoadedIntent(
+    assert loaded.intents[name] == LoadedIntent(
         name,
         roles={ACCOUNT: account_role(name, DEPOSIT_ACCOUNT)},
         steps=(_posting(name, SEND_PAYMENT, CLIENT), _settling()),
     )
-    assert partial.role_filters[filter_name(name, ACCOUNT)] == (
+    assert loaded.role_filters[filter_name(name, ACCOUNT)] == (
         account_filter(name, DEPOSIT_ACCOUNT, live=True)
     )
 
 
 def test_a_scheduled_payment_is_processed_no_earlier_than_its_date(
-    partial: LoadedPack,
+    loaded: LoadedPack,
 ) -> None:
     name = "schedule_payment"
 
-    assert partial.intents[name] == LoadedIntent(
+    assert loaded.intents[name] == LoadedIntent(
         name,
         roles={ACCOUNT: account_role(name, DEPOSIT_ACCOUNT)},
         steps=(
@@ -117,17 +117,17 @@ def test_a_scheduled_payment_is_processed_no_earlier_than_its_date(
             _settling(),
         ),
     )
-    assert partial.role_filters[filter_name(name, ACCOUNT)] == (
+    assert loaded.role_filters[filter_name(name, ACCOUNT)] == (
         account_filter(name, DEPOSIT_ACCOUNT, live=True)
     )
 
 
 def test_a_scheduled_payment_is_cancelled_by_an_intent_of_its_own(
-    partial: LoadedPack,
+    loaded: LoadedPack,
 ) -> None:
     name = "cancel_scheduled_payment"
 
-    assert partial.intents[name] == LoadedIntent(
+    assert loaded.intents[name] == LoadedIntent(
         name,
         roles={TXN: LoadedRole(TRANSACTION, filter=filter_name(name, TXN))},
         steps=(
@@ -136,7 +136,7 @@ def test_a_scheduled_payment_is_cancelled_by_an_intent_of_its_own(
             ),
         ),
     )
-    assert partial.role_filters[filter_name(name, TXN)] == RoleFilter(
+    assert loaded.role_filters[filter_name(name, TXN)] == RoleFilter(
         filter_name(name, TXN),
         TRANSACTION,
         values={HAS_STATUS: frozenset({SCHEDULED})},
