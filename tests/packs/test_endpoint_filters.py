@@ -210,19 +210,16 @@ def test_an_unchecked_link_loads_and_names_no_filter() -> None:
     assert step.filters == {}
 
 
-@pytest.mark.parametrize(
-    "neighbour",
-    [pytest.param(Existing(TELESCOPE, where=live), id="live"), *UNNAMEABLE],
-)
-def test_a_mutate_steps_link_names_no_filter_and_is_never_refused(
+@pytest.mark.parametrize("neighbour", UNNAMEABLE)
+def test_a_mutate_steps_link_is_left_to_the_step_fit_check(
     neighbour: Role,
 ) -> None:
     intent = _repairing(neighbour)
 
-    loaded = load(with_intents(intent))
+    error = load_error(with_intents(intent))
 
-    step = loaded_event_step(loaded.intents[intent.name].steps[0])
-    assert step.filters == {}
+    # A MUTATE step may name no link, whatever its role's filter.
+    assert error.checks == {Check.STEP_FITS_ACTION_TYPE}
 
 
 @pytest.mark.parametrize("scope", UNNAMEABLE)

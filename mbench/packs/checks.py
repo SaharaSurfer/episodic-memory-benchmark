@@ -21,6 +21,7 @@ from mbench.packs.declared import (
     DisclosureStep,
     Each,
     EventStep,
+    Existing,
     Init,
     Intent,
     IntentStep,
@@ -188,6 +189,13 @@ class Check(Enum):
         "a live cap's range has `1 <= lo <= hi`, so every cap drawn is a"
         " number of entities and lets at least one of its type live"
     )
+    STEP_FITS_ACTION_TYPE = (
+        "every event step fits its ActionType: an INIT step `creates` and a"
+        " MUTATE step acts on a `referent`, never both; the referent is a role"
+        " of the ActionType's type, which a role open to `ANY` has only if its"
+        " filter fixes it; and each link the step names, on an INIT only, is"
+        " one its type declares, to a role of a type the link may point at"
+    )
     EVERY_ACTION_TYPE_USED = (
         "every ActionType appears in some intent's event step, an"
         " alternative's included, so every ActionType can occur; judged only"
@@ -347,6 +355,7 @@ def _run_checks(resolved: _ResolvedPack) -> None:
             _eta_read_failures(resolved),
             _each_type_failures(resolved),
             _endpoint_filter_failures(resolved),
+            _step_fit_failures(resolved),
             _live_cap_failures(resolved),
             _unused_action_type_failures(resolved),
         )
@@ -922,6 +931,82 @@ def _endpoint_filter_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
                     yield Failure(
                         Check.ENDPOINT_FILTER_NAMEABLE, (*where, link)
                     )
+
+
+def _step_fit_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+    """Each event step whose shape, referent or links don't fit its type."""
+
+    actions = {
+        action.name: action
+        for typed in resolved.actions.values()
+        for action in typed
+    }
+
+    for intent in resolved.pack.intents:
+        role_types = _role_types(intent, resolved.blocks)
+        for where, step in _placed_steps(intent):
+            if isinstance(step, EventStep):
+                yield from _unfit(
+                    where, step, actions[step.action_type], role_types, resolved
+                )
+
+
+def _unfit(
+    where: tuple[str, ...],
+    step: EventStep,
+    action: ActionType,
+    role_types: Mapping[str, frozenset[str]],
+    resolved: _ResolvedPack,
+) -> Iterator[Failure]:
+    """The ways the step doesn't fit its ActionType, one failure each."""
+
+    is_init = isinstance(action, InitAction)
+    # The shape alone, as a step of the wrong shape has no referent or new
+    # entity to judge.
+    shape = (step.creates is not None, step.referent is not None)
+    if shape != (is_init, not is_init):
+        yield Failure(Check.STEP_FITS_ACTION_TYPE, (*where, step.action_type))
+        return
+
+    # A role of unknown type, created by a step of the wrong shape, is
+    # reported at that step.
+    if step.referent is not None and role_types.get(
+        step.referent, frozenset({action.referent_type})
+    ) != {action.referent_type}:
+        yield Failure(Check.STEP_FITS_ACTION_TYPE, (*where, step.referent))
+
+    # Links are the new entity's, so a MUTATE step has none to name.
+    links = resolved.blocks[action.referent_type].links if is_init else {}
+    for link, role in step.linked_roles.items():
+        # A role of unknown type is reported where it is created.
+        types = role_types.get(role, frozenset())
+        if link not in links or not types <= links[link]:
+            yield Failure(Check.STEP_FITS_ACTION_TYPE, (*where, link))
+
+
+def _role_types(
+    intent: Intent, blocks: Mapping[str, TypeBlock]
+) -> dict[str, frozenset[str]]:
+    """Per role of a known type, the types its entity may be of."""
+
+    found: dict[str, frozenset[str]] = {}
+
+    for name, candidates in _role_blocks(intent, blocks).items():
+        role = intent.roles.get(name)
+        # An `Each` role left open is the `Each` type check's to report.
+        if isinstance(role, Each) and role.entity_type is ANY:
+            continue
+        # An `Existing` one is of every type its filter's values let it be.
+        if isinstance(role, Existing) and role.entity_type is ANY:
+            values = {} if role.where is None else role.where.values
+            candidates = tuple(
+                block
+                for block in candidates
+                if not any(_value_failures(values, (block,)))
+            )
+        found[name] = frozenset(block.name for block in candidates)
+
+    return found
 
 
 def _live_cap_failures(resolved: _ResolvedPack) -> Iterator[Failure]:

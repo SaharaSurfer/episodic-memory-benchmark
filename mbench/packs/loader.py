@@ -1,5 +1,4 @@
-from collections.abc import Iterable, Iterator, Mapping, Set
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping
 
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.checks import check_pack
@@ -90,8 +89,7 @@ def load(pack: Pack) -> LoadedPack:
             dialogue.sources,
         ),
         intents={
-            intent.name: _loaded_intent(intent, init_types)
-            for intent in pack.intents
+            intent.name: _loaded_intent(intent) for intent in pack.intents
         },
         live_caps={
             entity_type: _live_cap_range(bounds)
@@ -274,9 +272,7 @@ def _created_type(
     )
 
 
-def _loaded_intent(
-    intent: Intent, init_types: Mapping[str, str]
-) -> LoadedIntent:
+def _loaded_intent(intent: Intent) -> LoadedIntent:
     """The intent with its roles' types and its steps, in order."""
 
     # A created role is filled by its step, not by a binding.
@@ -285,14 +281,12 @@ def _loaded_intent(
         for name, role in intent.roles.items()
         if not isinstance(role, Created)
     }
-    named = _EndpointNames(
-        filters={
-            name: _filter_name(intent, name)
-            for name, role in intent.roles.items()
-            if role.where is not None
-        },
-        inits=init_types.keys(),
-    )
+    # Per role with a filter, the filter's name.
+    filters = {
+        name: _filter_name(intent, name)
+        for name, role in intent.roles.items()
+        if role.where is not None
+    }
 
     return LoadedIntent(
         intent.name,
@@ -300,18 +294,10 @@ def _loaded_intent(
             name: LoadedRole(_loaded_type(role), each=isinstance(role, Each))
             for name, role in bound.items()
         },
-        steps=tuple(_loaded_intent_step(step, named) for step in intent.steps),
+        steps=tuple(
+            _loaded_intent_step(step, filters) for step in intent.steps
+        ),
     )
-
-
-@dataclass(frozen=True)
-class _EndpointNames:
-    """What an INIT step needs to name its endpoints' filters."""
-
-    # Per role with a filter, the filter's name.
-    filters: Mapping[str, str]
-    # The ActionTypes whose steps name their endpoints' filters.
-    inits: Set[str]
 
 
 def _framings(
@@ -344,16 +330,16 @@ def _framings(
 
 
 def _loaded_intent_step(
-    step: IntentStep, named: _EndpointNames
+    step: IntentStep, filters: Mapping[str, str]
 ) -> LoadedIntentStep:
     """The step, or the `one_of` with each alternative's steps, for the core."""
 
     if not isinstance(step, OneOf):
-        return _loaded_step(step, named)
+        return _loaded_step(step, filters)
 
     alternatives = tuple(
         LoadedAlt(
-            tuple(_loaded_step(inner, named) for inner in alternative.steps),
+            tuple(_loaded_step(inner, filters) for inner in alternative.steps),
             weight=alternative.weight,
         )
         for alternative in step.alternatives
@@ -362,7 +348,7 @@ def _loaded_intent_step(
     return LoadedOneOf(alternatives, window=_window(step), eta=_eta(step))
 
 
-def _loaded_step(step: Step, named: _EndpointNames) -> LoadedStep:
+def _loaded_step(step: Step, filters: Mapping[str, str]) -> LoadedStep:
     """The step's ActionType or role, its roles and framing, for the core."""
 
     if isinstance(step, DisclosureStep):
@@ -380,24 +366,23 @@ def _loaded_step(step: Step, named: _EndpointNames) -> LoadedStep:
         referent=step.referent,
         creates=step.creates,
         links=step.linked_roles,
-        filters=_endpoint_filters(step, named),
+        filters=_endpoint_filters(step, filters),
         source=step.source,
         window=_window(step),
         eta=_eta(step),
     )
 
 
-def _endpoint_filters(step: EventStep, named: _EndpointNames) -> dict[str, str]:
-    """Per checked link of an INIT step, its role's filter, if it has one."""
+def _endpoint_filters(
+    step: EventStep, filters: Mapping[str, str]
+) -> dict[str, str]:
+    """Per checked link of the step, its role's filter, if it has one."""
 
-    # A MUTATE's command names no endpoint, so no filter either.
-    if step.action_type not in named.inits:
-        return {}
-
+    # Only an INIT step names links, as the step fit check refuses the rest.
     return {
-        link: named.filters[role]
+        link: filters[role]
         for link, role in step.checked_links.items()
-        if role in named.filters
+        if role in filters
     }
 
 

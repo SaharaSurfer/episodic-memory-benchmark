@@ -17,6 +17,7 @@ from mbench.packs.declared import (
     from_value,
     live,
     of,
+    value,
 )
 from mbench.packs.loader import load
 from mbench.packs.spec import (
@@ -44,6 +45,7 @@ from tests.packs.base.loaded import loaded_event_step
 from tests.packs.base.pack import (
     ASTRONOMER,
     CAMERA,
+    CONDITION,
     INSTALL_TELESCOPE,
     MIRROR_SIZE,
     OBSERVATORY,
@@ -58,6 +60,7 @@ from tests.packs.base.samplers import (
     INSTALLED_ON,
     drawing_the_install_day,
 )
+from tests.packs.base.values import OBSERVING
 
 CAMERAS = "cameras"
 SPARE = "spare"
@@ -290,9 +293,10 @@ def test_from_value_on_a_created_role_reads_its_inits_type() -> None:
 
 
 def test_from_value_on_a_role_of_any_type_reads_the_type_having_it() -> None:
+    # Only a telescope has a condition, so the open role fits its steps.
     intent = replace(
         _returning(eta=(from_value(INSTALLED_ON), None)),
-        roles={SCOPE: Existing(ANY)},
+        roles={SCOPE: Existing(ANY, where=value(CONDITION, OBSERVING))},
     )
 
     step = load(_dated(intent)).intents[intent.name].steps[1]
