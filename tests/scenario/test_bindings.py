@@ -1,13 +1,12 @@
 from collections import Counter
 from collections.abc import Iterable
 
-from mbench.config import BenchmarkConfig, Grid, Tiers
 from mbench.core.folds.registry import Entry, Registry, Stamped
 from mbench.core.records.frozen import freeze
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import InitEvent, Log
+from mbench.core.records.log import Log
 from mbench.core.values.contested import Contested, WorldValue
-from mbench.packs.declared import ANY, EventStep, Existing, Intent, live, of
+from mbench.packs.declared import ANY, EventStep, Existing, Intent, of
 from mbench.packs.loader import load
 from mbench.packs.spec import LoadedPack
 from mbench.scenario.choosers import Binding, Uniform
@@ -18,7 +17,7 @@ from tests.packs.base.behaviour import (
     ATTACH,
     CAMERA_ROLE,
     INSTALL,
-    LOGBOOK,
+    RETIRE_LIVE,
     SCOPE,
     with_intents,
 )
@@ -29,39 +28,25 @@ from tests.packs.base.pack import (
     CONDITION,
     INSTALL_TELESCOPE,
     MOUNTED_ON,
-    OBSERVATORY,
     REFOCUS_TELESCOPE,
-    RETIRE_TELESCOPE,
     TELESCOPE,
 )
 from tests.packs.base.values import OBSERVING, RETIRED
 from tests.scenario.scripted import (
+    UNIFORM_CONFIG,
     First,
     Generated,
     Offer,
     Recording,
     Wish,
-    generate_scripted,
+    created,
+    generate_in_band,
 )
 
 OTHER = "other"
 
 REFOCUS_STEP = EventStep(
     REFOCUS_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name
-)
-
-# The observatory retires a telescope still in use.
-RETIRE_LIVE = Intent(
-    "retire_live",
-    roles={SCOPE: Existing(TELESCOPE, where=live)},
-    steps=(
-        EventStep(
-            RETIRE_TELESCOPE,
-            referent=SCOPE,
-            initiator=OBSERVATORY.name,
-            source=LOGBOOK,
-        ),
-    ),
 )
 
 # The astronomer mounts a camera on any telescope, one with a camera
@@ -98,22 +83,14 @@ REFOCUS_BESIDE = Intent(
     steps=(REFOCUS_STEP,),
 )
 
-# A band only installing a telescope fills, so each install is a session.
-INSTALL_BAND = BenchmarkConfig(
-    pack="synthetic",
-    tiers=Tiers(edges=(6, 7), mix=(1,)),
-    grid=Grid(num_sessions=(1,)),
-)
-
 
 def _generate(
     script: Iterable[Wish], pack: LoadedPack, num_sessions: int
 ) -> Generated:
-    """Generate with every session in the install band, picking as scripted."""
+    """Generate as scripted, in a band only an install fills."""
 
-    return generate_scripted(
-        script, pack, INSTALL_BAND, ScenarioKey(1, num_sessions)
-    )
+    # So each install is a session of its own.
+    return generate_in_band(script, pack, (6, 7), num_sessions)
 
 
 def _bindings(offer: Offer, intent: Intent) -> list[Binding]:
@@ -132,20 +109,10 @@ def _first_offer(generated: Generated, session: int) -> Offer:
     return next(offer for offer in generated.offers if offer.session == session)
 
 
-def _created(base_log: Log, action_type: str) -> list[InitEvent]:
-    """The INIT events of the ActionType, in log order."""
-
-    return [
-        record
-        for record in base_log.records
-        if isinstance(record, InitEvent) and record.action_type == action_type
-    ]
-
-
 def _telescopes(base_log: Log) -> set[Binding]:
     """A binding of each telescope installed."""
 
-    return {(event.new_id,) for event in _created(base_log, INSTALL_TELESCOPE)}
+    return {(event.new_id,) for event in created(base_log, INSTALL_TELESCOPE)}
 
 
 def _telescope(name: str, condition: WorldValue) -> Entry:
@@ -183,7 +150,7 @@ def test_a_role_with_of_binds_only_entities_linked_to_an_earlier_one() -> None:
         num_sessions=4,
     )
 
-    cameras = _created(generated.base_log, ATTACH_CAMERA)
+    cameras = created(generated.base_log, ATTACH_CAMERA)
     session_4 = _first_offer(generated, session=4)
 
     # Each telescope with its own camera, never the other's.
@@ -221,14 +188,6 @@ def test_a_filter_whose_verdict_is_undecided_binds_nothing() -> None:
     assert bindings(pack.intents[RETIRE_LIVE.name], registry, pack) == (
         (in_use.id,),
     )
-
-
-# Sessions long enough for telescopes and cameras to pile up.
-UNIFORM_CONFIG = BenchmarkConfig(
-    pack="synthetic",
-    tiers=Tiers(edges=(4, 8, 12, 16), mix=(1, 2, 1)),
-    grid=Grid(num_sessions=(8,)),
-)
 
 
 def test_uniform_picks_an_intent_alike_however_many_bindings_it_has() -> None:

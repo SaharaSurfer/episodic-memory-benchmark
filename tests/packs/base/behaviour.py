@@ -1,11 +1,13 @@
 from dataclasses import replace
 
 from mbench.packs.declared import (
+    ANY,
     DROP,
     FORCE,
     Alt,
     Behaviour,
     Created,
+    DisclosureStep,
     EventStep,
     Existing,
     Intent,
@@ -249,3 +251,30 @@ def without_live_cap(entity_type: str) -> Pack:
     return replace(
         SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, live_caps=live_caps)
     )
+
+
+# Intents outside the behaviour, for tests to add with `with_intents`.
+
+# The observatory retires a telescope still in use.
+RETIRE_LIVE = Intent(
+    "retire_live",
+    roles={SCOPE: Existing(TELESCOPE, where=live)},
+    steps=(
+        EventStep(
+            RETIRE_TELESCOPE,
+            referent=SCOPE,
+            initiator=OBSERVATORY.name,
+            source=LOGBOOK,
+        ),
+    ),
+)
+
+SUBJECT = "subject"
+# The observatory asks its logbook all it holds on any live entity.
+ASK_ABOUT = Intent(
+    "ask_about",
+    roles={SUBJECT: Existing(ANY, where=live)},
+    steps=(
+        DisclosureStep(SUBJECT, initiator=OBSERVATORY.name, source=LOGBOOK),
+    ),
+)

@@ -2,8 +2,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from random import Random
 
-from mbench.config import BenchmarkConfig
-from mbench.core.records.log import Log
+from hypothesis import strategies as st
+
+from mbench.config import BenchmarkConfig, Grid, Tiers
+from mbench.core.records.log import InitEvent, Log
 from mbench.packs.spec import LoadedPack
 from mbench.scenario.choosers import (
     Binding,
@@ -15,6 +17,19 @@ from mbench.scenario.choosers import (
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import GenerationReport
+
+SEEDS = st.integers(min_value=0, max_value=2**64 - 1)
+
+# Bands the synthetic pack can fill under Uniform: the mount codes run out
+# after three telescopes, and the errands bound to them keep the later
+# sessions going. The levels need not be the config's: the key alone says
+# how many sessions.
+UNIFORM_CONFIG = BenchmarkConfig(
+    pack="synthetic",
+    tiers=Tiers(edges=(4, 8, 12, 16), mix=(1, 2, 1)),
+    grid=Grid(num_sessions=(4,)),
+)
+UNIFORM_KEYS = st.builds(ScenarioKey, seed=SEEDS, num_sessions=st.just(4))
 
 
 @dataclass(frozen=True)
@@ -136,3 +151,34 @@ def generate_scripted(
     # A wish left over means the loop stopped before the test meant it to.
     assert chooser.done
     return Generated(*outputs, offers=chooser.offers)
+
+
+def generate_in_band(
+    script: Iterable[Wish],
+    pack: LoadedPack,
+    band: tuple[int, int],
+    num_sessions: int = 1,
+    seed: int = 1,
+) -> Generated:
+    """Generate with every session in the band, picking as scripted."""
+
+    low, high = band
+    config = BenchmarkConfig(
+        pack="synthetic",
+        tiers=Tiers(edges=(low, high), mix=(1,)),
+        grid=Grid(num_sessions=(1,)),
+    )
+
+    return generate_scripted(
+        script, pack, config, ScenarioKey(seed, num_sessions)
+    )
+
+
+def created(base_log: Log, action_type: str) -> list[InitEvent]:
+    """The INIT events of the ActionType, in log order."""
+
+    return [
+        record
+        for record in base_log.records
+        if isinstance(record, InitEvent) and record.action_type == action_type
+    ]

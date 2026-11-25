@@ -4,7 +4,11 @@ from mbench.core.folds.registry import Entry, Registry
 from mbench.core.legality.predicate import Refusal
 from mbench.core.legality.role_filters import Verdict, judge
 from mbench.core.log_builder import DryRun, LogBuilder
-from mbench.core.records.commands import InitCommand, MutateCommand
+from mbench.core.records.commands import (
+    InitCommand,
+    MutateCommand,
+    ReadCommand,
+)
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
     AcceptedCommand,
@@ -14,6 +18,7 @@ from mbench.core.records.log import (
 )
 from mbench.core.values.factory import Factory, FillRefusal
 from mbench.packs.spec import (
+    LoadedDisclosureStep,
     LoadedEventStep,
     LoadedIntent,
     LoadedPack,
@@ -68,20 +73,27 @@ def dry_run_group(
 
     for number in group:
         step = intent.steps[number]
-        if not isinstance(step, LoadedEventStep):
-            raise NotImplementedError(
-                f"{type(step).__name__} of {intent.name} is not dry-run yet"
-            )
+        intent_step = IntentStep(intent.name, number, instance)
 
-        outcome = run.fill_and_decide(
-            _command(step, session, entities),
-            factory,
-            IntentStep(intent.name, number, instance),
-        )
+        outcome: AcceptedCommand | Refusal | FillRefusal
+        match step:
+            case LoadedDisclosureStep():
+                # A READ states values already held, so nothing is drawn.
+                outcome = run.decide(
+                    _read(step, session, entities), intent_step
+                )
+            case LoadedEventStep():
+                outcome = run.fill_and_decide(
+                    _command(step, session, entities), factory, intent_step
+                )
+            case _:
+                raise NotImplementedError(
+                    f"{type(step).__name__} of {intent.name} is not dry-run yet"
+                )
         if not isinstance(outcome, AcceptedCommand):
             return outcome
 
-        if step.creates is not None:
+        if isinstance(step, LoadedEventStep) and step.creates is not None:
             entities[step.creates] = _new_entity(outcome)
 
     return run
@@ -116,6 +128,19 @@ def _binds(
         pack.role_filters[role.filter], entry, registry, pack, bound
     )
     return verdict is Verdict.PASS
+
+
+def _read(
+    step: LoadedDisclosureStep, session: int, entities: dict[str, NodeId]
+) -> ReadCommand:
+    """The READ of the role's entity, by the step's source and initiator."""
+
+    return ReadCommand(
+        session,
+        step.initiator,
+        step.source,
+        entity=entities[step.role],
+    )
 
 
 def _command(
