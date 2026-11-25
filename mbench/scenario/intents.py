@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum, auto
 
@@ -40,6 +40,8 @@ class StepRefusal(StrEnum):
 
     # Its type already holds as many live entities as the scenario allows.
     LIVE_CAP = auto()
+    # The session dates could not meet the constraints with it in the log.
+    DATE_INFEASIBLE = auto()
 
 
 class SkipReason(StrEnum):
@@ -50,6 +52,10 @@ class SkipReason(StrEnum):
 
 
 type GroupRefusal = Refusal | FillRefusal | StepRefusal
+
+# Whether a run whose steps passed can be dated, given the entities its
+# roles stand for by its end.
+type DateTest = Callable[[DryRun, Mapping[str, NodeId]], bool]
 
 
 @dataclass(frozen=True)
@@ -110,6 +116,7 @@ def dry_run_group(
     seed: int,
     entities: Mapping[str, NodeId],
     caps: Mapping[str, int],
+    date_test: DateTest,
 ) -> GroupRun | GroupRefusal:
     """The steps of one group tried on copies, or why one was refused."""
 
@@ -128,9 +135,12 @@ def dry_run_group(
         # it is.
         _each_matches(intent, builder.registry, pack, entities),
     )
-    trial = _Trial(pack, intent, session, instance, caps)
+    trial = _Trial(pack, intent, session, instance, caps, date_test)
     skipped: list[int] = []
     blocked: list[int] = []
+    # Whether the run as it stands already passed the date test, as a
+    # `one_of`'s drawn alternative did.
+    dated = False
 
     for number in group:
         step = intent.steps[number]
@@ -146,6 +156,7 @@ def dry_run_group(
                 skipped.append(number)
             if drawn.blocked:
                 blocked.append(number)
+            dated = True
             continue
 
         outcome = trial.run_step(step, number, attempt)
@@ -153,6 +164,11 @@ def dry_run_group(
             skipped.append(number)
         elif outcome is not None:
             return outcome
+        dated = False
+
+    # Only once its steps pass, as the dates read what they drew.
+    if not dated and not date_test(attempt.run, attempt.roles):
+        return StepRefusal.DATE_INFEASIBLE
 
     return GroupRun(attempt.run, attempt.roles, tuple(skipped), tuple(blocked))
 
@@ -221,6 +237,7 @@ class _Trial:
     session: int
     instance: int
     caps: Mapping[str, int]
+    date_test: DateTest
 
     def draw(
         self, step: LoadedOneOf, number: int, attempt: _Attempt, seed: int
@@ -240,13 +257,18 @@ class _Trial:
                 attempt.each,
             )
             outcome = self.run_alternative(alternative, number, branch)
-            if isinstance(outcome, bool):
-                tried.append((alternative, branch, outcome))
-            else:
+            if not isinstance(outcome, bool):
                 refusals.append(outcome)
+            elif not self.date_test(branch.run, branch.roles):
+                refusals.append(StepRefusal.DATE_INFEASIBLE)
+            else:
+                tried.append((alternative, branch, outcome))
 
-        # With none passing, the first alternative's refusal stands for all.
+        # With none passing, one refused by its dates alone may pass in a
+        # later session, so it stands for all; else the first refusal does.
         if not tried:
+            if StepRefusal.DATE_INFEASIBLE in refusals:
+                return StepRefusal.DATE_INFEASIBLE
             return refusals[0]
 
         stream = fork_stream(seed, "one_of", number)

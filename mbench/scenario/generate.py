@@ -1,15 +1,29 @@
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from random import Random
 
 from mbench.config import Band, BenchmarkConfig
-from mbench.core.log_builder import LogBuilder
+from mbench.core.dates import (
+    PlannedStep,
+    feasible,
+    log_constraints,
+    planned_constraints,
+)
+from mbench.core.log_builder import DryRun, LogBuilder
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log, SessionRow
 from mbench.core.records.seeds import fork_seed, fork_stream
-from mbench.packs.spec import LoadedIntent, LoadedPack, Then, Window
+from mbench.packs.spec import (
+    LoadedDisclosureStep,
+    LoadedEventStep,
+    LoadedIntent,
+    LoadedIntentStep,
+    LoadedPack,
+    Then,
+    Window,
+)
 from mbench.scenario.calendar import plan_calendar
 from mbench.scenario.choosers import (
     Binding,
@@ -21,9 +35,11 @@ from mbench.scenario.choosers import (
     SessionContext,
 )
 from mbench.scenario.intents import (
+    DateTest,
     GroupRefusal,
     GroupRun,
     SkipReason,
+    StepRefusal,
     bindings,
     bound_roles,
     count_disclosures,
@@ -59,7 +75,7 @@ def generate(
         sessions={index: SessionRow(index, tier) for index, tier in calendar},
     )
     caps = _draw_live_caps(key, pack)
-    generation = _Generation(key, pack, builder, chooser, caps)
+    generation = _Generation(key, pack, builder, chooser, caps, len(calendar))
 
     sessions = tuple(
         generation.fill(SessionContext(index, tier, tiers.band(tier), said=0))
@@ -168,6 +184,7 @@ class _Generation:
         builder: LogBuilder,
         chooser: Chooser,
         caps: Mapping[str, int],
+        num_sessions: int,
     ) -> None:
         """Start with no intent started, no pick and no refusal."""
 
@@ -176,6 +193,7 @@ class _Generation:
         self._builder = builder
         self._chooser = chooser
         self._caps = caps
+        self._num_sessions = num_sessions
         self._chooser_stream: Random = fork_stream(key.seed, "chooser")
         self._started = 0
         # Per intent instance, its arc's next step group, if it has one.
@@ -421,6 +439,9 @@ class _Generation:
                 continue
 
             run = self._dry_run_due(commitment, session)
+            # One kept out by its dates alone may fit a later session.
+            if run is StepRefusal.DATE_INFEASIBLE:
+                continue
             if not isinstance(run, GroupRun):
                 # Refused by legality, the factory or the live cap, so it
                 # never runs: the arc ends here.
@@ -463,6 +484,7 @@ class _Generation:
             seed=seed,
             entities=bound_roles(intent, binding),
             caps=self._caps,
+            date_test=self._date_test(intent, 0, session),
         )
 
     def _dry_run_due(
@@ -490,7 +512,100 @@ class _Generation:
             seed=seed,
             entities=commitment.entities,
             caps=self._caps,
+            date_test=self._date_test(
+                commitment.intent,
+                commitment.group,
+                session,
+                continues=commitment.instance,
+            ),
         )
+
+    def _date_test(
+        self,
+        intent: LoadedIntent,
+        group: int,
+        session: int,
+        continues: int | None = None,
+    ) -> DateTest:
+        """The date test of a dry run of the intent's group in the session."""
+
+        # Every other pending arc's forced tail; the arc the run continues
+        # leaves a new one, which the test reads from the run.
+        reserved = [
+            planned
+            for commitment in self._pending.values()
+            if commitment.instance != continues
+            for planned in _forced_tail(
+                commitment.intent,
+                commitment.group,
+                commitment.previous,
+                commitment.entities,
+                self._num_sessions,
+            )
+        ]
+
+        def test(run: DryRun, entities: Mapping[str, NodeId]) -> bool:
+            """Whether the log with the run, and every tail, can be dated."""
+
+            log = self._builder.log.append(run.accepted)
+            own = _forced_tail(
+                intent, group + 1, session, entities, self._num_sessions
+            )
+
+            return feasible(
+                self._num_sessions,
+                [
+                    *log_constraints(log, self._pack),
+                    *planned_constraints(log, [*reserved, *own]),
+                ],
+            )
+
+        return test
+
+
+def _forced_tail(
+    intent: LoadedIntent,
+    group: int,
+    previous: int,
+    entities: Mapping[str, NodeId],
+    num_sessions: int,
+) -> Iterator[PlannedStep]:
+    """The arc's `FORCE` steps from the group on, each where it is forced."""
+
+    # Each lands at its window's last session, counted from the one before,
+    # up to the first `DROP` step, which may never run.
+    for steps in intent.step_groups[group:]:
+        step = intent.steps[steps[0]]
+        window = step.window
+        # A group after the first starts at a windowed step.
+        assert window is not None
+        if window.then is not Then.FORCE:
+            return
+
+        session = previous + window.max_sessions
+        # The scenario ends first, so it and the steps after it never run.
+        if session > num_sessions:
+            return
+
+        if step.eta is not None:
+            yield PlannedStep(
+                step.eta, previous, session, _referent(step, entities)
+            )
+        previous = session
+
+
+def _referent(
+    step: LoadedIntentStep, entities: Mapping[str, NodeId]
+) -> NodeId | None:
+    """The entity the step acts on, if the arc holds one for its role."""
+
+    match step:
+        case LoadedDisclosureStep():
+            return entities.get(step.role)
+        case LoadedEventStep() if step.referent is not None:
+            return entities.get(step.referent)
+        case _:
+            return None
 
 
 def _draw_live_caps(key: ScenarioKey, pack: LoadedPack) -> dict[str, int]:

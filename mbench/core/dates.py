@@ -6,7 +6,7 @@ from mbench.core.records.commands import Command, InitCommand, ReadCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import InitEvent, IntentStep, Log
 from mbench.core.values.day_offset import DayOffset
-from mbench.packs.spec import FromValue, LoadedPack
+from mbench.packs.spec import Eta, FromValue, LoadedPack
 
 
 @dataclass(frozen=True)
@@ -132,25 +132,75 @@ def _eta_bounds(
         if not before:
             raise ValueError(f"{intent_step} has an ETA but no step before it")
 
-        previous = steps[max(before)]
+        offset = (
+            _read_offset(accepted.command, eta.lo, offsets, intent_step)
+            if isinstance(eta.lo, FromValue)
+            else None
+        )
+        constraints += _eta_constraints(
+            eta, steps[max(before)], session, offset
+        )
 
-        # A lo read from a `DayOffset` counts from the session that wrote
-        # it, which need not be the previous step's.
-        if isinstance(eta.lo, FromValue):
-            offset = _read_offset(
-                accepted.command, eta.lo, offsets, intent_step
-            )
+    return constraints
+
+
+def _eta_constraints(
+    eta: Eta, previous: int, session: int, offset: _Offset | None
+) -> list[DateConstraint]:
+    """An ETA's bounds on a step's session; `offset` is what it reads."""
+
+    if eta.lo is None and eta.hi is None:
+        return []
+
+    # A lo read from a `DayOffset` counts from the session that wrote it,
+    # which need not be the previous step's.
+    if isinstance(eta.lo, FromValue):
+        constraints = (
+            []
+            if offset is None
+            else [DateConstraint(offset.session, session, lower=offset.days)]
+        )
+        if eta.hi is not None:
             constraints.append(
-                DateConstraint(offset.session, session, lower=offset.days)
+                DateConstraint(previous, session, lower=0, upper=eta.hi)
             )
-            if eta.hi is not None:
-                constraints.append(
-                    DateConstraint(previous, session, lower=0, upper=eta.hi)
-                )
-        else:
-            # With no lo, the gaps alone order the two sessions.
-            lower = 0 if eta.lo is None else eta.lo
-            constraints.append(DateConstraint(previous, session, lower, eta.hi))
+        return constraints
+
+    # With no lo, the gaps alone order the two sessions.
+    lower = 0 if eta.lo is None else eta.lo
+    return [DateConstraint(previous, session, lower, eta.hi)]
+
+
+@dataclass(frozen=True)
+class PlannedStep:
+    """A step not in the log, with an ETA, placed in a later session."""
+
+    eta: Eta
+    # The session of the step before it in its intent instance.
+    previous: int
+    session: int
+    # The entity whose `DayOffset` a `from_value` lo reads; None, as for an
+    # entity not made yet, leaves that lo out.
+    referent: NodeId | None = None
+
+
+def planned_constraints(
+    log: Log, planned: Iterable[PlannedStep]
+) -> list[DateConstraint]:
+    """The bounds the planned steps add to the log's, landing as placed."""
+
+    offsets = _day_offsets(log)
+    constraints = []
+
+    for step in planned:
+        offset = (
+            offsets.get((step.referent, step.eta.lo.relation))
+            if isinstance(step.eta.lo, FromValue) and step.referent is not None
+            else None
+        )
+        constraints += _eta_constraints(
+            step.eta, step.previous, step.session, offset
+        )
 
     return constraints
 

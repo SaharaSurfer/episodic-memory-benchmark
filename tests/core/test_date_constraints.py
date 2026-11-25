@@ -4,7 +4,13 @@ from decimal import Decimal
 
 import pytest
 
-from mbench.core.dates import DateConstraint, feasible, log_constraints
+from mbench.core.dates import (
+    DateConstraint,
+    PlannedStep,
+    feasible,
+    log_constraints,
+    planned_constraints,
+)
 from mbench.core.log_builder import LogBuilder
 from mbench.core.records.commands import InitCommand, MutateCommand
 from mbench.core.records.ids import NodeId
@@ -21,7 +27,7 @@ from mbench.packs.declared import (
     from_value,
 )
 from mbench.packs.loader import load
-from mbench.packs.spec import LoadedPack
+from mbench.packs.spec import Eta, FromValue, LoadedPack
 from tests.packs.base.behaviour import (
     INSTALL_AND_REFOCUS,
     LOGBOOK,
@@ -425,3 +431,45 @@ def test_an_eta_step_with_no_step_before_it_is_a_caller_bug() -> None:
 
     with pytest.raises(ValueError, match="no step before it"):
         log_constraints(writer.log, SYNTHETIC)
+
+
+def test_a_planned_step_bounds_the_gap_from_the_step_before_it() -> None:
+    writer = _Writer(SYNTHETIC)
+    writer.install(1)
+
+    planned = PlannedStep(Eta(2, 5), previous=1, session=3)
+
+    assert planned_constraints(writer.log, [planned]) == [
+        DateConstraint(1, 3, lower=2, upper=5)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("known", "expected"),
+    [
+        # The lo counts from session 1, which wrote the install day.
+        pytest.param(
+            True,
+            [DateConstraint(1, 4, lower=5), DateConstraint(3, 4, 0, 4)],
+            id="referent-known",
+        ),
+        # Its entity is not made yet, so the hi alone is left.
+        pytest.param(False, [DateConstraint(3, 4, 0, 4)], id="no-referent"),
+    ],
+)
+def test_a_planned_from_value_lo_reads_the_referents_day_offset(
+    known: bool, expected: list[DateConstraint]
+) -> None:
+    pack = _refocused_after_repair(5)
+    writer = _Writer(pack)
+    scope = writer.install(1)
+    writer.repair(scope, 3)
+
+    planned = PlannedStep(
+        Eta(FromValue(INSTALLED_ON), 4),
+        previous=3,
+        session=4,
+        referent=scope if known else None,
+    )
+
+    assert planned_constraints(writer.log, [planned]) == expected
