@@ -172,8 +172,7 @@ class _Generation:
 
 
 def _startable(intent: LoadedIntent) -> bool:
-    """Whether the loop starts the intent: no Each role, and one step group."""
+    """Whether the loop starts the intent: one with one step group."""
 
-    # Intents with Each roles, and arcs, are not started yet.
-    each = any(role.each for role in intent.roles.values())
-    return not each and len(intent.step_groups) == 1
+    # Arcs are not started yet.
+    return len(intent.step_groups) == 1

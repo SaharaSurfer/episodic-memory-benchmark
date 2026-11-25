@@ -21,6 +21,7 @@ from mbench.packs.spec import (
     LoadedDisclosureStep,
     LoadedEventStep,
     LoadedIntent,
+    LoadedIntentStep,
     LoadedPack,
     LoadedRole,
 )
@@ -32,15 +33,13 @@ def bindings(
 ) -> tuple[Binding, ...]:
     """Every way to bind the intent's roles to entities their filters pass."""
 
-    if any(role.each for role in intent.roles.values()):
-        raise NotImplementedError(f"the Each roles of {intent.name}")
+    # An `Each` role binds all its matches, so it adds no binding.
 
     # Bound in declaration order, so an `of` reads the roles before it.
     partial: list[dict[str, NodeId]] = [{}]
-    # By id, as an `Each` role expands, not as the registry stores them.
-    entries = sorted(registry.entries(), key=lambda entry: entry.id)
+    entries = _by_id(registry)
 
-    for name, role in intent.roles.items():
+    for name, role in _existing(intent).items():
         partial = [
             {**bound, name: entry.id}
             for bound in partial
@@ -69,32 +68,34 @@ def dry_run_group(
     factory = Factory(seed, pack)
     # Per role, the entity it stands for: bound up front, or as its
     # creating step makes it.
-    entities: dict[str, NodeId] = dict(zip(intent.roles, binding, strict=True))
+    entities: dict[str, NodeId] = dict(
+        zip(_existing(intent), binding, strict=True)
+    )
+    # Per `Each` role, its matches by id, judged once the binding is known.
+    each = _each_matches(intent, builder.registry, pack, entities)
 
     for number in group:
         step = intent.steps[number]
         intent_step = IntentStep(intent.name, number, instance)
 
-        outcome: AcceptedCommand | Refusal | FillRefusal
-        match step:
-            case LoadedDisclosureStep():
-                # A READ states values already held, so nothing is drawn.
-                outcome = run.decide(
-                    _read(step, session, entities), intent_step
-                )
-            case LoadedEventStep():
-                outcome = run.fill_and_decide(
-                    _command(step, session, entities), factory, intent_step
-                )
-            case _:
-                raise NotImplementedError(
-                    f"{type(step).__name__} of {intent.name} is not dry-run yet"
-                )
-        if not isinstance(outcome, AcceptedCommand):
-            return outcome
+        # One run per entity of an `Each` role, none if it binds nothing.
+        for bound in _expanded(intent, step, entities, each):
+            outcome: AcceptedCommand | Refusal | FillRefusal
+            match step:
+                case LoadedDisclosureStep():
+                    # A READ states values already held, so nothing is drawn.
+                    outcome = run.decide(
+                        _read(step, session, bound), intent_step
+                    )
+                case LoadedEventStep():
+                    outcome = run.fill_and_decide(
+                        _command(step, session, bound), factory, intent_step
+                    )
+            if not isinstance(outcome, AcceptedCommand):
+                return outcome
 
-        if isinstance(step, LoadedEventStep) and step.creates is not None:
-            entities[step.creates] = _new_entity(outcome)
+            if isinstance(step, LoadedEventStep) and step.creates is not None:
+                entities[step.creates] = _new_entity(outcome)
 
     return run
 
@@ -107,6 +108,77 @@ def count_disclosures(run: DryRun) -> int:
         for accepted in run.accepted
         for record in accepted.records
     )
+
+
+def _existing(intent: LoadedIntent) -> dict[str, LoadedRole]:
+    """The intent's roles a binding holds, in declaration order."""
+
+    return {name: role for name, role in intent.roles.items() if not role.each}
+
+
+def _by_id(registry: Registry) -> list[Entry]:
+    """The registry's entries by id, the order an `Each` role expands in."""
+
+    return sorted(registry.entries(), key=lambda entry: entry.id)
+
+
+def _each_matches(
+    intent: LoadedIntent,
+    registry: Registry,
+    pack: LoadedPack,
+    bound: Mapping[str, NodeId],
+) -> dict[str, tuple[NodeId, ...]]:
+    """Per `Each` role, every entity it binds by id, `of` read from `bound`."""
+
+    entries = _by_id(registry)
+
+    return {
+        name: tuple(
+            entry.id
+            for entry in entries
+            if _binds(role, entry, registry, pack, bound)
+        )
+        for name, role in intent.roles.items()
+        if role.each
+    }
+
+
+def _expanded(
+    intent: LoadedIntent,
+    step: LoadedIntentStep,
+    entities: Mapping[str, NodeId],
+    each: Mapping[str, tuple[NodeId, ...]],
+) -> list[dict[str, NodeId]]:
+    """The entities each run of the step reads: one run per `Each` match."""
+
+    acted_on = _acted_on(intent, step)
+    if acted_on is None or acted_on not in each:
+        return [dict(entities)]
+
+    return [{**entities, acted_on: entity} for entity in each[acted_on]]
+
+
+def _acted_on(intent: LoadedIntent, step: LoadedIntentStep) -> str | None:
+    """The existing role the step acts on; None for an INIT."""
+
+    match step:
+        case LoadedDisclosureStep():
+            return step.role
+        case LoadedEventStep() if step.creates is None:
+            return step.referent
+        case LoadedEventStep():
+            # The pack checks let an INIT link to an `Each` role only by
+            # opting out, and no intent does yet.
+            linked = [intent.roles.get(role) for role in step.links.values()]
+            if any(role is not None and role.each for role in linked):
+                raise NotImplementedError(
+                    f"an INIT of {intent.name} linking to an Each role"
+                )
+            return None
+        case _:
+            raise NotImplementedError(
+                f"{type(step).__name__} of {intent.name} is not dry-run yet"
+            )
 
 
 def _binds(
