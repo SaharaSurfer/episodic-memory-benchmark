@@ -1,11 +1,11 @@
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from mbench.core.folds.registry import Registry, fold_world
 from mbench.core.legality.predicate import Refusal, decide
 from mbench.core.records.commands import Command
 from mbench.core.records.ids import IdAllocator
-from mbench.core.records.log import AcceptedCommand, Log
+from mbench.core.records.log import AcceptedCommand, IntentStep, Log
 from mbench.core.values.factory import Factory, Fillable, FillRefusal
 from mbench.packs.spec import LoadedPack
 
@@ -69,15 +69,20 @@ class DryRun:
             allocator=copy.copy(self._allocator),
         )
 
-    def decide(self, command: Command) -> AcceptedCommand | Refusal:
+    def decide(
+        self, command: Command, intent_step: IntentStep | None = None
+    ) -> AcceptedCommand | Refusal:
         """Decide the command here, folding it in if it is accepted."""
 
         self._check_step(command)
 
-        return self._decide(command)
+        return self._decide(command, intent_step)
 
     def fill_and_decide(
-        self, command: Fillable, factory: Factory
+        self,
+        command: Fillable,
+        factory: Factory,
+        intent_step: IntentStep | None = None,
     ) -> AcceptedCommand | Refusal | FillRefusal:
         """Have the factory fill the command here, then decide it."""
 
@@ -88,15 +93,19 @@ class DryRun:
             self._refused = True
             return filled
 
-        return self._decide(filled)
+        return self._decide(filled, intent_step)
 
-    def _decide(self, command: Command) -> AcceptedCommand | Refusal:
-        """The predicate's outcome, kept in the run."""
+    def _decide(
+        self, command: Command, intent_step: IntentStep | None
+    ) -> AcceptedCommand | Refusal:
+        """The predicate's outcome, kept in the run with its intent step."""
 
         outcome = decide(command, self._registry, self._pack, self._allocator)
         if isinstance(outcome, Refusal):
             self._refused = True
             return outcome
+
+        outcome = replace(outcome, intent_step=intent_step)
 
         self._registry = fold_world(outcome.records, self._pack, self._registry)
         self._accepted += (outcome,)

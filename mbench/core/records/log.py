@@ -84,11 +84,25 @@ type Record = Event | Disclosure
 
 
 @dataclass(frozen=True)
+class IntentStep:
+    """Which step of which started intent produced an accepted command."""
+
+    intent: str
+    # The step's position in the intent's top-level steps.
+    step: int
+    # Started intents are numbered in start order, per scenario, from 1.
+    instance: int
+
+
+@dataclass(frozen=True)
 class AcceptedCommand:
     """A command the predicate accepted, with the records it produced."""
 
     command: Command
     records: tuple[Record, ...]
+    # Beside the records, never on one, so no fold or twin can read it;
+    # absent for a command no intent produced.
+    intent_step: IntentStep | None = None
 
 
 @dataclass(frozen=True)

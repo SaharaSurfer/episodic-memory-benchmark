@@ -7,7 +7,7 @@ from mbench.core.folds.registry import Registry, fold_world
 from mbench.core.legality.predicate import Refusal
 from mbench.core.log_builder import DryRun, LogBuilder
 from mbench.core.records.commands import Command, EventCommand, MutateCommand
-from mbench.core.records.log import AcceptedCommand, Log
+from mbench.core.records.log import AcceptedCommand, IntentStep, Log
 from mbench.core.values.factory import (
     AgreeingDraft,
     AvoidList,
@@ -36,10 +36,12 @@ def _builder() -> LogBuilder:
     return LogBuilder(LOADED_PACK, id_seed=0)
 
 
-def _accepted(run: DryRun, command: Command) -> AcceptedCommand:
+def _accepted(
+    run: DryRun, command: Command, intent_step: IntentStep | None = None
+) -> AcceptedCommand:
     """The run's acceptance of a command expected to pass."""
 
-    outcome = run.decide(command)
+    outcome = run.decide(command, intent_step=intent_step)
     assert isinstance(outcome, AcceptedCommand)
 
     return outcome
@@ -415,3 +417,59 @@ def test_the_same_session_and_skipped_sessions_are_allowed() -> None:
     _accepted(run, read(account, OPENED_IN + 5))
 
     assert len(run.accepted) == 3
+
+
+# Two steps of one started intent.
+OPENING_STEP = IntentStep(intent="open_and_reprice", step=1, instance=1)
+REPRICE_STEP = IntentStep(intent="open_and_reprice", step=2, instance=1)
+
+
+def test_a_filled_command_decided_with_an_intent_step_carries_it() -> None:
+    run = _builder().dry_run()
+
+    opened = run.fill_and_decide(
+        unfilled_opening(), Factory(0, LOADED_PACK), intent_step=OPENING_STEP
+    )
+
+    assert isinstance(opened, AcceptedCommand)
+    assert opened.intent_step == OPENING_STEP
+    assert run.accepted == (opened,)
+
+
+def test_a_command_decided_without_an_intent_step_carries_none() -> None:
+    run = _builder().dry_run()
+
+    opened = _accepted(run, open_account(OPENED_IN))
+    filled = run.fill_and_decide(
+        unfilled_opening(ISSUED_IN), Factory(0, LOADED_PACK)
+    )
+
+    assert opened.intent_step is None
+    assert isinstance(filled, AcceptedCommand)
+    assert filled.intent_step is None
+
+
+def test_an_intent_step_changes_nothing_but_itself() -> None:
+    stamped = _accepted(
+        _builder().dry_run(), open_account(OPENED_IN), OPENING_STEP
+    )
+    plain = _accepted(_builder().dry_run(), open_account(OPENED_IN))
+
+    assert stamped == replace(plain, intent_step=OPENING_STEP)
+
+
+def test_a_committed_runs_intent_steps_are_in_the_log() -> None:
+    builder = _builder()
+    run = builder.dry_run()
+    opened = _accepted(run, open_account(OPENED_IN), OPENING_STEP)
+    account = created_id(opened.records)
+    _accepted(run, reprice(account, ISSUED_IN, "3.90"), REPRICE_STEP)
+    _accepted(run, read(account, ISSUED_IN))
+
+    builder.commit(run)
+
+    assert [accepted.intent_step for accepted in builder.log.accepted] == [
+        OPENING_STEP,
+        REPRICE_STEP,
+        None,
+    ]

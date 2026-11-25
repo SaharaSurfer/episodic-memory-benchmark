@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from hypothesis import given, settings
@@ -14,6 +15,7 @@ from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
     Disclosure,
     InitEvent,
+    IntentStep,
     Link,
     Log,
     MutateEvent,
@@ -116,6 +118,31 @@ def test_every_generated_log_replays_clean(
     generated_log: GeneratedLog,
 ) -> None:
     assert replay(generated_log.log, LOADED_PACK) is None
+
+
+@no_deadline
+@given(logs, st.data())
+def test_intent_steps_change_no_replay_verdict(
+    generated_log: GeneratedLog, data: st.DataObject
+) -> None:
+    accepted = list(generated_log.log.accepted)
+
+    # Moving one command often makes the log illegal, so both are tested.
+    if accepted:
+        moved = accepted.pop(data.draw(st.integers(0, len(accepted) - 1)))
+        accepted.insert(data.draw(st.integers(0, len(accepted))), moved)
+
+    stamped = [
+        replace(
+            command,
+            intent_step=IntentStep(intent="errand", step=1, instance=instance),
+        )
+        for instance, command in enumerate(accepted, start=1)
+    ]
+
+    assert replay(Log().append(stamped), LOADED_PACK) == replay(
+        Log().append(accepted), LOADED_PACK
+    )
 
 
 @no_deadline
