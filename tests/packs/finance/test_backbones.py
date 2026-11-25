@@ -15,10 +15,6 @@ from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import GenerationReport
 from tests.scenario.scripted import SEEDS, live_counts, unmatched_commands
 
-# A finance backbone takes seconds, and tens of seconds at 32 sessions, so
-# the tests that generate run only when asked for: `pytest -m slow`.
-SLOW = pytest.mark.slow
-
 COMMITTED = Path(__file__).resolve().parents[3] / "benchmark.toml"
 
 # The seeds are constants, so an intent that some change to the pack's
@@ -61,7 +57,6 @@ def test_the_batch_covers_every_level_of_the_config(
     assert set(BATCH) == set(config.grid.num_sessions)
 
 
-@SLOW
 def test_every_base_log_replays_clean_with_feasible_dates(
     loaded: LoadedPack, batch: dict[ScenarioKey, Outputs]
 ) -> None:
@@ -72,7 +67,6 @@ def test_every_base_log_replays_clean_with_feasible_dates(
         )
 
 
-@SLOW
 def test_every_intent_starts_somewhere_in_the_batch(
     loaded: LoadedPack, batch: dict[ScenarioKey, Outputs]
 ) -> None:
@@ -86,7 +80,6 @@ def test_every_intent_starts_somewhere_in_the_batch(
     assert set(loaded.intents) - started == set()
 
 
-@SLOW
 @FEW_EXAMPLES
 @given(key=PROPERTY_KEYS)
 def test_equal_keys_give_equal_outputs(
@@ -98,7 +91,6 @@ def test_equal_keys_give_equal_outputs(
     assert first == second
 
 
-@SLOW
 @FEW_EXAMPLES
 @given(key=PROPERTY_KEYS)
 def test_no_capped_type_ever_holds_more_live_entities_than_its_cap(
@@ -112,7 +104,6 @@ def test_no_capped_type_ever_holds_more_live_entities_than_its_cap(
             assert counts[entity_type] <= cap
 
 
-@SLOW
 @FEW_EXAMPLES
 @given(key=PROPERTY_KEYS)
 def test_every_command_carries_the_intent_step_that_made_it(

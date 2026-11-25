@@ -52,8 +52,6 @@ strict = true
 [tool.pytest]
 testpaths = ["tests"]
 strict = true
-addopts = ["-m", "not slow"]
-markers = ["slow: takes tens of seconds; deselected unless -m slow"]
 
 [tool.mutmut]
 source_paths = ["mbench/"]
