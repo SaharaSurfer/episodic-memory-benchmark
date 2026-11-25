@@ -1,14 +1,5 @@
-from collections import Counter
-
 from hypothesis import given
 
-from mbench.core.folds.registry import (
-    Liveness,
-    Registry,
-    fold_world,
-    liveness,
-)
-from mbench.core.records.log import Log
 from mbench.packs.declared import EventStep, Intent
 from mbench.packs.loader import load
 from mbench.packs.spec import LoadedPack
@@ -36,6 +27,7 @@ from tests.scenario.scripted import (
     First,
     PickNothing,
     generate_in_band,
+    live_counts,
 )
 
 LIVE_CAP = str(StepRefusal.LIVE_CAP)
@@ -140,25 +132,6 @@ def test_a_group_with_two_inits_is_refused_at_the_second() -> None:
     assert generated.report.refusals[(INSTALL_TWO.name, LIVE_CAP)] >= 1
 
 
-def _live_counts(base_log: Log, pack: LoadedPack) -> list[Counter[str]]:
-    """Per position of the base log, the live entities of each type."""
-
-    counts = []
-    registry = Registry()
-
-    for accepted in base_log.accepted:
-        registry = fold_world(accepted.records, pack, registry)
-        counts.append(
-            Counter(
-                entry.type
-                for entry in registry.entries()
-                if liveness(entry, pack) is not Liveness.TERMINAL
-            )
-        )
-
-    return counts
-
-
 # Retiring frees room under the cap, so installs keep coming.
 TURNOVER = with_intents(RETIRE_LIVE, INSTALL_TWO)
 WITH_TURNOVER = load(TURNOVER)
@@ -183,6 +156,6 @@ def test_no_capped_type_ever_holds_more_live_entities_than_its_cap(
         key, WITH_TURNOVER, UNIFORM_CONFIG, Uniform()
     )
 
-    for counts in _live_counts(base_log, WITH_TURNOVER):
+    for counts in live_counts(base_log, WITH_TURNOVER):
         for entity_type, cap in report.live_caps.items():
             assert counts[entity_type] <= cap

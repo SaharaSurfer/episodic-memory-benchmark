@@ -1,3 +1,4 @@
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from random import Random
@@ -5,10 +6,34 @@ from random import Random
 from hypothesis import strategies as st
 
 from mbench.config import BenchmarkConfig, Grid, Tiers
-from mbench.core.records.log import InitEvent, IntentStep, Log
+from mbench.core.folds.registry import (
+    Liveness,
+    Registry,
+    fold_world,
+    liveness,
+)
+from mbench.core.records.commands import (
+    Command,
+    InitCommand,
+    MutateCommand,
+    ReadCommand,
+)
+from mbench.core.records.log import (
+    READ,
+    AcceptedCommand,
+    InitEvent,
+    IntentStep,
+    Log,
+)
 from mbench.packs.declared import Pack
 from mbench.packs.loader import load
-from mbench.packs.spec import LoadedPack
+from mbench.packs.spec import (
+    LoadedDisclosureStep,
+    LoadedIntentStep,
+    LoadedOneOf,
+    LoadedPack,
+    LoadedStep,
+)
 from mbench.scenario.choosers import (
     Binding,
     Candidate,
@@ -252,3 +277,71 @@ def intent_steps(base_log: Log) -> list[tuple[int, IntentStep | None]]:
         (accepted.command.session, accepted.intent_step)
         for accepted in base_log.accepted
     ]
+
+
+def live_counts(base_log: Log, pack: LoadedPack) -> list[Counter[str]]:
+    """Per position of the base log, the live entities of each type."""
+
+    counts = []
+    registry = Registry()
+
+    for accepted in base_log.accepted:
+        registry = fold_world(accepted.records, pack, registry)
+        counts.append(
+            Counter(
+                entry.type
+                for entry in registry.entries()
+                if liveness(entry, pack) is not Liveness.TERMINAL
+            )
+        )
+
+    return counts
+
+
+def unmatched_commands(
+    base_log: Log, pack: LoadedPack
+) -> list[AcceptedCommand]:
+    """The commands with no intent step, or one whose step can't make them.
+
+    A step makes a command of its ActionType, or a READ for a disclosure step.
+    """
+
+    return [
+        accepted
+        for accepted in base_log.accepted
+        if accepted.intent_step is None
+        or _action(accepted.command)
+        not in _actions(
+            pack.intents[accepted.intent_step.intent].steps[
+                accepted.intent_step.step
+            ]
+        )
+    ]
+
+
+def _actions(step: LoadedIntentStep) -> set[str]:
+    """The ActionTypes a step may produce, READ for a disclosure step."""
+
+    steps: tuple[LoadedStep, ...] = (
+        tuple(inner for alt in step.alternatives for inner in alt.steps)
+        if isinstance(step, LoadedOneOf)
+        else (step,)
+    )
+
+    return {
+        READ if isinstance(inner, LoadedDisclosureStep) else inner.action_type
+        for inner in steps
+    }
+
+
+def _action(command: Command) -> str | None:
+    """The command's ActionType, READ for a READ, None for a double one."""
+
+    match command:
+        case ReadCommand():
+            return READ
+        case InitCommand() | MutateCommand():
+            return command.action_type
+
+    # A double disclosure is an injection's, which no intent step makes.
+    return None

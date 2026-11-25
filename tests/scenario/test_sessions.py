@@ -45,6 +45,7 @@ from tests.scenario.scripted import (
     Generated,
     generate_in_band,
     uncapped,
+    unmatched_commands,
 )
 
 # A one-session errand with no roles: a new telescope with a camera on it.
@@ -258,6 +259,17 @@ def test_a_uniform_base_log_replays_with_no_illegal_position(
     base_log, _, _ = generate(key, pack, UNIFORM_CONFIG, Uniform())
 
     assert replay(base_log, pack) is None
+
+
+@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS, WITH_FILTERS])
+@given(key=UNIFORM_KEYS)
+def test_every_command_carries_the_intent_step_that_made_it(
+    pack: LoadedPack, key: ScenarioKey
+) -> None:
+    base_log, _, _ = generate(key, pack, UNIFORM_CONFIG, Uniform())
+
+    # Nothing but intents writes a backbone, so every command has one.
+    assert unmatched_commands(base_log, pack) == []
 
 
 @given(key=UNIFORM_KEYS)
