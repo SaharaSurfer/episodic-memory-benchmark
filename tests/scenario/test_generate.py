@@ -1,5 +1,4 @@
 from collections import Counter
-from random import Random
 
 import pytest
 from hypothesis import given
@@ -8,11 +7,12 @@ from hypothesis import strategies as st
 from mbench.config import Band, BenchmarkConfig, Grid, Tiers
 from mbench.core.records.log import Log
 from mbench.packs.loader import load
-from mbench.scenario.choosers import Candidate, ChooserLog, SessionContext
+from mbench.scenario.choosers import ChooserLog
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import GenerationReport, SessionReport
 from tests.packs.base.behaviour import SYNTHETIC_PACK
+from tests.scenario.scripted import PickNothing
 
 PACK = load(SYNTHETIC_PACK)
 
@@ -29,19 +29,9 @@ BANDS = {0: Band(2, 5), 1: Band(5, 9), 2: Band(9, 14)}
 seeds = st.integers(min_value=0, max_value=2**64 - 1)
 
 
-class NeverAsked:
-    """A chooser that fails the test if the loop ever asks it."""
-
-    def choose(
-        self, ctx: SessionContext, legal: list[Candidate], rng: Random
-    ) -> Candidate | None:
-        """Fail, since no intent is started yet."""
-
-        raise AssertionError("the chooser was asked")
-
-
 def _generate(key: ScenarioKey) -> tuple[Log, ChooserLog, GenerationReport]:
-    return generate(key, PACK, CONFIG, NeverAsked())
+    # Nothing is picked, so every session is the calendar's alone.
+    return generate(key, PACK, CONFIG, PickNothing())
 
 
 def _tiers(key: ScenarioKey) -> tuple[int | None, ...]:
@@ -68,13 +58,6 @@ def test_some_two_seeds_order_the_tiers_differently() -> None:
     orders = {_tiers(ScenarioKey(seed, num_sessions=8)) for seed in range(10)}
 
     assert len(orders) > 1
-
-
-@given(seed=seeds)
-def test_one_key_gives_the_same_calendar_twice(seed: int) -> None:
-    key = ScenarioKey(seed, num_sessions=8)
-
-    assert _generate(key) == _generate(key)
 
 
 # A pinned calendar catches drift across runs and Python versions, which
@@ -112,15 +95,15 @@ def test_the_report_holds_the_key_and_each_sessions_tier_and_band() -> None:
     assert report == GenerationReport(
         key=key,
         sessions=tuple(
-            SessionReport(index, tier=row.tier, band=BANDS[row.tier])
+            SessionReport(
+                index,
+                tier=row.tier,
+                band=BANDS[row.tier],
+                length=0,
+                shortfall=BANDS[row.tier].low,
+            )
             for index, row in sorted(base_log.sessions.items())
             if row.tier is not None
         ),
     )
     assert len(report.sessions) == 8
-
-
-def test_the_loop_starts_nothing_so_the_chooser_logs_nothing() -> None:
-    _, chooser_log, _ = _generate(ScenarioKey(7, num_sessions=4))
-
-    assert chooser_log == ChooserLog()

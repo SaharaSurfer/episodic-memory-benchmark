@@ -1,10 +1,25 @@
-from mbench.config import BenchmarkConfig
-from mbench.core.log_builder import LogBuilder
+from collections import Counter
+from dataclasses import replace
+from random import Random
+
+from mbench.config import Band, BenchmarkConfig
+from mbench.core.legality.predicate import Refusal
+from mbench.core.log_builder import DryRun, LogBuilder
 from mbench.core.records.log import Log, SessionRow
-from mbench.core.records.seeds import fork_seed
-from mbench.packs.spec import LoadedPack
+from mbench.core.records.seeds import fork_seed, fork_stream
+from mbench.core.values.factory import FillRefusal
+from mbench.packs.spec import LoadedIntent, LoadedPack
 from mbench.scenario.calendar import plan_calendar
-from mbench.scenario.choosers import Chooser, ChooserLog
+from mbench.scenario.choosers import (
+    Binding,
+    Candidate,
+    CandidateKind,
+    Chooser,
+    ChooserLog,
+    Pick,
+    SessionContext,
+)
+from mbench.scenario.intents import count_disclosures, dry_run_group
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import GenerationReport, SessionReport
 
@@ -26,14 +41,137 @@ def generate(
         id_seed=fork_seed(key.seed, "ids"),
         sessions={index: SessionRow(index, tier) for index, tier in calendar},
     )
+    generation = _Generation(key, pack, builder, chooser)
 
-    report = GenerationReport(
-        key=key,
-        sessions=tuple(
-            SessionReport(index, tier, tiers.band(tier))
-            for index, tier in calendar
-        ),
+    sessions = tuple(
+        generation.fill(SessionContext(index, tier, tiers.band(tier), said=0))
+        for index, tier in calendar
     )
 
-    # No intent is started, so the chooser is never asked and logs nothing.
-    return builder.log, ChooserLog(), report
+    report = GenerationReport(
+        key=key, sessions=sessions, refusals=generation.refusals
+    )
+
+    return builder.log, ChooserLog(tuple(generation.picks)), report
+
+
+class _Generation:
+    """One scenario's sessions being filled, and what they log."""
+
+    def __init__(
+        self,
+        key: ScenarioKey,
+        pack: LoadedPack,
+        builder: LogBuilder,
+        chooser: Chooser,
+    ) -> None:
+        """Start with no intent started, no pick and no refusal."""
+
+        self._key = key
+        self._pack = pack
+        self._builder = builder
+        self._chooser = chooser
+        self._chooser_stream: Random = fork_stream(key.seed, "chooser")
+        self._started = 0
+        self.picks: list[Pick] = []
+        # Per (intent, reason), the dry runs refused for it.
+        self.refusals: Counter[tuple[str, str]] = Counter()
+
+    def fill(self, ctx: SessionContext) -> SessionReport:
+        """Pick until the session reaches its band or nothing legal fits."""
+
+        said = 0
+        # The (intent, binding) pairs started in this session.
+        started: set[tuple[str, Binding]] = set()
+
+        while said < ctx.band.low:
+            legal = self._legal_list(ctx.index, ctx.band, said, started)
+            if not legal:
+                break
+
+            pick = self._chooser.choose(
+                replace(ctx, said=said),
+                list(legal),
+                self._chooser_stream,
+            )
+            if pick is None:
+                break
+            if pick not in legal:
+                raise ValueError(f"{pick} is not on the legal list")
+
+            # As dry-run: nothing is drawn or checked a second time.
+            self._builder.commit(legal[pick])
+            self._started += 1
+            started.add((pick.intent, pick.binding))
+            self.picks.append(Pick(ctx.index, len(legal), pick))
+            said += pick.disclosures
+
+        return SessionReport(
+            ctx.index,
+            ctx.tier,
+            ctx.band,
+            length=said,
+            shortfall=max(0, ctx.band.low - said),
+        )
+
+    def _legal_list(
+        self,
+        session: int,
+        band: Band,
+        said: int,
+        started: set[tuple[str, Binding]],
+    ) -> dict[Candidate, DryRun]:
+        """Each candidate whose dry run passes and fits, with its dry run."""
+
+        legal: dict[Candidate, DryRun] = {}
+
+        for intent in self._pack.intents.values():
+            if not _startable(intent):
+                continue
+
+            # An intent with no roles has one binding, the empty one.
+            binding: Binding = ()
+            if (intent.name, binding) in started:
+                continue
+
+            run = self._dry_run(intent, binding, session)
+            if not isinstance(run, DryRun):
+                self.refusals[(intent.name, str(run))] += 1
+                continue
+
+            disclosures = count_disclosures(run)
+            if said + disclosures < band.high:
+                candidate = Candidate(
+                    intent.name, CandidateKind.START, binding, disclosures
+                )
+                legal[candidate] = run
+
+        return legal
+
+    def _dry_run(
+        self, intent: LoadedIntent, binding: Binding, session: int
+    ) -> DryRun | Refusal | FillRefusal:
+        """The intent's first step group tried for the binding, or a refusal."""
+
+        # Its own stream, so the same candidate draws the same values each
+        # time it is offered in the session, whatever else was tried.
+        seed = fork_seed(
+            self._key.seed, "start", session, intent.name, *binding
+        )
+
+        return dry_run_group(
+            self._builder,
+            self._pack,
+            intent,
+            intent.step_groups[0],
+            session,
+            instance=self._started + 1,
+            seed=seed,
+        )
+
+
+def _startable(intent: LoadedIntent) -> bool:
+    """Whether the loop starts the intent: no roles, and one step group."""
+
+    # Intents with roles to bind, and arcs, are not started yet.
+    return not intent.roles and len(intent.step_groups) == 1
