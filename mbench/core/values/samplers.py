@@ -122,9 +122,8 @@ class Choice[V: ValueClass]:
 
         # The work grows with the exclusions, not the options, so a list of
         # every identifier costs no more to draw from than a short one.
-        places = (
-            self._inline_places if options is self.options else _places(options)
-        )
+        # With nothing excluded, no option's place is needed.
+        places = self._places(options) if exclude else {}
         taken = sorted(
             place for value in exclude for place in places.get(value, ())
         )
@@ -142,6 +141,15 @@ class Choice[V: ValueClass]:
             index += 1
 
         return options[index]
+
+    def _places(
+        self, options: Sequence[V]
+    ) -> Mapping[ValueClass, tuple[int, ...]]:
+        """Every index each option sits at, as an option may be listed twice."""
+
+        return (
+            self._inline_places if options is self.options else _places(options)
+        )
 
     @cached_property
     def _inline_places(self) -> Mapping[ValueClass, tuple[int, ...]]:
@@ -289,28 +297,31 @@ class Step[D: DecimalValueClass]:
                 f" {self.within}"
             )
 
+        # By index, so only the value drawn is built.
+        excluded = {self.within.index_of(value) for value in context.exclude}
         candidates = [
-            value
-            for value in self._reachable(index)
-            if value not in context.exclude
+            reached
+            for reached in self._reachable(index)
+            if reached not in excluded
         ]
         if not candidates:
             return None
 
-        return stream.choice(candidates)
+        return self.within.at(stream.choice(candidates))
 
-    def _reachable(self, index: int) -> list[D]:
-        """Every value one move from a point's index, in a fixed order."""
+    def _reachable(self, index: int) -> list[int]:
+        """The index of every point one move from a point, in a fixed order."""
 
         step = self.within.step
         smallest = int(self.smallest // step)
         largest = int(self.largest // step)
+        size = self.within.size()
 
-        reachable: list[D] = []
-        for size in range(smallest, largest + 1):
-            for reached in (index - size, index + size):
-                if 0 <= reached < self.within.size():
-                    reachable.append(self.within.at(reached))
+        reachable: list[int] = []
+        for move in range(smallest, largest + 1):
+            for reached in (index - move, index + move):
+                if 0 <= reached < size:
+                    reachable.append(reached)
 
         # A size of zero lands on the current value from both sides.
         return list(dict.fromkeys(reachable))
