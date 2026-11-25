@@ -1,11 +1,17 @@
 import copy
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from mbench.core.folds.registry import Registry, fold_world
 from mbench.core.legality.predicate import Refusal, decide
 from mbench.core.records.commands import Command
 from mbench.core.records.ids import IdAllocator
-from mbench.core.records.log import AcceptedCommand, IntentStep, Log
+from mbench.core.records.log import (
+    AcceptedCommand,
+    IntentStep,
+    Log,
+    SessionRow,
+)
 from mbench.core.values.factory import Factory, Fillable, FillRefusal
 from mbench.packs.spec import LoadedPack
 
@@ -136,11 +142,16 @@ class DryRun:
 class LogBuilder:
     """A log under construction, with its registry and id allocator."""
 
-    def __init__(self, pack: LoadedPack, id_seed: int) -> None:
-        """Start an empty log over the pack."""
+    def __init__(
+        self,
+        pack: LoadedPack,
+        id_seed: int,
+        sessions: Mapping[int, SessionRow] | None = None,
+    ) -> None:
+        """Start a log over the pack with no commands and the session table."""
 
         self._pack = pack
-        self._log = Log()
+        self._log = Log(sessions=sessions or {})
         self._registry = Registry()
         self._allocator = IdAllocator(id_seed)
 

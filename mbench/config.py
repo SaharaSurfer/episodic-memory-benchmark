@@ -19,6 +19,14 @@ class BadConfig(ValueError):
 
 
 @dataclass(frozen=True)
+class Band:
+    """The backbone disclosures a session of one tier ends in: [low, high)."""
+
+    low: int
+    high: int
+
+
+@dataclass(frozen=True)
 class Tiers:
     """The length tiers: their bands of disclosures, and each one's share."""
 
@@ -26,6 +34,16 @@ class Tiers:
     edges: tuple[int, ...]
     # Integer shares of the sessions, one per tier: 1, 2, 1 is 25 / 50 / 25.
     mix: tuple[int, ...]
+
+    def band(self, tier: int) -> Band:
+        """The band of the tier at that position, shortest first."""
+
+        return Band(low=self.edges[tier], high=self.edges[tier + 1])
+
+    def splits(self, num_sessions: int) -> bool:
+        """Whether the mix gives each tier a whole number of the sessions."""
+
+        return num_sessions >= 1 and num_sessions % sum(self.mix) == 0
 
 
 @dataclass(frozen=True)
@@ -69,12 +87,10 @@ class BenchmarkConfig:
         if len(set(levels)) != len(levels):
             raise BadConfig("grid.num_sessions", "a level is repeated")
 
-        # Each tier's share of a level must be a whole number of sessions.
-        mix_total = sum(mix)
-        if any(level < 1 or level % mix_total for level in levels):
+        if not all(self.tiers.splits(level) for level in levels):
             raise BadConfig(
                 "grid.num_sessions",
-                f"every level must be a positive multiple of {mix_total}",
+                f"every level must be a positive multiple of {sum(mix)}",
             )
 
 

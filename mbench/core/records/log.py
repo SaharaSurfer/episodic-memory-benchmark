@@ -110,7 +110,8 @@ class SessionRow:
     """One session's row of the table, tier and date are filled later."""
 
     index: int
-    tier: str | None = None
+    # The length tier's position among the config's tiers, shortest first.
+    tier: int | None = None
     date: datetime.date | None = None
 
 

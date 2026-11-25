@@ -7,7 +7,12 @@ from mbench.core.folds.registry import Registry, fold_world
 from mbench.core.legality.predicate import Refusal
 from mbench.core.log_builder import DryRun, LogBuilder
 from mbench.core.records.commands import Command, EventCommand, MutateCommand
-from mbench.core.records.log import AcceptedCommand, IntentStep, Log
+from mbench.core.records.log import (
+    AcceptedCommand,
+    IntentStep,
+    Log,
+    SessionRow,
+)
 from mbench.core.values.factory import (
     AgreeingDraft,
     AvoidList,
@@ -473,3 +478,21 @@ def test_a_committed_runs_intent_steps_are_in_the_log() -> None:
         REPRICE_STEP,
         None,
     ]
+
+
+def test_a_builder_starts_with_the_session_table_it_is_given() -> None:
+    sessions = {1: SessionRow(1, tier=2), 2: SessionRow(2, tier=0)}
+
+    builder = LogBuilder(LOADED_PACK, id_seed=0, sessions=sessions)
+
+    assert builder.log == Log(sessions=sessions)
+
+
+def test_a_commit_keeps_the_tier_of_its_session() -> None:
+    builder = LogBuilder(
+        LOADED_PACK, id_seed=0, sessions={1: SessionRow(1, tier=2)}
+    )
+
+    _committed(builder, open_account(1))
+
+    assert builder.log.sessions[1] == SessionRow(1, tier=2)

@@ -180,7 +180,7 @@ def test_a_later_append_keeps_the_earlier_session_rows() -> None:
 
 
 def test_an_append_leaves_an_existing_session_row_as_it_is() -> None:
-    row = SessionRow(1, tier="early")
+    row = SessionRow(1, tier=0)
 
     log = Log(sessions={1: row}).append([_accepted(1, _opened())])
 
