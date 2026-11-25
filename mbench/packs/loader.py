@@ -1,7 +1,7 @@
 from collections.abc import Iterable, Iterator, Mapping
 
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.checks import check_pack
+from mbench.packs.checks import check_pack, terminal_statuses
 from mbench.packs.declared import (
     ANY,
     Created,
@@ -119,37 +119,11 @@ def _entity_type(
         block.name,
         relations={name: rel.cls for name, rel in block.relations.items()},
         status=block.status,
-        terminal=_terminal_statuses(block.status, actions),
+        terminal=terminal_statuses(block.status, actions),
         links=block.links,
         anchor=block.anchor,
         nameable=block.nameable,
     )
-
-
-def _terminal_statuses(
-    status: str | None, actions: tuple[ActionType, ...]
-) -> frozenset[ValueClass]:
-    """The statuses an entity can reach, by INIT or move, but never leave."""
-
-    if status is None:
-        return frozenset()
-
-    reached = set[ValueClass]()
-    left = set[ValueClass]()
-
-    for action in actions:
-        if isinstance(action, InitAction) and status in action.fixes:
-            reached.add(action.fixes[status])
-        # A move fixes the status it writes, and gates on those it leaves.
-        elif (
-            isinstance(action, MutateAction)
-            and action.relation == status
-            and action.fixes is not None
-        ):
-            reached.add(action.fixes)
-            left |= action.gate[status]
-
-    return frozenset(reached - left)
 
 
 def _action_types(block: TypeBlock) -> Iterator[ActionType]:
