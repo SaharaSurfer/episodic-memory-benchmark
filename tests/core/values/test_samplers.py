@@ -94,6 +94,46 @@ def test_a_choice_follows_its_weights() -> None:
     assert 1100 < draws.count(CHECKING) < 1300
 
 
+@pytest.mark.parametrize(
+    "options",
+    [FEES, (*FEES, FEES[0], FEES[3])],
+    ids=["distinct", "listed twice"],
+)
+@pytest.mark.parametrize("excluded", [(), FEES[1:2], FEES[::2], FEES[:4]])
+def test_a_choice_with_no_weights_draws_as_one_with_even_weights(
+    options: tuple[MonetaryAmount, ...], excluded: tuple[MonetaryAmount, ...]
+) -> None:
+    bare = Choice(options)
+    even = Choice(options, weights=(1.0,) * len(options))
+
+    for seed in range(50):
+        assert draw(bare, _stream(seed), exclude=excluded) == draw(
+            even, _stream(seed), exclude=excluded
+        )
+
+
+def test_a_choice_with_no_weights_and_every_option_excluded_cannot_draw() -> (
+    None
+):
+    assert draw(Choice(FEES), _stream(), exclude=FEES) is None
+
+
+def test_a_choice_from_a_pool_never_draws_an_excluded_member() -> None:
+    members = POOLS["checking_products"].members
+    stream = _stream()
+    drawn = {
+        draw(
+            Choice("checking_products"),
+            stream,
+            pools=POOLS,
+            exclude=members[:1],
+        )
+        for _ in range(50)
+    }
+
+    assert drawn == {members[1]}
+
+
 def test_a_choice_left_with_only_zero_weights_cannot_draw() -> None:
     sampler = Choice((CHECKING, SAVINGS), weights=(1, 0))
 

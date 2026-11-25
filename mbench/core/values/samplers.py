@@ -2,6 +2,7 @@ import random
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from functools import cached_property
 from typing import Any, Protocol, cast
 
 from mbench.core.values.protocol import DecimalValueClass, ValueClass
@@ -90,15 +91,17 @@ class Choice[V: ValueClass]:
         if options is None:
             raise LookupError(f"no pool named {self.options!r}")
 
-        weights = self.weights or [1.0] * len(options)
-        if len(weights) != len(options):
+        if not self.weights:
+            return self._draw_even(options, stream, context.exclude)
+
+        if len(self.weights) != len(options):
             raise ValueError(
-                f"{len(weights)} weights for {len(options)} options"
+                f"{len(self.weights)} weights for {len(options)} options"
             )
 
         free: list[V] = []
         free_weights: list[float] = []
-        for option, weight in zip(options, weights, strict=True):
+        for option, weight in zip(options, self.weights, strict=True):
             # A zero weight is never drawn, so it counts as nothing left.
             if weight > 0 and option not in context.exclude:
                 free.append(option)
@@ -108,6 +111,44 @@ class Choice[V: ValueClass]:
             return None
 
         return stream.choices(free, weights=free_weights)[0]
+
+    def _draw_even(
+        self,
+        options: Sequence[V],
+        stream: random.Random,
+        exclude: frozenset[ValueClass],
+    ) -> V | None:
+        """An even pick among the options not excluded."""
+
+        # The work grows with the exclusions, not the options, so a list of
+        # every identifier costs no more to draw from than a short one.
+        places = (
+            self._inline_places if options is self.options else _places(options)
+        )
+        taken = sorted(
+            place for value in exclude for place in places.get(value, ())
+        )
+        free = len(options) - len(taken)
+        if free <= 0:
+            return None
+
+        # The k-th free option, found by skipping the excluded ones below
+        # it. The index is the one `choices` picks under even weights, so
+        # weights of one each draw the same values as no weights.
+        index = int(stream.random() * free)
+        for place in taken:
+            if place > index:
+                break
+            index += 1
+
+        return options[index]
+
+    @cached_property
+    def _inline_places(self) -> Mapping[ValueClass, tuple[int, ...]]:
+        """Where each inline option sits, found once: the list never changes."""
+
+        _, inline = self.pool_or_inline()
+        return _places(inline)
 
     def options_in(
         self, pools: Mapping[str, PoolMembers]
@@ -301,6 +342,18 @@ class ByValue[V: ValueClass]:
             )
 
         return branch.draw(stream, context)
+
+
+def _places(
+    options: Sequence[ValueClass],
+) -> Mapping[ValueClass, tuple[int, ...]]:
+    """Every index each option sits at, as an option may be listed twice."""
+
+    places: dict[ValueClass, tuple[int, ...]] = {}
+    for index, option in enumerate(options):
+        places[option] = (*places.get(option, ()), index)
+
+    return places
 
 
 def _decimal_payload(value: ValueClass) -> Decimal | None:
