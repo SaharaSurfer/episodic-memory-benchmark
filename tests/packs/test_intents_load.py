@@ -55,16 +55,18 @@ def test_the_loaded_pack_holds_every_intent_by_name() -> None:
 def test_an_intent_loads_with_its_roles_and_its_step() -> None:
     loaded = load(SYNTHETIC_PACK)
 
+    scope_filter = f"{ATTACH.name}.{SCOPE}"
+
     assert loaded.intents[ATTACH.name] == LoadedIntent(
         ATTACH.name,
-        roles={SCOPE: LoadedRole(TELESCOPE)},
+        roles={SCOPE: LoadedRole(TELESCOPE, filter=scope_filter)},
         steps=(
             LoadedEventStep(
                 ATTACH_CAMERA,
                 initiator=ASTRONOMER.name,
                 creates=CAMERA_ROLE,
                 links={MOUNTED_ON: SCOPE},
-                filters={MOUNTED_ON: f"{ATTACH.name}.{SCOPE}"},
+                filters={MOUNTED_ON: scope_filter},
             ),
         ),
     )

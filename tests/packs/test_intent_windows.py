@@ -361,8 +361,11 @@ def test_an_each_role_loads_binding_every_match_with_its_filter() -> None:
     loaded = load(with_intents(INSPECT_CAMERAS))
 
     roles = loaded.intents[INSPECT_CAMERAS.name].roles
-    assert roles[CAMERAS] == LoadedRole(CAMERA, each=True)
-    assert f"{INSPECT_CAMERAS.name}.{CAMERAS}" in loaded.role_filters
+    cameras_filter = f"{INSPECT_CAMERAS.name}.{CAMERAS}"
+    assert roles[CAMERAS] == LoadedRole(
+        CAMERA, each=True, filter=cameras_filter
+    )
+    assert cameras_filter in loaded.role_filters
 
 
 def test_an_each_role_of_any_type_is_refused() -> None:

@@ -1,4 +1,8 @@
+from collections.abc import Mapping
+
+from mbench.core.folds.registry import Entry, Registry
 from mbench.core.legality.predicate import Refusal
+from mbench.core.legality.role_filters import Verdict, judge
 from mbench.core.log_builder import DryRun, LogBuilder
 from mbench.core.records.commands import InitCommand, MutateCommand
 from mbench.core.records.ids import NodeId
@@ -9,7 +13,37 @@ from mbench.core.records.log import (
     IntentStep,
 )
 from mbench.core.values.factory import Factory, FillRefusal
-from mbench.packs.spec import LoadedEventStep, LoadedIntent, LoadedPack
+from mbench.packs.spec import (
+    LoadedEventStep,
+    LoadedIntent,
+    LoadedPack,
+    LoadedRole,
+)
+from mbench.scenario.choosers import Binding
+
+
+def bindings(
+    intent: LoadedIntent, registry: Registry, pack: LoadedPack
+) -> tuple[Binding, ...]:
+    """Every way to bind the intent's roles to entities their filters pass."""
+
+    if any(role.each for role in intent.roles.values()):
+        raise NotImplementedError(f"the Each roles of {intent.name}")
+
+    # Bound in declaration order, so an `of` reads the roles before it.
+    partial: list[dict[str, NodeId]] = [{}]
+    # By id, as an `Each` role expands, not as the registry stores them.
+    entries = sorted(registry.entries(), key=lambda entry: entry.id)
+
+    for name, role in intent.roles.items():
+        partial = [
+            {**bound, name: entry.id}
+            for bound in partial
+            for entry in entries
+            if _binds(role, entry, registry, pack, bound)
+        ]
+
+    return tuple(tuple(bound.values()) for bound in partial)
 
 
 def dry_run_group(
@@ -20,6 +54,7 @@ def dry_run_group(
     session: int,
     instance: int,
     seed: int,
+    binding: Binding,
 ) -> DryRun | Refusal | FillRefusal:
     """The steps of one group tried on copies, or why one was refused."""
 
@@ -27,8 +62,9 @@ def dry_run_group(
     # Built per dry run, so a refused or unchosen candidate shifts no draw of
     # any other.
     factory = Factory(seed, pack)
-    # Per role, the entity it stands for, as its creating step makes it.
-    entities: dict[str, NodeId] = {}
+    # Per role, the entity it stands for: bound up front, or as its
+    # creating step makes it.
+    entities: dict[str, NodeId] = dict(zip(intent.roles, binding, strict=True))
 
     for number in group:
         step = intent.steps[number]
@@ -59,6 +95,27 @@ def count_disclosures(run: DryRun) -> int:
         for accepted in run.accepted
         for record in accepted.records
     )
+
+
+def _binds(
+    role: LoadedRole,
+    entry: Entry,
+    registry: Registry,
+    pack: LoadedPack,
+    bound: Mapping[str, NodeId],
+) -> bool:
+    """Whether the role may bind the entity, given the roles bound before."""
+
+    if role.entity_type not in (None, entry.type):
+        return False
+    if role.filter is None:
+        return True
+
+    # An undecided verdict rests on a contested value: it doesn't bind.
+    verdict = judge(
+        pack.role_filters[role.filter], entry, registry, pack, bound
+    )
+    return verdict is Verdict.PASS
 
 
 def _command(

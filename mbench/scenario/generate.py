@@ -19,7 +19,7 @@ from mbench.scenario.choosers import (
     Pick,
     SessionContext,
 )
-from mbench.scenario.intents import count_disclosures, dry_run_group
+from mbench.scenario.intents import bindings, count_disclosures, dry_run_group
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import GenerationReport, SessionReport
 
@@ -129,22 +129,22 @@ class _Generation:
             if not _startable(intent):
                 continue
 
-            # An intent with no roles has one binding, the empty one.
-            binding: Binding = ()
-            if (intent.name, binding) in started:
-                continue
+            # Every binding of its roles; one with none has the empty one.
+            for binding in bindings(intent, self._builder.registry, self._pack):
+                if (intent.name, binding) in started:
+                    continue
 
-            run = self._dry_run(intent, binding, session)
-            if not isinstance(run, DryRun):
-                self.refusals[(intent.name, str(run))] += 1
-                continue
+                run = self._dry_run(intent, binding, session)
+                if not isinstance(run, DryRun):
+                    self.refusals[(intent.name, str(run))] += 1
+                    continue
 
-            disclosures = count_disclosures(run)
-            if said + disclosures < band.high:
-                candidate = Candidate(
-                    intent.name, CandidateKind.START, binding, disclosures
-                )
-                legal[candidate] = run
+                disclosures = count_disclosures(run)
+                if said + disclosures < band.high:
+                    candidate = Candidate(
+                        intent.name, CandidateKind.START, binding, disclosures
+                    )
+                    legal[candidate] = run
 
         return legal
 
@@ -167,11 +167,13 @@ class _Generation:
             session,
             instance=self._started + 1,
             seed=seed,
+            binding=binding,
         )
 
 
 def _startable(intent: LoadedIntent) -> bool:
-    """Whether the loop starts the intent: no roles, and one step group."""
+    """Whether the loop starts the intent: no Each role, and one step group."""
 
-    # Intents with roles to bind, and arcs, are not started yet.
-    return not intent.roles and len(intent.step_groups) == 1
+    # Intents with Each roles, and arcs, are not started yet.
+    each = any(role.each for role in intent.roles.values())
+    return not each and len(intent.step_groups) == 1

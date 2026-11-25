@@ -257,7 +257,11 @@ def _loaded_intent(intent: Intent) -> LoadedIntent:
     return LoadedIntent(
         intent.name,
         roles={
-            name: LoadedRole(_loaded_type(role), each=isinstance(role, Each))
+            name: LoadedRole(
+                _loaded_type(role),
+                each=isinstance(role, Each),
+                filter=filters.get(name),
+            )
             for name, role in bound.items()
         },
         steps=tuple(

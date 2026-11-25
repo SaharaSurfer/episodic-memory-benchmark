@@ -1,6 +1,5 @@
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
 from random import Random
 from typing import cast
 
@@ -17,16 +16,13 @@ from mbench.packs.declared import EventStep, Intent
 from mbench.packs.loader import load
 from mbench.packs.spec import LoadedPack
 from mbench.scenario.choosers import (
-    Binding,
     Candidate,
     CandidateKind,
-    ChooserLog,
     SessionContext,
     Uniform,
 )
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
-from mbench.scenario.report import GenerationReport
 from tests.packs.base.behaviour import (
     CAMERA_ROLE,
     INSTALL,
@@ -40,7 +36,7 @@ from tests.packs.base.pack import (
     INSTALL_TELESCOPE,
     MOUNTED_ON,
 )
-from tests.scenario.scripted import Offer, Scripted
+from tests.scenario.scripted import Generated, Wish, generate_scripted
 
 # A one-session errand with no roles: a new telescope with a camera on it.
 INSTALL_WITH_CAMERA = Intent(
@@ -59,28 +55,18 @@ INSTALL_WITH_CAMERA = Intent(
 
 # Of the synthetic intents, only installing a telescope has no roles and
 # one step group. It says 6 disclosures, and with a camera 9. Only three
-# mount codes exist, so a fourth telescope can't be named apart.
-INSTALL_ONLY = load(SYNTHETIC_PACK)
+# mount codes exist, so a fourth telescope can't be named apart. The
+# intents with roles bind the telescopes once they exist.
+SYNTHETIC = load(SYNTHETIC_PACK)
 WITH_CAMERA = load(with_intents(INSTALL_WITH_CAMERA))
 
 CAMERA = INSTALL_WITH_CAMERA.name
-BOTH = frozenset({INSTALL.name, CAMERA})
 
 seeds = st.integers(min_value=0, max_value=2**64 - 1)
 
 
-@dataclass(frozen=True)
-class Generated:
-    """What a scripted generation gave, and what its chooser was shown."""
-
-    base_log: Log
-    chooser_log: ChooserLog
-    report: GenerationReport
-    offers: list[Offer]
-
-
 def _generate(
-    script: Iterable[str | tuple[str, Binding]],
+    script: Iterable[Wish],
     pack: LoadedPack,
     band: tuple[int, int],
     num_sessions: int = 1,
@@ -94,20 +80,17 @@ def _generate(
         tiers=Tiers(edges=(low, high), mix=(1,)),
         grid=Grid(num_sessions=(1,)),
     )
-    chooser = Scripted(script)
 
-    outputs = generate(ScenarioKey(seed, num_sessions), pack, config, chooser)
-
-    # A wish left over means the loop stopped before the test meant it to.
-    assert chooser.done
-    return Generated(*outputs, offers=chooser.offers)
+    return generate_scripted(
+        script, pack, config, ScenarioKey(seed, num_sessions)
+    )
 
 
-def _offered(generated: Generated) -> list[tuple[int, frozenset[str]]]:
-    """Per call to the chooser, the session and the intents offered."""
+def _offering(generated: Generated, intent: str) -> list[tuple[int, bool]]:
+    """Per chooser call, the session and whether it offered the intent."""
 
     return [
-        (offer.session, frozenset(c.intent for c in offer.legal))
+        (offer.session, any(c.intent == intent for c in offer.legal))
         for offer in generated.offers
     ]
 
@@ -136,7 +119,7 @@ def test_a_session_holds_the_picked_intents_commands_in_pick_order() -> None:
 
 def test_intent_instances_keep_counting_across_sessions() -> None:
     base_log = _generate(
-        [INSTALL.name] * 3, INSTALL_ONLY, (6, 7), num_sessions=3
+        [INSTALL.name] * 3, SYNTHETIC, (6, 7), num_sessions=3
     ).base_log
 
     assert [
@@ -149,44 +132,51 @@ def test_intent_instances_keep_counting_across_sessions() -> None:
 
 
 def test_a_roleless_intent_is_offered_once_per_session() -> None:
-    generated = _generate(
-        [INSTALL.name] * 2, INSTALL_ONLY, (12, 20), num_sessions=2
-    )
+    generated = _generate([INSTALL.name], SYNTHETIC, (12, 20), num_sessions=2)
 
-    # After the pick nothing is left, so the chooser is not asked again in
-    # that session; the next session offers the intent anew.
-    assert _offered(generated) == [
-        (1, frozenset({INSTALL.name})),
-        (2, frozenset({INSTALL.name})),
+    # After its pick the session offers the new telescope's errands, not a
+    # second install; the next session offers the install anew.
+    assert _offering(generated, INSTALL.name) == [
+        (1, True),
+        (1, False),
+        (2, True),
     ]
 
 
 @pytest.mark.parametrize(
-    ("high", "offers"),
+    ("high", "offered_after"),
     [
         # Once the telescope's 6 are said, the camera errand's 9 reach 15,
-        # the band's upper edge, so nothing is left to offer.
-        (15, [BOTH]),
-        (16, [BOTH, frozenset({CAMERA})]),
+        # the band's upper edge, so it is not offered again.
+        (15, False),
+        (16, True),
     ],
 )
 def test_a_candidate_reaching_the_bands_upper_edge_is_not_offered(
-    high: int, offers: list[frozenset[str]]
+    high: int, offered_after: bool
 ) -> None:
     generated = _generate([INSTALL.name], WITH_CAMERA, (7, high))
 
-    assert _offered(generated) == [(1, intents) for intents in offers]
+    first, after = _offering(generated, CAMERA)
+    assert first == (1, True)
+    assert after == (1, offered_after)
 
 
 def test_a_session_whose_legal_list_runs_empty_ends_with_a_shortfall() -> None:
-    # The telescope says 6 of the 7 asked, and can't start twice.
-    report = _generate([INSTALL.name], INSTALL_ONLY, (7, 20)).report
+    # The telescope says 6 of the 7 asked and can't start twice, and its
+    # one errand left in, a camera saying 3, reaches 9.
+    generated = _generate([INSTALL.name], SYNTHETIC, (7, 9))
 
-    (session,) = report.sessions
+    # The chooser is not asked again once the list is empty.
+    (session,) = generated.report.sessions
+    assert len(generated.offers) == 1
     assert (session.length, session.shortfall) == (6, 1)
 
 
 def test_the_chooser_log_has_a_row_per_pick_with_the_number_offered() -> None:
+    # The new telescope's errands are all left out of the second offer: it
+    # has its camera, isn't in repair, and its condition was written this
+    # session, so a repair is refused.
     chooser_log = _generate(
         [CAMERA, INSTALL.name], WITH_CAMERA, (12, 20)
     ).chooser_log
@@ -201,12 +191,10 @@ def test_the_chooser_log_has_a_row_per_pick_with_the_number_offered() -> None:
 
 def test_a_refused_dry_run_is_counted_under_its_intent_and_reason() -> None:
     # Three telescopes take every mount code, so the fourth is refused and
-    # the fourth session is never offered anything.
-    generated = _generate(
-        [INSTALL.name] * 3, INSTALL_ONLY, (6, 7), num_sessions=4
-    )
+    # the fourth session never offers the install.
+    generated = _generate([INSTALL.name] * 3, SYNTHETIC, (6, 7), num_sessions=4)
 
-    assert [session for session, _ in _offered(generated)] == [1, 2, 3]
+    assert _offering(generated, INSTALL.name)[3] == (4, False)
     assert generated.report.refusals == {
         (INSTALL.name, Refusal.ANCHOR_SAME_ZONE): 1
     }
@@ -222,7 +210,7 @@ def test_an_unchosen_candidate_changes_nothing(seed: int) -> None:
         ).base_log
 
     # The camera errand is dry-run beside every install and never picked.
-    assert install_twice(WITH_CAMERA) == install_twice(INSTALL_ONLY)
+    assert install_twice(WITH_CAMERA) == install_twice(SYNTHETIC)
 
 
 class Stranger:
@@ -244,15 +232,11 @@ def test_a_pick_off_the_legal_list_is_a_choosers_bug() -> None:
     )
 
     with pytest.raises(ValueError, match="not on the legal list"):
-        generate(
-            ScenarioKey(1, num_sessions=1), INSTALL_ONLY, config, Stranger()
-        )
+        generate(ScenarioKey(1, num_sessions=1), SYNTHETIC, config, Stranger())
 
 
-# Every band is one this pack can fill: a session holds at most both
-# errands, 15. The mount codes run out after three telescopes, so only the
-# first few of four sessions get picks; more sessions would add only empty
-# ones.
+# Bands this pack can fill. The mount codes run out after three telescopes,
+# and the errands bound to them keep the later sessions going.
 UNIFORM_CONFIG = BenchmarkConfig(
     pack="synthetic",
     tiers=Tiers(edges=(4, 8, 12, 16), mix=(1, 2, 1)),

@@ -253,6 +253,9 @@ class LoadedRole:
     entity_type: str | None
     # Whether the role binds every entity its filter passes, not one.
     each: bool = False
+    # The name of the role's filter in the pack; None binds any entity of
+    # the type.
+    filter: str | None = None
 
 
 class Then(Enum):

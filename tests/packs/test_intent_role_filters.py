@@ -166,6 +166,12 @@ def test_the_synthetic_pack_holds_a_filter_per_filtered_role_only() -> None:
     }
 
 
+def test_a_loaded_role_with_no_filter_names_none() -> None:
+    roles = load(SYNTHETIC_PACK).intents[SEND_FOR_REPAIR.name].roles
+
+    assert roles[SCOPE].filter is None
+
+
 def test_two_ofs_cannot_be_joined() -> None:
     with pytest.raises(ValueError, match=f"two roles: {SCOPE}, {GHOST}"):
         of(SCOPE) & of(GHOST)
@@ -260,7 +266,9 @@ def test_an_open_typed_roles_filter_loads_with_no_type() -> None:
 
     loaded = load(with_intents(intent))
 
-    assert loaded.intents[intent.name].roles == {SCOPE: LoadedRole(None)}
+    assert loaded.intents[intent.name].roles == {
+        SCOPE: LoadedRole(None, filter=SCOPE_FILTER)
+    }
     assert loaded.role_filters[SCOPE_FILTER] == RoleFilter(
         SCOPE_FILTER,
         None,
