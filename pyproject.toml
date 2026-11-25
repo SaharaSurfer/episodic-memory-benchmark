@@ -63,6 +63,9 @@ pytest_add_cli_args = [
     "--hypothesis-profile=mutation",
     "--deselect=tests/core/test_accepted_commands.py::test_only_decide_makes_an_accepted_command",
     "--deselect=tests/packs/finance/test_backbones.py",
+    # Whole batches generated end to end: slow, and they test no more of
+    # legality or the folds than the tests that are kept.
+    "--deselect=tests/test_main.py",
 ]
 # The committed config, which tests of it read from the copied tree.
 also_copy = ["benchmark.toml"]
