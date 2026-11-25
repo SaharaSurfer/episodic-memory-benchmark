@@ -1,10 +1,11 @@
-from collections.abc import Iterable, Mapping
+import copy
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
 from mbench.core.records.commands import Command, InitCommand, ReadCommand
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import InitEvent, IntentStep, Log
+from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
 from mbench.core.values.day_offset import DayOffset
 from mbench.packs.spec import Eta, FromValue, LoadedPack
 
@@ -25,18 +26,38 @@ type _Edge = tuple[int, int, int]
 def feasible(num_sessions: int, constraints: Iterable[DateConstraint]) -> bool:
     """Whether sessions 1 to num_sessions can be dated to meet every bound."""
 
+    return dating(num_sessions, constraints) is not None
+
+
+def dating(
+    num_sessions: int,
+    constraints: Iterable[DateConstraint],
+    near: Sequence[int] | None = None,
+) -> list[int] | None:
+    """A day per session, by its index, meeting every bound; None if none can.
+
+    `near` is a dating to start from, one entry per session after an unused
+    first: one that meets most of the bounds already makes the search short.
+    """
+
     edges = [
         edge
         for constraint in constraints
         for edge in _edges(num_sessions, constraint)
     ]
 
-    # Bellman-Ford from a virtual source with a zero edge to every session,
-    # which starting every distance at zero stands for. The bounds can be met
-    # iff the distance graph has no negative cycle. With none, the distances
-    # settle within one pass per session, so a pass more that still relaxes
-    # an edge has found a cycle.
-    distance = [0] * (num_sessions + 1)
+    # Bellman-Ford from a virtual source with an edge to every session, which
+    # the starting distances stand for: zero each, or the dating given. The
+    # bounds can be met iff the distance graph has no negative cycle. With
+    # none, the distances settle within one pass per session, so a pass more
+    # that still relaxes an edge has found a cycle.
+    distance = [0] * (num_sessions + 1) if near is None else list(near)
+    if len(distance) != num_sessions + 1:
+        raise ValueError(
+            f"a dating of {len(distance) - 1} sessions cannot start one of"
+            f" {num_sessions}"
+        )
+
     for _ in range(num_sessions + 1):
         relaxed = False
         for start, end, weight in edges:
@@ -44,9 +65,9 @@ def feasible(num_sessions: int, constraints: Iterable[DateConstraint]) -> bool:
                 distance[end] = distance[start] + weight
                 relaxed = True
         if not relaxed:
-            return True
+            return distance
 
-    return False
+    return None
 
 
 def _edges(num_sessions: int, constraint: DateConstraint) -> list[_Edge]:
@@ -80,68 +101,146 @@ type _Offsets = Mapping[tuple[NodeId, str], _Offset]
 def log_constraints(log: Log, pack: LoadedPack) -> list[DateConstraint]:
     """Every bound the log's sessions must meet, from the log and the pack."""
 
-    offsets = _day_offsets(log)
-
-    return [
-        *_gaps(log),
-        *_eta_bounds(log, pack, offsets),
-        *_linked_init_bounds(log, offsets),
-    ]
+    return LogBounds(log, pack).constraints()
 
 
-def _gaps(log: Log) -> list[DateConstraint]:
-    """At least a day between each session and the next."""
+class LogBounds:
+    """A log's bounds, read once, so commands tried after it add only theirs."""
 
-    last = max(log.sessions, default=0)
+    def __init__(self, log: Log, pack: LoadedPack) -> None:
+        """Read every bound the log's commands set."""
+
+        self._pack = pack
+        self._last = max(log.sessions, default=0)
+        self._gaps = _gaps(self._last)
+        self._inits: dict[NodeId, InitEvent] = {}
+        self._offsets: dict[tuple[NodeId, str], _Offset] = {}
+        # Per started intent, the session each of its steps ran in so far.
+        self._ran_in: dict[tuple[str, int], Mapping[int, int]] = {}
+        self._etas: list[DateConstraint] = []
+        self._linked: list[DateConstraint] = []
+
+        self._read(log.accepted)
+
+    def after(self, accepted: Iterable[AcceptedCommand]) -> "LogBounds":
+        """The bounds of the log with the commands added to its end."""
+
+        # On copies, so one log's bounds serve every run tried from it.
+        later = copy.copy(self)
+        later._inits = dict(self._inits)
+        later._offsets = dict(self._offsets)
+        later._ran_in = dict(self._ran_in)
+        later._etas = list(self._etas)
+        later._linked = list(self._linked)
+
+        later._read(tuple(accepted))
+
+        return later
+
+    def constraints(self) -> list[DateConstraint]:
+        """Every bound the log's sessions must meet."""
+
+        return [*self._gaps, *self._etas, *self._linked]
+
+    def planned(self, planned: Iterable["PlannedStep"]) -> list[DateConstraint]:
+        """The bounds the planned steps add to the log's, landing as placed."""
+
+        return _planned_constraints(self._offsets, planned)
+
+    def _read(self, accepted: tuple[AcceptedCommand, ...]) -> None:
+        """Add the bounds of commands that come after every one read so far."""
+
+        # Every INIT first, as a command may act on, and a `DayOffset` may
+        # link to, an entity made anywhere among them.
+        inits = [
+            record
+            for command in accepted
+            for record in command.records
+            if isinstance(record, InitEvent)
+        ]
+        for init in inits:
+            self._inits[init.new_id] = init
+
+        # A session gets its row from the first record in it.
+        last = max(
+            (
+                record.session
+                for command in accepted
+                for record in command.records
+            ),
+            default=0,
+        )
+        if last > self._last:
+            self._gaps = _gaps(last)
+            self._last = last
+
+        for init in inits:
+            self._read_offsets(init)
+
+        for command in accepted:
+            self._read_eta(command)
+
+    def _read_offsets(self, init: InitEvent) -> None:
+        """Keep the INIT's `DayOffset`s, none dating before a linked entity."""
+
+        for relation, offset in _day_offsets(init):
+            self._offsets[init.new_id, relation] = offset
+
+            # An offset counts from its writing session, which the gaps
+            # already put no earlier than the linked INIT's, so only a
+            # negative one can reach before it.
+            if offset.days >= 0:
+                continue
+            for target in init.links.values():
+                self._linked.append(
+                    DateConstraint(
+                        self._inits[target].session,
+                        offset.session,
+                        lower=-offset.days,
+                    )
+                )
+
+    def _read_eta(self, accepted: AcceptedCommand) -> None:
+        """Bound the command's step from the previous one, if it has an ETA."""
+
+        intent_step = accepted.intent_step
+        if intent_step is None:
+            return
+
+        started = (intent_step.intent, intent_step.instance)
+        steps = self._ran_in.get(started, {})
+        # A step of several commands lands in one session, so it is bound
+        # once, by its first.
+        if intent_step.step in steps:
+            return
+
+        before = [step for step in steps if step < intent_step.step]
+        session = accepted.command.session
+        # A new mapping, so the bounds this one was copied from keep theirs.
+        self._ran_in[started] = {**steps, intent_step.step: session}
+
+        intent = self._pack.intents[intent_step.intent]
+        eta = intent.steps[intent_step.step].eta
+        if eta is None or (eta.lo is None and eta.hi is None):
+            return
+        if not before:
+            raise ValueError(f"{intent_step} has an ETA but no step before it")
+
+        offset = (
+            _read_offset(accepted.command, eta.lo, self._offsets, intent_step)
+            if isinstance(eta.lo, FromValue)
+            else None
+        )
+        self._etas += _eta_constraints(eta, steps[max(before)], session, offset)
+
+
+def _gaps(last: int) -> list[DateConstraint]:
+    """At least a day between each session and the next, up to the last."""
 
     return [
         DateConstraint(session, session + 1, lower=1)
         for session in range(1, last)
     ]
-
-
-def _eta_bounds(
-    log: Log, pack: LoadedPack, offsets: _Offsets
-) -> list[DateConstraint]:
-    """Per intent step with an ETA, its bounds from the previous step."""
-
-    # Per started intent, the session each of its steps ran in so far.
-    ran_in: dict[tuple[str, int], dict[int, int]] = {}
-    constraints = []
-
-    for accepted in log.accepted:
-        intent_step = accepted.intent_step
-        if intent_step is None:
-            continue
-
-        steps = ran_in.setdefault(
-            (intent_step.intent, intent_step.instance), {}
-        )
-        # A step of several commands lands in one session, so it is bound
-        # once, by its first.
-        if intent_step.step in steps:
-            continue
-
-        before = [step for step in steps if step < intent_step.step]
-        session = accepted.command.session
-        steps[intent_step.step] = session
-
-        eta = pack.intents[intent_step.intent].steps[intent_step.step].eta
-        if eta is None or (eta.lo is None and eta.hi is None):
-            continue
-        if not before:
-            raise ValueError(f"{intent_step} has an ETA but no step before it")
-
-        offset = (
-            _read_offset(accepted.command, eta.lo, offsets, intent_step)
-            if isinstance(eta.lo, FromValue)
-            else None
-        )
-        constraints += _eta_constraints(
-            eta, steps[max(before)], session, offset
-        )
-
-    return constraints
 
 
 def _eta_constraints(
@@ -189,7 +288,21 @@ def planned_constraints(
 ) -> list[DateConstraint]:
     """The bounds the planned steps add to the log's, landing as placed."""
 
-    offsets = _day_offsets(log)
+    offsets = {
+        (record.new_id, relation): offset
+        for record in log.records
+        if isinstance(record, InitEvent)
+        for relation, offset in _day_offsets(record)
+    }
+
+    return _planned_constraints(offsets, planned)
+
+
+def _planned_constraints(
+    offsets: _Offsets, planned: Iterable[PlannedStep]
+) -> list[DateConstraint]:
+    """The planned steps' bounds, reading the `DayOffset`s given."""
+
     constraints = []
 
     for step in planned:
@@ -231,46 +344,11 @@ def _read_offset(
     return written
 
 
-def _linked_init_bounds(log: Log, offsets: _Offsets) -> list[DateConstraint]:
-    """No `DayOffset` dates its entity before an entity it links to began."""
-
-    inits = {
-        record.new_id: record
-        for record in log.records
-        if isinstance(record, InitEvent)
-    }
-    constraints = []
-
-    # An offset counts from its writing session, which the gaps already put
-    # no earlier than the linked INIT's, so only a negative one can reach
-    # before it.
-    for (entity, _), offset in offsets.items():
-        if offset.days >= 0:
-            continue
-        for target in inits[entity].links.values():
-            constraints.append(
-                DateConstraint(
-                    inits[target].session, offset.session, lower=-offset.days
-                )
-            )
-
-    return constraints
-
-
-def _day_offsets(log: Log) -> _Offsets:
-    """Per entity and relation, the `DayOffset` its INIT wrote."""
-
-    offsets: dict[tuple[NodeId, str], _Offset] = {}
+def _day_offsets(init: InitEvent) -> Iterator[tuple[str, _Offset]]:
+    """Per relation, each `DayOffset` the INIT wrote."""
 
     # A `DayOffset` relation is written once, at its entity's INIT. A later
     # disclosure re-states it, still counting from the INIT's session.
-    for record in log.records:
-        if not isinstance(record, InitEvent):
-            continue
-        for relation, value in record.writes.items():
-            if isinstance(value, DayOffset):
-                offsets[record.new_id, relation] = _Offset(
-                    record.session, int(value.payload)
-                )
-
-    return offsets
+    for relation, value in init.writes.items():
+        if isinstance(value, DayOffset):
+            yield relation, _Offset(init.session, int(value.payload))

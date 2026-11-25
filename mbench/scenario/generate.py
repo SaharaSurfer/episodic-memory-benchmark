@@ -4,12 +4,7 @@ from dataclasses import dataclass, replace
 from random import Random
 
 from mbench.config import Band, BenchmarkConfig
-from mbench.core.dates import (
-    PlannedStep,
-    feasible,
-    log_constraints,
-    planned_constraints,
-)
+from mbench.core.dates import LogBounds, PlannedStep, dating
 from mbench.core.log_builder import DryRun, LogBuilder
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
@@ -196,6 +191,7 @@ class _Generation:
         self._num_sessions = num_sessions
         self._chooser_stream: Random = fork_stream(key.seed, "chooser")
         self._started = 0
+        self._log_bounds: _Committed | None = None
         # Per intent instance, its arc's next step group, if it has one.
         self._pending: dict[int, _Commitment] = {}
         self.picks: list[Pick] = []
@@ -413,6 +409,8 @@ class _Generation:
         """Each candidate whose dry run passes and fits, with its dry run."""
 
         legal: dict[Candidate, GroupRun] = {}
+        # The same for every start: none continues a pending arc.
+        reserved = self._reserved()
 
         for intent in self._pack.intents.values():
             # Every binding of its roles; one with none has the empty one.
@@ -420,7 +418,7 @@ class _Generation:
                 if (intent.name, binding) in started:
                     continue
 
-                run = self._dry_run(intent, binding, session)
+                run = self._dry_run(intent, binding, session, reserved)
                 if not isinstance(run, GroupRun):
                     self.refusals[(intent.name, str(run))] += 1
                     continue
@@ -464,7 +462,11 @@ class _Generation:
         return legal
 
     def _dry_run(
-        self, intent: LoadedIntent, binding: Binding, session: int
+        self,
+        intent: LoadedIntent,
+        binding: Binding,
+        session: int,
+        reserved: list[PlannedStep],
     ) -> GroupRun | GroupRefusal:
         """The intent's first step group tried for the binding, or a refusal."""
 
@@ -484,7 +486,7 @@ class _Generation:
             seed=seed,
             entities=bound_roles(intent, binding),
             caps=self._caps,
-            date_test=self._date_test(intent, 0, session),
+            date_test=self._date_test(intent, 0, session, reserved),
         )
 
     def _dry_run_due(
@@ -516,22 +518,29 @@ class _Generation:
                 commitment.intent,
                 commitment.group,
                 session,
-                continues=commitment.instance,
+                self._reserved(continues=commitment.instance),
             ),
         )
 
-    def _date_test(
-        self,
-        intent: LoadedIntent,
-        group: int,
-        session: int,
-        continues: int | None = None,
-    ) -> DateTest:
-        """The date test of a dry run of the intent's group in the session."""
+    def _committed(self) -> "_Committed":
+        """The date bounds of the log as committed so far, and a dating."""
 
-        # Every other pending arc's forced tail; the arc the run continues
-        # leaves a new one, which the test reads from the run.
-        reserved = [
+        # Read again only once the log has moved on: every dry run of a pick
+        # starts at the same log.
+        log = self._builder.log
+        if self._log_bounds is None or self._log_bounds.log is not log:
+            bounds = LogBounds(log, self._pack)
+            days = dating(self._num_sessions, bounds.constraints())
+            self._log_bounds = _Committed(log, bounds, days)
+
+        return self._log_bounds
+
+    def _reserved(self, continues: int | None = None) -> list[PlannedStep]:
+        """Every pending arc's forced tail, but the arc a run continues."""
+
+        # The arc the run continues leaves a new tail, which the date test
+        # reads from the run.
+        return [
             planned
             for commitment in self._pending.values()
             if commitment.instance != continues
@@ -544,23 +553,44 @@ class _Generation:
             )
         ]
 
+    def _date_test(
+        self,
+        intent: LoadedIntent,
+        group: int,
+        session: int,
+        reserved: list[PlannedStep],
+    ) -> DateTest:
+        """The date test of a dry run of the intent's group in the session."""
+
+        committed = self._committed()
+
         def test(run: DryRun, entities: Mapping[str, NodeId]) -> bool:
             """Whether the log with the run, and every tail, can be dated."""
 
-            log = self._builder.log.append(run.accepted)
+            tried = committed.bounds.after(run.accepted)
             own = _forced_tail(
                 intent, group + 1, session, entities, self._num_sessions
             )
 
-            return feasible(
+            # From the committed log's dating, which meets all but the few
+            # bounds the run and the tails add.
+            days = dating(
                 self._num_sessions,
-                [
-                    *log_constraints(log, self._pack),
-                    *planned_constraints(log, [*reserved, *own]),
-                ],
+                [*tried.constraints(), *tried.planned([*reserved, *own])],
+                near=committed.days,
             )
+            return days is not None
 
         return test
+
+
+@dataclass(frozen=True)
+class _Committed:
+    """A committed log's date bounds and a dating that meets them, if any."""
+
+    log: Log
+    bounds: LogBounds
+    days: list[int] | None
 
 
 def _forced_tail(

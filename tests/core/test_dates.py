@@ -4,7 +4,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from mbench.core.dates import DateConstraint, feasible
+from mbench.core.dates import DateConstraint, dating, feasible
 
 
 def chain(num_sessions: int) -> list[DateConstraint]:
@@ -171,6 +171,43 @@ def test_feasible_agrees_with_a_search_over_every_small_dating(
     )
 
     assert feasible(num_sessions, constraints) is found
+
+
+@given(small_constraints())
+def test_a_dating_meets_every_bound_it_was_found_for(
+    drawn: tuple[int, list[DateConstraint]],
+) -> None:
+    num_sessions, constraints = drawn
+
+    days = dating(num_sessions, constraints)
+
+    if days is not None:
+        assert all(meets(tuple(days[1:]), bound) for bound in constraints)
+
+
+@given(small_constraints(), st.data())
+def test_a_dating_is_found_from_any_start_iff_from_none(
+    drawn: tuple[int, list[DateConstraint]], data: st.DataObject
+) -> None:
+    num_sessions, constraints = drawn
+    near = data.draw(
+        st.lists(
+            st.integers(min_value=-20, max_value=20),
+            min_size=num_sessions + 1,
+            max_size=num_sessions + 1,
+        )
+    )
+
+    days = dating(num_sessions, constraints, near=near)
+
+    assert (days is not None) is feasible(num_sessions, constraints)
+    if days is not None:
+        assert all(meets(tuple(days[1:]), bound) for bound in constraints)
+
+
+def test_a_dating_cannot_start_from_one_of_other_sessions() -> None:
+    with pytest.raises(ValueError, match="2 sessions cannot start one of 3"):
+        dating(3, [], near=[0, 0, 0])
 
 
 @pytest.mark.parametrize(

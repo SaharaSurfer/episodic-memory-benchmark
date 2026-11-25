@@ -1,4 +1,5 @@
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
 
@@ -6,6 +7,7 @@ import pytest
 
 from mbench.core.dates import (
     DateConstraint,
+    LogBounds,
     PlannedStep,
     feasible,
     log_constraints,
@@ -473,3 +475,93 @@ def test_a_planned_from_value_lo_reads_the_referents_day_offset(
     )
 
     assert planned_constraints(writer.log, [planned]) == expected
+
+
+def _refocused_log() -> tuple[Log, LoadedPack]:
+    """A repair and a refocus that reads the install day."""
+
+    pack = _refocused_after_repair(5)
+    writer = _Writer(pack)
+    repair, refocus = _steps(REPAIR_AND_RETURN)
+    scope = writer.install(1)
+    writer.repair(scope, 3, repair)
+    writer.refocus(scope, 4, refocus)
+
+    return writer.log, pack
+
+
+def _two_repairs_log() -> tuple[Log, LoadedPack]:
+    """Two telescopes repaired and returned, their arcs interleaved."""
+
+    writer = _Writer(SYNTHETIC)
+    first, second = writer.install(1), writer.install(1)
+    first_repair, first_return = _steps(REPAIR_AND_RETURN, instance=1)
+    second_repair, second_return = _steps(REPAIR_AND_RETURN, instance=2)
+    writer.repair(first, 2, first_repair)
+    writer.repair(second, 3, second_repair)
+    writer.return_from_repair(first, 4, first_return)
+    writer.return_from_repair(second, 5, second_return)
+
+    return writer.log, SYNTHETIC
+
+
+def _camera_log() -> tuple[Log, LoadedPack]:
+    """A camera attached three days back to a telescope installed before."""
+
+    pack = _cameras_attached_on(-3)
+    writer = _Writer(pack)
+    scope = writer.install(1)
+    writer.attach(scope, 3)
+
+    return writer.log, pack
+
+
+SPLIT_LOGS = pytest.mark.parametrize(
+    "written",
+    [_refocused_log, _two_repairs_log, _camera_log],
+    ids=["from-value", "two-instances", "linked-offset"],
+)
+
+
+@SPLIT_LOGS
+def test_bounds_after_added_commands_are_the_whole_logs(
+    written: Callable[[], tuple[Log, LoadedPack]],
+) -> None:
+    log, pack = written()
+
+    for cut in range(len(log.accepted) + 1):
+        start = Log().append(log.accepted[:cut])
+        later = LogBounds(start, pack).after(log.accepted[cut:])
+
+        assert later.constraints() == log_constraints(log, pack), cut
+
+
+@SPLIT_LOGS
+def test_adding_commands_leaves_the_bounds_they_were_added_to(
+    written: Callable[[], tuple[Log, LoadedPack]],
+) -> None:
+    log, pack = written()
+
+    for cut in range(len(log.accepted) + 1):
+        start = Log().append(log.accepted[:cut])
+        bounds = LogBounds(start, pack)
+        bounds.after(log.accepted[cut:])
+
+        assert bounds.constraints() == log_constraints(start, pack), cut
+
+
+def test_a_logs_bounds_plan_a_step_as_the_log_does() -> None:
+    log, _ = _refocused_log()
+    pack = _refocused_after_repair(5)
+    (init, *_) = log.accepted[0].records
+    assert isinstance(init, InitEvent)
+    planned = PlannedStep(
+        Eta(FromValue(INSTALLED_ON), 4),
+        previous=3,
+        session=4,
+        referent=init.new_id,
+    )
+
+    assert LogBounds(log, pack).planned([planned]) == planned_constraints(
+        log, [planned]
+    )
