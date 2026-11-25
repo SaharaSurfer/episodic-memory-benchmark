@@ -6,6 +6,10 @@ from mbench.packs import checks
 from mbench.packs.checks import Check, PackLoadError
 from mbench.packs.declared import Behaviour, Intent, Pack
 from mbench.packs.finance import PACK
+from mbench.packs.finance.behaviour import (
+    CARD_ACCOUNT_INTENTS,
+    DEPOSIT_ACCOUNT_INTENTS,
+)
 from mbench.packs.loader import load
 from mbench.packs.spec import LoadedPack
 from tests.packs.base.errors import load_error
@@ -15,6 +19,15 @@ from tests.packs.base.errors import load_error
 LATER_INTENT_CHECKS = frozenset(
     {Check.EVERY_ACTION_TYPE_USED, Check.EVERY_GRID_CELL_BUILDABLE}
 )
+
+# The finance intents written so far; each ticket adding some appends them.
+INTENTS_SO_FAR = DEPOSIT_ACCOUNT_INTENTS + CARD_ACCOUNT_INTENTS
+
+
+def filter_name(intent: str, role: str) -> str:
+    """The name the loader gives the role's filter."""
+
+    return f"{intent}.{role}"
 
 
 def _attached(*intents: Intent) -> Pack:
