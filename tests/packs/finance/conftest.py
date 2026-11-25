@@ -1,14 +1,9 @@
 import pytest
 
-from mbench.packs.checks import PackLoadError
 from mbench.packs.finance import PACK
 from mbench.packs.loader import load
 from mbench.packs.spec import LoadedPack
-from tests.packs.finance.partial import (
-    INTENTS_SO_FAR,
-    load_partial,
-    partial_load_error,
-)
+from tests.packs.finance.partial import FINANCE_INTENTS, attached
 
 
 @pytest.fixture(scope="module")
@@ -20,13 +15,6 @@ def loaded() -> LoadedPack:
 
 @pytest.fixture(scope="session")
 def partial() -> LoadedPack:
-    """The pack with the intents written so far, past the checks they miss."""
+    """The pack with every finance intent attached, loaded once."""
 
-    return load_partial(*INTENTS_SO_FAR)
-
-
-@pytest.fixture(scope="session")
-def partial_error() -> PackLoadError:
-    """The error the full load of the pack with those intents raises."""
-
-    return partial_load_error(*INTENTS_SO_FAR)
+    return load(attached(*FINANCE_INTENTS))

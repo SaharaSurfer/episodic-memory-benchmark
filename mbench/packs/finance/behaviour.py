@@ -1,15 +1,22 @@
 from mbench.packs.declared import (
+    ANY,
     DROP,
     FORCE,
+    Alt,
     Created,
+    DisclosureStep,
     Each,
     EventStep,
     Existing,
     Intent,
+    IntentStep,
+    OneOf,
+    Step,
     from_value,
     live,
     no_live_linked,
     of,
+    one_of,
     unchecked,
     value,
 )
@@ -17,27 +24,34 @@ from mbench.packs.finance.dialogue import BANK, CLIENT, LETTER, OPERATOR
 from mbench.packs.finance.values import (
     ACTIVE,
     CHECKING,
+    DENIED,
     FROZEN,
     INACTIVE,
     LOCKED,
+    POSTED,
     SCHEDULED,
 )
 from mbench.packs.finance.world import (
     ACTIVATE_CARD,
     APPLIES_TO_ACCOUNT,
+    APPROVE_CASE,
     CANCEL_SCHEDULED_PAYMENT,
     CARD_ACCOUNT,
     CHANGE_ACCOUNT_FEE,
     CHANGE_CREDIT_LIMIT,
     CLOSE_CARD,
     CLOSE_CARD_ACCOUNT,
+    CLOSE_CASE,
     CLOSE_DEPOSIT_ACCOUNT,
+    DENY_CASE,
     DEPOSIT_ACCOUNT,
     EFFECTIVE_DATE,
+    FILE_DISPUTE,
     FREEZE_CARD_ACCOUNT,
     FREEZE_DEPOSIT_ACCOUNT,
     HAS_CORRESPONDING_ACCOUNT,
     HAS_STATUS,
+    IS_ABOUT,
     ISSUE_CARD,
     ISSUE_REPLACEMENT_CARD,
     KIND,
@@ -49,10 +63,15 @@ from mbench.packs.finance.world import (
     POST_TRANSACTION,
     PROCESS_SCHEDULED_PAYMENT,
     REPLACES,
+    REPORT_FRAUD,
     REPRICE_CARD_ACCOUNT,
     REPRICE_DEPOSIT_ACCOUNT,
+    REQUEST_CARD,
+    REVERSE_TRANSACTION,
+    REVIEW_CASE,
     SCHEDULE_PAYMENT,
     SEND_PAYMENT,
+    SERVICE_CASE,
     SETTLE_TRANSACTION,
     TRANSACTION,
     UNFREEZE_CARD_ACCOUNT,
@@ -63,8 +82,14 @@ from mbench.packs.finance.world import (
 ACCOUNT = "acct"
 CARD = "card"
 CARDS = "cards"
+CASE = "case"
+# The entity `ask_about` asks about, of any type.
+ENTITY = "x"
 REPLACEMENT = "replacement"
 TXN = "txn"
+
+# The first alternative of a decision, approval, is drawn 4 : 1.
+APPROVAL_WEIGHT = 4
 
 
 def changed_by_letter(name: str, account_type: str, action_type: str) -> Intent:
@@ -284,18 +309,18 @@ REPLACE_CARD = Intent(
     ),
 )
 
+# A live checking account with no live card on it, for a debit card.
+NO_CARD_CHECKING = (
+    value(KIND, CHECKING)
+    & live
+    & no_live_linked(PAYMENT_CARD, HAS_CORRESPONDING_ACCOUNT)
+)
+
 # The plain route to a debit card, with no service case opened for it and
 # no review: the client asks, the bank issues, so the operator states it.
 ISSUE_DEBIT_CARD = Intent(
     "issue_debit_card",
-    roles={
-        ACCOUNT: Existing(
-            DEPOSIT_ACCOUNT,
-            where=value(KIND, CHECKING)
-            & live
-            & no_live_linked(PAYMENT_CARD, HAS_CORRESPONDING_ACCOUNT),
-        )
-    },
+    roles={ACCOUNT: Existing(DEPOSIT_ACCOUNT, where=NO_CARD_CHECKING)},
     steps=(
         EventStep(
             ISSUE_CARD,
@@ -373,4 +398,140 @@ TRANSACTION_INTENTS = (
     SEND_PAYMENT_INTENT,
     SCHEDULE_PAYMENT_INTENT,
     CANCEL_SCHEDULED_PAYMENT_INTENT,
+)
+
+
+def opening_case(action_type: str, about: str) -> EventStep:
+    """The client asking, and the bank opening a case about the role."""
+
+    # The bank opens and states the case, so the operator states it.
+    return EventStep(
+        action_type,
+        creates=CASE,
+        links={IS_ABOUT: about},
+        initiator=CLIENT.name,
+        source=OPERATOR.id,
+    )
+
+
+def moving_case(action_type: str) -> EventStep:
+    """The bank moving the case's status, in the step it is part of."""
+
+    return EventStep(action_type, referent=CASE, initiator=BANK.name)
+
+
+def deciding(eta: tuple[int, int], *with_approval: Step) -> OneOf:
+    """The bank approving, with the steps approval brings, or denying."""
+
+    # A blocked approval leaves the denial, so the arc still closes.
+    return one_of(
+        (
+            Alt((moving_case(APPROVE_CASE), *with_approval), APPROVAL_WEIGHT),
+            Alt((moving_case(DENY_CASE),)),
+        ),
+        after=(1, 3),
+        then=FORCE,
+        eta=eta,
+    )
+
+
+def case_arc(
+    opening: tuple[Step, ...], decision: OneOf
+) -> tuple[IntentStep, ...]:
+    """A case opened, reviewed, decided and closed by the bank, in turn."""
+
+    reviewing = EventStep(
+        REVIEW_CASE,
+        referent=CASE,
+        initiator=BANK.name,
+        after=(1, 2),
+        then=FORCE,
+        eta=(1, 7),
+    )
+    closing_case = EventStep(
+        CLOSE_CASE,
+        referent=CASE,
+        initiator=BANK.name,
+        after=(1, 2),
+        then=FORCE,
+        eta=(1, 10),
+    )
+
+    return (*opening, reviewing, decision, closing_case)
+
+
+# If another dispute reversed the charge meanwhile, approval fails its gate
+# and only the denial can be drawn.
+DISPUTE_A_CHARGE = Intent(
+    "dispute_a_charge",
+    roles={TXN: Existing(TRANSACTION, where=value(HAS_STATUS, POSTED))},
+    steps=case_arc(
+        (opening_case(FILE_DISPUTE, TXN),),
+        deciding(
+            (3, 45),
+            EventStep(REVERSE_TRANSACTION, referent=TXN, initiator=BANK.name),
+        ),
+    ),
+)
+
+# A replacement can follow through `replace_card`.
+REPORT_CARD_FRAUD = Intent(
+    "report_card_fraud",
+    roles={CARD: Existing(PAYMENT_CARD, where=value(HAS_STATUS, ACTIVE))},
+    steps=case_arc(
+        (
+            opening_case(REPORT_FRAUD, CARD),
+            EventStep(LOCK_CARD, referent=CARD, initiator=BANK.name),
+        ),
+        deciding((1, 10)),
+    ),
+)
+
+# If the arc's own forced close is due first, the case closes and the
+# appeal fails its gate.
+APPEAL_DENIED_CASE = Intent(
+    "appeal_denied_case",
+    roles={CASE: Existing(SERVICE_CASE, where=value(HAS_STATUS, DENIED))},
+    steps=(
+        EventStep(REVIEW_CASE, referent=CASE, initiator=CLIENT.name),
+        deciding((3, 30)),
+    ),
+)
+
+REQUEST_DEBIT_CARD = Intent(
+    "request_debit_card",
+    roles={ACCOUNT: Existing(DEPOSIT_ACCOUNT, where=NO_CARD_CHECKING)},
+    steps=(
+        *case_arc(
+            (opening_case(REQUEST_CARD, ACCOUNT),),
+            # The issue names the account's filter again: if the account
+            # got a card or closed meanwhile, or cards are at their live
+            # cap, only the denial can be drawn.
+            deciding(
+                (1, 10),
+                EventStep(
+                    ISSUE_CARD,
+                    creates=CARD,
+                    links={HAS_CORRESPONDING_ACCOUNT: ACCOUNT},
+                    initiator=BANK.name,
+                ),
+            ),
+        ),
+        # Skipped, its role unbound, after a denial.
+        activating(CARD),
+    ),
+)
+
+# The generic READ: the client asks, the operator states every value.
+ASK_ABOUT = Intent(
+    "ask_about",
+    roles={ENTITY: Existing(ANY, where=live)},
+    steps=(DisclosureStep(ENTITY, initiator=CLIENT.name, source=OPERATOR.id),),
+)
+
+CASE_INTENTS = (
+    DISPUTE_A_CHARGE,
+    REPORT_CARD_FRAUD,
+    APPEAL_DENIED_CASE,
+    REQUEST_DEBIT_CARD,
 )
