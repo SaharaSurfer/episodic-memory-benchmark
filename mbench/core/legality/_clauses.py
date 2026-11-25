@@ -5,11 +5,10 @@ from mbench.core.folds.registry import (
     Registry,
     Stamped,
     contested_relations,
-    held_values,
 )
 from mbench.core.legality._refusal import Refusal
 from mbench.core.legality.role_filters import Verdict, judge_gate
-from mbench.core.values.contested import WorldValue
+from mbench.core.values.contested import Contested, WorldValue
 from mbench.core.values.protocol import UniquenessScope, ValueClass
 from mbench.packs.spec import Gate, LoadedPack
 
@@ -116,6 +115,8 @@ def refuse_taken_identifier(
     identifiers = [
         value for value in written if value.scope is not UniquenessScope.NONE
     ]
+    if not identifiers:
+        return None
     if len(set(identifiers)) < len(identifiers):
         return Refusal.IDENTIFIER_TAKEN
 
@@ -124,11 +125,20 @@ def refuse_taken_identifier(
     # the entity is called. A clash with a later record is that record's to
     # refuse, when replay reaches it.
     for entry in registry.entries():
-        for relation in entry.values:
-            for held in held_values(entry, relation):
-                if held in identifiers and (
-                    held.scope is UniquenessScope.SCENARIO
-                    or entry.type == entity_type
+        for stamped in entry.values.values():
+            value = stamped.value
+            for held in (
+                value.members if isinstance(value, Contested) else (value,)
+            ):
+                # Equal values are of one class, so of one scope: a value
+                # with none is no identifier, and is not compared.
+                if (
+                    held.scope is not UniquenessScope.NONE
+                    and held in identifiers
+                    and (
+                        held.scope is UniquenessScope.SCENARIO
+                        or entry.type == entity_type
+                    )
                 ):
                     return Refusal.IDENTIFIER_TAKEN
 

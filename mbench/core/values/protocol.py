@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from decimal import Decimal
 from enum import Enum, auto
+from functools import cache
 from typing import ClassVar, Protocol, Self, runtime_checkable
 
 
@@ -77,6 +78,8 @@ class ZonedValueClass(ValueClass, Protocol):
 ZONED_VALUE_CLASS_METHODS = ("zone", "near")
 
 
+# Kept per class: legality asks it of every anchor part it compares.
+@cache
 def has_zones(cls: type[ValueClass]) -> bool:
     """Whether the class gives zones and a near generator."""
 

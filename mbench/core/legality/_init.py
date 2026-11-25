@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import cast
 
 from mbench.core.folds.registry import Entry, Registry, true_value
 from mbench.core.legality._caller_bugs import wrong_shape
@@ -16,7 +17,12 @@ from mbench.core.legality.role_filters import Verdict, judge
 from mbench.core.records.commands import InitCommand
 from mbench.core.records.ids import IdAllocator, NodeId
 from mbench.core.records.log import InitEvent, Link, Record
-from mbench.core.values.protocol import ValueClass, Zone, ZonedValueClass
+from mbench.core.values.protocol import (
+    ValueClass,
+    Zone,
+    ZonedValueClass,
+    has_zones,
+)
 from mbench.packs.spec import ByType, Copy, EntityType, InitAction, LoadedPack
 
 
@@ -292,8 +298,11 @@ def _same_part(
 
     # The loaded type has refused a nameable anchor without zones, so a part
     # without them belongs to a type never named, compared by equality.
-    if isinstance(new, ZonedValueClass) and isinstance(existing, type(new)):
-        return new.zone(existing) is Zone.SAME
+    # Asked of the classes, as a pack's load checks ask: asking the values
+    # walks the protocol on every comparison.
+    if has_zones(type(new)) and type(new) in type(existing).__mro__:
+        zoned = cast(ZonedValueClass, new)
+        return zoned.zone(cast(ZonedValueClass, existing)) is Zone.SAME
 
     return new == existing
 
