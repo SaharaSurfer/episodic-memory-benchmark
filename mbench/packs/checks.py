@@ -3,7 +3,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass
 from enum import Enum
-from itertools import chain
+from itertools import chain, product
 from string import Formatter
 from typing import Any, Self, assert_never
 
@@ -196,6 +196,14 @@ class Check(Enum):
         " filter fixes it; and each link the step names, on an INIT only, is"
         " one its type declares, to a role of a type the link may point at"
     )
+    NO_PAIR_WRITTEN_TWICE = (
+        "no step group writes one (role, relation) pair twice, in any choice"
+        " of its alternatives: an INIT writes every relation of its type on"
+        " the role it creates, a MUTATE its relation on its referent; two"
+        " roles are two entities, and a step over an `Each` role writes once"
+        " per entity; so no intent is refused every time for writing a pair"
+        " twice in one session"
+    )
     EVERY_ACTION_TYPE_USED = (
         "every ActionType appears in some intent's event step, an"
         " alternative's included, so every ActionType can occur; judged only"
@@ -267,6 +275,8 @@ class _ResolvedPack:
     actions: ActionsByType
     personas: PersonasBySpeaker
     blocks: Mapping[str, TypeBlock]
+    # Every ActionType by name, and the INITs among them.
+    action_types: Mapping[str, ActionType]
     inits: Mapping[str, InitAction]
 
     def __post_init__(self) -> None:
@@ -283,16 +293,19 @@ class _ResolvedPack:
     ) -> Self:
         """The pack, its ActionTypes and personas, and lookups over them."""
 
+        action_types = {
+            action.name: action
+            for typed in actions.values()
+            for action in typed
+        }
+
         return cls(
             pack=pack,
             actions=actions,
             personas=personas,
             blocks={block.name: block for block in pack.types},
-            inits={
-                init.name: init
-                for typed in actions.values()
-                for init in _inits(typed)
-            },
+            action_types=action_types,
+            inits={init.name: init for init in _inits(action_types.values())},
         )
 
 
@@ -356,6 +369,7 @@ def _run_checks(resolved: _ResolvedPack) -> None:
             _each_type_failures(resolved),
             _endpoint_filter_failures(resolved),
             _step_fit_failures(resolved),
+            _double_write_failures(resolved),
             _live_cap_failures(resolved),
             _unused_action_type_failures(resolved),
         )
@@ -936,19 +950,12 @@ def _endpoint_filter_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
 def _step_fit_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     """Each event step whose shape, referent or links don't fit its type."""
 
-    actions = {
-        action.name: action
-        for typed in resolved.actions.values()
-        for action in typed
-    }
-
     for intent in resolved.pack.intents:
         role_types = _role_types(intent, resolved.blocks)
         for where, step in _placed_steps(intent):
             if isinstance(step, EventStep):
-                yield from _unfit(
-                    where, step, actions[step.action_type], role_types, resolved
-                )
+                action = resolved.action_types[step.action_type]
+                yield from _unfit(where, step, action, role_types, resolved)
 
 
 def _unfit(
@@ -1007,6 +1014,70 @@ def _role_types(
         found[name] = frozenset(block.name for block in candidates)
 
     return found
+
+
+def _double_write_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+    """Each (role, relation) pair a step group writes twice, once each."""
+
+    for intent in resolved.pack.intents:
+        for number, group in enumerate(_step_groups(intent)):
+            doubled = set[tuple[str, str]]()
+            # Only one alternative of each `one_of` runs, so the steps of
+            # every choice are counted apart.
+            for steps in product(*map(_choices, group)):
+                writes = Counter(
+                    pair
+                    for chosen in steps
+                    for step in chosen
+                    for pair in _writes(step, resolved)
+                )
+                doubled |= {pair for pair, count in writes.items() if count > 1}
+
+            for role, relation in sorted(doubled):
+                yield Failure(
+                    Check.NO_PAIR_WRITTEN_TWICE,
+                    (intent.name, f"step group {number}", role, relation),
+                )
+
+
+def _step_groups(intent: Intent) -> list[list[IntentStep]]:
+    """The intent's steps, split where a windowed step waits for a session."""
+
+    groups: list[list[IntentStep]] = []
+
+    # A step declaring any part of a window was meant for a later session,
+    # so a malformed window is the window check's alone to report.
+    for step in intent.steps:
+        if not _unwindowed(step) or not groups:
+            groups.append([])
+        groups[-1].append(step)
+
+    return groups
+
+
+def _choices(step: IntentStep) -> tuple[tuple[Step, ...], ...]:
+    """The steps that may run for this one: one alternative's, or itself."""
+
+    # A `one_of` with no alternative is the `one_of` check's to report.
+    if isinstance(step, OneOf):
+        return tuple(alternative.steps for alternative in step.alternatives)
+
+    return ((step,),)
+
+
+def _writes(step: Step, resolved: _ResolvedPack) -> Iterator[tuple[str, str]]:
+    """The (role, relation) pairs the step writes, none for a READ."""
+
+    if not isinstance(step, EventStep):
+        return
+
+    # A step of the wrong shape is the step fit check's to report.
+    match resolved.action_types[step.action_type]:
+        case InitAction(referent_type=entity_type) if step.creates is not None:
+            for relation in resolved.blocks[entity_type].relations:
+                yield step.creates, relation
+        case MutateAction(relation=relation) if step.referent is not None:
+            yield step.referent, relation
 
 
 def _live_cap_failures(resolved: _ResolvedPack) -> Iterator[Failure]:

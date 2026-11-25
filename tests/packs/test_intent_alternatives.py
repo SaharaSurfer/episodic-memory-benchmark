@@ -95,6 +95,12 @@ def _deciding(*steps: IntentStep) -> Intent:
     return replace(REPAIR_OR_RETIRE, steps=steps)
 
 
+def _decision(*alternatives: Alt) -> IntentStep:
+    """The decision step, windowed as its own, with these alternatives."""
+
+    return replace(DECISION_STEP, alternatives=alternatives)
+
+
 def _ask(role: str) -> DisclosureStep:
     """The astronomer asking, in the same session, about the role's entity."""
 
@@ -137,8 +143,11 @@ def test_a_one_of_is_one_step_so_the_steps_after_it_keep_their_numbers() -> (
 
 
 def test_a_one_of_with_no_window_joins_the_group_before_it() -> None:
+    # A refocus first, as the repair would share the decision's writes of
+    # the status.
     intent = _deciding(
-        REPAIR_STEP, replace(DECISION_STEP, after=None, then=None, eta=None)
+        replace(REFOCUS_LATER, after=None, then=None),
+        replace(DECISION_STEP, after=None, then=None, eta=None),
     )
 
     loaded = load(with_intents(intent)).intents[intent.name]
@@ -248,19 +257,19 @@ def test_from_value_on_a_role_created_in_an_alternative_reads_its_type() -> (
 @pytest.mark.parametrize(
     ("decision", "names"),
     [
-        pytest.param(one_of(()), DECISION, id="no-alternative"),
+        pytest.param(_decision(), DECISION, id="no-alternative"),
         pytest.param(
-            one_of((RETURN_AND_ATTACH, Alt(()))),
+            _decision(RETURN_AND_ATTACH, Alt(())),
             (*DECISION, "alternative 1"),
             id="an-alternative-with-no-step",
         ),
         pytest.param(
-            one_of((RETURN_AND_ATTACH, replace(RETIRE, weight=0))),
+            _decision(RETURN_AND_ATTACH, replace(RETIRE, weight=0)),
             (*DECISION, "alternative 1"),
             id="weight-of-zero",
         ),
         pytest.param(
-            one_of((replace(RETURN_AND_ATTACH, weight=-2), RETIRE)),
+            _decision(replace(RETURN_AND_ATTACH, weight=-2), RETIRE),
             (*DECISION, "alternative 0"),
             id="negative-weight",
         ),

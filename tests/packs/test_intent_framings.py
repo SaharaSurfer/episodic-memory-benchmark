@@ -1,5 +1,13 @@
+from dataclasses import replace
+
 from mbench.packs.checks import Check
-from mbench.packs.declared import DisclosureStep, EventStep, Existing, Intent
+from mbench.packs.declared import (
+    DROP,
+    DisclosureStep,
+    EventStep,
+    Existing,
+    Intent,
+)
 from mbench.packs.loader import load
 from mbench.packs.spec import Framing, LoadedDisclosureStep
 from tests.packs.base.behaviour import (
@@ -27,7 +35,13 @@ ASK_ABOUT = "ask_about"
 def _repair_errand(name: str, *steps: EventStep) -> Intent:
     """An errand on one telescope taking these steps in turn."""
 
-    return Intent(name, roles={SCOPE: Existing(TELESCOPE)}, steps=steps)
+    # Each in a later session, as each repair writes the status.
+    first, *later = steps
+    windowed = (replace(step, after=(1, 2), then=DROP) for step in later)
+
+    return Intent(
+        name, roles={SCOPE: Existing(TELESCOPE)}, steps=(first, *windowed)
+    )
 
 
 def _repair_step(initiator: str, source: str | None = None) -> EventStep:

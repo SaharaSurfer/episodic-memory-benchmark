@@ -105,20 +105,23 @@ def _loaded_return(intent: Intent) -> LoadedEventStep:
 
 
 def _repairs(*windows: tuple[int, int] | None) -> Intent:
-    """An errand of repair steps on one telescope, windowed as given."""
+    """An errand of repair steps, windowed as given, on telescopes."""
+
+    # Each on its own telescope, so no step group writes a pair twice.
+    scopes = [f"{SCOPE}_{number}" for number in range(len(windows))]
 
     return Intent(
         "repeat_repair",
-        roles={SCOPE: Existing(TELESCOPE)},
+        roles={scope: Existing(TELESCOPE) for scope in scopes},
         steps=tuple(
             EventStep(
                 REPAIR_TELESCOPE,
-                referent=SCOPE,
+                referent=scope,
                 initiator=ASTRONOMER.name,
                 after=after,
                 then=None if after is None else DROP,
             )
-            for after in windows
+            for scope, after in zip(scopes, windows, strict=True)
         ),
     )
 
@@ -239,7 +242,18 @@ def test_a_well_formed_window_loads(after: tuple[int, int]) -> None:
 
 
 def test_an_eta_with_no_bound_on_a_step_with_no_window_loads() -> None:
-    step = _loaded_return(_returning(after=None, then=None, eta=(None, None)))
+    # A refocus, as a return in the repair's session would write its status
+    # twice.
+    refocus = EventStep(
+        REFOCUS_TELESCOPE,
+        referent=SCOPE,
+        initiator=ASTRONOMER.name,
+        eta=(None, None),
+    )
+    intent = replace(SEND_FOR_REPAIR, steps=(*SEND_FOR_REPAIR.steps, refocus))
+
+    loaded = load(with_intents(intent)).intents[intent.name]
+    step = loaded_event_step(loaded.steps[1])
 
     assert (step.window, step.eta) == (None, None)
 

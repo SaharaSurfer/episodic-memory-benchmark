@@ -28,6 +28,7 @@ from tests.packs.base.pack import (
     INSTALL_TELESCOPE,
     MOUNTED_ON,
     OBSERVATORY,
+    REFOCUS_TELESCOPE,
     REPAIR_TELESCOPE,
     RETIRE_TELESCOPE,
     RETURN_TELESCOPE,
@@ -36,6 +37,7 @@ from tests.packs.base.pack import (
 
 COMET = "COMET"
 GHOST = "GHOST"
+SPARE = "spare"
 
 
 def test_the_synthetic_pack_loads_with_no_error_and_no_warning() -> None:
@@ -81,18 +83,26 @@ def test_a_step_loads_with_its_referent_and_source() -> None:
 
 
 def test_an_intents_steps_load_in_the_order_written() -> None:
-    steps = (
-        EventStep(REPAIR_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name),
-        EventStep(RETURN_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name),
-        EventStep(RETIRE_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name),
+    # Each step writes a pair of its own, so all may share one session.
+    order = (
+        (REPAIR_TELESCOPE, SCOPE),
+        (REFOCUS_TELESCOPE, SCOPE),
+        (RETIRE_TELESCOPE, SPARE),
     )
-    intent = Intent("service", roles={SCOPE: Existing(TELESCOPE)}, steps=steps)
+    intent = Intent(
+        "service",
+        roles={SCOPE: Existing(TELESCOPE), SPARE: Existing(TELESCOPE)},
+        steps=tuple(
+            EventStep(action, referent=role, initiator=ASTRONOMER.name)
+            for action, role in order
+        ),
+    )
 
     loaded = load(with_intents(intent))
 
     assert loaded.intents["service"].steps == tuple(
-        LoadedEventStep(action, initiator=ASTRONOMER.name, referent=SCOPE)
-        for action in (REPAIR_TELESCOPE, RETURN_TELESCOPE, RETIRE_TELESCOPE)
+        LoadedEventStep(action, initiator=ASTRONOMER.name, referent=role)
+        for action, role in order
     )
 
 
