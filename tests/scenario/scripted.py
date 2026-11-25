@@ -12,6 +12,7 @@ from mbench.packs.spec import LoadedPack
 from mbench.scenario.choosers import (
     Binding,
     Candidate,
+    CandidateKind,
     Chooser,
     ChooserLog,
     SessionContext,
@@ -57,9 +58,25 @@ class First:
     intent: str
 
 
+@dataclass(frozen=True)
+class Last:
+    """A wish for the intent's last binding offered, by entity id."""
+
+    intent: str
+
+
+@dataclass(frozen=True)
+class Due:
+    """A wish for the intent's first due step offered."""
+
+    intent: str
+
+
 # An intent name for its empty binding, an (intent, binding) pair, or a
-# `First` for a binding whose ids the test can't know yet.
-type Wish = str | tuple[str, Binding] | First
+# `First` or `Last` for a binding whose ids the test can't know yet, each a
+# start; a `Due` for a due step; None to pick nothing, which ends the
+# session.
+type Wish = str | tuple[str, Binding] | First | Last | Due | None
 
 
 class Scripted:
@@ -90,17 +107,30 @@ class Scripted:
             return None
 
         wish = self._script.pop(0)
-        for candidate in legal:
+        if wish is None:
+            return None
+
+        in_order = reversed(legal) if isinstance(wish, Last) else legal
+        for candidate in in_order:
             if _grants(wish, candidate):
                 return candidate
 
         raise AssertionError(f"{wish} is not offered in {legal}")
 
 
-def _grants(wish: First | tuple[str, Binding], candidate: Candidate) -> bool:
+def _grants(
+    wish: First | Last | Due | tuple[str, Binding], candidate: Candidate
+) -> bool:
     """Whether the candidate is the one wished for, the list sorted by id."""
 
-    if isinstance(wish, First):
+    if isinstance(wish, Due):
+        return (candidate.intent, candidate.kind) == (
+            wish.intent,
+            CandidateKind.DUE,
+        )
+    if candidate.kind is not CandidateKind.START:
+        return False
+    if isinstance(wish, First | Last):
         return candidate.intent == wish.intent
 
     return (candidate.intent, candidate.binding) == wish

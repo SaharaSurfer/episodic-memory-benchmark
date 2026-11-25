@@ -12,7 +12,7 @@ from mbench.core.records.commands import InitCommand
 from mbench.core.records.log import Disclosure, IntentStep, Log
 from mbench.packs.declared import EventStep, Intent
 from mbench.packs.loader import load
-from mbench.packs.spec import LoadedPack
+from mbench.packs.spec import LoadedPack, Window
 from mbench.scenario.choosers import (
     Candidate,
     CandidateKind,
@@ -21,6 +21,7 @@ from mbench.scenario.choosers import (
 )
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
+from mbench.scenario.report import ArcOutcome, SchedulingReason
 from tests.packs.base.behaviour import (
     ASK_ABOUT,
     CAMERA_ROLE,
@@ -166,18 +167,17 @@ def test_a_session_whose_legal_list_runs_empty_ends_with_a_shortfall() -> None:
 
 
 def test_the_chooser_log_has_a_row_per_pick_with_the_number_offered() -> None:
-    # The new telescope's errands are all left out of the second offer: it
-    # has its camera, isn't in repair, and its condition was written this
-    # session, so a repair is refused.
-    chooser_log = generate_in_band(
+    generated = generate_in_band(
         [CAMERA, INSTALL.name], UNCAPPED_WITH_CAMERA, (12, 20)
-    ).chooser_log
+    )
+    picks = generated.chooser_log.picks
 
-    assert [
-        (pick.session, pick.offered, pick.chosen) for pick in chooser_log.picks
-    ] == [
-        (1, 2, Candidate(CAMERA, CandidateKind.START, (), 9)),
-        (1, 1, Candidate(INSTALL.name, CandidateKind.START, (), 6)),
+    assert [(pick.session, pick.offered) for pick in picks] == [
+        (offer.session, len(offer.legal)) for offer in generated.offers[:2]
+    ]
+    assert [pick.chosen for pick in picks] == [
+        Candidate(CAMERA, CandidateKind.START, (), 9),
+        Candidate(INSTALL.name, CandidateKind.START, (), 6),
     ]
 
 
@@ -189,9 +189,12 @@ def test_a_refused_dry_run_is_counted_under_its_intent_and_reason() -> None:
     )
 
     assert _offering(generated, INSTALL.name)[3] == (4, False)
-    assert generated.report.refusals == {
-        (INSTALL.name, Refusal.ANCHOR_SAME_ZONE): 1
-    }
+    # The arcs that start with an install are refused alike.
+    assert {
+        (intent, reason): count
+        for (intent, reason), count in generated.report.refusals.items()
+        if intent == INSTALL.name
+    } == {(INSTALL.name, Refusal.ANCHOR_SAME_ZONE): 1}
 
 
 @given(seed=SEEDS)
@@ -236,6 +239,8 @@ def test_a_pick_off_the_legal_list_is_a_choosers_bug() -> None:
         )
 
 
+# The packs the properties under Uniform run on. Both keep the synthetic
+# arcs, so the properties hold with arcs too.
 # READs of any live entity, while telescopes are retired around them.
 WITH_READS = load(with_intents(ASK_ABOUT, RETIRE_LIVE))
 WITH_CAMERA = load(with_intents(INSTALL_WITH_CAMERA))
@@ -273,3 +278,61 @@ def test_every_session_says_less_than_its_bands_upper_edge(
     for session in report.sessions:
         assert session.length == said[session.index]
         assert session.length < session.band.high
+
+
+@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS])
+def test_uniform_runs_arcs_for_some_seeds(pack: LoadedPack) -> None:
+    # Else the properties would hold with no arc ever run.
+    due_picks = [
+        pick
+        for seed in range(10)
+        for pick in generate(
+            ScenarioKey(seed, num_sessions=4), pack, UNIFORM_CONFIG, Uniform()
+        )[1].picks
+        if pick.chosen.kind is CandidateKind.DUE
+    ]
+
+    assert due_picks
+
+
+def _in_window(gap: int | None, window: Window) -> bool:
+    """Whether the gap falls inside the window."""
+
+    return gap is not None and window.min_sessions <= gap <= window.max_sessions
+
+
+@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS])
+@given(key=UNIFORM_KEYS)
+def test_arc_steps_settle_in_their_windows_and_a_drop_ends_the_arc(
+    pack: LoadedPack, key: ScenarioKey
+) -> None:
+    base_log, _, report = generate(key, pack, UNIFORM_CONFIG, Uniform())
+
+    ran = {
+        (accepted.intent_step.instance, accepted.intent_step.step)
+        for accepted in base_log.accepted
+        if accepted.intent_step is not None
+    }
+    settled = [(step.instance, step.step) for step in report.arc_steps]
+    assert len(settled) == len(set(settled))
+
+    for arc_step in report.arc_steps:
+        window = pack.intents[arc_step.intent].steps[arc_step.step].window
+        assert isinstance(window, Window)
+        if arc_step.outcome is ArcOutcome.CHOSEN:
+            assert (arc_step.instance, arc_step.step) in ran
+            assert _in_window(arc_step.gap, window)
+            continue
+
+        # A dropped step ends its arc: no later step is settled or run.
+        assert not {
+            (instance, step)
+            for instance, step in ran | set(settled)
+            if instance == arc_step.instance and step > arc_step.step
+        }
+        if arc_step.reason == SchedulingReason.SCENARIO_ENDED:
+            assert arc_step.gap is None
+        elif arc_step.reason == SchedulingReason.WINDOW_MISSED:
+            assert arc_step.gap == window.max_sessions
+        else:
+            assert _in_window(arc_step.gap, window)

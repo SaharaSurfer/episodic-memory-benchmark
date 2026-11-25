@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import StrEnum, auto
 
 from mbench.core.folds.registry import Entry, Liveness, Registry, liveness
@@ -10,6 +11,7 @@ from mbench.core.records.commands import (
     MutateCommand,
     ReadCommand,
 )
+from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
     AcceptedCommand,
@@ -34,6 +36,26 @@ class StepRefusal(StrEnum):
 
     # Its type already holds as many live entities as the scenario allows.
     LIVE_CAP = auto()
+
+
+@dataclass(frozen=True)
+class GroupRun:
+    """A step group's passing dry run, and the entities its roles stand for."""
+
+    run: DryRun
+    # Per role, the entity bound to it or created for it by the group's end.
+    entities: Mapping[str, NodeId]
+
+    def __post_init__(self) -> None:
+        """Hold the entities read-only."""
+
+        freeze_fields(self)
+
+
+def bound_roles(intent: LoadedIntent, binding: Binding) -> dict[str, NodeId]:
+    """Per role a binding holds, the entity it binds."""
+
+    return dict(zip(_existing(intent), binding, strict=True))
 
 
 def bindings(
@@ -66,10 +88,13 @@ def dry_run_group(
     session: int,
     instance: int,
     seed: int,
-    binding: Binding,
+    entities: Mapping[str, NodeId],
     caps: Mapping[str, int],
-) -> DryRun | Refusal | FillRefusal | StepRefusal:
+) -> GroupRun | Refusal | FillRefusal | StepRefusal:
     """The steps of one group tried on copies, or why one was refused."""
+
+    # `entities` holds, per role, the entity the arc bound or created for it
+    # so far: a start's binding, or what an earlier step group left.
 
     run = builder.dry_run()
     # Built per dry run, so a refused or unchosen candidate shifts no draw of
@@ -77,18 +102,16 @@ def dry_run_group(
     factory = Factory(seed, pack)
     # Per role, the entity it stands for: bound up front, or as its
     # creating step makes it.
-    entities: dict[str, NodeId] = dict(
-        zip(_existing(intent), binding, strict=True)
-    )
-    # Per `Each` role, its matches by id, judged once the binding is known.
-    each = _each_matches(intent, builder.registry, pack, entities)
+    roles = dict(entities)
+    # Per `Each` role, its matches by id, judged now on the registry as it is.
+    each = _each_matches(intent, builder.registry, pack, roles)
 
     for number in group:
         step = intent.steps[number]
         intent_step = IntentStep(intent.name, number, instance)
 
         # One run per entity of an `Each` role, none if it binds nothing.
-        for bound in _expanded(intent, step, entities, each):
+        for bound in _expanded(intent, step, roles, each):
             outcome: AcceptedCommand | Refusal | FillRefusal
             match step:
                 case LoadedDisclosureStep():
@@ -106,9 +129,9 @@ def dry_run_group(
                 return outcome
 
             if isinstance(step, LoadedEventStep) and step.creates is not None:
-                entities[step.creates] = _new_entity(outcome)
+                roles[step.creates] = _new_entity(outcome)
 
-    return run
+    return GroupRun(run, roles)
 
 
 def _at_cap(

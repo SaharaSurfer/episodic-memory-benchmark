@@ -53,3 +53,20 @@ def test_uniform_picks_each_intent_alike_however_many_bindings_it_has() -> None:
     assert _within_four_sigma(picked[legal[3]], draws, 1 / 2)
     for candidate in legal[:3]:
         assert _within_four_sigma(picked[candidate], draws, 1 / 6)
+
+
+def test_uniform_draws_a_due_step_alike_with_each_intent_to_start() -> None:
+    # A due step of "many" is a choice of its own, not one more binding of
+    # the intent: a third each, where pooling it with the starts would give
+    # it a sixth.
+    due = Candidate(
+        "many", CandidateKind.DUE, (), disclosures=1, instance=1, step=1
+    )
+    legal = [_start("many", "a"), _start("many", "b"), _start("one"), due]
+    draws = 4000
+    rng = Random(0)
+
+    picked = Counter(Uniform().choose(CTX, legal, rng) for _ in range(draws))
+
+    assert _within_four_sigma(picked[due], draws, 1 / 3)
+    assert _within_four_sigma(picked[legal[2]], draws, 1 / 3)
