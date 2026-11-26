@@ -25,6 +25,12 @@ in {
     };
   };
 
+  # Node only runs the graph viewer's scripts outside a browser.
+  languages.javascript = {
+    enable = true;
+    package = pkgs.nodejs;
+  };
+
   /*
   Python packages come from poetry so people on other distros get exactly
   the same versions. The hooks below run ruff and mypy from .venv too, so
