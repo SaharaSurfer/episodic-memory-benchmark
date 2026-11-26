@@ -8,26 +8,42 @@ const GraphLayout = (() => {
   const LINK_CLEAR = 9;    // px a value keeps from a link's line
   // Ring slots a link's clearance costs, so fCoSE sizes the disc it gets.
   const SLOTS_PER_LINK = 1.3;
+  // How hard a session pulls the entities it touched together. Tried 0 (off),
+  // 0.01, 0.03 and 0.08: stronger puts sessions nearer their entities and
+  // leaves more tangles to undo; 0.03 is the balance chosen between them.
+  const SESSION_PULL = 0.03;
+  const PULL_LENGTH = 120;  // px a session's pull would rest at
+  const SESSION_BOX = { w: 30, h: 16 };  // px of a session's drawn box
+  const SESSION_ROOM = 4;   // px a session takes beyond its drawn box
+  const GRID_MARGIN = 120;  // px the grid of spots reaches past the entities
+  const SESSION_STEP = 16;  // px between the grid spots a session may take
+  const SESSION_PAD = 8;    // px a session box keeps from what it must clear
 
   // The smallest ring that seats k values RING_GAP apart.
   const ringRadius = (k) => Math.max(26, k * RING_GAP / (2 * Math.PI));
 
-  // Spread the entities, each a disc of its own diameter, with fCoSE: the
-  // one place the library is reached. A link is a short, stiff spring, so
-  // linked entities end up next to each other.
-  // entities: [{ id, size }], links: [{ source, target }] → { id: { x, y } }
-  function forceEntities(entities, links) {
+  // Spread the entities and sessions, each a disc of its own diameter, with
+  // fCoSE: the one place the library is reached. A link is a short, stiff
+  // spring, so linked entities end up next to each other; a session's pull
+  // is a long, weak one, so the entities it touched drift together.
+  // nodes: [{ id, size }], links and pulls: [{ source, target }]
+  // → { id: { x, y } }
+  function force(nodes, links, pulls) {
+    const edge = (kind) => (l, i) => ({ group: "edges", data: { kind,
+      id: kind + i, source: l.source, target: l.target } });
     const sim = cytoscape({ headless: true, styleEnabled: true,
       style: [{ selector: "node", style: { width: "data(w)",
         height: "data(w)" } }],
-      elements: entities.map((e) => ({ group: "nodes",
-        data: { id: e.id, w: e.size } }))
-        .concat(links.map((l, i) => ({ group: "edges",
-          data: { id: "l" + i, source: l.source, target: l.target } }))) });
+      elements: nodes.map((n) => ({ group: "nodes",
+        data: { id: n.id, w: n.size } }))
+        .concat(links.map(edge("link")), pulls.map(edge("pull"))) });
+    const isLink = (e) => e.data("kind") === "link";
     sim.layout({ name: "fcose", animate: false, fit: false, randomize: true,
       quality: "proof", nodeDimensionsIncludeLabels: false,
       nodeSeparation: 60, gravity: 0.25, numIter: 2500, packComponents: true,
-      nodeRepulsion: 16000, idealEdgeLength: 30, edgeElasticity: 0.45 }).run();
+      nodeRepulsion: 16000,
+      idealEdgeLength: (e) => isLink(e) ? 30 : PULL_LENGTH,
+      edgeElasticity: (e) => isLink(e) ? 0.45 : SESSION_PULL }).run();
 
     const at = {};
     sim.nodes().forEach((n) => {
@@ -60,14 +76,72 @@ const GraphLayout = (() => {
 
   // The values around their entity's centre, in the order given, so the
   // versions of one pair sit next to each other, clear of the entity's links.
-  // → { id: { x, y } }
+  // → { r, at: { id: { x, y } } }
   function ring(centre, values, linkAngles) {
     const { r, angles } = ringSlots(values.length, linkAngles), at = {};
     values.forEach((id, i) => {
       at[id] = { x: centre.x + r * Math.cos(angles[i]),
         y: centre.y + r * Math.sin(angles[i]) };
     });
-    return at;
+    return { r, at };
+  }
+
+  // The distance from a point to the segment a to b.
+  function toSegment(x, y, a, b) {
+    const dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
+    const t = Math.max(0, Math.min(1,
+      len ? ((x - a.x) * dx + (y - a.y) * dy) / len : 0));
+    return Math.hypot(x - a.x - t * dx, y - a.y - t * dy);
+  }
+
+  // Each session goes to the grid spot with the least total distance to the
+  // entities it touched, weighted, among spots clear of every ring, link line
+  // and session already placed. Busiest first, so the sessions that touched
+  // most get the spots nearest their entities. A session that touched
+  // nothing goes to the grid's corner; one with no free spot left keeps the
+  // place physics gave it.
+  // sessions: [{ id, touched: [{ entity, w }] }], at: { id: { x, y } },
+  // discs: [{ x, y, r }], segs: [[{ x, y }, { x, y }]] → { id: { x, y } }
+  function placeSessions(sessions, at, discs, segs) {
+    const W = SESSION_BOX.w + SESSION_ROOM, H = SESSION_BOX.h + SESSION_ROOM;
+    const PAD = SESSION_PAD;
+    const xs = discs.map((d) => d.x), ys = discs.map((d) => d.y);
+    const x0 = Math.min(...xs) - GRID_MARGIN;
+    const x1 = Math.max(...xs) + GRID_MARGIN;
+    const y0 = Math.min(...ys) - GRID_MARGIN;
+    const y1 = Math.max(...ys) + GRID_MARGIN;
+    const spots = [];
+    for (let x = x0; x <= x1; x += SESSION_STEP) {
+      for (let y = y0; y <= y1; y += SESSION_STEP) {
+        if (discs.some((d) => Math.hypot(d.x - x, d.y - y) <
+          d.r + W / 2 + PAD)) continue;
+        if (segs.some(([a, b]) => toSegment(x, y, a, b) < H / 2 + PAD)) {
+          continue;
+        }
+        spots.push({ x, y });
+      }
+    }
+
+    const placed = [], out = {};
+    const order = [...sessions].sort((a, b) =>
+      b.touched.length - a.touched.length);
+    for (const s of order) {
+      let best = null, bestCost = Infinity;
+      for (const p of spots) {
+        let cost = s.touched.length ? 0 : Math.hypot(p.x - x0, p.y - y0);
+        for (const t of s.touched) {
+          cost += t.w * Math.hypot(at[t.entity].x - p.x, at[t.entity].y - p.y);
+        }
+        if (cost >= bestCost) continue;
+        if (placed.some((q) => Math.abs(q.x - p.x) < W + PAD &&
+            Math.abs(q.y - p.y) < H + PAD)) continue;
+        bestCost = cost;
+        best = p;
+      }
+      if (best) placed.push(best);
+      out[s.id] = best || at[s.id];
+    }
+    return out;
   }
 
   // Physics places the entities; each entity's values go on a ring around
@@ -76,29 +150,42 @@ const GraphLayout = (() => {
   // fCoSE spreads the entities and their links alone, each entity as large
   // as the disc its ring will occupy, and the rings are placed afterwards.
   // A link takes room on the ring, so each one makes the disc larger.
+  // Sessions join the simulation, pulling on the entities they touched, and
+  // are moved last to free spots near those entities.
   // entities: [{ id, values: [value id in chain order] }],
-  // links: [{ source, target }]
-  // → { id: { x, y } } for every entity and value
-  function layout(entities, links) {
+  // links: [{ source, target }],
+  // sessions: [{ id, touched: [{ entity, w: how hard it pulls }] }]
+  // → { id: { x, y } } for every entity, value and session
+  function layout(entities, links, sessions) {
     const linksOf = Object.fromEntries(entities.map((e) => [e.id, []]));
     for (const l of links) {
       linksOf[l.source].push(l.target);
       linksOf[l.target].push(l.source);
     }
-    const at = forceEntities(entities.map((e) => ({ id: e.id,
+    const pulls = sessions.flatMap((s) =>
+      s.touched.map((t) => ({ source: s.id, target: t.entity })));
+    const at = force(entities.map((e) => ({ id: e.id,
       size: 2 * (ringRadius(e.values.length +
         SLOTS_PER_LINK * linksOf[e.id].length) +
-        RING_MARGIN) })), links);
+        RING_MARGIN) }))
+      .concat(sessions.map((s) => ({ id: s.id,
+        size: SESSION_BOX.w + SESSION_ROOM }))), links, pulls);
 
+    const discs = [];
     for (const e of entities) {
       const p = at[e.id];
       const linkAngles = linksOf[e.id].map((other) =>
         Math.atan2(at[other].y - p.y, at[other].x - p.x));
-      Object.assign(at, ring(p, e.values, linkAngles));
+      const { r, at: onRing } = ring(p, e.values, linkAngles);
+      Object.assign(at, onRing);
+      discs.push({ x: p.x, y: p.y, r });
     }
+    const segs = links.map((l) => [at[l.source], at[l.target]]);
+    Object.assign(at, placeSessions(sessions, at, discs, segs));
     return at;
   }
 
-  // ringSlots and LINK_CLEAR for the tests; the page needs layout alone.
-  return { layout, ringSlots, LINK_CLEAR };
+  // SESSION_BOX for the page, which draws the boxes the layout places;
+  // ringSlots, placeSessions and LINK_CLEAR for the tests.
+  return { layout, SESSION_BOX, ringSlots, placeSessions, LINK_CLEAR };
 })();

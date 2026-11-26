@@ -25,7 +25,8 @@ function loadLayout() {
   return page.GraphLayout;
 }
 
-const { layout, ringSlots, LINK_CLEAR } = loadLayout();
+const { layout, SESSION_BOX, ringSlots, placeSessions, LINK_CLEAR } =
+  loadLayout();
 
 // The distance along a ring of radius r between two angles.
 function arc(r, a, b) {
@@ -73,7 +74,7 @@ test("each value keeps clear of its own entity's links", () => {
     { source: "b", target: "hub" }];
   const partners = { hub: ["a", "b"], a: ["hub"], b: ["hub"] };
 
-  const at = layout(entities, links);
+  const at = layout(entities, links, []);
 
   for (const e of entities) {
     const c = at[e.id];
@@ -87,4 +88,121 @@ test("each value keeps clear of its own entity's links", () => {
       }
     }
   }
+});
+
+// The distance from a point to the segment a to b: a copy of the layout's
+// own, so a mistake in that formula would pass here too.
+function toSegment(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
+  const t = Math.max(0, Math.min(1,
+    len ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / len : 0));
+  return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+}
+
+test("no session box covers a ring, a link or another box", () => {
+  // Three entities in a chain of links and four sessions, three of which
+  // touched them in overlapping ways and one of which touched nothing.
+  const values = (entity, k) =>
+    Array.from({ length: k }, (_, i) => `${entity}:v${i}`);
+  const entities = [
+    { id: "a", values: values("a", 8) },
+    { id: "b", values: values("b", 14) },
+    { id: "c", values: values("c", 5) },
+  ];
+  const links = [{ source: "a", target: "b" }, { source: "c", target: "b" }];
+  const touched = (...ids) => ids.map((entity) => ({ entity, w: 1 }));
+  const sessions = [
+    { id: "s1", touched: touched("a", "b") },
+    { id: "s2", touched: touched("b") },
+    { id: "s3", touched: touched("b", "c") },
+    { id: "s4", touched: touched() },
+  ];
+  // A box reaches this far from its centre at its corners.
+  const reach = Math.hypot(SESSION_BOX.w, SESSION_BOX.h) / 2;
+
+  const at = layout(entities, links, sessions);
+
+  for (const s of sessions) {
+    const p = at[s.id];
+    for (const e of entities) {
+      const c = at[e.id];
+      const r = Math.max(...e.values.map((v) =>
+        Math.hypot(at[v].x - c.x, at[v].y - c.y)));
+      assert.ok(Math.hypot(p.x - c.x, p.y - c.y) >= r + reach);
+    }
+    for (const l of links) {
+      assert.ok(toSegment(p, at[l.source], at[l.target]) >= reach);
+    }
+    for (const o of sessions) {
+      if (o === s) continue;
+      const q = at[o.id];
+      assert.ok(Math.abs(p.x - q.x) >= SESSION_BOX.w ||
+        Math.abs(p.y - q.y) >= SESSION_BOX.h);
+    }
+  }
+});
+
+// Placement alone, on entities set by hand rather than by physics: each is
+// a disc of radius 30, and no link lines are drawn.
+const disc = (x, y) => ({ x, y, r: 30 });
+const discsAt = (at) => Object.values(at).map((p) => disc(p.x, p.y));
+const far = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+
+test("a session goes beside the entity it touched", () => {
+  const at = { a: { x: 0, y: 0 }, b: { x: 240, y: 0 } };
+  const s = { id: "s", touched: [{ entity: "b", w: 1 }] };
+
+  const { s: p } = placeSessions([s], at, discsAt(at), []);
+
+  assert.ok(far(p, at.b) < far(p, at.a));
+});
+
+test("a session goes nearer the entity it pulls on harder", () => {
+  const at = { a: { x: 0, y: 0 }, b: { x: 240, y: 0 } };
+  const s = { id: "s", touched: [{ entity: "a", w: 1 },
+    { entity: "b", w: 3 }] };
+
+  const { s: p } = placeSessions([s], at, discsAt(at), []);
+
+  assert.ok(far(p, at.b) < far(p, at.a));
+});
+
+test("the session that touched most takes the spot both want", () => {
+  // Both want the gap between a and b; the busy one also touched c, which
+  // pulls too weakly to move it from there.
+  const at = { a: { x: 0, y: 0 }, b: { x: 120, y: 0 },
+    c: { x: 60, y: -240 } };
+  const pulls = (...pairs) => pairs.map(([entity, w]) => ({ entity, w }));
+  const one = { id: "one", touched: pulls(["a", 1], ["b", 1]) };
+  const busy = { id: "busy", touched: pulls(["a", 1], ["b", 1], ["c", 0.3]) };
+  const discs = discsAt(at);
+  const alone = (s) => placeSessions([s], at, discs, [])[s.id];
+  assert.deepEqual(alone(one), alone(busy));
+
+  // Listed second, so only the order of placement puts it first.
+  const placed = placeSessions([one, busy], at, discs, []);
+
+  assert.deepEqual(placed.busy, alone(busy));
+  assert.notDeepEqual(placed.one, alone(one));
+});
+
+test("a session that touched nothing goes to the top left", () => {
+  const at = { a: { x: 0, y: 0 }, b: { x: 240, y: 120 } };
+  const discs = discsAt(at);
+
+  const { s: p } = placeSessions([{ id: "s", touched: [] }], at, discs, []);
+
+  for (const d of discs) {
+    assert.ok(p.x < d.x - d.r && p.y < d.y - d.r);
+  }
+});
+
+test("a session with no free spot keeps the place physics gave it", () => {
+  // One entity whose disc covers every spot the grid offers.
+  const at = { a: { x: 0, y: 0 }, s: { x: 7, y: 9 } };
+  const s = { id: "s", touched: [{ entity: "a", w: 1 }] };
+
+  const placed = placeSessions([s], at, [{ x: 0, y: 0, r: 1000 }], []);
+
+  assert.deepEqual(placed.s, at.s);
 });

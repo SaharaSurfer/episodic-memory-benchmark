@@ -162,6 +162,11 @@ def test_a_small_log_gives_the_exact_export() -> None:
             "num_sessions": 4,
             "levels": [4, 8],
         },
+        # A hand-built log's rows are never given a tier.
+        "sessions": [
+            {"index": 1, "tier": None, "tier_name": None, "date": None},
+            {"index": 2, "tier": None, "tier_name": None, "date": None},
+        ],
         "entity_types": [
             {
                 "name": "PAYMENT_CARD",
@@ -242,6 +247,40 @@ def test_a_small_log_gives_the_exact_export() -> None:
         ],
         "roles": {},
     }
+
+
+def test_sessions_are_listed_by_index_with_their_tiers() -> None:
+    log = _log(OPENED, (*ISSUED, HELD_IN), RENUMBERED)
+    # Built out of index order, so only the export's sort can order them, and
+    # tiered but undated, as a backbone's are until challenges solve dates.
+    tiered = replace(
+        log,
+        sessions={
+            3: SessionRow(3, tier=0),
+            1: SessionRow(1, tier=2),
+            2: SessionRow(2, tier=1),
+        },
+    )
+
+    export = viewer_export(tiered, PACK, FACTS)
+
+    assert export["sessions"] == [
+        {"index": 1, "tier": 2, "tier_name": "long", "date": None},
+        {"index": 2, "tier": 1, "tier_name": "medium", "date": None},
+        {"index": 3, "tier": 0, "tier_name": "short", "date": None},
+    ]
+
+
+def test_a_dated_session_gives_its_date_as_iso() -> None:
+    log = _log(OPENED)
+    dated = replace(
+        log, sessions={1: SessionRow(1, tier=0, date=datetime.date(2025, 3, 1))}
+    )
+
+    export = viewer_export(dated, PACK, FACTS)
+
+    (session,) = export["sessions"]
+    assert session["date"] == "2025-03-01"
 
 
 # Sorted after CARD by id, but issued with the account, so its link is older.

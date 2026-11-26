@@ -14,6 +14,9 @@ from mbench.packs.spec import EntityType, LoadedPack
 # Tells a page which shape of export it reads, so a mismatch is noticed.
 SCHEMA = "graph-viewer-export/1"
 
+# A session's tier by its position among the config's tiers, shortest first.
+TIER_NAMES = ("short", "medium", "long")
+
 
 @dataclass(frozen=True)
 class ScenarioFacts:
@@ -33,6 +36,17 @@ class Meta(TypedDict):
     seed: int
     num_sessions: int
     levels: list[int]
+
+
+class SessionExportRow(TypedDict):
+    """One session: its length tier and, once solved, its date."""
+
+    index: int
+    # Null only for a row no generator tiered, as in a hand-built log.
+    tier: int | None
+    tier_name: str | None
+    # ISO; always null on a backbone, undated until challenges solve dates.
+    date: str | None
 
 
 class EntityTypeRow(TypedDict):
@@ -83,6 +97,7 @@ class Export(TypedDict):
 
     schema: str
     meta: Meta
+    sessions: list[SessionExportRow]
     entity_types: list[EntityTypeRow]
     entities: list[EntityRow]
     values: list[ValueRow]
@@ -115,6 +130,15 @@ def viewer_export(log: Log, pack: LoadedPack, facts: ScenarioFacts) -> Export:
             "num_sessions": facts.num_sessions,
             "levels": list(facts.levels),
         },
+        "sessions": [
+            {
+                "index": row.index,
+                "tier": row.tier,
+                "tier_name": None if row.tier is None else TIER_NAMES[row.tier],
+                "date": None if row.date is None else row.date.isoformat(),
+            }
+            for row in sorted(log.sessions.values(), key=lambda s: s.index)
+        ],
         "entity_types": [
             {
                 "name": entity_type.name,

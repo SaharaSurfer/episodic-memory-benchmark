@@ -43,17 +43,26 @@
 // Five hues far apart, one per entity type in the pack's declared order, so
 // a type keeps its colour from one scenario to the next.
 const TYPE_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4"];
+// One hue, light to dark: a longer session is darker.
+const TIER_FILL = { short: "#f7f5ef", medium: "#dcd6c6", long: "#b3aa93" };
 const SURFACE = "#fcfcfb";
+const INK = "#0b0b0b";
 const INK2 = "#52514e";
+
+const sessionLabel = (index) => "S-" + String(index).padStart(2, "0");
+const sessionId = (index) => "ses:" + index;
 
 let cy;
 // Each entity and its value ids in the export's order, which the ring keeps.
 let rings;
 // The structural links, each from its entity to the entity it points at.
 let links;
+// Each session and the entities it touched, each with how hard it pulls.
+let sessions;
 
 // Draw the export's entities as discs, each value a small disc joined to
-// its entity and each link a line between two entities, then lay them out.
+// its entity, each link a line between two entities and each session a
+// labelled box, then lay them out.
 function build(D) {
   const typeColor = {};
   D.entity_types.forEach((t, i) => {
@@ -83,6 +92,20 @@ function build(D) {
       target: l.target } });
   }
 
+  // A session touched an entity it created or gave a value to. No session
+  // edge is drawn: the touch only pulls the two together in the layout.
+  const touched = Object.fromEntries(D.sessions.map((s) =>
+    [s.index, new Set()]));
+  for (const e of D.entities) touched[e.session].add(e.id);
+  for (const v of D.values) touched[v.session].add(v.entity);
+  sessions = D.sessions.map((s) => ({ id: sessionId(s.index),
+    touched: [...touched[s.index]].map((entity) => ({ entity, w: 1 })) }));
+  for (const s of D.sessions) {
+    els.push({ group: "nodes", classes: "session", data: {
+      id: sessionId(s.index), label: sessionLabel(s.index),
+      fill: TIER_FILL[s.tier_name] || "#eee" } });
+  }
+
   if (cy) cy.destroy();
   cy = cytoscape({
     container: document.getElementById("cy"), elements: els,
@@ -91,10 +114,12 @@ function build(D) {
   layout();
 }
 
-// No labels on the canvas: an entity is a disc in its type's colour, a
-// value a small disc in its entity's, filled if latest and hollow if a later
-// one replaced it, and a link a grey arrow to the entity it points at.
+// No labels on the canvas but the sessions': an entity is a disc in its
+// type's colour, a value a small disc in its entity's, filled if latest and
+// hollow if a later one replaced it, a link a grey arrow to the entity it
+// points at, and a session a box shaded by its tier.
 function styles() {
+  const box = GraphLayout.SESSION_BOX;
   return [
     { selector: "node", style: { "z-index-compare": "manual", label: "",
       "border-width": 0, "overlay-opacity": 0 } },
@@ -108,6 +133,11 @@ function styles() {
       "border-color": "data(color)", "z-index": 15 } },
     { selector: "node.value.latest", style: {
       "background-color": "data(color)" } },
+    { selector: "node.session", style: { shape: "round-rectangle",
+      width: box.w, height: box.h, "background-color": "data(fill)",
+      "border-width": 1, "border-color": INK2, "z-index": 25,
+      label: "data(label)", "font-size": 8, color: INK,
+      "text-valign": "center", "text-halign": "center" } },
     { selector: "edge.rel", style: { "line-color": "data(color)", width: 1,
       opacity: 0.55, "z-index": 7 } },
     { selector: "edge.link", style: { "line-color": INK2, width: 1.1,
@@ -119,7 +149,7 @@ function styles() {
 
 // Place every node by the layout script, then fit them in view.
 function layout() {
-  const at = GraphLayout.layout(rings, links);
+  const at = GraphLayout.layout(rings, links, sessions);
   cy.batch(() => cy.nodes().forEach((n) => n.position(at[n.id()])));
   cy.fit(cy.elements(), 30);
 }
