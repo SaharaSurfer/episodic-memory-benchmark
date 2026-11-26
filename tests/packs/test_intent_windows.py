@@ -11,9 +11,10 @@ from mbench.packs.declared import (
     DisclosureStep,
     Each,
     EtaBounds,
-    EventStep,
     Existing,
+    InitStep,
     Intent,
+    MutateStep,
     Pack,
     from_value,
     live,
@@ -25,7 +26,7 @@ from mbench.packs.spec import (
     Eta,
     FromValue,
     LoadedDisclosureStep,
-    LoadedEventStep,
+    LoadedMutateStep,
     LoadedRole,
     Then,
     Window,
@@ -42,7 +43,7 @@ from tests.packs.base.behaviour import (
     with_intents,
 )
 from tests.packs.base.errors import load_error
-from tests.packs.base.loaded import loaded_event_step
+from tests.packs.base.loaded import loaded_mutate_step
 from tests.packs.base.pack import (
     ASTRONOMER,
     CAMERA,
@@ -99,10 +100,12 @@ def _returning(
     return replace(REPAIR_AND_RETURN, steps=(REPAIR_STEP, returned))
 
 
-def _loaded_return(intent: Intent) -> LoadedEventStep:
+def _loaded_return(intent: Intent) -> LoadedMutateStep:
     """The return step of the repair arc, as the loader gives it."""
 
-    return loaded_event_step(load(_dated(intent)).intents[intent.name].steps[1])
+    return loaded_mutate_step(
+        load(_dated(intent)).intents[intent.name].steps[1]
+    )
 
 
 def _repairs(
@@ -119,7 +122,7 @@ def _repairs(
         "repeat_repair",
         roles={scope: Existing(TELESCOPE) for scope in scopes},
         steps=tuple(
-            EventStep(
+            MutateStep(
                 REPAIR_TELESCOPE,
                 referent=scope,
                 initiator=ASTRONOMER.name,
@@ -135,7 +138,7 @@ def test_a_forced_step_loads_with_its_window_and_eta() -> None:
     loaded = load(SYNTHETIC_PACK)
 
     assert loaded.intents[REPAIR_AND_RETURN.name].steps[1] == (
-        LoadedEventStep(
+        LoadedMutateStep(
             RETURN_TELESCOPE,
             initiator=OBSERVATORY.name,
             referent=SCOPE,
@@ -150,7 +153,7 @@ def test_a_dropped_step_loads_with_its_window_and_eta() -> None:
     loaded = load(SYNTHETIC_PACK)
 
     assert loaded.intents[INSTALL_AND_REFOCUS.name].steps[1] == (
-        LoadedEventStep(
+        LoadedMutateStep(
             REFOCUS_TELESCOPE,
             initiator=ASTRONOMER.name,
             referent=SCOPE,
@@ -268,7 +271,7 @@ def test_a_well_formed_window_loads(after: tuple[int, int]) -> None:
 def test_an_eta_with_no_bound_on_a_step_with_no_window_loads() -> None:
     # A refocus, as a return in the repair's session would write its status
     # twice.
-    refocus = EventStep(
+    refocus = MutateStep(
         REFOCUS_TELESCOPE,
         referent=SCOPE,
         initiator=ASTRONOMER.name,
@@ -277,7 +280,7 @@ def test_an_eta_with_no_bound_on_a_step_with_no_window_loads() -> None:
     intent = replace(SEND_FOR_REPAIR, steps=(*SEND_FOR_REPAIR.steps, refocus))
 
     loaded = load(with_intents(intent)).intents[intent.name]
-    step = loaded_event_step(loaded.steps[1])
+    step = loaded_mutate_step(loaded.steps[1])
 
     assert (step.window, step.eta) == (None, None)
 
@@ -362,9 +365,9 @@ def test_from_value_naming_a_relation_not_a_day_offset_is_refused() -> None:
     assert failure.names == (*RETURN, MIRROR_SIZE)
 
 
-def test_from_value_on_a_step_with_no_referent_is_refused() -> None:
+def test_from_value_on_an_init_step_is_refused() -> None:
     # A new telescope has no install day until the step that installs it.
-    installed = EventStep(
+    installed = InitStep(
         INSTALL_TELESCOPE,
         creates=SPARE,
         initiator=ASTRONOMER.name,

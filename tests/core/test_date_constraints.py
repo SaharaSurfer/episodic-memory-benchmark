@@ -24,9 +24,10 @@ from mbench.packs.declared import (
     DROP,
     DisclosureStep,
     EtaBounds,
-    EventStep,
     Intent,
+    MutateStep,
     Rel,
+    Step,
     from_value,
 )
 from mbench.packs.loader import load
@@ -88,10 +89,10 @@ def _steps(intent: Intent, instance: int = 1) -> tuple[IntentStep, ...]:
     )
 
 
-def _refocus(eta: EtaBounds) -> EventStep:
+def _refocus(eta: EtaBounds) -> MutateStep:
     """A refocus of the telescope, an option with this ETA."""
 
-    return EventStep(
+    return MutateStep(
         REFOCUS_TELESCOPE,
         referent=SCOPE,
         initiator=ASTRONOMER.name,
@@ -327,7 +328,7 @@ def test_an_eta_with_neither_bound_adds_nothing() -> None:
     ],
 )
 def test_a_from_value_lo_is_the_day_offset_of_the_entity_acted_on_or_stated(
-    step: EventStep | DisclosureStep,
+    step: Step,
     act: Callable[[_Writer, NodeId, int, IntentStep], None],
 ) -> None:
     # Negative, so the bound is shown to be passed on as written.

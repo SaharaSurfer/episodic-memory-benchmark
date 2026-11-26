@@ -7,10 +7,11 @@ from mbench.packs.declared import (
     Created,
     DisclosureStep,
     Each,
-    EventStep,
     Existing,
+    InitStep,
     Intent,
     IntentStep,
+    MutateStep,
     OneOf,
     Step,
     from_value,
@@ -100,7 +101,7 @@ def changed_by_letter(name: str, account_type: str, action_type: str) -> Intent:
         name,
         roles={ACCOUNT: Existing(account_type, where=live)},
         steps=(
-            EventStep(
+            MutateStep(
                 action_type,
                 referent=ACCOUNT,
                 initiator=BANK.name,
@@ -121,8 +122,8 @@ def freeze_arc(
             ACCOUNT: Existing(account_type, where=value(HAS_STATUS, ACTIVE))
         },
         steps=(
-            EventStep(freeze, referent=ACCOUNT, initiator=BANK.name),
-            EventStep(
+            MutateStep(freeze, referent=ACCOUNT, initiator=BANK.name),
+            MutateStep(
                 unfreeze,
                 referent=ACCOUNT,
                 initiator=BANK.name,
@@ -147,16 +148,16 @@ def closing(name: str, account_type: str, close: str) -> Intent:
         },
         # One session: a card closes with the account it draws on.
         steps=(
-            EventStep(CLOSE_CARD, referent=CARDS, initiator=CLIENT.name),
-            EventStep(close, referent=ACCOUNT, initiator=CLIENT.name),
+            MutateStep(CLOSE_CARD, referent=CARDS, initiator=CLIENT.name),
+            MutateStep(close, referent=ACCOUNT, initiator=CLIENT.name),
         ),
     )
 
 
-def posting(action_type: str, initiator: str) -> EventStep:
+def posting(action_type: str, initiator: str) -> InitStep:
     """A transaction made on the intent's account."""
 
-    return EventStep(
+    return InitStep(
         action_type,
         creates=TXN,
         links={APPLIES_TO_ACCOUNT: ACCOUNT},
@@ -164,10 +165,10 @@ def posting(action_type: str, initiator: str) -> EventStep:
     )
 
 
-def activating(card: str) -> EventStep:
+def activating(card: str) -> MutateStep:
     """The client activating a new card, or never doing so."""
 
-    return EventStep(
+    return MutateStep(
         ACTIVATE_CARD,
         referent=card,
         initiator=CLIENT.name,
@@ -181,7 +182,7 @@ OPEN_DEPOSIT_ACCOUNT_INTENT = Intent(
     "open_deposit_account",
     roles={},
     steps=(
-        EventStep(OPEN_DEPOSIT_ACCOUNT, creates=ACCOUNT, initiator=CLIENT.name),
+        InitStep(OPEN_DEPOSIT_ACCOUNT, creates=ACCOUNT, initiator=CLIENT.name),
     ),
 )
 
@@ -219,8 +220,8 @@ OPEN_CARD_ACCOUNT_INTENT = Intent(
     # forced card is dropped if the account was closed since it opened.
     roles={ACCOUNT: Created(where=live)},
     steps=(
-        EventStep(OPEN_CARD_ACCOUNT, creates=ACCOUNT, initiator=CLIENT.name),
-        EventStep(
+        InitStep(OPEN_CARD_ACCOUNT, creates=ACCOUNT, initiator=CLIENT.name),
+        InitStep(
             ISSUE_CARD,
             creates=CARD,
             links={HAS_CORRESPONDING_ACCOUNT: ACCOUNT},
@@ -243,7 +244,7 @@ CREDIT_LIMIT_CHANGE = Intent(
     "credit_limit_change",
     roles={ACCOUNT: Existing(CARD_ACCOUNT, where=live)},
     steps=(
-        EventStep(
+        MutateStep(
             CHANGE_CREDIT_LIMIT,
             referent=ACCOUNT,
             initiator=CLIENT.name,
@@ -276,8 +277,8 @@ LOCK_CARD_INTENT = Intent(
     roles={CARD: Existing(PAYMENT_CARD, where=value(HAS_STATUS, ACTIVE))},
     # A dropped unlock leaves the card locked, for `replace_card` to follow.
     steps=(
-        EventStep(LOCK_CARD, referent=CARD, initiator=CLIENT.name),
-        EventStep(
+        MutateStep(LOCK_CARD, referent=CARD, initiator=CLIENT.name),
+        MutateStep(
             UNLOCK_CARD,
             referent=CARD,
             initiator=CLIENT.name,
@@ -296,11 +297,11 @@ REPLACE_CARD = Intent(
         )
     },
     steps=(
-        EventStep(CLOSE_CARD, referent=CARD, initiator=CLIENT.name),
+        MutateStep(CLOSE_CARD, referent=CARD, initiator=CLIENT.name),
         # Same group: the card is closed by the time the replacement's
         # command is judged, so `replaces` opts out of the card's filter.
         # The INIT copies the account link from the card it replaces.
-        EventStep(
+        InitStep(
             ISSUE_REPLACEMENT_CARD,
             creates=REPLACEMENT,
             links={REPLACES: unchecked(CARD)},
@@ -323,7 +324,7 @@ ISSUE_DEBIT_CARD = Intent(
     "issue_debit_card",
     roles={ACCOUNT: Existing(DEPOSIT_ACCOUNT, where=NO_CARD_CHECKING)},
     steps=(
-        EventStep(
+        InitStep(
             ISSUE_CARD,
             creates=CARD,
             links={HAS_CORRESPONDING_ACCOUNT: ACCOUNT},
@@ -349,7 +350,7 @@ DEPOSIT_ACCOUNT_TRANSACTION = Intent(
 )
 
 # The bank settling a pending payment within days of the previous step.
-SETTLING = EventStep(
+SETTLING = MutateStep(
     SETTLE_TRANSACTION,
     referent=TXN,
     initiator=BANK.name,
@@ -371,7 +372,7 @@ SCHEDULE_PAYMENT_INTENT = Intent(
         posting(SCHEDULE_PAYMENT, CLIENT.name),
         # Never processed before the date the payment was scheduled for. A
         # cancellation (`cancel_scheduled_payment`) run first fails its gate.
-        EventStep(
+        MutateStep(
             PROCESS_SCHEDULED_PAYMENT,
             referent=TXN,
             initiator=BANK.name,
@@ -387,7 +388,7 @@ CANCEL_SCHEDULED_PAYMENT_INTENT = Intent(
     "cancel_scheduled_payment",
     roles={TXN: Existing(TRANSACTION, where=value(HAS_STATUS, SCHEDULED))},
     steps=(
-        EventStep(
+        MutateStep(
             CANCEL_SCHEDULED_PAYMENT, referent=TXN, initiator=CLIENT.name
         ),
     ),
@@ -402,11 +403,11 @@ TRANSACTION_INTENTS = (
 )
 
 
-def opening_case(action_type: str, about: str) -> EventStep:
+def opening_case(action_type: str, about: str) -> InitStep:
     """The client asking, and the bank opening a case about the role."""
 
     # The bank opens and states the case, so the operator states it.
-    return EventStep(
+    return InitStep(
         action_type,
         creates=CASE,
         links={IS_ABOUT: about},
@@ -415,10 +416,10 @@ def opening_case(action_type: str, about: str) -> EventStep:
     )
 
 
-def moving_case(action_type: str) -> EventStep:
+def moving_case(action_type: str) -> MutateStep:
     """The bank moving the case's status, in the step it is part of."""
 
-    return EventStep(action_type, referent=CASE, initiator=BANK.name)
+    return MutateStep(action_type, referent=CASE, initiator=BANK.name)
 
 
 def deciding(eta: tuple[int, int], *with_approval: Step) -> OneOf:
@@ -441,7 +442,7 @@ def case_arc(
 ) -> tuple[IntentStep, ...]:
     """A case opened, reviewed, decided and closed by the bank, in turn."""
 
-    reviewing = EventStep(
+    reviewing = MutateStep(
         REVIEW_CASE,
         referent=CASE,
         initiator=BANK.name,
@@ -449,7 +450,7 @@ def case_arc(
         then=FORCE,
         eta=(1, 7),
     )
-    closing_case = EventStep(
+    closing_case = MutateStep(
         CLOSE_CASE,
         referent=CASE,
         initiator=BANK.name,
@@ -470,7 +471,7 @@ DISPUTE_A_CHARGE = Intent(
         (opening_case(FILE_DISPUTE, TXN),),
         deciding(
             (3, 45),
-            EventStep(REVERSE_TRANSACTION, referent=TXN, initiator=BANK.name),
+            MutateStep(REVERSE_TRANSACTION, referent=TXN, initiator=BANK.name),
         ),
     ),
 )
@@ -482,7 +483,7 @@ REPORT_CARD_FRAUD = Intent(
     steps=case_arc(
         (
             opening_case(REPORT_FRAUD, CARD),
-            EventStep(LOCK_CARD, referent=CARD, initiator=BANK.name),
+            MutateStep(LOCK_CARD, referent=CARD, initiator=BANK.name),
         ),
         deciding((1, 10)),
     ),
@@ -494,7 +495,7 @@ APPEAL_DENIED_CASE = Intent(
     "appeal_denied_case",
     roles={CASE: Existing(SERVICE_CASE, where=value(HAS_STATUS, DENIED))},
     steps=(
-        EventStep(REVIEW_CASE, referent=CASE, initiator=CLIENT.name),
+        MutateStep(REVIEW_CASE, referent=CASE, initiator=CLIENT.name),
         deciding((3, 30)),
     ),
 )
@@ -510,7 +511,7 @@ REQUEST_DEBIT_CARD = Intent(
             # cap, only the denial can be drawn.
             deciding(
                 (1, 10),
-                EventStep(
+                InitStep(
                     ISSUE_CARD,
                     creates=CARD,
                     links={HAS_CORRESPONDING_ACCOUNT: ACCOUNT},

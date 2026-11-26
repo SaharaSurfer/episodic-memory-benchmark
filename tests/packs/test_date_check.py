@@ -7,8 +7,8 @@ from mbench.packs.declared import (
     DROP,
     FORCE,
     EtaBounds,
-    EventStep,
     Intent,
+    MutateStep,
     Pack,
     from_value,
 )
@@ -127,7 +127,7 @@ def test_an_eta_counts_from_the_step_before_it_not_the_intents_start() -> None:
     # The return is at least five days after the repair, and the refocus two
     # sessions later: two days after the return is in time, though seven
     # after the repair would not be.
-    refocus = EventStep(
+    refocus = MutateStep(
         REFOCUS_TELESCOPE,
         referent=SCOPE,
         initiator=ASTRONOMER.name,

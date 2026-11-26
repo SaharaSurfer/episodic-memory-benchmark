@@ -25,8 +25,9 @@ from mbench.packs.finance.world import (
 )
 from mbench.packs.spec import (
     Eta,
-    LoadedEventStep,
+    LoadedInitStep,
     LoadedIntent,
+    LoadedMutateStep,
     LoadedPack,
     LoadedRole,
     RoleFilter,
@@ -53,7 +54,7 @@ def test_opening_a_deposit_account_creates_it_in_one_client_step(
         name,
         roles={},
         steps=(
-            LoadedEventStep(
+            LoadedInitStep(
                 OPEN_DEPOSIT_ACCOUNT, initiator=CLIENT, creates=ACCOUNT
             ),
         ),
@@ -69,10 +70,10 @@ def test_opening_a_card_account_forces_a_card_on_it_while_it_is_live(
         name,
         roles={},
         steps=(
-            LoadedEventStep(
+            LoadedInitStep(
                 OPEN_CARD_ACCOUNT, initiator=CLIENT, creates=ACCOUNT
             ),
-            LoadedEventStep(
+            LoadedInitStep(
                 ISSUE_CARD,
                 initiator=BANK,
                 creates=CARD,
@@ -81,7 +82,7 @@ def test_opening_a_card_account_forces_a_card_on_it_while_it_is_live(
                 window=Window(1, 2, Then.FORCE),
                 eta=Eta(1, 10),
             ),
-            LoadedEventStep(
+            LoadedMutateStep(
                 ACTIVATE_CARD,
                 initiator=CLIENT,
                 referent=CARD,
@@ -127,7 +128,7 @@ def test_the_bank_changes_a_live_accounts_terms_by_letter(
         name,
         roles={ACCOUNT: account_role(name, account_type)},
         steps=(
-            LoadedEventStep(
+            LoadedMutateStep(
                 action_type,
                 initiator=BANK,
                 referent=ACCOUNT,
@@ -149,7 +150,7 @@ def test_the_client_asks_and_the_operator_states_a_new_credit_limit(
         name,
         roles={ACCOUNT: account_role(name, CARD_ACCOUNT)},
         steps=(
-            LoadedEventStep(
+            LoadedMutateStep(
                 CHANGE_CREDIT_LIMIT,
                 initiator=CLIENT,
                 referent=ACCOUNT,
@@ -192,8 +193,8 @@ def test_a_freeze_on_an_active_account_forces_its_unfreeze(
         name,
         roles={ACCOUNT: account_role(name, account_type)},
         steps=(
-            LoadedEventStep(freeze, initiator=BANK, referent=ACCOUNT),
-            LoadedEventStep(
+            LoadedMutateStep(freeze, initiator=BANK, referent=ACCOUNT),
+            LoadedMutateStep(
                 unfreeze,
                 initiator=BANK,
                 referent=ACCOUNT,
@@ -238,8 +239,8 @@ def test_closing_an_account_closes_each_live_card_on_it_first(
             ),
         },
         steps=(
-            LoadedEventStep(CLOSE_CARD, initiator=CLIENT, referent=CARDS),
-            LoadedEventStep(close, initiator=CLIENT, referent=ACCOUNT),
+            LoadedMutateStep(CLOSE_CARD, initiator=CLIENT, referent=CARDS),
+            LoadedMutateStep(close, initiator=CLIENT, referent=ACCOUNT),
         ),
     )
     assert intent.step_groups == ((0, 1),)

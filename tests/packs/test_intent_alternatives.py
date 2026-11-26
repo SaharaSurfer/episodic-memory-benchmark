@@ -7,10 +7,12 @@ from mbench.packs.declared import (
     FORCE,
     Alt,
     DisclosureStep,
-    EventStep,
     Existing,
+    InitStep,
     Intent,
     IntentStep,
+    MutateStep,
+    Step,
     from_value,
     one_of,
 )
@@ -19,7 +21,8 @@ from mbench.packs.spec import (
     Eta,
     Framing,
     LoadedAlt,
-    LoadedEventStep,
+    LoadedInitStep,
+    LoadedMutateStep,
     LoadedOneOf,
     Window,
 )
@@ -58,22 +61,22 @@ GHOST = "GHOST"
 SPARE = "spare"
 DECISION = (REPAIR_OR_RETIRE.name, "step 1")
 
-LOADED_RETURN = LoadedEventStep(
+LOADED_RETURN = LoadedMutateStep(
     RETURN_TELESCOPE, initiator=OBSERVATORY.name, referent=SCOPE, source=LOGBOOK
 )
-LOADED_ATTACH = LoadedEventStep(
+LOADED_ATTACH = LoadedInitStep(
     ATTACH_CAMERA,
     initiator=OBSERVATORY.name,
     creates=CAMERA_ROLE,
     links={MOUNTED_ON: SCOPE},
     source=LOGBOOK,
 )
-LOADED_RETIRE = LoadedEventStep(
+LOADED_RETIRE = LoadedMutateStep(
     RETIRE_TELESCOPE, initiator=OBSERVATORY.name, referent=SCOPE, source=LOGBOOK
 )
 
 # The astronomer must refocus the telescope a session or two later.
-REFOCUS_LATER = EventStep(
+REFOCUS_LATER = MutateStep(
     REFOCUS_TELESCOPE,
     referent=SCOPE,
     initiator=ASTRONOMER.name,
@@ -107,10 +110,10 @@ def _ask(role: str) -> DisclosureStep:
     return DisclosureStep(role, initiator=ASTRONOMER.name, source=STARGAZER.id)
 
 
-def _install(role: str) -> EventStep:
+def _install(role: str) -> InitStep:
     """The astronomer installing a new telescope, named by the role."""
 
-    return EventStep(INSTALL_TELESCOPE, creates=role, initiator=ASTRONOMER.name)
+    return InitStep(INSTALL_TELESCOPE, creates=role, initiator=ASTRONOMER.name)
 
 
 def test_a_one_of_loads_with_its_alternatives_weights_window_and_eta() -> None:
@@ -133,7 +136,7 @@ def test_a_one_of_is_one_step_so_the_steps_after_it_keep_their_numbers() -> (
 
     loaded = load(with_intents(intent)).intents[intent.name]
 
-    assert loaded.steps[2] == LoadedEventStep(
+    assert loaded.steps[2] == LoadedMutateStep(
         REFOCUS_TELESCOPE,
         initiator=ASTRONOMER.name,
         referent=SCOPE,
@@ -298,7 +301,7 @@ def test_a_malformed_one_of_is_refused(
         ),
         pytest.param(_ask(GHOST), GHOST, id="role"),
         pytest.param(
-            EventStep(
+            InitStep(
                 ATTACH_CAMERA,
                 creates=CAMERA_ROLE,
                 links={GHOST: SCOPE},
@@ -310,7 +313,7 @@ def test_a_malformed_one_of_is_refused(
     ],
 )
 def test_an_undeclared_name_inside_an_alternative_is_refused(
-    step: EventStep | DisclosureStep, missing: str
+    step: Step, missing: str
 ) -> None:
     decision = replace(
         DECISION_STEP, alternatives=(RETURN_AND_ATTACH, Alt((step,)))

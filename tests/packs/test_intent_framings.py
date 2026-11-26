@@ -4,9 +4,10 @@ from mbench.packs.checks import Check
 from mbench.packs.declared import (
     DROP,
     DisclosureStep,
-    EventStep,
     Existing,
+    InitStep,
     Intent,
+    MutateStep,
 )
 from mbench.packs.loader import load
 from mbench.packs.spec import Framing, LoadedDisclosureStep
@@ -32,7 +33,7 @@ from tests.packs.base.pack import (
 ASK_ABOUT = "ask_about"
 
 
-def _repair_errand(name: str, *steps: EventStep) -> Intent:
+def _repair_errand(name: str, *steps: MutateStep) -> Intent:
     """An errand on one telescope taking these steps in turn."""
 
     # Each in a later session, as each repair writes the status.
@@ -44,10 +45,10 @@ def _repair_errand(name: str, *steps: EventStep) -> Intent:
     )
 
 
-def _repair_step(initiator: str, source: str | None = None) -> EventStep:
+def _repair_step(initiator: str, source: str | None = None) -> MutateStep:
     """The repair of the scope, by the initiator, stated by the source."""
 
-    return EventStep(
+    return MutateStep(
         REPAIR_TELESCOPE, referent=SCOPE, initiator=initiator, source=source
     )
 
@@ -134,7 +135,7 @@ def test_a_disclosure_step_may_read_a_role_another_step_creates() -> None:
         "install_and_ask",
         roles={},
         steps=(
-            EventStep(
+            InitStep(
                 INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name
             ),
             DisclosureStep(SCOPE, initiator=ASTRONOMER.name, source=LOGBOOK),

@@ -9,9 +9,10 @@ from mbench.packs.declared import (
     Alt,
     Each,
     EtaBounds,
-    EventStep,
     Existing,
+    InitStep,
     Intent,
+    MutateStep,
     Pack,
     Rel,
     live,
@@ -44,7 +45,7 @@ from tests.packs.base.samplers import drawing_a_camera_relation
 SCOPES = "scopes"
 
 # The astronomer refocuses each telescope the role binds.
-REFOCUS_EACH = EventStep(
+REFOCUS_EACH = MutateStep(
     REFOCUS_TELESCOPE, referent=SCOPES, initiator=ASTRONOMER.name
 )
 
@@ -54,7 +55,7 @@ SERVICE_ALL = Intent(
     roles={SCOPES: Each(TELESCOPE, where=live)},
     steps=(
         REFOCUS_EACH,
-        EventStep(
+        InitStep(
             INSTALL_TELESCOPE, creates="new_scope", initiator=ASTRONOMER.name
         ),
     ),
@@ -69,8 +70,8 @@ INSTALL_TWO = Intent(
     "install_two",
     roles={},
     steps=(
-        EventStep(INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name),
-        EventStep(
+        InitStep(INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name),
+        InitStep(
             INSTALL_TELESCOPE, creates=OTHER_SCOPE, initiator=ASTRONOMER.name
         ),
     ),
@@ -96,7 +97,7 @@ def install_then_refocus(
 ) -> Intent:
     """An arc installing a telescope, then refocusing it inside the window."""
 
-    refocus = EventStep(
+    refocus = MutateStep(
         REFOCUS_TELESCOPE,
         referent=SCOPE,
         initiator=ASTRONOMER.name,
@@ -129,7 +130,7 @@ INSTALL_THEN_DECIDE = Intent(
             (
                 Alt(
                     (
-                        EventStep(
+                        InitStep(
                             ATTACH_CAMERA,
                             creates=CAMERA_ROLE,
                             links={MOUNTED_ON: SCOPE},
@@ -160,7 +161,7 @@ RETURN_OR_RETIRE_AFTER_FOUR_DAYS = Intent(
             (
                 Alt(
                     (
-                        EventStep(
+                        MutateStep(
                             RETURN_TELESCOPE,
                             referent=SCOPE,
                             initiator=OBSERVATORY.name,

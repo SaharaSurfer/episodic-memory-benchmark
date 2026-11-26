@@ -8,10 +8,11 @@ from mbench.packs.declared import (
     Behaviour,
     Created,
     DisclosureStep,
-    EventStep,
     Existing,
+    InitStep,
     Intent,
     LiveCapBounds,
+    MutateStep,
     Pack,
     live,
     no_live_linked,
@@ -40,7 +41,7 @@ SCOPE = "scope"
 CAMERA_ROLE = "camera"
 
 # The astronomer sets up a new telescope, bound to the scope role.
-INSTALL_STEP = EventStep(
+INSTALL_STEP = InitStep(
     INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name
 )
 
@@ -52,7 +53,7 @@ SEND_FOR_REPAIR = Intent(
     "send_for_repair",
     roles={SCOPE: Existing(TELESCOPE)},
     steps=(
-        EventStep(REPAIR_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name),
+        MutateStep(REPAIR_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name),
     ),
 )
 
@@ -62,7 +63,7 @@ RETURN_FROM_REPAIR = Intent(
     "return_from_repair",
     roles={SCOPE: Existing(TELESCOPE, where=value(CONDITION, REPAIRING))},
     steps=(
-        EventStep(
+        MutateStep(
             RETURN_TELESCOPE,
             referent=SCOPE,
             initiator=OBSERVATORY.name,
@@ -81,7 +82,7 @@ ATTACH = Intent(
         )
     },
     steps=(
-        EventStep(
+        InitStep(
             ATTACH_CAMERA,
             creates=CAMERA_ROLE,
             links={MOUNTED_ON: SCOPE},
@@ -90,12 +91,12 @@ ATTACH = Intent(
     ),
 )
 
-REPAIR_STEP = EventStep(
+REPAIR_STEP = MutateStep(
     REPAIR_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name
 )
 # The observatory must bring the telescope back within a few sessions, and
 # within ten days.
-RETURN_STEP = EventStep(
+RETURN_STEP = MutateStep(
     RETURN_TELESCOPE,
     referent=SCOPE,
     initiator=OBSERVATORY.name,
@@ -119,7 +120,7 @@ INSTALL_AND_REFOCUS = Intent(
     roles={},
     steps=(
         INSTALL_STEP,
-        EventStep(
+        MutateStep(
             REFOCUS_TELESCOPE,
             referent=SCOPE,
             initiator=ASTRONOMER.name,
@@ -132,13 +133,13 @@ INSTALL_AND_REFOCUS = Intent(
 
 RETURN_AND_ATTACH = Alt(
     (
-        EventStep(
+        MutateStep(
             RETURN_TELESCOPE,
             referent=SCOPE,
             initiator=OBSERVATORY.name,
             source=LOGBOOK,
         ),
-        EventStep(
+        InitStep(
             ATTACH_CAMERA,
             creates=CAMERA_ROLE,
             links={MOUNTED_ON: SCOPE},
@@ -150,7 +151,7 @@ RETURN_AND_ATTACH = Alt(
 )
 RETIRE = Alt(
     (
-        EventStep(
+        MutateStep(
             RETIRE_TELESCOPE,
             referent=SCOPE,
             initiator=OBSERVATORY.name,
@@ -177,7 +178,7 @@ INSTALL_AND_ATTACH = Intent(
     roles={SCOPE: Created(where=live)},
     steps=(
         INSTALL_STEP,
-        EventStep(
+        InitStep(
             ATTACH_CAMERA,
             creates=CAMERA_ROLE,
             links={MOUNTED_ON: SCOPE},
@@ -286,7 +287,7 @@ RETIRE_LIVE = Intent(
     "retire_live",
     roles={SCOPE: Existing(TELESCOPE, where=live)},
     steps=(
-        EventStep(
+        MutateStep(
             RETIRE_TELESCOPE,
             referent=SCOPE,
             initiator=OBSERVATORY.name,

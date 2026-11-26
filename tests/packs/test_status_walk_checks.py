@@ -12,8 +12,10 @@ from mbench.packs.declared import (
     Each,
     EventStep,
     Existing,
+    InitStep,
     Intent,
     IntentStep,
+    MutateStep,
     Pack,
     Where,
     live,
@@ -57,13 +59,13 @@ WALKED = "walked"
 SPARE = "spare"
 
 
-def _step(action_type: str, role: str = SCOPE) -> EventStep:
+def _step(action_type: str, role: str = SCOPE) -> MutateStep:
     """A MUTATE step of the ActionType on the role, the telescope by default."""
 
-    return EventStep(action_type, referent=role, initiator=ASTRONOMER.name)
+    return MutateStep(action_type, referent=role, initiator=ASTRONOMER.name)
 
 
-ATTACH_STEP = EventStep(
+ATTACH_STEP = InitStep(
     ATTACH_CAMERA,
     creates=CAMERA_ROLE,
     links={MOUNTED_ON: SCOPE},
@@ -71,10 +73,10 @@ ATTACH_STEP = EventStep(
 )
 
 
-def _install(role: str = SCOPE) -> EventStep:
+def _install(role: str = SCOPE) -> InitStep:
     """An INIT step making a telescope the role names."""
 
-    return EventStep(INSTALL_TELESCOPE, creates=role, initiator=ASTRONOMER.name)
+    return InitStep(INSTALL_TELESCOPE, creates=role, initiator=ASTRONOMER.name)
 
 
 def _decision(*steps: EventStep, windowed: bool = False) -> IntentStep:

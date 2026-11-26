@@ -351,16 +351,13 @@ type EtaBounds = tuple[int | FromValue | None, int | None]
 
 
 @dataclass(frozen=True)
-class EventStep:
-    """An intent step running one ActionType, framed by who does it."""
+class InitStep:
+    """An intent step running an INIT ActionType: it makes an entity."""
 
     action_type: str
     _: KW_ONLY
     initiator: str
-    # The role the step acts on, for a step that writes an existing entity.
-    referent: str | None = None
-    # The role the step names its new entity, for a step that makes one.
-    creates: str | None = None
+    creates: str
     # Per link of the new entity, the role whose entity it points at,
     # `unchecked` where the command names no filter for it.
     links: Mapping[str, str | Unchecked] = field(default_factory=dict)
@@ -378,6 +375,18 @@ class EventStep:
         """Hold the links read-only."""
 
         freeze_fields(self)
+
+    @property
+    def acts_on(self) -> None:
+        """No existing role: the step makes its entity."""
+
+        return None
+
+    @property
+    def uses(self) -> tuple[str, ...]:
+        """The roles its links point at, checked or not."""
+
+        return tuple(self.linked_roles.values())
 
     @property
     def linked_roles(self) -> Mapping[str, str]:
@@ -400,6 +409,36 @@ class EventStep:
 
 
 @dataclass(frozen=True)
+class MutateStep:
+    """An intent step running a MUTATE or TERMINATE on an existing entity."""
+
+    action_type: str
+    _: KW_ONLY
+    initiator: str
+    referent: str
+    # The source, window and ETA, as on an `InitStep`.
+    source: str | None = None
+    after: tuple[int, int] | None = None
+    then: Then | None = None
+    eta: EtaBounds | None = None
+
+    @property
+    def acts_on(self) -> str:
+        """The role the step acts on: its referent."""
+
+        return self.referent
+
+    @property
+    def uses(self) -> tuple[str, ...]:
+        """The role the step reads: its referent."""
+
+        return (self.referent,)
+
+
+type EventStep = InitStep | MutateStep
+
+
+@dataclass(frozen=True)
 class DisclosureStep:
     """An intent step stating all a role's current values, with no event.
 
@@ -412,10 +451,22 @@ class DisclosureStep:
     # Who asks for the READ.
     initiator: str
     source: str
-    # The window and ETA, as on an `EventStep`.
+    # The window and ETA, as on an `InitStep`.
     after: tuple[int, int] | None = None
     then: Then | None = None
     eta: EtaBounds | None = None
+
+    @property
+    def acts_on(self) -> str:
+        """The role the step states."""
+
+        return self.role
+
+    @property
+    def uses(self) -> tuple[str, ...]:
+        """The role the step reads: the one it states."""
+
+        return (self.role,)
 
 
 type Step = EventStep | DisclosureStep
@@ -437,7 +488,7 @@ class OneOf:
 
     alternatives: tuple[Alt, ...]
     _: KW_ONLY
-    # The window and ETA of the step it stands for, as on an `EventStep`;
+    # The window and ETA of the step it stands for, as on an `InitStep`;
     # its alternatives' steps carry none of their own.
     after: tuple[int, int] | None = None
     then: Then | None = None
@@ -463,7 +514,7 @@ def _created(steps: Iterable[Step]) -> Iterator[str]:
     """The roles the steps create, in order, a role created twice twice."""
 
     for step in steps:
-        if isinstance(step, EventStep) and step.creates is not None:
+        if isinstance(step, InitStep):
             yield step.creates
 
 

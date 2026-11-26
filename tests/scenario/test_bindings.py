@@ -6,7 +6,14 @@ from mbench.core.records.frozen import freeze
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
 from mbench.core.values.contested import Contested, WorldValue
-from mbench.packs.declared import ANY, EventStep, Existing, Intent, of
+from mbench.packs.declared import (
+    ANY,
+    Existing,
+    InitStep,
+    Intent,
+    MutateStep,
+    of,
+)
 from mbench.packs.loader import load
 from mbench.packs.spec import LoadedPack
 from mbench.scenario.choosers import Binding, Uniform
@@ -46,7 +53,7 @@ from tests.scenario.scripted import (
 
 OTHER = "other"
 
-REFOCUS_STEP = EventStep(
+REFOCUS_STEP = MutateStep(
     REFOCUS_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name
 )
 
@@ -57,7 +64,7 @@ ATTACH_ANY = Intent(
     "attach_any",
     roles={SCOPE: Existing(TELESCOPE)},
     steps=(
-        EventStep(
+        InitStep(
             ATTACH_CAMERA,
             creates=CAMERA_ROLE,
             links={MOUNTED_ON: SCOPE},

@@ -27,8 +27,9 @@ from mbench.core.values.factory import Factory, FillRefusal
 from mbench.packs.spec import (
     LoadedAlt,
     LoadedDisclosureStep,
-    LoadedEventStep,
+    LoadedInitStep,
     LoadedIntent,
+    LoadedMutateStep,
     LoadedOneOf,
     LoadedPack,
     LoadedStep,
@@ -345,11 +346,11 @@ class DryRuns:
                     outcome = run.decide(
                         _read(step, trial.session, bound), intent_step
                     )
-                case LoadedEventStep() if _at_cap(
+                case LoadedInitStep() if _at_cap(
                     step, run, self._pack, self._caps
                 ):
                     return StepRefusal.LIVE_CAP
-                case LoadedEventStep():
+                case LoadedInitStep() | LoadedMutateStep():
                     outcome = run.fill_and_decide(
                         _command(step, trial.session, bound),
                         attempt.factory,
@@ -358,7 +359,7 @@ class DryRuns:
             if not isinstance(outcome, AcceptedCommand):
                 return outcome
 
-            if isinstance(step, LoadedEventStep) and step.creates is not None:
+            if isinstance(step, LoadedInitStep):
                 attempt.roles[step.creates] = _new_entity(outcome)
 
         return None
@@ -457,15 +458,12 @@ def _bound_roles(intent: LoadedIntent, binding: Binding) -> dict[str, NodeId]:
 
 
 def _at_cap(
-    step: LoadedEventStep,
+    step: LoadedInitStep,
     run: DryRun,
     pack: LoadedPack,
     caps: Mapping[str, int],
 ) -> bool:
     """Whether the step creates an entity of a type already at its cap."""
-
-    if step.creates is None:
-        return False
 
     entity_type = pack.action_types[step.action_type].referent_type
     cap = caps.get(entity_type)
@@ -490,30 +488,20 @@ def _expanded(
 ) -> list[dict[str, NodeId]]:
     """The entities each run of the step reads: one run per `Each` match."""
 
-    acted_on = _acted_on(intent, step)
+    if isinstance(step, LoadedInitStep):
+        # The pack checks let an INIT link to an `Each` role only by opting
+        # out, and no intent does yet.
+        linked = [intent.roles.get(role) for role in step.uses]
+        if any(role is not None and role.each for role in linked):
+            raise NotImplementedError(
+                f"an INIT of {intent.name} linking to an Each role"
+            )
+
+    acted_on = step.acts_on
     if acted_on is None or acted_on not in each:
         return [dict(entities)]
 
     return [{**entities, acted_on: entity} for entity in each[acted_on]]
-
-
-def _acted_on(intent: LoadedIntent, step: LoadedStep) -> str | None:
-    """The existing role the step acts on; None for an INIT."""
-
-    match step:
-        case LoadedDisclosureStep():
-            return step.role
-        case LoadedEventStep() if step.creates is None:
-            return step.referent
-        case LoadedEventStep():
-            # The pack checks let an INIT link to an `Each` role only by
-            # opting out, and no intent does yet.
-            linked = [intent.roles.get(role) for role in step.links.values()]
-            if any(role is not None and role.each for role in linked):
-                raise NotImplementedError(
-                    f"an INIT of {intent.name} linking to an Each role"
-                )
-            return None
 
 
 def _read(
@@ -530,11 +518,13 @@ def _read(
 
 
 def _command(
-    step: LoadedEventStep, session: int, entities: dict[str, NodeId]
+    step: LoadedInitStep | LoadedMutateStep,
+    session: int,
+    entities: dict[str, NodeId],
 ) -> InitCommand | MutateCommand:
     """The step's command, its values left for the factory to fill."""
 
-    if step.creates is not None:
+    if isinstance(step, LoadedInitStep):
         return InitCommand(
             session,
             step.initiator,
@@ -544,9 +534,6 @@ def _command(
             links={link: entities[role] for link, role in step.links.items()},
             filters=step.filters,
         )
-
-    # The step fit check gives every step that creates nothing a referent.
-    assert step.referent is not None
 
     return MutateCommand(
         session,

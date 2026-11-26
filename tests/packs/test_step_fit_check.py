@@ -8,9 +8,10 @@ from mbench.packs.declared import (
     ANY,
     Alt,
     Each,
-    EventStep,
     Existing,
+    InitStep,
     Intent,
+    MutateStep,
     live,
     value,
 )
@@ -41,7 +42,6 @@ from tests.packs.base.pack import (
     OPTICS,
     REFOCUS_TELESCOPE,
     REPAIR_TELESCOPE,
-    RETIRE_TELESCOPE,
     TELESCOPE,
 )
 from tests.packs.base.values import OBSERVING, REFRACTOR
@@ -54,7 +54,7 @@ def _install(**fields: Any) -> Intent:
     """The INIT on its own, its step with these fields, beside a telescope."""
 
     (step,) = INSTALL.steps
-    assert isinstance(step, EventStep)
+    assert isinstance(step, InitStep)
 
     return replace(
         INSTALL,
@@ -63,15 +63,15 @@ def _install(**fields: Any) -> Intent:
     )
 
 
-def _repair(role: Existing | Each | None, **fields: Any) -> Intent:
+def _repair(role: Existing | Each, **fields: Any) -> Intent:
     """The repair on its own, its step with these fields, on this role."""
 
     (step,) = SEND_FOR_REPAIR.steps
-    assert isinstance(step, EventStep)
+    assert isinstance(step, MutateStep)
 
     return replace(
         SEND_FOR_REPAIR,
-        roles={} if role is None else {SCOPE: role},
+        roles={SCOPE: role},
         steps=(replace(step, **fields),),
     )
 
@@ -87,7 +87,7 @@ REFOCUS_A_CAMERA = replace(
     INSTALL_AND_ATTACH,
     steps=(
         *INSTALL_AND_ATTACH.steps,
-        EventStep(
+        MutateStep(
             REFOCUS_TELESCOPE, referent=CAMERA_ROLE, initiator=ASTRONOMER.name
         ),
     ),
@@ -98,7 +98,7 @@ MOUNT_ON_A_CAMERA = replace(
     INSTALL_AND_ATTACH,
     steps=(
         *INSTALL_AND_ATTACH.steps,
-        EventStep(
+        InitStep(
             ATTACH_CAMERA,
             creates=MOUNTED_CAMERA,
             links={MOUNTED_ON: CAMERA_ROLE},
@@ -112,18 +112,20 @@ def _made_by_a_mutate(intent: Intent) -> Intent:
     """The arc, its telescope made by a repair in place of the install."""
 
     _, *rest = intent.steps
-    made = EventStep(REPAIR_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name)
+    made = InitStep(REPAIR_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name)
 
     return replace(intent, steps=(made, *rest))
 
 
-def _retire_unaimed() -> Intent:
-    """The decision arc, its retire alternative's step acting on no role."""
+def _alternative_naming_an_init() -> Intent:
+    """The decision arc, its retire alternative's second step naming an INIT."""
 
     (retire,) = RETIRE.steps
-    assert isinstance(retire, EventStep)
-    unaimed = Alt((replace(retire, referent=None),))
-    decision = replace(DECISION_STEP, alternatives=(RETURN_AND_ATTACH, unaimed))
+    assert isinstance(retire, MutateStep)
+    misnamed = Alt((retire, replace(retire, action_type=INSTALL_TELESCOPE)))
+    decision = replace(
+        DECISION_STEP, alternatives=(RETURN_AND_ATTACH, misnamed)
+    )
 
     return replace(REPAIR_OR_RETIRE, steps=(REPAIR_STEP, decision))
 
@@ -138,34 +140,14 @@ def _at(intent: Intent, step: int, *names: str) -> tuple[str, ...]:
     ("intent", "names"),
     [
         pytest.param(
-            _install(creates=None, referent=OTHER_SCOPE),
-            _at(INSTALL, 0, INSTALL_TELESCOPE),
-            id="init-with-referent",
+            _install(action_type=REPAIR_TELESCOPE),
+            _at(INSTALL, 0, REPAIR_TELESCOPE),
+            id="init-step-naming-a-mutate",
         ),
         pytest.param(
-            _repair(None, referent=None, creates=SCOPE),
-            _at(SEND_FOR_REPAIR, 0, REPAIR_TELESCOPE),
-            id="mutate-with-creates",
-        ),
-        pytest.param(
-            _install(referent=OTHER_SCOPE),
-            _at(INSTALL, 0, INSTALL_TELESCOPE),
-            id="init-with-both",
-        ),
-        pytest.param(
-            _repair(Existing(TELESCOPE), creates=OTHER_SCOPE),
-            _at(SEND_FOR_REPAIR, 0, REPAIR_TELESCOPE),
-            id="mutate-with-both",
-        ),
-        pytest.param(
-            _install(creates=None),
-            _at(INSTALL, 0, INSTALL_TELESCOPE),
-            id="init-with-neither",
-        ),
-        pytest.param(
-            _repair(Existing(TELESCOPE), referent=None),
-            _at(SEND_FOR_REPAIR, 0, REPAIR_TELESCOPE),
-            id="mutate-with-neither",
+            _repair(Existing(TELESCOPE), action_type=INSTALL_TELESCOPE),
+            _at(SEND_FOR_REPAIR, 0, INSTALL_TELESCOPE),
+            id="mutate-step-naming-an-init",
         ),
         pytest.param(
             _repair(Existing(CAMERA)),
@@ -191,11 +173,6 @@ def _at(intent: Intent, step: int, *names: str) -> tuple[str, ...]:
             _install(links={MOUNTED_ON: OTHER_SCOPE}),
             _at(INSTALL, 0, MOUNTED_ON),
             id="link-the-init-type-does-not-declare",
-        ),
-        pytest.param(
-            _repair(Existing(TELESCOPE), links={MOUNTED_ON: SCOPE}),
-            _at(SEND_FOR_REPAIR, 0, MOUNTED_ON),
-            id="link-on-a-mutate",
         ),
         pytest.param(
             _repair(Existing(ANY)),
@@ -229,9 +206,13 @@ def _at(intent: Intent, step: int, *names: str) -> tuple[str, ...]:
             id="link-to-a-role-made-by-a-mutate-is-reported-where-made",
         ),
         pytest.param(
-            _retire_unaimed(),
+            _alternative_naming_an_init(),
             _at(
-                REPAIR_OR_RETIRE, 1, "alternative 1", "step 0", RETIRE_TELESCOPE
+                REPAIR_OR_RETIRE,
+                1,
+                "alternative 1",
+                "step 1",
+                INSTALL_TELESCOPE,
             ),
             id="step-inside-an-alternative",
         ),
@@ -269,8 +250,7 @@ def test_a_step_that_fits_its_action_type_loads(intent: Intent) -> None:
 
 
 def test_an_unknown_action_type_is_refused_by_the_declared_check_only() -> None:
-    # The step is also no INIT and no MUTATE, both creating and acting on.
-    intent = _install(action_type="INSTAL_TELESCOPE", referent=OTHER_SCOPE)
+    intent = _install(action_type="INSTAL_TELESCOPE")
 
     error = load_error(with_intents(intent))
 

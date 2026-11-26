@@ -5,10 +5,9 @@ from mbench.core.dates import PlannedStep
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.packs.spec import (
-    LoadedDisclosureStep,
-    LoadedEventStep,
     LoadedIntent,
     LoadedIntentStep,
+    LoadedOneOf,
     Then,
     Window,
 )
@@ -243,9 +242,10 @@ class Commitments:
                 return
 
             if step.eta is not None:
-                yield PlannedStep(
-                    step.eta, previous, session, _referent(step, entities)
-                )
+                # A `one_of`'s alternatives may act on different roles.
+                role = None if isinstance(step, LoadedOneOf) else step.acts_on
+                referent = None if role is None else entities.get(role)
+                yield PlannedStep(step.eta, previous, session, referent)
             previous = session
 
     def _pend(self, commitment: Commitment) -> None:
@@ -358,17 +358,3 @@ def _unbound(commitment: Commitment) -> bool:
         unbound(intent, intent.steps[number], commitment.entities)
         for number in commitment.steps
     )
-
-
-def _referent(
-    step: LoadedIntentStep, entities: Mapping[str, NodeId]
-) -> NodeId | None:
-    """The entity the step acts on, if the arc holds one for its role."""
-
-    match step:
-        case LoadedDisclosureStep():
-            return entities.get(step.role)
-        case LoadedEventStep() if step.referent is not None:
-            return entities.get(step.referent)
-        case _:
-            return None

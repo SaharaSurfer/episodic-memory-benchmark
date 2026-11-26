@@ -7,8 +7,8 @@ from mbench.packs.declared import (
     Alt,
     Created,
     Each,
-    EventStep,
     Existing,
+    InitStep,
     Intent,
     Role,
     Unchecked,
@@ -28,7 +28,7 @@ from tests.packs.base.behaviour import (
     with_intents,
 )
 from tests.packs.base.errors import load_error
-from tests.packs.base.loaded import loaded_event_step
+from tests.packs.base.loaded import loaded_init_step
 from tests.packs.base.pack import (
     ASTRONOMER,
     ATTACH_CAMERA,
@@ -63,10 +63,10 @@ def _one_of(step: LoadedIntentStep) -> LoadedOneOf:
     return step
 
 
-def _attach_step(link_role: str | Unchecked = SCOPE) -> EventStep:
+def _attach_step(link_role: str | Unchecked = SCOPE) -> InitStep:
     """The astronomer mounts a new camera on the role's telescope."""
 
-    return EventStep(
+    return InitStep(
         ATTACH_CAMERA,
         creates=CAMERA_ROLE,
         links={MOUNTED_ON: link_role},
@@ -87,19 +87,15 @@ def _attaching(scope: Role, *, opted_out: bool = False) -> Intent:
 
 
 def _repairing(neighbour: Role) -> Intent:
-    """An errand repairing a telescope, its step linked to the neighbour."""
+    """An errand making a camera by a repair, linked to the neighbour."""
 
     return Intent(
         "repair_beside",
-        roles={
-            SPARE: Existing(CAMERA),
-            SCOPE: Existing(TELESCOPE),
-            NEIGHBOUR: neighbour,
-        },
+        roles={SPARE: Existing(CAMERA), NEIGHBOUR: neighbour},
         steps=(
-            EventStep(
+            InitStep(
                 REPAIR_TELESCOPE,
-                referent=SCOPE,
+                creates=CAMERA_ROLE,
                 links={MOUNTED_ON: NEIGHBOUR},
                 initiator=ASTRONOMER.name,
             ),
@@ -118,7 +114,7 @@ def test_a_link_to_a_role_with_no_filter_names_none() -> None:
 
     loaded = load(with_intents(intent))
 
-    step = loaded_event_step(loaded.intents[intent.name].steps[0])
+    step = loaded_init_step(loaded.intents[intent.name].steps[0])
     assert step.filters == {}
 
 
@@ -133,7 +129,7 @@ def test_a_created_roles_filter_is_typed_by_the_init_creating_it() -> None:
 def test_a_later_init_step_names_the_created_roles_filter() -> None:
     loaded = load(SYNTHETIC_PACK)
 
-    step = loaded_event_step(loaded.intents[INSTALL_AND_ATTACH.name].steps[1])
+    step = loaded_init_step(loaded.intents[INSTALL_AND_ATTACH.name].steps[1])
 
     assert step.filters == {MOUNTED_ON: CREATED_FILTER}
 
@@ -180,7 +176,7 @@ def test_a_created_entry_for_a_role_no_step_creates_is_refused() -> None:
 
 
 def test_a_role_created_in_an_alternative_carries_its_filter() -> None:
-    install = EventStep(
+    install = InitStep(
         INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name
     )
     intent = Intent(
@@ -195,7 +191,7 @@ def test_a_role_created_in_an_alternative_carries_its_filter() -> None:
     assert loaded.role_filters[f"{intent.name}.{SCOPE}"].entity_type == (
         TELESCOPE
     )
-    assert loaded_event_step(alternative.steps[1]).filters == {
+    assert loaded_init_step(alternative.steps[1]).filters == {
         MOUNTED_ON: f"{intent.name}.{SCOPE}"
     }
 
@@ -205,20 +201,20 @@ def test_an_unchecked_link_loads_and_names_no_filter() -> None:
 
     loaded = load(with_intents(intent))
 
-    step = loaded_event_step(loaded.intents[intent.name].steps[0])
+    step = loaded_init_step(loaded.intents[intent.name].steps[0])
     assert step.links == {MOUNTED_ON: SCOPE}
     assert step.filters == {}
 
 
 @pytest.mark.parametrize("neighbour", UNNAMEABLE)
-def test_a_mutate_steps_link_is_left_to_the_step_fit_check(
+def test_a_link_on_a_step_naming_a_mutate_is_left_to_the_step_fit_check(
     neighbour: Role,
 ) -> None:
     intent = _repairing(neighbour)
 
     error = load_error(with_intents(intent))
 
-    # A MUTATE step may name no link, whatever its role's filter.
+    # A MUTATE makes no entity to link, whatever the role's filter.
     assert error.checks == {Check.STEP_FITS_ACTION_TYPE}
 
 
@@ -243,7 +239,7 @@ def test_an_unchecked_init_link_whose_filter_cant_be_named_passes(
 
     loaded = load(with_intents(intent))
 
-    step = loaded_event_step(loaded.intents[intent.name].steps[0])
+    step = loaded_init_step(loaded.intents[intent.name].steps[0])
     assert step.filters == {}
 
 

@@ -8,10 +8,11 @@ from mbench.packs.declared import (
     FORCE,
     Alt,
     Each,
-    EventStep,
     Existing,
+    InitStep,
     Intent,
     IntentStep,
+    MutateStep,
     one_of,
 )
 from mbench.packs.loader import load
@@ -47,18 +48,18 @@ A_TELESCOPE = Existing(TELESCOPE)
 
 def _mutate(
     action_type: str, role: str = SCOPE, *, windowed: bool = False
-) -> EventStep:
+) -> MutateStep:
     """A MUTATE step of the ActionType on the role, windowed if asked."""
 
-    step = EventStep(action_type, referent=role, initiator=ASTRONOMER.name)
+    step = MutateStep(action_type, referent=role, initiator=ASTRONOMER.name)
 
     return replace(step, after=(1, 3), then=FORCE) if windowed else step
 
 
-INSTALL_STEP = EventStep(
+INSTALL_STEP = InitStep(
     INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name
 )
-ATTACH_STEP = EventStep(
+ATTACH_STEP = InitStep(
     ATTACH_CAMERA,
     creates=CAMERA_ROLE,
     links={MOUNTED_ON: SCOPE},
@@ -200,31 +201,31 @@ def test_a_step_group_writing_each_pair_once_loads(intent: Intent) -> None:
     [
         pytest.param(
             _on_a_telescope(
-                EventStep(
+                MutateStep(
                     INSTALL_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name
                 ),
-                EventStep(
+                MutateStep(
                     INSTALL_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name
                 ),
             ),
-            id="inits-with-a-referent",
+            id="mutate-steps-naming-an-init",
         ),
         pytest.param(
             _installing(
-                EventStep(
+                InitStep(
                     REPAIR_TELESCOPE,
                     creates=OTHER_SCOPE,
                     initiator=ASTRONOMER.name,
                 ),
-                EventStep(
+                InitStep(
                     REPAIR_TELESCOPE, creates=SPARE, initiator=ASTRONOMER.name
                 ),
             ),
-            id="mutates-that-create",
+            id="init-steps-naming-a-mutate",
         ),
     ],
 )
-def test_steps_of_the_wrong_shape_are_refused_by_the_step_fit_check_only(
+def test_steps_of_the_wrong_kind_are_refused_by_the_step_fit_check_only(
     intent: Intent,
 ) -> None:
     error = load_error(with_intents(intent))

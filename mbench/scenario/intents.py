@@ -4,14 +4,11 @@ from mbench.core.folds.registry import Entry, Registry
 from mbench.core.legality.role_filters import Verdict, judge
 from mbench.core.records.ids import NodeId
 from mbench.packs.spec import (
-    LoadedDisclosureStep,
-    LoadedEventStep,
     LoadedIntent,
     LoadedIntentStep,
     LoadedOneOf,
     LoadedPack,
     LoadedRole,
-    LoadedStep,
 )
 from mbench.scenario.choosers import Binding
 
@@ -52,9 +49,7 @@ def unbound(
     # An `Each` role binds its matches as the step runs, never up front.
     each = {name for name, role in intent.roles.items() if role.each}
 
-    return any(
-        role not in entities and role not in each for role in _uses(step)
-    )
+    return any(role not in entities and role not in each for role in step.uses)
 
 
 def existing_roles(intent: LoadedIntent) -> dict[str, LoadedRole]:
@@ -82,19 +77,6 @@ def each_matches(
         for name, role in intent.roles.items()
         if role.each
     }
-
-
-def _uses(step: LoadedStep) -> tuple[str, ...]:
-    """The roles whose entities the step reads."""
-
-    match step:
-        case LoadedDisclosureStep():
-            return (step.role,)
-        case LoadedEventStep() if step.creates is None:
-            assert step.referent is not None
-            return (step.referent,)
-        case LoadedEventStep():
-            return tuple(step.links.values())
 
 
 def _by_id(registry: Registry) -> list[Entry]:

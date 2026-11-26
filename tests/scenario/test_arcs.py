@@ -4,9 +4,9 @@ from mbench.core.records.log import IntentStep, Log
 from mbench.packs.declared import (
     DROP,
     DisclosureStep,
-    EventStep,
     Existing,
     Intent,
+    MutateStep,
 )
 from mbench.scenario.report import (
     ArcOutcome,
@@ -44,10 +44,10 @@ from tests.scenario.scripted import (
 )
 
 
-def _refocus(after: tuple[int, int]) -> EventStep:
+def _refocus(after: tuple[int, int]) -> MutateStep:
     """A refocus of the arc's telescope, an option inside the window."""
 
-    return EventStep(
+    return MutateStep(
         REFOCUS_TELESCOPE,
         referent=SCOPE,
         initiator=ASTRONOMER.name,

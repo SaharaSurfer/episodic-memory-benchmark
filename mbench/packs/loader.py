@@ -7,14 +7,15 @@ from mbench.packs.declared import (
     Created,
     DisclosureStep,
     Each,
-    EventStep,
     Existing,
     Fixed,
     Init,
+    InitStep,
     Intent,
     IntentStep,
     LiveCapBounds,
     Move,
+    MutateStep,
     OneOf,
     Pack,
     Sampled,
@@ -32,9 +33,10 @@ from mbench.packs.spec import (
     LiveCapRange,
     LoadedAlt,
     LoadedDisclosureStep,
-    LoadedEventStep,
+    LoadedInitStep,
     LoadedIntent,
     LoadedIntentStep,
+    LoadedMutateStep,
     LoadedOneOf,
     LoadedPack,
     LoadedRole,
@@ -230,7 +232,7 @@ def _created_type(
         (
             init_types[step.action_type]
             for step in intent.every_step()
-            if isinstance(step, EventStep)
+            if isinstance(step, InitStep)
             and step.creates == role
             and step.action_type in init_types
         ),
@@ -301,10 +303,19 @@ def _loaded_step(step: Step, filters: Mapping[str, str]) -> LoadedStep:
             eta=_eta(step),
         )
 
-    return LoadedEventStep(
+    if isinstance(step, MutateStep):
+        return LoadedMutateStep(
+            step.action_type,
+            initiator=step.initiator,
+            referent=step.referent,
+            source=step.source,
+            window=_window(step),
+            eta=_eta(step),
+        )
+
+    return LoadedInitStep(
         step.action_type,
         initiator=step.initiator,
-        referent=step.referent,
         creates=step.creates,
         links=step.linked_roles,
         filters=_endpoint_filters(step, filters),
@@ -315,11 +326,10 @@ def _loaded_step(step: Step, filters: Mapping[str, str]) -> LoadedStep:
 
 
 def _endpoint_filters(
-    step: EventStep, filters: Mapping[str, str]
+    step: InitStep, filters: Mapping[str, str]
 ) -> dict[str, str]:
     """Per checked link of the step, its role's filter, if it has one."""
 
-    # Only an INIT step names links, as the step fit check refuses the rest.
     return {
         link: filters[role]
         for link, role in step.checked_links.items()

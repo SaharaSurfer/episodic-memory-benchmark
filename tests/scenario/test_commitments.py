@@ -6,9 +6,10 @@ from mbench.core.records.ids import NodeId
 from mbench.packs.spec import (
     Eta,
     LoadedDisclosureStep,
-    LoadedEventStep,
+    LoadedInitStep,
     LoadedIntent,
     LoadedIntentStep,
+    LoadedMutateStep,
     Then,
     Window,
 )
@@ -31,17 +32,17 @@ OTHER_TELESCOPE = NodeId("other_telescope")
 INSTALLED = {SCOPE: TELESCOPE}
 
 # Commitments read no ActionType, so any name serves.
-INSTALL = LoadedEventStep("install", ASTRONOMER, creates=SCOPE)
+INSTALL = LoadedInitStep("install", ASTRONOMER, creates=SCOPE)
 
 
 def _refocus(
     after: tuple[int, int], then: Then, eta: Eta | None = None
-) -> LoadedEventStep:
+) -> LoadedMutateStep:
     """A refocus of the arc's telescope, windowed as given."""
 
     low, high = after
 
-    return LoadedEventStep(
+    return LoadedMutateStep(
         "refocus",
         ASTRONOMER,
         referent=SCOPE,

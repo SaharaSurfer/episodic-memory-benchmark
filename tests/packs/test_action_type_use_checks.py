@@ -3,7 +3,14 @@ from dataclasses import replace
 import pytest
 
 from mbench.packs.checks import Check
-from mbench.packs.declared import Alt, EventStep, Intent, IntentStep
+from mbench.packs.declared import (
+    Alt,
+    EventStep,
+    InitStep,
+    Intent,
+    IntentStep,
+    MutateStep,
+)
 from mbench.packs.loader import load
 from tests.packs.base.behaviour import (
     DECISION_STEP,
@@ -54,7 +61,7 @@ def test_an_action_type_used_only_in_an_alternative_counts_as_used() -> None:
         step.action_type
         for intent in SYNTHETIC_PACK.intents
         for step in intent.steps
-        if isinstance(step, EventStep)
+        if isinstance(step, InitStep | MutateStep)
     }
     assert RETIRE_TELESCOPE not in top_level
 
@@ -70,7 +77,7 @@ def test_a_pack_with_no_behaviour_block_is_not_judged_on_use() -> None:
 def _misspelt(step: IntentStep, action_type: str) -> EventStep:
     """The event step naming this ActionType instead of its own."""
 
-    assert isinstance(step, EventStep)
+    assert isinstance(step, InitStep | MutateStep)
 
     return replace(step, action_type=action_type)
 

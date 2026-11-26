@@ -10,9 +10,9 @@ from mbench.packs.checks import Check
 from mbench.packs.declared import (
     ANY,
     AnyType,
-    EventStep,
     Existing,
     Intent,
+    MutateStep,
     Where,
     live,
     no_live_linked,
@@ -82,7 +82,7 @@ def _with_camera_role(where: Where) -> Intent:
             CAMERA_ROLE: Existing(CAMERA, where=where),
         },
         steps=(
-            EventStep(
+            MutateStep(
                 REPAIR_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name
             ),
         ),

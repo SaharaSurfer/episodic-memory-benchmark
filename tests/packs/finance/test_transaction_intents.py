@@ -20,8 +20,9 @@ from mbench.packs.finance.world import (
 from mbench.packs.spec import (
     Eta,
     FromValue,
-    LoadedEventStep,
+    LoadedInitStep,
     LoadedIntent,
+    LoadedMutateStep,
     LoadedPack,
     LoadedRole,
     RoleFilter,
@@ -37,10 +38,10 @@ from tests.packs.finance.helpers import (
 )
 
 
-def _posting(intent: str, action_type: str, initiator: str) -> LoadedEventStep:
+def _posting(intent: str, action_type: str, initiator: str) -> LoadedInitStep:
     """The intent's INIT step, posting a transaction to its account."""
 
-    return LoadedEventStep(
+    return LoadedInitStep(
         action_type,
         initiator=initiator,
         creates=TXN,
@@ -49,10 +50,10 @@ def _posting(intent: str, action_type: str, initiator: str) -> LoadedEventStep:
     )
 
 
-def _settling() -> LoadedEventStep:
+def _settling() -> LoadedMutateStep:
     """The bank settling the transaction in the next session, within days."""
 
-    return LoadedEventStep(
+    return LoadedMutateStep(
         SETTLE_TRANSACTION,
         initiator=BANK,
         referent=TXN,
@@ -107,7 +108,7 @@ def test_a_scheduled_payment_is_processed_no_earlier_than_its_date(
         steps=(
             _posting(name, SCHEDULE_PAYMENT, CLIENT),
             # The ETA's lower bound is the payment's own effective date.
-            LoadedEventStep(
+            LoadedMutateStep(
                 PROCESS_SCHEDULED_PAYMENT,
                 initiator=BANK,
                 referent=TXN,
@@ -131,7 +132,7 @@ def test_a_scheduled_payment_is_cancelled_by_an_intent_of_its_own(
         name,
         roles={TXN: LoadedRole(TRANSACTION, filter=filter_name(name, TXN))},
         steps=(
-            LoadedEventStep(
+            LoadedMutateStep(
                 CANCEL_SCHEDULED_PAYMENT, initiator=CLIENT, referent=TXN
             ),
         ),

@@ -295,19 +295,16 @@ class Eta:
 
 
 @dataclass(frozen=True)
-class LoadedEventStep:
-    """An intent step: its ActionType, the roles it reads, who frames it."""
+class LoadedInitStep:
+    """An INIT intent step: its ActionType, the role it makes, its links."""
 
     action_type: str
     initiator: str
-    # The role the step acts on, for a step that writes an existing entity.
-    referent: str | None = None
-    # The role the step names its new entity, for a step that makes one.
-    creates: str | None = None
+    creates: str
     # Per link of the new entity, the role whose entity it points at.
     links: Mapping[str, str] = field(default_factory=dict)
-    # Per link of an INIT step, the filter of the role it points at, which
-    # its command names; none for a link opted out or to an unfiltered role.
+    # Per link, the filter of the role it points at, which its command
+    # names; none for a link opted out or to an unfiltered role.
     filters: Mapping[str, str] = field(default_factory=dict)
     # None states the step by the initiator's default source.
     source: str | None = None
@@ -319,6 +316,46 @@ class LoadedEventStep:
         """Hold the links and filters read-only."""
 
         freeze_fields(self)
+
+    @property
+    def acts_on(self) -> None:
+        """No existing role: the step makes its entity."""
+
+        return None
+
+    @property
+    def uses(self) -> tuple[str, ...]:
+        """The roles its links point at."""
+
+        return tuple(self.links.values())
+
+
+@dataclass(frozen=True)
+class LoadedMutateStep:
+    """A MUTATE or TERMINATE intent step: its ActionType and referent."""
+
+    action_type: str
+    initiator: str
+    referent: str
+    # The source, window and ETA, as on a `LoadedInitStep`.
+    source: str | None = None
+    window: Window | None = None
+    eta: Eta | None = None
+
+    @property
+    def acts_on(self) -> str:
+        """The role the step acts on: its referent."""
+
+        return self.referent
+
+    @property
+    def uses(self) -> tuple[str, ...]:
+        """The role the step reads: its referent."""
+
+        return (self.referent,)
+
+
+type LoadedEventStep = LoadedInitStep | LoadedMutateStep
 
 
 @dataclass(frozen=True)
@@ -332,6 +369,18 @@ class LoadedDisclosureStep:
     # None runs the step in the same session as the previous one.
     window: Window | None = None
     eta: Eta | None = None
+
+    @property
+    def acts_on(self) -> str:
+        """The role the step states."""
+
+        return self.role
+
+    @property
+    def uses(self) -> tuple[str, ...]:
+        """The role the step reads: the one it states."""
+
+        return (self.role,)
 
 
 type LoadedStep = LoadedEventStep | LoadedDisclosureStep

@@ -26,8 +26,9 @@ from mbench.packs.spec import (
     Linker,
     LoadedAlt,
     LoadedDisclosureStep,
-    LoadedEventStep,
+    LoadedInitStep,
     LoadedIntent,
+    LoadedMutateStep,
     LoadedOneOf,
     LoadedPack,
     LoadedRole,
@@ -42,11 +43,11 @@ from tests.packs.finance.helpers import BANK, CLIENT, OPERATOR, filter_name
 APPROVAL_WEIGHT = 4
 
 
-def _opening(intent: str, action_type: str, about: str) -> LoadedEventStep:
+def _opening(intent: str, action_type: str, about: str) -> LoadedInitStep:
     """The client asking, and the bank opening a case about the role."""
 
     # The client asks; the operator, speaking for the bank, is the source.
-    return LoadedEventStep(
+    return LoadedInitStep(
         action_type,
         initiator=CLIENT,
         creates=CASE,
@@ -56,16 +57,16 @@ def _opening(intent: str, action_type: str, about: str) -> LoadedEventStep:
     )
 
 
-def _case_move(action_type: str) -> LoadedEventStep:
+def _case_move(action_type: str) -> LoadedMutateStep:
     """The bank moving the case's status."""
 
-    return LoadedEventStep(action_type, initiator=BANK, referent=CASE)
+    return LoadedMutateStep(action_type, initiator=BANK, referent=CASE)
 
 
-def _review() -> LoadedEventStep:
+def _review() -> LoadedMutateStep:
     """The bank reviewing the case one or two sessions after its opening."""
 
-    return LoadedEventStep(
+    return LoadedMutateStep(
         REVIEW_CASE,
         initiator=BANK,
         referent=CASE,
@@ -89,10 +90,10 @@ def _decision(eta: Eta, *with_approval: LoadedStep) -> LoadedOneOf:
     )
 
 
-def _close() -> LoadedEventStep:
+def _close() -> LoadedMutateStep:
     """The bank closing the case after its decision."""
 
-    return LoadedEventStep(
+    return LoadedMutateStep(
         CLOSE_CASE,
         initiator=BANK,
         referent=CASE,
@@ -114,7 +115,7 @@ def test_a_dispute_reverses_the_charge_if_approved(
             _review(),
             _decision(
                 Eta(3, 45),
-                LoadedEventStep(
+                LoadedMutateStep(
                     REVERSE_TRANSACTION, initiator=BANK, referent=TXN
                 ),
             ),
@@ -139,7 +140,7 @@ def test_a_fraud_report_has_the_bank_lock_the_card_as_the_case_opens(
         roles={CARD: LoadedRole(PAYMENT_CARD, filter=filter_name(name, CARD))},
         steps=(
             _opening(name, REPORT_FRAUD, CARD),
-            LoadedEventStep(LOCK_CARD, initiator=BANK, referent=CARD),
+            LoadedMutateStep(LOCK_CARD, initiator=BANK, referent=CARD),
             _review(),
             _decision(Eta(1, 10)),
             _close(),
@@ -162,7 +163,7 @@ def test_an_appeal_has_the_client_reopen_a_denied_case_for_a_decision(
         name,
         roles={CASE: LoadedRole(SERVICE_CASE, filter=filter_name(name, CASE))},
         steps=(
-            LoadedEventStep(REVIEW_CASE, initiator=CLIENT, referent=CASE),
+            LoadedMutateStep(REVIEW_CASE, initiator=CLIENT, referent=CASE),
             _decision(Eta(3, 30)),
         ),
     )
@@ -192,7 +193,7 @@ def test_a_debit_card_request_issues_the_card_only_on_approval(
             # that got a card or closed meanwhile leaves only the denial.
             _decision(
                 Eta(1, 10),
-                LoadedEventStep(
+                LoadedInitStep(
                     ISSUE_CARD,
                     initiator=BANK,
                     creates=CARD,
@@ -203,7 +204,7 @@ def test_a_debit_card_request_issues_the_card_only_on_approval(
                 ),
             ),
             _close(),
-            LoadedEventStep(
+            LoadedMutateStep(
                 ACTIVATE_CARD,
                 initiator=CLIENT,
                 referent=CARD,

@@ -5,9 +5,10 @@ from mbench.core.records.log import IntentStep
 from mbench.packs.declared import (
     FORCE,
     DisclosureStep,
-    EventStep,
     Existing,
+    InitStep,
     Intent,
+    MutateStep,
 )
 from mbench.packs.loader import load
 from mbench.scenario.dry_runs import StepRefusal
@@ -71,7 +72,7 @@ REPAIR_AND_RETURN_IN_TWO = Intent(
     steps=(
         REPAIR_STEP,
         replace(RETURN_STEP, after=(2, 2)),
-        EventStep(
+        MutateStep(
             REFOCUS_TELESCOPE,
             referent=SCOPE,
             initiator=ASTRONOMER.name,
@@ -191,7 +192,7 @@ def test_a_forced_step_the_live_cap_refuses_is_dropped() -> None:
     # camera on the first telescope, then starts an arc whose camera on
     # the second is forced in session 2, its window's one session.
     install, attach = INSTALL_AND_ATTACH.steps
-    assert isinstance(attach, EventStep)
+    assert isinstance(attach, InitStep)
     attach_next_session = replace(
         INSTALL_AND_ATTACH, steps=(install, replace(attach, after=(1, 1)))
     )

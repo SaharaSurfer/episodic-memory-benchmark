@@ -5,9 +5,20 @@ from dataclasses import replace
 import pytest
 
 from mbench.packs.checks import Check
-from mbench.packs.declared import Behaviour, EventStep, Existing, Intent
+from mbench.packs.declared import (
+    Behaviour,
+    Existing,
+    InitStep,
+    Intent,
+    MutateStep,
+)
 from mbench.packs.loader import load
-from mbench.packs.spec import LoadedEventStep, LoadedIntent, LoadedRole
+from mbench.packs.spec import (
+    LoadedInitStep,
+    LoadedIntent,
+    LoadedMutateStep,
+    LoadedRole,
+)
 from tests.packs.base.behaviour import (
     ATTACH,
     BEHAVIOUR,
@@ -61,7 +72,7 @@ def test_an_intent_loads_with_its_roles_and_its_step() -> None:
         ATTACH.name,
         roles={SCOPE: LoadedRole(TELESCOPE, filter=scope_filter)},
         steps=(
-            LoadedEventStep(
+            LoadedInitStep(
                 ATTACH_CAMERA,
                 initiator=ASTRONOMER.name,
                 creates=CAMERA_ROLE,
@@ -76,7 +87,7 @@ def test_a_step_loads_with_its_referent_and_source() -> None:
     loaded = load(SYNTHETIC_PACK)
 
     (step,) = loaded.intents[RETURN_FROM_REPAIR.name].steps
-    assert step == LoadedEventStep(
+    assert step == LoadedMutateStep(
         RETURN_TELESCOPE,
         initiator=OBSERVATORY.name,
         referent=SCOPE,
@@ -95,7 +106,7 @@ def test_an_intents_steps_load_in_the_order_written() -> None:
         "service",
         roles={SCOPE: Existing(TELESCOPE), SPARE: Existing(TELESCOPE)},
         steps=tuple(
-            EventStep(action, referent=role, initiator=ASTRONOMER.name)
+            MutateStep(action, referent=role, initiator=ASTRONOMER.name)
             for action, role in order
         ),
     )
@@ -103,7 +114,7 @@ def test_an_intents_steps_load_in_the_order_written() -> None:
     loaded = load(with_intents(intent))
 
     assert loaded.intents["service"].steps == tuple(
-        LoadedEventStep(action, initiator=ASTRONOMER.name, referent=role)
+        LoadedMutateStep(action, initiator=ASTRONOMER.name, referent=role)
         for action, role in order
     )
 
@@ -120,7 +131,7 @@ def _on_scope(
 ) -> Intent:
     """The repair errand with its one step changed as given."""
 
-    step = EventStep(
+    step = MutateStep(
         REPAIR_TELESCOPE, referent=referent, initiator=initiator, source=source
     )
 
@@ -130,7 +141,7 @@ def _on_scope(
 def _attaching(links: Mapping[str, str]) -> Intent:
     """The camera errand with its step's links as given."""
 
-    step = EventStep(
+    step = InitStep(
         ATTACH_CAMERA,
         creates=CAMERA_ROLE,
         links=links,
@@ -192,10 +203,10 @@ def test_a_role_another_step_creates_is_declared() -> None:
         "set_up",
         roles={},
         steps=(
-            EventStep(
+            InitStep(
                 INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name
             ),
-            EventStep(
+            InitStep(
                 ATTACH_CAMERA,
                 creates=CAMERA_ROLE,
                 links={MOUNTED_ON: SCOPE},
@@ -208,7 +219,7 @@ def test_a_role_another_step_creates_is_declared() -> None:
 
 
 def test_a_name_used_by_several_steps_of_an_intent_dangles_once() -> None:
-    step = EventStep(REPAIR_TELESCOPE, referent=SCOPE, initiator=GHOST)
+    step = MutateStep(REPAIR_TELESCOPE, referent=SCOPE, initiator=GHOST)
     intent = replace(SEND_FOR_REPAIR, steps=(step, step))
 
     (failure,) = load_error(with_intents(intent)).failures
@@ -238,7 +249,7 @@ def test_two_intents_of_one_name_are_refused() -> None:
 
 
 def test_a_role_both_declared_and_created_is_refused() -> None:
-    step = EventStep(ATTACH_CAMERA, creates=SCOPE, initiator=ASTRONOMER.name)
+    step = InitStep(ATTACH_CAMERA, creates=SCOPE, initiator=ASTRONOMER.name)
     intent = Intent("clash", roles={SCOPE: Existing(CAMERA)}, steps=(step,))
 
     error = load_error(with_intents(intent))
@@ -249,9 +260,7 @@ def test_a_role_both_declared_and_created_is_refused() -> None:
 
 
 def test_a_role_created_by_two_steps_is_refused() -> None:
-    step = EventStep(
-        INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name
-    )
+    step = InitStep(INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name)
     intent = Intent("twice", roles={}, steps=(step, step))
 
     error = load_error(with_intents(intent))

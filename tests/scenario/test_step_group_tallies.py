@@ -1,4 +1,4 @@
-from mbench.packs.declared import EventStep, Intent
+from mbench.packs.declared import InitStep, Intent
 from mbench.scenario.report import GroupTally
 from tests.packs.base.behaviour import (
     CAMERA_ROLE,
@@ -27,8 +27,8 @@ INSTALL_WITH_CAMERA = Intent(
     "install_with_camera",
     roles={},
     steps=(
-        EventStep(INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name),
-        EventStep(
+        InitStep(INSTALL_TELESCOPE, creates=SCOPE, initiator=ASTRONOMER.name),
+        InitStep(
             ATTACH_CAMERA,
             creates=CAMERA_ROLE,
             links={MOUNTED_ON: SCOPE},

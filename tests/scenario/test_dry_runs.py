@@ -18,10 +18,12 @@ from mbench.packs.declared import (
     Alt,
     DisclosureStep,
     Each,
-    EventStep,
     Existing,
+    InitStep,
     Intent,
+    MutateStep,
     Pack,
+    Step,
     Unchecked,
     from_value,
     live,
@@ -210,7 +212,7 @@ PACK = load(with_intents(RETIRE_LIVE))
 
 SPARE = "spare"
 # The astronomer installs a spare telescope, which uses no role of the arc.
-INSTALL_SPARE = EventStep(
+INSTALL_SPARE = InitStep(
     INSTALL_TELESCOPE, creates=SPARE, initiator=ASTRONOMER.name
 )
 # The logbook reads out the camera the decision may have mounted.
@@ -219,7 +221,7 @@ READ_CAMERA = DisclosureStep(
 )
 
 
-def _decide_then(name: str, *later: EventStep | DisclosureStep) -> Intent:
+def _decide_then(name: str, *later: Step) -> Intent:
     """The decision arc, these steps after its decision."""
 
     return replace(
@@ -426,6 +428,20 @@ EACH_PACK = load(
     with_intents(SERVICE_ALL, REFOCUS_EVERY, INSPECT_MOUNTED, RETIRE_LIVE)
 )
 
+# A camera mounted on every telescope, the link opting out of the filter.
+MOUNT_ON_EVERY = Intent(
+    "mount_on_every",
+    roles={SCOPES: Each(TELESCOPE)},
+    steps=(
+        InitStep(
+            ATTACH_CAMERA,
+            creates=CAMERA_ROLE,
+            links={MOUNTED_ON: unchecked(SCOPES)},
+            initiator=ASTRONOMER.name,
+        ),
+    ),
+)
+
 
 def test_a_step_over_an_each_role_runs_once_per_match_in_id_order() -> None:
     scenario = _Scenario(EACH_PACK)
@@ -477,6 +493,14 @@ def test_a_refused_expanded_step_refuses_the_whole_candidate() -> None:
     assert scenario.dry_runs.refusals == {
         (REFOCUS_EVERY.name, str(Refusal.NOT_LIVE)): 1
     }
+
+
+def test_an_init_linking_to_an_each_role_is_not_implemented() -> None:
+    scenario = _Scenario(load(ungated_cameras(with_intents(MOUNT_ON_EVERY))))
+    _installed(scenario, 1)
+
+    with pytest.raises(NotImplementedError, match=MOUNT_ON_EVERY.name):
+        scenario.start(MOUNT_ON_EVERY.name, session=2)
 
 
 def test_an_each_role_with_of_reads_only_the_bound_roles_entities() -> None:
@@ -535,10 +559,10 @@ def test_a_groups_earlier_inits_count_against_the_cap() -> None:
 # Endpoint filters
 
 
-def _attach(scope: str | Unchecked) -> EventStep:
+def _attach(scope: str | Unchecked) -> InitStep:
     """The astronomer mounts a camera on the telescope the link names."""
 
-    return EventStep(
+    return InitStep(
         ATTACH_CAMERA,
         creates=CAMERA_ROLE,
         links={MOUNTED_ON: scope},
@@ -563,7 +587,7 @@ def _retire_and_mount(name: str, link: str | Unchecked) -> Intent:
         name,
         roles={SCOPE: Existing(TELESCOPE, where=live)},
         steps=(
-            EventStep(
+            MutateStep(
                 RETIRE_TELESCOPE,
                 referent=SCOPE,
                 initiator=OBSERVATORY.name,

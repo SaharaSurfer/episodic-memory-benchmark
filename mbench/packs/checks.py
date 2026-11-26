@@ -21,11 +21,12 @@ from mbench.packs.declared import (
     Dialogue,
     DisclosureStep,
     Each,
-    EventStep,
     Existing,
     Init,
+    InitStep,
     Intent,
     IntentStep,
+    MutateStep,
     OneOf,
     Pack,
     Sampled,
@@ -205,11 +206,11 @@ class Check(Enum):
         " number of entities and lets at least one of its type live"
     )
     STEP_FITS_ACTION_TYPE = (
-        "every event step fits its ActionType: an INIT step `creates` and a"
-        " MUTATE step acts on a `referent`, never both; the referent is a role"
-        " of the ActionType's type, which a role open to `ANY` has only if its"
-        " filter fixes it; and each link the step names, on an INIT only, is"
-        " one its type declares, to a role of a type the link may point at"
+        "every event step fits its ActionType: an `InitStep` names an INIT"
+        " and a `MutateStep` a MUTATE; the referent is a role of the"
+        " ActionType's type, which a role open to `ANY` has only if its filter"
+        " fixes it; and each link an `InitStep` names is one its type"
+        " declares, to a role of a type the link may point at"
     )
     NO_PAIR_WRITTEN_TWICE = (
         "no step group writes one (role, relation) pair twice, in any choice"
@@ -481,7 +482,10 @@ def _step_action_type_failures(pack: Pack) -> Iterator[Failure]:
 
     for intent in pack.intents:
         for where, step in _placed_steps(intent):
-            if isinstance(step, EventStep) and step.action_type not in declared:
+            if (
+                isinstance(step, InitStep | MutateStep)
+                and step.action_type not in declared
+            ):
                 yield Failure(
                     Check.STEP_ACTION_TYPE_DECLARED,
                     (*where, step.action_type),
@@ -659,7 +663,7 @@ def _intent_failures(
         name
         for step in intent.every_step()
         for name in chain(
-            _missing(_step_roles(step), roles),
+            _missing(step.uses, roles),
             _missing(_step_links(step), declared.links),
             _missing((step.initiator,), declared.actors),
             _missing(
@@ -719,18 +723,6 @@ def _value_failures(
                 yield relation, repr(value)
 
 
-def _step_roles(step: Step) -> Iterator[str]:
-    """The roles a step uses, but not the one it creates."""
-
-    if isinstance(step, DisclosureStep):
-        yield step.role
-        return
-
-    if step.referent is not None:
-        yield step.referent
-    yield from step.linked_roles.values()
-
-
 def _role_blocks(
     intent: Intent, blocks: Mapping[str, TypeBlock]
 ) -> dict[str, tuple[TypeBlock, ...]]:
@@ -752,27 +744,10 @@ def _role_blocks(
         init.name: block for block in blocks.values() for init in block.inits
     }
     for step in intent.every_step():
-        if (
-            isinstance(step, EventStep)
-            and step.creates is not None
-            and step.action_type in makers
-        ):
+        if isinstance(step, InitStep) and step.action_type in makers:
             found.setdefault(step.creates, (makers[step.action_type],))
 
     return found
-
-
-def _referent(step: IntentStep) -> str | None:
-    """The role whose entity the step acts on or states, none for an INIT."""
-
-    match step:
-        case DisclosureStep():
-            return step.role
-        case EventStep():
-            return step.referent
-        # Its alternatives may act on different roles.
-        case OneOf():
-            return None
 
 
 def _read_relation(step: IntentStep) -> str | None:
@@ -789,23 +764,23 @@ def _read_relation(step: IntentStep) -> str | None:
 def _unread_relations(
     step: Step, role_blocks: Mapping[str, tuple[TypeBlock, ...]]
 ) -> Iterator[str]:
-    """The relation an ETA reads, if no type its referent may be has it."""
+    """The relation an ETA reads, if no type of the role it acts on has it."""
 
-    relation, referent = _read_relation(step), _referent(step)
+    relation, acted_on = _read_relation(step), step.acts_on
 
-    # A step with no referent, or a referent of an unknown type, is reported
+    # A step acting on no role, or on a role of an unknown type, is reported
     # by the ETA read check or by its own dangling name.
-    if relation is None or referent is None or referent not in role_blocks:
+    if relation is None or acted_on is None or acted_on not in role_blocks:
         return
 
-    if not any(relation in block.relations for block in role_blocks[referent]):
+    if not any(relation in block.relations for block in role_blocks[acted_on]):
         yield relation
 
 
 def _step_links(step: Step) -> Iterable[str]:
-    """The links a step names, none for a READ."""
+    """The links a step names, none but an INIT's."""
 
-    return () if isinstance(step, DisclosureStep) else step.links
+    return step.links if isinstance(step, InitStep) else ()
 
 
 def _missing(names: Iterable[str], declared: Set[str]) -> Iterator[str]:
@@ -918,27 +893,29 @@ def _unmade_uses(
 ) -> Iterator[Failure]:
     """Each created role the step uses before it is made; adds what it makes."""
 
-    for role in dict.fromkeys(_step_roles(step)):
+    for role in dict.fromkeys(step.uses):
         if role in created and role not in made:
             yield Failure(Check.CREATED_BEFORE_USE, (*where, role))
 
-    if isinstance(step, EventStep) and step.creates is not None:
+    if isinstance(step, InitStep):
         made.add(step.creates)
 
 
 def _eta_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
-    """Each ETA reading a relation not a `DayOffset`, or with no referent."""
+    """Each ETA reading a relation not a `DayOffset`, or of no role."""
 
     blocks = resolved.blocks
 
     for intent in resolved.pack.intents:
         role_blocks = _role_blocks(intent, blocks)
         for number, step in enumerate(intent.steps):
-            relation, referent = _read_relation(step), _referent(step)
+            relation = _read_relation(step)
             if relation is None:
                 continue
 
-            if referent is None:
+            # A `one_of`'s alternatives may act on different roles.
+            acted_on = None if isinstance(step, OneOf) else step.acts_on
+            if acted_on is None:
                 yield Failure(
                     Check.ETA_READS_A_DAY_OFFSET,
                     (intent.name, f"step {number}", relation),
@@ -950,7 +927,7 @@ def _eta_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
             # the step fit check reports.
             classes = (
                 block.relations[relation].cls
-                for block in role_blocks.get(referent, ())
+                for block in role_blocks.get(acted_on, ())
                 if relation in block.relations
             )
             if not all(issubclass(cls, DayOffset) for cls in classes):
@@ -1017,7 +994,7 @@ def _endpoint_filter_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     for intent in resolved.pack.intents:
         for where, step in _placed_steps(intent):
             if (
-                not isinstance(step, EventStep)
+                not isinstance(step, InitStep)
                 or step.action_type not in resolved.inits
             ):
                 continue
@@ -1036,47 +1013,50 @@ def _endpoint_filter_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
 
 
 def _step_fit_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
-    """Each event step whose shape, referent or links don't fit its type."""
+    """Each event step whose kind, referent or links don't fit its type."""
 
     for intent in resolved.pack.intents:
         role_types = _role_types(intent, resolved.blocks)
         for where, step in _placed_steps(intent):
-            if isinstance(step, EventStep):
+            if isinstance(step, InitStep | MutateStep):
                 action = resolved.action_types[step.action_type]
                 yield from _unfit(where, step, action, role_types, resolved)
 
 
 def _unfit(
     where: tuple[str, ...],
-    step: EventStep,
+    step: InitStep | MutateStep,
     action: ActionType,
     role_types: Mapping[str, frozenset[str]],
     resolved: _ResolvedPack,
 ) -> Iterator[Failure]:
     """The ways the step doesn't fit its ActionType, one failure each."""
 
-    is_init = isinstance(action, InitAction)
-    # The shape alone, as a step of the wrong shape has no referent or new
-    # entity to judge.
-    shape = (step.creates is not None, step.referent is not None)
-    if shape != (is_init, not is_init):
-        yield Failure(Check.STEP_FITS_ACTION_TYPE, (*where, step.action_type))
-        return
+    # The kind alone, as a step of the wrong kind has no referent or new
+    # entity of the ActionType's to judge.
+    match step, action:
+        case MutateStep(), MutateAction():
+            # A role of unknown type, created by a step of the wrong kind,
+            # is reported at that step.
+            if role_types.get(
+                step.referent, frozenset({action.referent_type})
+            ) != {action.referent_type}:
+                yield Failure(
+                    Check.STEP_FITS_ACTION_TYPE, (*where, step.referent)
+                )
 
-    # A role of unknown type, created by a step of the wrong shape, is
-    # reported at that step.
-    if step.referent is not None and role_types.get(
-        step.referent, frozenset({action.referent_type})
-    ) != {action.referent_type}:
-        yield Failure(Check.STEP_FITS_ACTION_TYPE, (*where, step.referent))
+        case InitStep(), InitAction():
+            links = resolved.blocks[action.referent_type].links
+            for link, role in step.linked_roles.items():
+                # A role of unknown type is reported where it is created.
+                types = role_types.get(role, frozenset())
+                if link not in links or not types <= links[link]:
+                    yield Failure(Check.STEP_FITS_ACTION_TYPE, (*where, link))
 
-    # Links are the new entity's, so a MUTATE step has none to name.
-    links = resolved.blocks[action.referent_type].links if is_init else {}
-    for link, role in step.linked_roles.items():
-        # A role of unknown type is reported where it is created.
-        types = role_types.get(role, frozenset())
-        if link not in links or not types <= links[link]:
-            yield Failure(Check.STEP_FITS_ACTION_TYPE, (*where, link))
+        case _:
+            yield Failure(
+                Check.STEP_FITS_ACTION_TYPE, (*where, step.action_type)
+            )
 
 
 def _role_types(
@@ -1156,15 +1136,15 @@ def _choices(step: IntentStep) -> tuple[tuple[Step, ...], ...]:
 def _writes(step: Step, resolved: _ResolvedPack) -> Iterator[tuple[str, str]]:
     """The (role, relation) pairs the step writes, none for a READ."""
 
-    if not isinstance(step, EventStep):
+    if not isinstance(step, InitStep | MutateStep):
         return
 
-    # A step of the wrong shape is the step fit check's to report.
-    match resolved.action_types[step.action_type]:
-        case InitAction(referent_type=entity_type) if step.creates is not None:
+    # A step of the wrong kind is the step fit check's to report.
+    match step, resolved.action_types[step.action_type]:
+        case InitStep(), InitAction(referent_type=entity_type):
             for relation in resolved.blocks[entity_type].relations:
                 yield step.creates, relation
-        case MutateAction(relation=relation) if step.referent is not None:
+        case MutateStep(), MutateAction(relation=relation):
             yield step.referent, relation
 
 
@@ -1192,7 +1172,7 @@ def _unused_action_type_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
         step.action_type
         for intent in resolved.pack.intents
         for step in intent.every_step()
-        if isinstance(step, EventStep)
+        if isinstance(step, InitStep | MutateStep)
     }
 
     for typed in resolved.actions.values():
@@ -1250,7 +1230,7 @@ def framings(
     # A READ is the core's, so a `DisclosureStep` frames no ActionType.
     for intent in pack.intents:
         for step in intent.every_step():
-            if isinstance(step, EventStep):
+            if isinstance(step, InitStep | MutateStep):
                 source = default_source(
                     step.initiator, step.source, speakers, dialogue.sources
                 )
@@ -1481,10 +1461,10 @@ def _walk_step(
     held = dict(walked.held)
     edges, entries = set(walked.edges), set(walked.entries)
 
-    # A step of the wrong shape is the step fit check's to report, and one
+    # A step of the wrong kind is the step fit check's to report, and one
     # over a role not yet created is skipped.
-    match resolved.action_types[step.action_type]:
-        case MutateAction() as action if step.referent in held:
+    match step, resolved.action_types[step.action_type]:
+        case MutateStep(), MutateAction() as action if step.referent in held:
             # The entity the step acts on is of the ActionType's type, so
             # only its statuses are gated; a role of no other type fits.
             entity_type = action.referent_type
@@ -1507,7 +1487,7 @@ def _walk_step(
                     for before in narrowed.get(entity_type) or ()
                 }
 
-        case InitAction() as action if step.creates is not None:
+        case InitStep(), InitAction() as action:
             for link, role in step.linked_roles.items():
                 if role not in held or link not in action.links:
                     continue

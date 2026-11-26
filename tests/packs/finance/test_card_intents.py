@@ -21,8 +21,9 @@ from mbench.packs.finance.world import (
 from mbench.packs.spec import (
     Eta,
     Linker,
-    LoadedEventStep,
+    LoadedInitStep,
     LoadedIntent,
+    LoadedMutateStep,
     LoadedPack,
     LoadedRole,
     RoleFilter,
@@ -52,8 +53,8 @@ def test_a_locked_card_may_be_unlocked_by_the_client_or_stay_locked(
         name,
         roles={CARD: _card_role(name)},
         steps=(
-            LoadedEventStep(LOCK_CARD, initiator=CLIENT, referent=CARD),
-            LoadedEventStep(
+            LoadedMutateStep(LOCK_CARD, initiator=CLIENT, referent=CARD),
+            LoadedMutateStep(
                 UNLOCK_CARD,
                 initiator=CLIENT,
                 referent=CARD,
@@ -79,16 +80,16 @@ def test_replacing_a_card_closes_it_and_issues_its_replacement_at_once(
         name,
         roles={CARD: _card_role(name)},
         steps=(
-            LoadedEventStep(CLOSE_CARD, initiator=CLIENT, referent=CARD),
+            LoadedMutateStep(CLOSE_CARD, initiator=CLIENT, referent=CARD),
             # The group has just closed the card, so `replaces` names no
             # filter; the account link is copied from the old card.
-            LoadedEventStep(
+            LoadedInitStep(
                 ISSUE_REPLACEMENT_CARD,
                 initiator=BANK,
                 creates=REPLACEMENT,
                 links={REPLACES: CARD},
             ),
-            LoadedEventStep(
+            LoadedMutateStep(
                 ACTIVATE_CARD,
                 initiator=CLIENT,
                 referent=REPLACEMENT,
@@ -121,7 +122,7 @@ def test_a_debit_card_is_issued_on_a_live_checking_account_with_no_card(
         },
         steps=(
             # The client asks and the bank issues, so the operator states it.
-            LoadedEventStep(
+            LoadedInitStep(
                 ISSUE_CARD,
                 initiator=CLIENT,
                 creates=CARD,
@@ -129,7 +130,7 @@ def test_a_debit_card_is_issued_on_a_live_checking_account_with_no_card(
                 filters={HAS_CORRESPONDING_ACCOUNT: filter_name(name, ACCOUNT)},
                 source=OPERATOR,
             ),
-            LoadedEventStep(
+            LoadedMutateStep(
                 ACTIVATE_CARD,
                 initiator=CLIENT,
                 referent=CARD,

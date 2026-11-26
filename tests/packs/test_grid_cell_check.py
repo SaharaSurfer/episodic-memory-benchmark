@@ -4,7 +4,9 @@ from dataclasses import replace
 from mbench.packs.checks import Check
 from mbench.packs.declared import (
     EventStep,
+    InitStep,
     IntentStep,
+    MutateStep,
     OneOf,
     Pack,
     SpeakerBlock,
@@ -55,7 +57,7 @@ def _logbook_spoken(
 def _restated_step(step: Step, picked: Callable[[EventStep], bool]) -> Step:
     """The step, stated by the stargazer if it is an event step picked."""
 
-    if isinstance(step, EventStep) and picked(step):
+    if isinstance(step, InitStep | MutateStep) and picked(step):
         return replace(step, source=STARGAZER.id)
 
     return step
@@ -103,7 +105,7 @@ def _stated_by_stargazer(
 def _is_mutate(step: EventStep) -> bool:
     """Whether the step writes an existing entity, not makes a new one."""
 
-    return step.creates is None
+    return isinstance(step, MutateStep)
 
 
 def test_sources_of_distinct_authority_and_no_document_are_refused() -> None:
