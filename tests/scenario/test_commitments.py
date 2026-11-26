@@ -13,7 +13,7 @@ from mbench.packs.spec import (
     Window,
 )
 from mbench.scenario.commitments import Commitments
-from mbench.scenario.intents import GroupRefusal, SkipReason, StepRefusal
+from mbench.scenario.dry_runs import GroupRefusal, SkipReason, StepRefusal
 from mbench.scenario.report import (
     ArcOutcome,
     ArcStepReport,
@@ -380,6 +380,26 @@ def test_a_role_made_by_an_advanced_step_binds_the_steps_after_it() -> None:
     assert [step.outcome for step in commitments.arc_steps] == [
         ArcOutcome.CHOSEN
     ]
+
+
+def test_a_group_on_a_role_an_advanced_step_never_made_is_skipped() -> None:
+    # The arc may mount a camera along the way; this time it did not.
+    intent = _arc(
+        "maybe_mount_then_read",
+        _refocus((1, 1), Then.DROP),
+        _read(CAMERA, (1, 1)),
+        _refocus((1, 1), Then.DROP),
+    )
+    commitments = Commitments(num_sessions=4)
+    instance = _start(commitments, intent)
+
+    commitments.advance(instance, INSTALLED, session=2)
+
+    assert commitments.skipped_steps == (
+        SkippedStep(intent.name, instance, 2, SkipReason.ROLE_UNBOUND),
+    )
+    assert not _forced(commitments, 3)
+    assert _due(commitments, 3) == [(instance, 3)]
 
 
 # Forced a session or two on, at least five days later; then forced two

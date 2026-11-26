@@ -11,7 +11,7 @@ from mbench.scenario.catalogue import (
     catalogue,
     render,
 )
-from mbench.scenario.intents import SkipReason, StepRefusal
+from mbench.scenario.dry_runs import SkipReason, StepRefusal
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import (
     ArcOutcome,

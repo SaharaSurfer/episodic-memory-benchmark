@@ -1,17 +1,11 @@
-from dataclasses import replace
-
-from mbench.packs.declared import EventStep, Existing, Intent
+from mbench.packs.declared import EventStep, Intent
 from mbench.scenario.report import GroupTally
 from tests.packs.base.behaviour import (
     CAMERA_ROLE,
     INSTALL,
     INSTALL_AND_ATTACH,
     INSTALL_AND_REFOCUS,
-    REPAIR_AND_RETURN,
-    REPAIR_STEP,
-    RETURN_STEP,
     SCOPE,
-    SYNTHETIC_PACK,
     with_intents,
 )
 from tests.packs.base.pack import (
@@ -19,11 +13,10 @@ from tests.packs.base.pack import (
     ATTACH_CAMERA,
     INSTALL_TELESCOPE,
     MOUNTED_ON,
-    TELESCOPE,
 )
+from tests.scenario.fixtures import REPAIR_AND_RETURN_IN_TWO
 from tests.scenario.scripted import (
     WIDE,
-    Due,
     First,
     generate_in_band,
     uncapped,
@@ -42,14 +35,6 @@ INSTALL_WITH_CAMERA = Intent(
             initiator=ASTRONOMER.name,
         ),
     ),
-)
-
-# The telescope must come back exactly two sessions on, so its return is
-# forced in its window's one session and never offered as due.
-REPAIR_AND_RETURN_IN_TWO = Intent(
-    "repair_and_return_in_two",
-    roles={SCOPE: Existing(TELESCOPE)},
-    steps=(REPAIR_STEP, replace(RETURN_STEP, after=(2, 2))),
 )
 
 PACK = uncapped(with_intents(INSTALL_WITH_CAMERA, REPAIR_AND_RETURN_IN_TWO))
@@ -73,35 +58,6 @@ def test_a_passing_group_too_long_for_the_band_is_never_offered() -> None:
     assert report.step_groups[(INSTALL_WITH_CAMERA.name, 0)] == GroupTally(
         tried=2, passed=2, offered=0, ran=0
     )
-
-
-def test_a_refused_dry_run_is_tried_but_not_passed() -> None:
-    # Three telescopes take every mount code, so the fourth is refused.
-    report = generate_in_band(
-        [INSTALL.name] * 3, PACK, (6, 7), num_sessions=4
-    ).report
-
-    assert report.step_groups[(INSTALL.name, 0)] == GroupTally(
-        tried=4, passed=3, offered=3, ran=3
-    )
-
-
-def test_a_due_step_group_is_tallied_under_its_windowed_step() -> None:
-    # The repair starts a session after the install, and the return falls
-    # due a session after the repair and is picked then.
-    script = [
-        INSTALL.name,
-        None,
-        First(REPAIR_AND_RETURN.name),
-        None,
-        Due(REPAIR_AND_RETURN.name),
-    ]
-    report = generate_in_band(
-        script, uncapped(SYNTHETIC_PACK), WIDE, num_sessions=3
-    ).report
-
-    tally = report.step_groups[(REPAIR_AND_RETURN.name, 1)]
-    assert (tally.passed, tally.offered, tally.ran) == (1, 1, 1)
 
 
 def test_a_forced_step_group_runs_without_being_offered() -> None:

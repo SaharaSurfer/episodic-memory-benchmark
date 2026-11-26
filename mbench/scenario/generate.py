@@ -1,15 +1,12 @@
 from collections import Counter
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from random import Random
 
 from mbench.config import Band, BenchmarkConfig
-from mbench.core.dates import LogBounds, dating
-from mbench.core.log_builder import DryRun, LogBuilder
-from mbench.core.records.ids import NodeId
+from mbench.core.log_builder import LogBuilder
 from mbench.core.records.log import Log, SessionRow
 from mbench.core.records.seeds import fork_seed, fork_stream
-from mbench.packs.spec import LoadedIntent, LoadedPack
+from mbench.packs.spec import LoadedPack
 from mbench.scenario.calendar import plan_calendar
 from mbench.scenario.choosers import (
     Binding,
@@ -20,17 +17,14 @@ from mbench.scenario.choosers import (
     Pick,
     SessionContext,
 )
-from mbench.scenario.commitments import Commitment, Commitments
-from mbench.scenario.intents import (
-    DateTest,
-    GroupRefusal,
+from mbench.scenario.commitments import Commitments
+from mbench.scenario.dry_runs import (
+    DryRuns,
     GroupRun,
     SkipReason,
-    bindings,
-    bound_roles,
-    count_disclosures,
-    dry_run_group,
+    first_step,
 )
+from mbench.scenario.intents import bindings
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import (
     GenerationReport,
@@ -59,9 +53,8 @@ def generate(
     )
     caps = _draw_live_caps(key, pack)
     commitments = Commitments(len(calendar))
-    generation = _Generation(
-        key, pack, builder, chooser, caps, len(calendar), commitments
-    )
+    dry_runs = DryRuns(key, pack, builder, caps, commitments, len(calendar))
+    generation = _Generation(key, pack, builder, chooser, commitments, dry_runs)
 
     sessions = tuple(
         generation.fill(SessionContext(index, tier, tiers.band(tier), said=0))
@@ -74,7 +67,7 @@ def generate(
         key=key,
         sessions=sessions,
         live_caps=caps,
-        refusals=generation.refusals,
+        refusals=dict(dry_runs.refusals),
         arc_steps=commitments.arc_steps,
         # Those inside a run and those of a group skipped whole, merged.
         skipped_steps=tuple(
@@ -99,33 +92,25 @@ class _Generation:
         pack: LoadedPack,
         builder: LogBuilder,
         chooser: Chooser,
-        caps: Mapping[str, int],
-        num_sessions: int,
         commitments: Commitments,
+        dry_runs: DryRuns,
     ) -> None:
-        """Start with no pick and no refusal."""
+        """Start with no pick."""
 
-        self._key = key
         self._pack = pack
         self._builder = builder
         self._chooser = chooser
-        self._caps = caps
-        self._num_sessions = num_sessions
         self._commitments = commitments
+        self._dry_runs = dry_runs
         self._chooser_stream: Random = fork_stream(key.seed, "chooser")
-        self._log_bounds: _Committed | None = None
         self.picks: list[Pick] = []
-        # Per (intent, reason), the starts' dry runs refused for it.
-        self.refusals: Counter[tuple[str, str]] = Counter()
         # Steps a run left out for a role it never bound.
         self.skipped_steps: list[SkippedStep] = []
         # Per (intent, step) of a `one_of`, its runs that left out a refused
         # alternative.
         self.blocked_one_ofs: Counter[tuple[str, int]] = Counter()
-        # Per (intent, step) of a step group's first step: its dry runs, those
-        # that passed, those offered, and its runs.
-        self._tried: Counter[tuple[str, int]] = Counter()
-        self._passed: Counter[tuple[str, int]] = Counter()
+        # Per (intent, step) of a step group's first step: those offered, and
+        # its runs.
         self._offered: Counter[tuple[str, int]] = Counter()
         self._ran: Counter[tuple[str, int]] = Counter()
 
@@ -162,7 +147,7 @@ class _Generation:
                 instance = self._commitments.start(
                     intent, pick.binding, run.entities, ctx.index
                 )
-                self._commit(pick.intent, _first_step(intent), instance, run)
+                self._commit(pick.intent, first_step(intent), instance, run)
                 started.add((pick.intent, pick.binding))
             else:
                 # A due step names its own.
@@ -191,7 +176,7 @@ class _Generation:
         said = 0
 
         for commitment in self._commitments.forced(session):
-            run = self._dry_run_due(commitment, session)
+            run = self._dry_runs.due(commitment, session)
             if not isinstance(run, GroupRun):
                 self._commitments.refused(commitment.instance, run, session)
                 continue
@@ -205,7 +190,7 @@ class _Generation:
             self._commitments.advance(
                 commitment.instance, run.entities, session, forced=True
             )
-            said += count_disclosures(run.run)
+            said += run.disclosures
 
         return said
 
@@ -241,30 +226,29 @@ class _Generation:
                 if (intent.name, binding) in started:
                     continue
 
-                run = self._dry_run(intent, binding, session)
+                run = self._dry_runs.start(intent, binding, session)
                 if not isinstance(run, GroupRun):
-                    self.refusals[(intent.name, str(run))] += 1
                     continue
 
-                disclosures = count_disclosures(run.run)
+                disclosures = run.disclosures
                 if said + disclosures < band.high:
                     candidate = Candidate(
                         intent.name, CandidateKind.START, binding, disclosures
                     )
                     legal[candidate] = run
-                    self._offered[(intent.name, _first_step(intent))] += 1
+                    self._offered[(intent.name, first_step(intent))] += 1
 
         # Due steps continue an errand already started, so none is left out
         # for having started this session.
         for commitment in self._commitments.due(session):
-            run = self._dry_run_due(commitment, session)
+            run = self._dry_runs.due(commitment, session)
             if not isinstance(run, GroupRun):
                 self._commitments.refused(commitment.instance, run, session)
                 continue
             self._commitments.passed(commitment.instance)
 
             # One kept out by the band alone stays pending.
-            disclosures = count_disclosures(run.run)
+            disclosures = run.disclosures
             if said + disclosures < band.high:
                 candidate = Candidate(
                     commitment.intent.name,
@@ -279,148 +263,21 @@ class _Generation:
 
         return legal
 
-    def _dry_run(
-        self, intent: LoadedIntent, binding: Binding, session: int
-    ) -> GroupRun | GroupRefusal:
-        """The intent's first step group tried for the binding, or a refusal."""
-
-        # Its own stream, so the same candidate draws the same values each
-        # time it is offered in the session, whatever else was tried.
-        seed = fork_seed(
-            self._key.seed, "start", session, intent.name, *binding
-        )
-
-        run = dry_run_group(
-            self._builder,
-            self._pack,
-            intent,
-            intent.step_groups[0],
-            session,
-            instance=self._commitments.next_instance,
-            seed=seed,
-            entities=bound_roles(intent, binding),
-            caps=self._caps,
-            date_test=self._date_test(intent, 0, session, continues=None),
-        )
-
-        return self._tally(intent.name, _first_step(intent), run)
-
-    def _dry_run_due(
-        self, commitment: Commitment, session: int
-    ) -> GroupRun | GroupRefusal:
-        """The arc's next step group tried as the arc left it, or a refusal."""
-
-        # Its own stream, as a start's, keyed by the step rather than the
-        # binding: two instances of an arc may share one.
-        seed = fork_seed(
-            self._key.seed,
-            "due",
-            session,
-            commitment.instance,
-            commitment.step,
-        )
-
-        run = dry_run_group(
-            self._builder,
-            self._pack,
-            commitment.intent,
-            commitment.steps,
-            session,
-            instance=commitment.instance,
-            seed=seed,
-            entities=commitment.entities,
-            caps=self._caps,
-            date_test=self._date_test(
-                commitment.intent,
-                commitment.group,
-                session,
-                continues=commitment.instance,
-            ),
-        )
-
-        return self._tally(commitment.intent.name, commitment.step, run)
-
-    def _tally(
-        self, intent: str, step: int, run: GroupRun | GroupRefusal
-    ) -> GroupRun | GroupRefusal:
-        """Count the dry run of the step's group, and whether it passed."""
-
-        self._tried[(intent, step)] += 1
-        if isinstance(run, GroupRun):
-            self._passed[(intent, step)] += 1
-
-        return run
-
     def step_groups(self) -> dict[tuple[str, int], GroupTally]:
         """Per step group tried, how its dry runs fared, in name order."""
 
+        tried = self._dry_runs.tried
+        passed = self._dry_runs.passed
+
         return {
             group: GroupTally(
-                tried=self._tried[group],
-                passed=self._passed[group],
+                tried=tried[group],
+                passed=passed.get(group, 0),
                 offered=self._offered[group],
                 ran=self._ran[group],
             )
-            for group in sorted(self._tried)
+            for group in sorted(tried)
         }
-
-    def _committed(self) -> "_Committed":
-        """The date bounds of the log as committed so far, and a dating."""
-
-        # Read again only once the log has moved on: every dry run of a pick
-        # starts at the same log.
-        log = self._builder.log
-        if self._log_bounds is None or self._log_bounds.log is not log:
-            bounds = LogBounds(log, self._pack)
-            days = dating(self._num_sessions, bounds.constraints())
-            self._log_bounds = _Committed(log, bounds, days)
-
-        return self._log_bounds
-
-    def _date_test(
-        self,
-        intent: LoadedIntent,
-        group: int,
-        session: int,
-        continues: int | None,
-    ) -> DateTest:
-        """The date test of a dry run of the intent's group in the session."""
-
-        committed = self._committed()
-
-        def test(run: DryRun, entities: Mapping[str, NodeId]) -> bool:
-            """Whether the log with the run, and every tail, can be dated."""
-
-            tried = committed.bounds.after(run.accepted)
-            reserved = self._commitments.reservation(
-                intent, group, session, entities, continues=continues
-            )
-
-            # From the committed log's dating, which meets all but the few
-            # bounds the run and the tails add.
-            days = dating(
-                self._num_sessions,
-                [*tried.constraints(), *tried.planned(reserved)],
-                near=committed.days,
-            )
-            return days is not None
-
-        return test
-
-
-@dataclass(frozen=True)
-class _Committed:
-    """A committed log's date bounds and a dating that meets them, if any."""
-
-    log: Log
-    bounds: LogBounds
-    days: list[int] | None
-
-
-def _first_step(intent: LoadedIntent) -> int:
-    """The number of the intent's first step, the one a start is tallied by."""
-
-    return intent.step_groups[0][0]
 
 
 def _draw_live_caps(key: ScenarioKey, pack: LoadedPack) -> dict[str, int]:

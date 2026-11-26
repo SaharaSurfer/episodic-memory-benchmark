@@ -8,7 +8,7 @@ from mbench.core.folds.graph import EdgeKind, fold_trace
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.log import Log
 from mbench.packs.spec import LoadedIntent, LoadedPack
-from mbench.scenario.intents import StepRefusal
+from mbench.scenario.dry_runs import StepRefusal
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import (
     ArcOutcome,

@@ -4,7 +4,7 @@ from enum import StrEnum, auto
 
 from mbench.config import Band
 from mbench.core.records.frozen import freeze_fields
-from mbench.scenario.intents import SkipReason
+from mbench.scenario.dry_runs import SkipReason
 from mbench.scenario.key import ScenarioKey
 
 

@@ -10,7 +10,7 @@ from mbench.packs.declared import (
     Intent,
 )
 from mbench.packs.loader import load
-from mbench.scenario.intents import StepRefusal
+from mbench.scenario.dry_runs import StepRefusal
 from mbench.scenario.report import ArcOutcome, ArcStepReport
 from tests.packs.base.behaviour import (
     ATTACH,
