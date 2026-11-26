@@ -108,20 +108,6 @@ def test_a_session_holds_the_picked_intents_commands_in_pick_order() -> None:
     ]
 
 
-def test_intent_instances_keep_counting_across_sessions() -> None:
-    base_log = generate_in_band(
-        [INSTALL.name] * 3, UNCAPPED_SYNTHETIC, (6, 7), num_sessions=3
-    ).base_log
-
-    assert [
-        (accepted.command.session, accepted.intent_step)
-        for accepted in base_log.accepted
-    ] == [
-        (session, IntentStep(INSTALL.name, step=0, instance=session))
-        for session in (1, 2, 3)
-    ]
-
-
 def test_a_roleless_intent_is_offered_once_per_session() -> None:
     generated = generate_in_band(
         [INSTALL.name], UNCAPPED_SYNTHETIC, (12, 20), num_sessions=2

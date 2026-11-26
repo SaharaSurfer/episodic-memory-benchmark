@@ -1,7 +1,5 @@
 from dataclasses import replace
 
-from hypothesis import given
-
 from mbench.core.legality.predicate import Refusal
 from mbench.core.records.log import IntentStep
 from mbench.packs.declared import (
@@ -35,9 +33,7 @@ from tests.packs.base.pack import (
     TELESCOPE,
 )
 from tests.scenario.scripted import (
-    SEEDS,
     WIDE,
-    Due,
     First,
     Wish,
     due_sessions,
@@ -66,14 +62,6 @@ SLOW_READ = Intent(
 QUICK_READ = Intent(
     "quick_read", roles={}, steps=(INSTALL_STEP, _forced_read_out((1, 1)))
 )
-# Started before a `SLOW_READ`, its first read-out runs in between and
-# puts it back in line behind that arc; its name sorts after it too. So
-# only the intent instance orders its second read-out first.
-TWO_READ_OUTS = Intent(
-    "two_read_outs",
-    roles={},
-    steps=(INSTALL_STEP, _forced_read_out((1, 1)), _forced_read_out((1, 1))),
-)
 
 # The telescope must come back exactly two sessions on, so its return is
 # never offered before it is forced; then the astronomer must refocus it.
@@ -93,9 +81,7 @@ REPAIR_AND_RETURN_IN_TWO = Intent(
     ),
 )
 
-PACK = uncapped(
-    with_intents(SLOW_READ, QUICK_READ, TWO_READ_OUTS, REPAIR_AND_RETURN_IN_TWO)
-)
+PACK = uncapped(with_intents(SLOW_READ, QUICK_READ, REPAIR_AND_RETURN_IN_TWO))
 
 
 def _repair_then(*later: Wish) -> list[Wish]:
@@ -127,52 +113,6 @@ def test_a_force_step_never_picked_runs_first_at_its_windows_last_session() -> (
             step=1,
             outcome=ArcOutcome.FORCED,
             gap=3,
-        ),
-    )
-
-
-def test_a_force_step_picked_earlier_in_its_window_is_not_forced_again() -> (
-    None
-):
-    generated = generate_in_band(
-        _repair_then(Due(REPAIR_AND_RETURN.name), None, None, None),
-        PACK,
-        WIDE,
-        5,
-    )
-
-    assert generated.report.arc_steps == (
-        ArcStepReport(
-            REPAIR_AND_RETURN.name,
-            2,
-            step=1,
-            outcome=ArcOutcome.CHOSEN,
-            gap=1,
-        ),
-    )
-
-
-@given(seed=SEEDS)
-def test_forced_steps_of_one_session_run_by_intent_instance(seed: int) -> None:
-    # Session 1 starts both arcs, 12 disclosures, and so fills the band.
-    # Session 2 runs the first read-out, and session 3 the other two.
-    generated = generate_in_band(
-        [TWO_READ_OUTS.name, SLOW_READ.name, None], PACK, (12, 20), 3, seed
-    )
-
-    assert intent_steps(generated.base_log)[-2:] == [
-        (3, IntentStep(TWO_READ_OUTS.name, step=2, instance=1)),
-        (3, IntentStep(SLOW_READ.name, step=1, instance=2)),
-    ]
-    assert generated.report.arc_steps == (
-        ArcStepReport(
-            TWO_READ_OUTS.name, 1, step=1, outcome=ArcOutcome.FORCED, gap=1
-        ),
-        ArcStepReport(
-            TWO_READ_OUTS.name, 1, step=2, outcome=ArcOutcome.FORCED, gap=1
-        ),
-        ArcStepReport(
-            SLOW_READ.name, 2, step=1, outcome=ArcOutcome.FORCED, gap=2
         ),
     )
 

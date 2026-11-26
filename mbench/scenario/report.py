@@ -38,7 +38,8 @@ class ArcOutcome(StrEnum):
 class SchedulingReason(StrEnum):
     """Why a step was dropped with no dry run refusing it, a stable code."""
 
-    # A `DROP` step still unpicked at the end of its window's last session.
+    # A `DROP` step still unpicked at the end of its window's last session,
+    # its latest dry run there not refused for its dates.
     WINDOW_MISSED = auto()
     # Still pending when the scenario's last session ended.
     SCENARIO_ENDED = auto()
@@ -99,7 +100,7 @@ class GenerationReport:
     # Every arc step chosen, forced, dropped or skipped, in the order each
     # was settled.
     arc_steps: tuple[ArcStepReport, ...] = ()
-    # Every step skipped in an arc, in the order each was settled.
+    # Every step skipped in an arc, by intent instance, then step.
     skipped_steps: tuple[SkippedStep, ...] = ()
     # Per (intent, step) of a `one_of`, how many of its runs drew among
     # fewer alternatives than it has, one or more refused.

@@ -388,6 +388,22 @@ class LoadedIntent:
 
         return tuple(tuple(group) for group in groups)
 
+    def forced_tail(self, group: int) -> tuple[int, ...]:
+        """The `FORCE` step groups from the group on, up to the first `DROP`."""
+
+        tail: list[int] = []
+
+        # A `DROP` step may never run, so nothing after it is sure to.
+        for number in range(group, len(self.step_groups)):
+            window = self.steps[self.step_groups[number][0]].window
+            # A group after the first starts at a windowed step.
+            assert window is not None
+            if window.then is not Then.FORCE:
+                break
+            tail.append(number)
+
+        return tuple(tail)
+
 
 @dataclass(frozen=True)
 class LiveCapRange:

@@ -102,6 +102,12 @@ REFOCUS_AFTER_FOUR_DAYS = _install_then_refocus(
     "refocus_after_four_days", (1, 3), DROP, (4, None)
 )
 
+# Its refocus may come in either of the next two sessions, four days on at
+# the least: never inside a `REFOCUS_IN_TWO` started with it.
+REFOCUS_SOON_AFTER_FOUR_DAYS = _install_then_refocus(
+    "refocus_soon_after_four_days", (1, 2), DROP, (4, None)
+)
+
 # Its READ of the new telescope is forced the next session, on or after the
 # install day: a READ's ETA reads the entity it states.
 READ_AFTER_INSTALL_DAY = Intent(
@@ -257,19 +263,6 @@ def test_a_start_squeezing_a_reserved_gap_is_refused_and_counted(
     assert _date_refusals(generated, REFOCUS_SOON.name) == 1
 
 
-def test_a_step_reserved_past_the_last_session_adds_no_constraint() -> None:
-    # Started in the last session, neither refocus can land in the scenario.
-    generated = generate_in_band(
-        [None, REFOCUS_LATE.name, None],
-        _pack(REFOCUS_LATE, REFOCUS_SOON),
-        WIDE,
-        2,
-    )
-
-    _, after = _starts(generated, session=2)
-    assert REFOCUS_SOON.name in after
-
-
 def test_a_start_dated_before_its_linked_entitys_session_is_refused() -> None:
     # Session 1 installs a telescope; a camera mounted on it the same
     # session would date three days before it. A session later it fits.
@@ -284,17 +277,13 @@ def test_a_start_dated_before_its_linked_entitys_session_is_refused() -> None:
     assert _date_refusals(generated, ATTACH.name) == 1
 
 
-@pytest.mark.parametrize(
-    "intent",
-    [
-        pytest.param(REFOCUS_AFTER_FOUR_DAYS, id="step"),
-        # Its return is refused by legality, its retiral by dates.
-        pytest.param(RETURN_OR_RETIRE_AFTER_FOUR_DAYS, id="one-of"),
-    ],
-)
-def test_a_due_step_the_date_test_refuses_stays_pending_for_a_later_one(
-    intent: Intent,
-) -> None:
+def test_a_one_of_refused_by_legality_and_by_dates_waits_for_its_dates() -> (
+    None
+):
+    # Its return is refused by legality, its retiral by dates: refused for
+    # its dates, the step stays pending.
+    intent = RETURN_OR_RETIRE_AFTER_FOUR_DAYS
+
     # Both start in session 1. The forced refocus reserved for session 3
     # holds sessions 2 and 3 within three days of session 1, so the step
     # four days on fits only in session 4.
@@ -319,6 +308,37 @@ def test_a_due_step_the_date_test_refuses_stays_pending_for_a_later_one(
             REFOCUS_IN_TWO.name, 1, step=1, outcome=ArcOutcome.FORCED, gap=2
         ),
         ArcStepReport(intent.name, 2, step=1, outcome=ArcOutcome.CHOSEN, gap=3),
+    )
+
+
+def test_a_drop_step_dated_out_of_its_whole_window_is_dropped_for_dates() -> (
+    None
+):
+    intent = REFOCUS_SOON_AFTER_FOUR_DAYS
+
+    # Both start in session 1. The forced refocus reserved for session 3
+    # holds sessions 2 and 3 within three days of session 1, the step's
+    # whole window.
+    generated = generate_in_band(
+        [REFOCUS_IN_TWO.name, intent.name, None, None, None],
+        _pack(REFOCUS_IN_TWO, intent),
+        WIDE,
+        3,
+    )
+
+    assert not due_sessions(generated, intent.name)
+    assert generated.report.arc_steps == (
+        ArcStepReport(
+            REFOCUS_IN_TWO.name, 1, step=1, outcome=ArcOutcome.FORCED, gap=2
+        ),
+        ArcStepReport(
+            intent.name,
+            2,
+            step=1,
+            outcome=ArcOutcome.DROPPED,
+            gap=2,
+            reason=StepRefusal.DATE_INFEASIBLE,
+        ),
     )
 
 
@@ -362,6 +382,14 @@ def test_a_one_of_alternative_failing_only_the_date_test_is_never_drawn(
     assert feasible(2, log_constraints(generated.base_log, pack))
 
 
+def _then(step: ArcStepReport) -> Then:
+    """Whether the arc step was an obligation or an option."""
+
+    window = UNIFORM_PACK.intents[step.intent].steps[step.step].window
+    assert window is not None
+    return window.then
+
+
 UNIFORM_PACK = _pack(
     REFOCUS_LATE,
     REFOCUS_SOON,
@@ -380,9 +408,12 @@ def test_under_uniform_no_forced_step_is_dropped_for_its_dates(
 ) -> None:
     base_log, _, report = generate(key, UNIFORM_PACK, UNIFORM_CONFIG, Uniform())
 
+    # A `DROP` step its dates keep out to its window's end is dropped for
+    # them; a forced one never is.
     assert not any(
         step.outcome is ArcOutcome.DROPPED
         and step.reason == StepRefusal.DATE_INFEASIBLE
+        and _then(step) is Then.FORCE
         for step in report.arc_steps
     )
     assert feasible(

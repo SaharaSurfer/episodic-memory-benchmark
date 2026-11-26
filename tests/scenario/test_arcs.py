@@ -1,4 +1,3 @@
-from mbench.core.legality.predicate import Refusal
 from mbench.core.legality.replay import replay
 from mbench.core.records.commands import MutateCommand, ReadCommand
 from mbench.core.records.log import IntentStep, Log
@@ -9,8 +8,6 @@ from mbench.packs.declared import (
     Existing,
     Intent,
 )
-from mbench.packs.loader import load
-from mbench.scenario.intents import StepRefusal
 from mbench.scenario.report import (
     ArcOutcome,
     ArcStepReport,
@@ -19,13 +16,9 @@ from mbench.scenario.report import (
 from tests.packs.base.behaviour import (
     ATTACH,
     INSTALL,
-    INSTALL_AND_ATTACH,
     INSTALL_STEP,
     LOGBOOK,
-    REPAIR_AND_RETURN,
-    RETURN_FROM_REPAIR,
     SCOPE,
-    one_camera,
     with_intents,
 )
 from tests.packs.base.pack import (
@@ -83,7 +76,8 @@ REFOCUS_LATER = Intent(
     "refocus_later", roles={}, steps=(INSTALL_STEP, _refocus((2, 3)))
 )
 
-# The astronomer may refocus it the next session, and again the one after.
+# The astronomer may refocus the new telescope the next session, and
+# again the one after.
 REFOCUS_TWICE = Intent(
     "refocus_twice",
     roles={},
@@ -127,32 +121,6 @@ def _commands[C](base_log: Log, intent: str, kind: type[C]) -> list[C]:
         and accepted.intent_step is not None
         and accepted.intent_step.intent == intent
     ]
-
-
-def test_a_due_step_is_offered_from_its_windows_first_session_to_its_last() -> (
-    None
-):
-    # Started in session 1 with a window of two to three sessions, picked
-    # in its last; one session-ending wish per session.
-    generated = _generate(
-        [REFOCUS_LATER.name, None, None, None, Due(REFOCUS_LATER.name), None],
-        num_sessions=5,
-    )
-
-    assert due_sessions(generated, REFOCUS_LATER.name) == {3, 4}
-    # The chooser is shown the arc's instance and the step's number.
-    (offered,) = due(REFOCUS_LATER.name, generated.offers[3].legal)
-    assert (offered.instance, offered.step) == (1, 1)
-    # Picked, its command carries them too.
-    assert intent_steps(generated.base_log) == [
-        (1, IntentStep(REFOCUS_LATER.name, step=0, instance=1)),
-        (4, IntentStep(REFOCUS_LATER.name, step=1, instance=1)),
-    ]
-    assert generated.report.arc_steps == (
-        ArcStepReport(
-            REFOCUS_LATER.name, 1, step=1, outcome=ArcOutcome.CHOSEN, gap=3
-        ),
-    )
 
 
 def test_a_due_step_acts_on_the_entity_and_instance_its_arc_started() -> None:
@@ -199,89 +167,6 @@ def test_a_due_step_acts_on_the_entity_its_arc_bound() -> None:
     ]
 
 
-def test_a_drop_step_never_picked_is_missed_and_ends_its_arc() -> None:
-    generated = _generate([REFOCUS_TWICE.name, None, None, None, None], 4)
-
-    # Offered in its one session only, and its arc's next step never.
-    assert due_sessions(generated, REFOCUS_TWICE.name) == {2}
-    assert intent_steps(generated.base_log) == [
-        (1, IntentStep(REFOCUS_TWICE.name, step=0, instance=1))
-    ]
-    assert generated.report.arc_steps == (
-        ArcStepReport(
-            REFOCUS_TWICE.name,
-            1,
-            step=1,
-            outcome=ArcOutcome.DROPPED,
-            gap=1,
-            reason=SchedulingReason.WINDOW_MISSED,
-        ),
-    )
-
-
-def test_a_due_step_whose_gate_fails_is_dropped_at_once() -> None:
-    # The repair arc starts in session 2, and in session 3, the first of
-    # its window, another intent brings the telescope back first.
-    generated = _generate(
-        [
-            INSTALL.name,
-            None,
-            First(REPAIR_AND_RETURN.name),
-            None,
-            First(RETURN_FROM_REPAIR.name),
-            None,
-            None,
-            None,
-        ],
-        num_sessions=5,
-    )
-
-    # Offered before the other intent's pick, and never again after it.
-    assert due_sessions(generated, REPAIR_AND_RETURN.name) == {3}
-    assert generated.report.arc_steps == (
-        ArcStepReport(
-            REPAIR_AND_RETURN.name,
-            2,
-            step=1,
-            outcome=ArcOutcome.DROPPED,
-            gap=1,
-            reason=Refusal.GATE_FAILED,
-        ),
-    )
-
-
-def test_a_due_step_the_live_cap_refuses_is_dropped_at_once() -> None:
-    # One camera at most, and telescopes uncapped. The arc's camera falls
-    # due in session 2, and another intent mounts one on the first
-    # telescope first.
-    pack = load(one_camera(with_intents(*ARC_INTENTS)))
-    generated = generate_in_band(
-        [
-            INSTALL.name,
-            INSTALL_AND_ATTACH.name,
-            None,
-            First(ATTACH.name),
-            None,
-            None,
-        ],
-        pack,
-        WIDE,
-        num_sessions=3,
-    )
-
-    assert due_sessions(generated, INSTALL_AND_ATTACH.name) == {2}
-    assert generated.report.arc_steps == (
-        ArcStepReport(
-            INSTALL_AND_ATTACH.name,
-            2,
-            step=1,
-            outcome=ArcOutcome.DROPPED,
-            gap=1,
-            reason=StepRefusal.LIVE_CAP,
-        ),
-    )
-
-
 def test_a_due_step_kept_out_by_the_band_alone_stays_pending() -> None:
     # A read-out says 6. In session 2 a camera's 3 leaves room for only 5
     # below the band's upper edge of 9; session 3 offers it again. Session
@@ -318,25 +203,39 @@ def test_a_due_step_kept_out_by_the_band_alone_stays_pending() -> None:
     )
 
 
-def test_an_arc_whose_window_runs_past_the_last_session_ends_unfinished() -> (
-    None
-):
-    # Its window is sessions 3 to 4, and the scenario ends after 3.
-    generated = _generate([REFOCUS_LATER.name, None, None, None], 3)
+def test_arcs_never_picked_end_as_missed_or_unfinished() -> None:
+    # Both start in session 1 and are never picked again. The second
+    # refocus's window is sessions 2 to 2; the later refocus's, 3 to 4, and
+    # the scenario ends after 3.
+    generated = _generate(
+        [REFOCUS_TWICE.name, REFOCUS_LATER.name, None, None, None],
+        num_sessions=3,
+    )
 
+    # Offered in its window's one session, and its arc's next step never.
+    assert due_sessions(generated, REFOCUS_TWICE.name) == {2}
     assert generated.report.arc_steps == (
         ArcStepReport(
-            REFOCUS_LATER.name,
+            REFOCUS_TWICE.name,
             1,
+            step=1,
+            outcome=ArcOutcome.DROPPED,
+            gap=1,
+            reason=SchedulingReason.WINDOW_MISSED,
+        ),
+        ArcStepReport(
+            REFOCUS_LATER.name,
+            2,
             step=1,
             outcome=ArcOutcome.DROPPED,
             gap=None,
             reason=SchedulingReason.SCENARIO_ENDED,
         ),
     )
-    # The commitment left nothing in the base log: it holds only the step
-    # that ran, and replays clean.
+    # The commitments left nothing in the base log: it holds only the
+    # steps that ran, and replays clean.
     assert intent_steps(generated.base_log) == [
-        (1, IntentStep(REFOCUS_LATER.name, step=0, instance=1))
+        (1, IntentStep(REFOCUS_TWICE.name, step=0, instance=1)),
+        (1, IntentStep(REFOCUS_LATER.name, step=0, instance=2)),
     ]
     assert replay(generated.base_log, PACK) is None

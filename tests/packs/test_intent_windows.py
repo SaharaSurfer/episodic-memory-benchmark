@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import replace
 
 import pytest
@@ -104,11 +105,15 @@ def _loaded_return(intent: Intent) -> LoadedEventStep:
     return loaded_event_step(load(_dated(intent)).intents[intent.name].steps[1])
 
 
-def _repairs(*windows: tuple[int, int] | None) -> Intent:
+def _repairs(
+    *windows: tuple[int, int] | None, thens: Sequence[Then] = ()
+) -> Intent:
     """An errand of repair steps, windowed as given, on telescopes."""
 
     # Each on its own telescope, so no step group writes a pair twice.
     scopes = [f"{SCOPE}_{number}" for number in range(len(windows))]
+    # Each windowed step ends as `thens` says in turn, else as an option.
+    windowed_thens = iter(thens)
 
     return Intent(
         "repeat_repair",
@@ -119,7 +124,7 @@ def _repairs(*windows: tuple[int, int] | None) -> Intent:
                 referent=scope,
                 initiator=ASTRONOMER.name,
                 after=after,
-                then=None if after is None else DROP,
+                then=None if after is None else next(windowed_thens, DROP),
             )
             for scope, after in zip(scopes, windows, strict=True)
         ),
@@ -226,6 +231,25 @@ def test_step_groups_split_at_each_windowed_step(
 
     loaded = load(with_intents(intent)).intents[intent.name]
     assert loaded.step_groups == expected
+
+
+@pytest.mark.parametrize(
+    ("thens", "group", "expected"),
+    [
+        pytest.param([FORCE, FORCE], 1, (1, 2), id="all-forced"),
+        pytest.param([FORCE, FORCE], 2, (2,), id="from-a-later-group"),
+        pytest.param([FORCE, DROP, FORCE], 1, (1,), id="up-to-the-drop"),
+        pytest.param([DROP, FORCE], 1, (), id="starting-at-a-drop"),
+        pytest.param([FORCE], 2, (), id="past-the-last-group"),
+    ],
+)
+def test_a_forced_tail_runs_from_the_group_to_the_first_drop(
+    thens: list[Then], group: int, expected: tuple[int, ...]
+) -> None:
+    intent = _repairs(None, *[(1, 1)] * len(thens), thens=thens)
+
+    loaded = load(with_intents(intent)).intents[intent.name]
+    assert loaded.forced_tail(group) == expected
 
 
 @pytest.mark.parametrize(
