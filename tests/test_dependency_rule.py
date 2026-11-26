@@ -23,6 +23,7 @@ from tests.dependency_rule import (
     declared_names,
     declared_only_names,
     pack_names_written,
+    viewer_imports,
 )
 from tests.packs.base.pack import BASE_PACK, MIRROR_SIZES
 from tests.packs.base.samplers import INSTALL_DAYS, drawing_the_install_day
@@ -192,6 +193,36 @@ def test_a_concrete_pack_importing_another_is_reported(
     assert concrete_pack_imports(root) == [
         ForbiddenImport("mbench.packs.finance.pack", "mbench.packs.lamps.types")
     ]
+
+
+def test_nothing_in_mbench_imports_the_viewer() -> None:
+    assert viewer_imports(PACKAGE_ROOT) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "imported"),
+    [
+        ("import tools.graph_viewer.export\n", "tools.graph_viewer.export"),
+        ("from tools import graph_viewer\n", "tools.graph_viewer"),
+    ],
+    ids=["a_module_of_the_viewer", "the_viewer_from_tools"],
+)
+def test_an_import_of_the_viewer_from_mbench_is_reported(
+    tmp_path: Path, source: str, imported: str
+) -> None:
+    root = _package(tmp_path, source)
+
+    assert viewer_imports(root) == [
+        ForbiddenImport("mbench.core.legality", imported)
+    ]
+
+
+def test_a_module_merely_named_like_the_viewer_is_not_reported(
+    tmp_path: Path,
+) -> None:
+    root = _package(tmp_path, "import tools.graph_viewers\n")
+
+    assert viewer_imports(root) == []
 
 
 def test_every_kind_of_name_a_pack_declares_is_listed() -> None:

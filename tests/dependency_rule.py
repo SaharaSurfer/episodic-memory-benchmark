@@ -10,6 +10,8 @@ from mbench.packs.spec import LoadedPack
 
 WORD = re.compile(r"[A-Za-z_]\w*")
 CORE = "mbench.core."
+# The graph viewer, a tool outside the pipeline that may import the package.
+VIEWER = "tools.graph_viewer"
 
 
 class ForbiddenImport(NamedTuple):
@@ -88,6 +90,26 @@ def concrete_pack_imports(package_root: Path) -> list[ForbiddenImport]:
             pack = imported.removeprefix(packs_prefix).split(".")[0]
             if _is_concrete_pack(package_root, pack) and pack != own_pack:
                 forbidden.append(ForbiddenImport(importer, imported))
+
+    return forbidden
+
+
+def viewer_imports(package_root: Path) -> list[ForbiddenImport]:
+    """Imports of the graph viewer from any module of the package."""
+
+    package = package_root.name
+    forbidden: list[ForbiddenImport] = []
+
+    for path in sorted(package_root.rglob("*.py")):
+        relative = path.relative_to(package_root)
+        importer, importer_package = _module_and_package(package, relative)
+        tree = ast.parse(path.read_text())
+
+        forbidden.extend(
+            ForbiddenImport(importer, imported)
+            for imported in _imported_modules(tree, importer_package)
+            if imported == VIEWER or imported.startswith(f"{VIEWER}.")
+        )
 
     return forbidden
 
