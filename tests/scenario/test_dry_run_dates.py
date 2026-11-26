@@ -19,8 +19,8 @@ from tests.scenario.fixtures import (
     install_then_refocus,
 )
 from tests.scenario.scripted import (
-    UNIFORM_CONFIG,
     UNIFORM_KEYS,
+    UNIFORM_TIERS,
     WIDE,
     due_sessions,
     generate_in_band,
@@ -77,14 +77,6 @@ def test_a_drop_step_dated_out_of_its_whole_window_is_dropped_for_dates() -> (
     )
 
 
-def _then(step: ArcStepReport) -> Then:
-    """Whether the arc step was an obligation or an option."""
-
-    window = UNIFORM_PACK.intents[step.intent].steps[step.step].window
-    assert window is not None
-    return window.then
-
-
 UNIFORM_PACK = _pack(
     REFOCUS_LATE,
     REFOCUS_SOON,
@@ -96,12 +88,20 @@ UNIFORM_PACK = _pack(
 )
 
 
+def _then(step: ArcStepReport) -> Then:
+    """Whether the arc step was an obligation or an option."""
+
+    window = UNIFORM_PACK.intents[step.intent].steps[step.step].window
+    assert window is not None
+    return window.then
+
+
 @given(key=UNIFORM_KEYS)
 @settings(max_examples=30)
 def test_under_uniform_no_forced_step_is_dropped_for_its_dates(
     key: ScenarioKey,
 ) -> None:
-    base_log, _, report = generate(key, UNIFORM_PACK, UNIFORM_CONFIG, Uniform())
+    base_log, _, report = generate(key, UNIFORM_PACK, UNIFORM_TIERS, Uniform())
 
     # A `DROP` step its dates keep out to its window's end is dropped for
     # them; a forced one never is.

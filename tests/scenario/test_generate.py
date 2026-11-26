@@ -3,7 +3,7 @@ from collections import Counter
 import pytest
 from hypothesis import given
 
-from mbench.config import Band, BenchmarkConfig, Grid, Tiers
+from mbench.config import Band, Tiers
 from mbench.core.records.log import Log
 from mbench.packs.loader import load
 from mbench.scenario.choosers import ChooserLog
@@ -15,20 +15,15 @@ from tests.scenario.scripted import SEEDS, PickNothing
 
 PACK = load(SYNTHETIC_PACK)
 
-# Levels need not be the config's: the key alone says how many sessions.
-CONFIG = BenchmarkConfig(
-    pack="synthetic",
-    tiers=Tiers(edges=(2, 5, 9, 14), mix=(1, 2, 1)),
-    grid=Grid(num_sessions=(4,)),
-)
+TIERS = Tiers(edges=(2, 5, 9, 14), mix=(1, 2, 1))
 
-# Written out rather than read from the config, so a wrong band shows.
+# Written out rather than read from the tiers, so a wrong band shows.
 BANDS = {0: Band(2, 5), 1: Band(5, 9), 2: Band(9, 14)}
 
 
 def _generate(key: ScenarioKey) -> tuple[Log, ChooserLog, GenerationReport]:
     # Nothing is picked, so every session is the calendar's alone.
-    return generate(key, PACK, CONFIG, PickNothing())
+    return generate(key, PACK, TIERS, PickNothing())
 
 
 def _tiers(key: ScenarioKey) -> tuple[int | None, ...]:
@@ -36,14 +31,7 @@ def _tiers(key: ScenarioKey) -> tuple[int | None, ...]:
     return tuple(sessions[index].tier for index in sorted(sessions))
 
 
-@given(seed=SEEDS)
-def test_eight_sessions_split_two_four_two_for_every_seed(seed: int) -> None:
-    tiers = _tiers(ScenarioKey(seed, num_sessions=8))
-
-    assert Counter(tiers) == {0: 2, 1: 4, 2: 2}
-
-
-@pytest.mark.parametrize("quarters", [1, 3, 12])
+@pytest.mark.parametrize("quarters", [1, 2, 3, 12])
 @given(seed=SEEDS)
 def test_every_level_gets_the_exact_mix(quarters: int, seed: int) -> None:
     tiers = _tiers(ScenarioKey(seed, num_sessions=4 * quarters))

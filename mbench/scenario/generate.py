@@ -2,7 +2,7 @@ from collections import Counter
 from dataclasses import replace
 from random import Random
 
-from mbench.config import Band, BenchmarkConfig
+from mbench.config import Band, Tiers
 from mbench.core.log_builder import LogBuilder
 from mbench.core.records.log import Log, SessionRow
 from mbench.core.records.seeds import fork_seed, fork_stream
@@ -30,12 +30,11 @@ from mbench.scenario.report import (
 def generate(
     key: ScenarioKey,
     pack: LoadedPack,
-    config: BenchmarkConfig,
+    tiers: Tiers,
     chooser: Chooser,
 ) -> tuple[Log, ChooserLog, GenerationReport]:
     """The base log, chooser log and generation report the key decides."""
 
-    tiers = config.tiers
     calendar = tuple(enumerate(plan_calendar(key, tiers), start=1))
 
     # The world starts empty; only the session table is known up front.

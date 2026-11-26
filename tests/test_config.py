@@ -4,6 +4,7 @@ import pytest
 
 from mbench.config import (
     BadConfig,
+    Band,
     BenchmarkConfig,
     Grid,
     Tiers,
@@ -38,6 +39,13 @@ def _refusal(text: str) -> str:
     return str(refused.value)
 
 
+def _tiers_refusal(edges: tuple[int, ...], mix: tuple[int, ...]) -> str:
+    with pytest.raises(BadConfig) as refused:
+        Tiers(edges=edges, mix=mix)
+
+    return str(refused.value)
+
+
 # Only that it loads: its numbers are placeholders, changed without a test.
 def test_the_committed_file_loads() -> None:
     assert isinstance(load_config(COMMITTED), BenchmarkConfig)
@@ -62,24 +70,29 @@ def test_a_config_built_directly_is_checked_too() -> None:
     assert refused.value.field == "grid.num_sessions"
 
 
+# The tiers check their own rules, as generation takes them without a config.
 @pytest.mark.parametrize(
     "edges",
-    ["[2, 5, 5]", "[2, 9, 5]"],
+    [(2, 5, 5), (2, 9, 5)],
     ids=["repeated", "decreasing"],
 )
-def test_edges_not_strictly_increasing_are_refused(edges: str) -> None:
-    assert _refusal(_document(edges=edges)) == (
+def test_edges_not_strictly_increasing_are_refused(
+    edges: tuple[int, ...],
+) -> None:
+    assert _tiers_refusal(edges, mix=(1, 3)) == (
         "tiers.edges: not strictly increasing"
     )
 
 
 @pytest.mark.parametrize(
     "edges",
-    ["[2, 5]", "[2, 5, 9, 12]"],
+    [(2, 5), (2, 5, 9, 12)],
     ids=["too_few", "too_many"],
 )
-def test_edges_not_one_more_than_the_mix_are_refused(edges: str) -> None:
-    assert _refusal(_document(edges=edges)) == (
+def test_edges_not_one_more_than_the_mix_are_refused(
+    edges: tuple[int, ...],
+) -> None:
+    assert _tiers_refusal(edges, mix=(1, 3)) == (
         "tiers.edges: needs 3 edges, one more than mix"
     )
 
@@ -87,24 +100,24 @@ def test_edges_not_one_more_than_the_mix_are_refused(edges: str) -> None:
 # No edge below zero and each above the one before keeps the short band's
 # upper edge above zero, so that rule needs no input of its own.
 def test_a_negative_edge_is_refused() -> None:
-    assert _refusal(_document(edges="[-2, 5, 9]")) == (
+    assert _tiers_refusal((-2, 5, 9), mix=(1, 3)) == (
         "tiers.edges: a band starts below zero"
     )
 
 
 def test_an_edge_at_zero_opens_the_short_band() -> None:
-    assert parse_config(_document(edges="[0, 5, 9]")).tiers.edges == (0, 5, 9)
+    assert Tiers(edges=(0, 5, 9), mix=(1, 3)).band(0) == Band(0, 5)
 
 
 @pytest.mark.parametrize(
     ("mix", "edges"),
-    [("[0, 4]", "[2, 5, 9]"), ("[-1, 5]", "[2, 5, 9]"), ("[]", "[2]")],
+    [((0, 4), (2, 5, 9)), ((-1, 5), (2, 5, 9)), ((), (2,))],
     ids=["zero_share", "negative_share", "no_shares"],
 )
 def test_a_mix_without_only_positive_shares_is_refused(
-    mix: str, edges: str
+    mix: tuple[int, ...], edges: tuple[int, ...]
 ) -> None:
-    assert _refusal(_document(mix=mix, edges=edges)) == (
+    assert _tiers_refusal(edges, mix) == (
         "tiers.mix: needs one or more positive shares"
     )
 
@@ -137,8 +150,21 @@ def test_levels_not_distinct_positive_multiples_of_the_mix_are_refused(
         (GOOD.replace("num_sessions = [4, 8]\n", ""), "grid.num_sessions"),
         (GOOD.split("[grid]")[0], "grid"),
         ('pack = "finance"\n[grid]\nnum_sessions = [4]\n', "tiers"),
+        # Every field is read before the tiers check their rules.
+        (
+            _document(edges="[2, 9, 5]").replace("num_sessions = [4, 8]\n", ""),
+            "grid.num_sessions",
+        ),
     ],
-    ids=["pack", "edges", "mix", "num_sessions", "grid", "tiers"],
+    ids=[
+        "pack",
+        "edges",
+        "mix",
+        "num_sessions",
+        "grid",
+        "tiers",
+        "num_sessions_beside_bad_tiers",
+    ],
 )
 def test_a_missing_field_is_refused(text: str, field: str) -> None:
     assert _refusal(text) == f"{field}: missing"
@@ -189,14 +215,3 @@ def test_a_pack_no_concrete_pack_has_is_refused() -> None:
 
     assert refused.value.field == "pack"
     assert isinstance(refused.value.__cause__, UnknownPack)
-
-
-# The packs are looked up at load, so a test may build a config for its own.
-def test_a_config_built_directly_may_name_a_test_pack() -> None:
-    config = BenchmarkConfig(
-        pack="lamps",
-        tiers=Tiers(edges=(2, 5, 9), mix=(1, 3)),
-        grid=Grid(num_sessions=(4,)),
-    )
-
-    assert config.pack == "lamps"

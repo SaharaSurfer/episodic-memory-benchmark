@@ -4,7 +4,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from mbench.config import BenchmarkConfig, load_config
+from mbench.config import BenchmarkConfig, Tiers, load_config
 from mbench.core.dates import feasible, log_constraints
 from mbench.core.legality.replay import replay
 from mbench.core.records.log import Log
@@ -39,13 +39,18 @@ def config() -> BenchmarkConfig:
 
 
 @pytest.fixture(scope="module")
-def batch(
-    loaded: LoadedPack, config: BenchmarkConfig
-) -> dict[ScenarioKey, Outputs]:
+def tiers(config: BenchmarkConfig) -> Tiers:
+    """The committed config's tiers, all generation reads of it."""
+
+    return config.tiers
+
+
+@pytest.fixture(scope="module")
+def batch(loaded: LoadedPack, tiers: Tiers) -> dict[ScenarioKey, Outputs]:
     """The batch generated once under Uniform, per key."""
 
     return {
-        key: generate(key, loaded, config, Uniform())
+        key: generate(key, loaded, tiers, Uniform())
         for level, seeds in BATCH.items()
         for key in (ScenarioKey(seed, level) for seed in seeds)
     }
@@ -83,10 +88,10 @@ def test_every_intent_starts_somewhere_in_the_batch(
 @FEW_EXAMPLES
 @given(key=PROPERTY_KEYS)
 def test_equal_keys_give_equal_outputs(
-    loaded: LoadedPack, config: BenchmarkConfig, key: ScenarioKey
+    loaded: LoadedPack, tiers: Tiers, key: ScenarioKey
 ) -> None:
-    first = generate(key, loaded, config, Uniform())
-    second = generate(key, loaded, config, Uniform())
+    first = generate(key, loaded, tiers, Uniform())
+    second = generate(key, loaded, tiers, Uniform())
 
     assert first == second
 
@@ -94,9 +99,9 @@ def test_equal_keys_give_equal_outputs(
 @FEW_EXAMPLES
 @given(key=PROPERTY_KEYS)
 def test_no_capped_type_ever_holds_more_live_entities_than_its_cap(
-    loaded: LoadedPack, config: BenchmarkConfig, key: ScenarioKey
+    loaded: LoadedPack, tiers: Tiers, key: ScenarioKey
 ) -> None:
-    base_log, _, report = generate(key, loaded, config, Uniform())
+    base_log, _, report = generate(key, loaded, tiers, Uniform())
 
     assert report.live_caps
     for counts in live_counts(base_log, loaded):
@@ -107,9 +112,9 @@ def test_no_capped_type_ever_holds_more_live_entities_than_its_cap(
 @FEW_EXAMPLES
 @given(key=PROPERTY_KEYS)
 def test_every_command_carries_the_intent_step_that_made_it(
-    loaded: LoadedPack, config: BenchmarkConfig, key: ScenarioKey
+    loaded: LoadedPack, tiers: Tiers, key: ScenarioKey
 ) -> None:
-    base_log, _, _ = generate(key, loaded, config, Uniform())
+    base_log, _, _ = generate(key, loaded, tiers, Uniform())
 
     # Nothing but intents writes a backbone, so every command has one.
     assert unmatched_commands(base_log, loaded) == []

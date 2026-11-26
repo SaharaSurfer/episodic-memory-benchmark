@@ -5,7 +5,7 @@ from typing import cast
 import pytest
 from hypothesis import given
 
-from mbench.config import BenchmarkConfig, Grid, Tiers
+from mbench.config import Tiers
 from mbench.core.legality.predicate import Refusal
 from mbench.core.legality.replay import replay
 from mbench.core.records.commands import InitCommand
@@ -21,7 +21,11 @@ from mbench.scenario.choosers import (
 )
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
-from mbench.scenario.report import ArcOutcome, SchedulingReason
+from mbench.scenario.report import (
+    ArcOutcome,
+    GenerationReport,
+    SchedulingReason,
+)
 from tests.packs.base.behaviour import (
     ASK_ABOUT,
     CAMERA_ROLE,
@@ -40,8 +44,9 @@ from tests.packs.base.pack import (
 )
 from tests.scenario.scripted import (
     SEEDS,
-    UNIFORM_CONFIG,
     UNIFORM_KEYS,
+    UNIFORM_SESSIONS,
+    UNIFORM_TIERS,
     Generated,
     generate_in_band,
     uncapped,
@@ -212,17 +217,13 @@ class Stranger:
 
 
 def test_a_pick_off_the_legal_list_is_a_choosers_bug() -> None:
-    config = BenchmarkConfig(
-        pack="synthetic",
-        tiers=Tiers(edges=(6, 7), mix=(1,)),
-        grid=Grid(num_sessions=(1,)),
-    )
+    tiers = Tiers(edges=(6, 7), mix=(1,))
 
     with pytest.raises(ValueError, match="not on the legal list"):
         generate(
             ScenarioKey(1, num_sessions=1),
             UNCAPPED_SYNTHETIC,
-            config,
+            tiers,
             Stranger(),
         )
 
@@ -237,31 +238,26 @@ WITH_CAMERA = load(with_intents(INSTALL_WITH_CAMERA))
 WITH_FILTERS = load(ungated_cameras(with_intents(RETIRE_LIVE)))
 
 
+# Each example is a generation, so the properties of one share it. Each
+# is a helper of its own, so a failure's traceback names it.
 @pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS, WITH_FILTERS])
 @given(key=UNIFORM_KEYS)
-def test_a_uniform_base_log_replays_with_no_illegal_position(
+def test_a_uniform_backbone_replays_clean_and_runs_its_arcs_by_their_windows(
     pack: LoadedPack, key: ScenarioKey
 ) -> None:
-    base_log, _, _ = generate(key, pack, UNIFORM_CONFIG, Uniform())
+    base_log, _, report = generate(key, pack, UNIFORM_TIERS, Uniform())
 
     assert replay(base_log, pack) is None
-
-
-@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS, WITH_FILTERS])
-@given(key=UNIFORM_KEYS)
-def test_every_command_carries_the_intent_step_that_made_it(
-    pack: LoadedPack, key: ScenarioKey
-) -> None:
-    base_log, _, _ = generate(key, pack, UNIFORM_CONFIG, Uniform())
-
     # Nothing but intents writes a backbone, so every command has one.
     assert unmatched_commands(base_log, pack) == []
+    _assert_forced_steps_open_their_session(base_log, report)
+    _assert_arc_steps_settle_in_their_windows(base_log, report, pack)
 
 
 @given(key=UNIFORM_KEYS)
 def test_equal_keys_give_equal_outputs(key: ScenarioKey) -> None:
-    first = generate(key, WITH_CAMERA, UNIFORM_CONFIG, Uniform())
-    second = generate(key, WITH_CAMERA, UNIFORM_CONFIG, Uniform())
+    first = generate(key, WITH_CAMERA, UNIFORM_TIERS, Uniform())
+    second = generate(key, WITH_CAMERA, UNIFORM_TIERS, Uniform())
 
     assert first == second
 
@@ -270,7 +266,7 @@ def test_equal_keys_give_equal_outputs(key: ScenarioKey) -> None:
 def test_every_session_ends_in_its_band_unless_forced_over_or_short(
     key: ScenarioKey,
 ) -> None:
-    base_log, _, report = generate(key, WITH_CAMERA, UNIFORM_CONFIG, Uniform())
+    base_log, _, report = generate(key, WITH_CAMERA, UNIFORM_TIERS, Uniform())
 
     said = Counter(
         record.session
@@ -285,12 +281,10 @@ def test_every_session_ends_in_its_band_unless_forced_over_or_short(
             assert session.band.low <= session.length < session.band.high
 
 
-@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS, WITH_FILTERS])
-@given(key=UNIFORM_KEYS)
-def test_forced_steps_open_their_session(
-    pack: LoadedPack, key: ScenarioKey
+def _assert_forced_steps_open_their_session(
+    base_log: Log, report: GenerationReport
 ) -> None:
-    base_log, _, report = generate(key, pack, UNIFORM_CONFIG, Uniform())
+    """Each session's forced steps, with their step groups, run first in it."""
 
     forced = {
         (arc_step.instance, arc_step.step)
@@ -315,44 +309,16 @@ def test_forced_steps_open_their_session(
         assert set(steps[: len(opening)]) == opening
 
 
-@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS, WITH_FILTERS])
-def test_uniform_runs_arcs_for_some_seeds(pack: LoadedPack) -> None:
-    # Else the properties would hold with no arc ever run.
-    due_picks = [
-        pick
-        for seed in range(10)
-        for pick in generate(
-            ScenarioKey(seed, num_sessions=4), pack, UNIFORM_CONFIG, Uniform()
-        )[1].picks
-        if pick.chosen.kind is CandidateKind.DUE
-    ]
-    # Uniform mostly picks a due step before its window ends, so a forced
-    # one is rarer and wants more seeds.
-    forced = [
-        arc_step
-        for seed in range(100)
-        for arc_step in generate(
-            ScenarioKey(seed, num_sessions=4), pack, UNIFORM_CONFIG, Uniform()
-        )[2].arc_steps
-        if arc_step.outcome is ArcOutcome.FORCED
-    ]
-
-    assert due_picks
-    assert forced
-
-
 def _in_window(gap: int | None, window: Window) -> bool:
     """Whether the gap falls inside the window."""
 
     return gap is not None and window.min_sessions <= gap <= window.max_sessions
 
 
-@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS, WITH_FILTERS])
-@given(key=UNIFORM_KEYS)
-def test_arc_steps_settle_in_their_windows_and_a_drop_ends_the_arc(
-    pack: LoadedPack, key: ScenarioKey
+def _assert_arc_steps_settle_in_their_windows(
+    base_log: Log, report: GenerationReport, pack: LoadedPack
 ) -> None:
-    base_log, _, report = generate(key, pack, UNIFORM_CONFIG, Uniform())
+    """Each arc step settles once, in its window, and a drop ends its arc."""
 
     ran = {
         (accepted.intent_step.instance, accepted.intent_step.step)
@@ -384,3 +350,29 @@ def test_arc_steps_settle_in_their_windows_and_a_drop_ends_the_arc(
             assert arc_step.gap == window.max_sessions
         else:
             assert _in_window(arc_step.gap, window)
+
+
+@pytest.mark.parametrize("pack", [WITH_CAMERA, WITH_READS, WITH_FILTERS])
+def test_uniform_runs_arcs_for_some_seeds(pack: LoadedPack) -> None:
+    # Else the properties would hold with no arc ever run.
+    due_picks = []
+    forced = []
+    # Uniform mostly picks a due step before its window ends, so a forced
+    # one is rarer and wants many seeds.
+    for seed in range(100):
+        _, chooser_log, report = generate(
+            ScenarioKey(seed, UNIFORM_SESSIONS), pack, UNIFORM_TIERS, Uniform()
+        )
+        due_picks += [
+            pick
+            for pick in chooser_log.picks
+            if pick.chosen.kind is CandidateKind.DUE
+        ]
+        forced += [
+            arc_step
+            for arc_step in report.arc_steps
+            if arc_step.outcome is ArcOutcome.FORCED
+        ]
+
+    assert due_picks
+    assert forced

@@ -5,7 +5,7 @@ from random import Random
 
 from hypothesis import strategies as st
 
-from mbench.config import BenchmarkConfig, Grid, Tiers
+from mbench.config import Tiers
 from mbench.core.folds.registry import (
     Liveness,
     Registry,
@@ -50,14 +50,13 @@ SEEDS = st.integers(min_value=0, max_value=2**64 - 1)
 
 # Bands the synthetic pack can fill under Uniform: the mount codes run out
 # after three telescopes, and the errands bound to them keep the later
-# sessions going. The levels need not be the config's: the key alone says
-# how many sessions.
-UNIFORM_CONFIG = BenchmarkConfig(
-    pack="synthetic",
-    tiers=Tiers(edges=(4, 8, 12, 16), mix=(1, 2, 1)),
-    grid=Grid(num_sessions=(4,)),
+# sessions going.
+UNIFORM_TIERS = Tiers(edges=(4, 8, 12, 16), mix=(1, 2, 1))
+# One session per share of the mix: the fewest the tiers split.
+UNIFORM_SESSIONS = sum(UNIFORM_TIERS.mix)
+UNIFORM_KEYS = st.builds(
+    ScenarioKey, seed=SEEDS, num_sessions=st.just(UNIFORM_SESSIONS)
 )
-UNIFORM_KEYS = st.builds(ScenarioKey, seed=SEEDS, num_sessions=st.just(4))
 
 # Wide enough that a session ends only when the script picks nothing.
 WIDE = (50, 100)
@@ -204,23 +203,6 @@ class Generated:
     offers: list[Offer]
 
 
-def generate_scripted(
-    script: Iterable[Wish],
-    pack: LoadedPack,
-    config: BenchmarkConfig,
-    key: ScenarioKey,
-) -> Generated:
-    """Generate picking as scripted, every wish granted."""
-
-    chooser = Scripted(script)
-
-    outputs = generate(key, pack, config, chooser)
-
-    # A wish left over means the loop stopped before the test meant it to.
-    assert chooser.done
-    return Generated(*outputs, offers=chooser.offers)
-
-
 def generate_in_band(
     script: Iterable[Wish],
     pack: LoadedPack,
@@ -228,18 +210,17 @@ def generate_in_band(
     num_sessions: int = 1,
     seed: int = 1,
 ) -> Generated:
-    """Generate with every session in the band, picking as scripted."""
+    """Generate with every session in the band, every scripted wish granted."""
 
     low, high = band
-    config = BenchmarkConfig(
-        pack="synthetic",
-        tiers=Tiers(edges=(low, high), mix=(1,)),
-        grid=Grid(num_sessions=(1,)),
-    )
+    tiers = Tiers(edges=(low, high), mix=(1,))
+    chooser = Scripted(script)
 
-    return generate_scripted(
-        script, pack, config, ScenarioKey(seed, num_sessions)
-    )
+    outputs = generate(ScenarioKey(seed, num_sessions), pack, tiers, chooser)
+
+    # A wish left over means the loop stopped before the test meant it to.
+    assert chooser.done
+    return Generated(*outputs, offers=chooser.offers)
 
 
 def created(base_log: Log, action_type: str) -> list[InitEvent]:

@@ -35,8 +35,8 @@ from tests.packs.base.pack import (
 )
 from tests.scenario.fixtures import SERVICE_ALL
 from tests.scenario.scripted import (
-    UNIFORM_CONFIG,
     UNIFORM_KEYS,
+    UNIFORM_TIERS,
     First,
     Wish,
     created,
@@ -129,7 +129,7 @@ WITH_SERVICE = load(with_intents(SERVICE_ALL, RETIRE_LIVE))
 def test_expanded_steps_run_in_id_order_and_replay_clean(
     key: ScenarioKey,
 ) -> None:
-    base_log, _, _ = generate(key, WITH_SERVICE, UNIFORM_CONFIG, Uniform())
+    base_log, _, _ = generate(key, WITH_SERVICE, UNIFORM_TIERS, Uniform())
 
     for intent_step in {
         accepted.intent_step

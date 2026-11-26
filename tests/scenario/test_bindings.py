@@ -40,7 +40,7 @@ from tests.packs.base.pack import (
 )
 from tests.packs.base.values import OBSERVING, RETIRED
 from tests.scenario.scripted import (
-    UNIFORM_CONFIG,
+    UNIFORM_TIERS,
     First,
     Generated,
     Offer,
@@ -206,7 +206,7 @@ def test_uniform_picks_an_intent_alike_however_many_bindings_it_has() -> None:
         # Uniform's picks, with what it was offered at each.
         chooser = Recording(Uniform())
         _, chooser_log, _ = generate(
-            ScenarioKey(seed, 8), pack, UNIFORM_CONFIG, chooser
+            ScenarioKey(seed, 8), pack, UNIFORM_TIERS, chooser
         )
 
         for offer, pick in zip(chooser.offers, chooser_log.picks, strict=True):

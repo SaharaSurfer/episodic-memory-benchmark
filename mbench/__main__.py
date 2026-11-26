@@ -4,7 +4,7 @@ from argparse import ArgumentParser, ArgumentTypeError
 from collections.abc import Sequence
 from pathlib import Path
 
-from mbench.config import BadConfig, BenchmarkConfig, load_config
+from mbench.config import BadConfig, BenchmarkConfig, Tiers, load_config
 from mbench.packs.checks.rules import PackLoadError
 from mbench.packs.loader import load
 from mbench.packs.lookup import NotAPack, find_pack
@@ -38,7 +38,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _fail(f"{config_path}: {error}")
 
     seeds = range(options.seeds)
-    batch = [_scenario(key, pack, config) for key in _keys(config, seeds)]
+    batch = [_scenario(key, pack, config.tiers) for key in _keys(config, seeds)]
 
     print(_heading(config, seeds))
     print(render(catalogue(batch, pack)), end="")
@@ -56,12 +56,10 @@ def _keys(config: BenchmarkConfig, seeds: range) -> list[ScenarioKey]:
     ]
 
 
-def _scenario(
-    key: ScenarioKey, pack: LoadedPack, config: BenchmarkConfig
-) -> Scenario:
+def _scenario(key: ScenarioKey, pack: LoadedPack, tiers: Tiers) -> Scenario:
     """The backbone the key decides, as the catalogue report reads it."""
 
-    base_log, _, report = generate(key, pack, config, Uniform())
+    base_log, _, report = generate(key, pack, tiers, Uniform())
 
     return key, base_log, report
 

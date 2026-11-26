@@ -35,6 +35,25 @@ class Tiers:
     # Integer shares of the sessions, one per tier: 1, 2, 1 is 25 / 50 / 25.
     mix: tuple[int, ...]
 
+    def __post_init__(self) -> None:
+        """Refuse tiers no session could be generated in."""
+
+        if not self.mix or any(share < 1 for share in self.mix):
+            raise BadConfig("tiers.mix", "needs one or more positive shares")
+
+        if len(self.edges) != len(self.mix) + 1:
+            raise BadConfig(
+                "tiers.edges",
+                f"needs {len(self.mix) + 1} edges, one more than mix",
+            )
+
+        # With no negative edge and every edge above the one before, the
+        # short band's upper edge is above zero, so a session can say something.
+        if self.edges[0] < 0:
+            raise BadConfig("tiers.edges", "a band starts below zero")
+        if any(low >= high for low, high in pairwise(self.edges)):
+            raise BadConfig("tiers.edges", "not strictly increasing")
+
     def band(self, tier: int) -> Band:
         """The band of the tier at that position, shortest first."""
 
@@ -55,7 +74,7 @@ class Grid:
 
 @dataclass(frozen=True)
 class BenchmarkConfig:
-    """The numbers generation reads and the name of the pack it uses."""
+    """The pack, tiers and grid a batch of scenarios is generated from."""
 
     pack: str
     tiers: Tiers
@@ -64,23 +83,6 @@ class BenchmarkConfig:
     def __post_init__(self) -> None:
         """Refuse numbers no scenario could be generated from."""
 
-        mix = self.tiers.mix
-        if not mix or any(share < 1 for share in mix):
-            raise BadConfig("tiers.mix", "needs one or more positive shares")
-
-        edges = self.tiers.edges
-        if len(edges) != len(mix) + 1:
-            raise BadConfig(
-                "tiers.edges", f"needs {len(mix) + 1} edges, one more than mix"
-            )
-
-        # With no negative edge and every edge above the one before, the
-        # short band's upper edge is above zero, so a session can say something.
-        if edges[0] < 0:
-            raise BadConfig("tiers.edges", "a band starts below zero")
-        if any(low >= high for low, high in pairwise(edges)):
-            raise BadConfig("tiers.edges", "not strictly increasing")
-
         levels = self.grid.num_sessions
         if not levels:
             raise BadConfig("grid.num_sessions", "needs one or more levels")
@@ -88,9 +90,10 @@ class BenchmarkConfig:
             raise BadConfig("grid.num_sessions", "a level is repeated")
 
         if not all(self.tiers.splits(level) for level in levels):
+            shares = sum(self.tiers.mix)
             raise BadConfig(
                 "grid.num_sessions",
-                f"every level must be a positive multiple of {sum(mix)}",
+                f"every level must be a positive multiple of {shares}",
             )
 
 
@@ -109,13 +112,16 @@ def parse_config(text: str) -> BenchmarkConfig:
     tiers = _table(document, "tiers", {"edges", "mix"})
     grid = _table(document, "grid", {"num_sessions"})
 
+    pack = _pack_name(document, "pack")
+    edges = _integers(tiers, "tiers.edges")
+    mix = _integers(tiers, "tiers.mix")
+    num_sessions = _integers(grid, "grid.num_sessions")
+
+    # Every field is read and typed before Tiers checks its own rules.
     return BenchmarkConfig(
-        pack=_pack_name(document, "pack"),
-        tiers=Tiers(
-            edges=_integers(tiers, "tiers.edges"),
-            mix=_integers(tiers, "tiers.mix"),
-        ),
-        grid=Grid(num_sessions=_integers(grid, "grid.num_sessions")),
+        pack=pack,
+        tiers=Tiers(edges=edges, mix=mix),
+        grid=Grid(num_sessions=num_sessions),
     )
 
 
