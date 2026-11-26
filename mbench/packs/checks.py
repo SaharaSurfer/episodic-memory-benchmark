@@ -1,13 +1,13 @@
 import warnings
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Set
+from collections.abc import Iterable, Iterator, Mapping, Set
 from dataclasses import dataclass
 from enum import Enum
 from itertools import chain, product
 from string import Formatter
-from typing import Any, Self, assert_never
+from typing import Any, assert_never
 
-from mbench.core.dates import DateConstraint, feasible
+from mbench.core.dates import eta_can_be_met
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.log import CONTEST, READ
 from mbench.core.values import samplers
@@ -17,6 +17,7 @@ from mbench.core.values.rendering import can_say, needs_writing_date, say
 from mbench.core.values.samplers import Block
 from mbench.packs.declared import (
     ANY,
+    AnyType,
     Created,
     Dialogue,
     DisclosureStep,
@@ -37,6 +38,12 @@ from mbench.packs.declared import (
     Wording,
 )
 from mbench.packs.personas import MalformedPersonaFile, Persona, read_personas
+from mbench.packs.resolved import (
+    ResolvedIntent,
+    ResolvedPack,
+    declares_window,
+    role_types,
+)
 from mbench.packs.sampler_trees import (
     Copied,
     Given,
@@ -54,20 +61,14 @@ from mbench.packs.spec import (
     ByType,
     Copy,
     CopyLink,
-    Framing,
     FromValue,
     Gate,
     InitAction,
     MutateAction,
     SourceKind,
-    Speaker,
-    Then,
-    default_source,
     owners_speakers,
 )
 
-# Per type, the ActionTypes the loader derives from its block.
-type ActionsByType = Mapping[str, tuple[ActionType, ...]]
 # Per speaker id, the personas its file holds.
 type PersonasBySpeaker = Mapping[str, tuple[Persona, ...]]
 
@@ -297,75 +298,12 @@ class PackLoadWarning(UserWarning):
         super().__init__(str(failure))
 
 
-@dataclass(frozen=True)
-class _ResolvedPack:
-    """A pack past name resolution, with the lookups its checks share.
-
-    Its names are resolved, so a type, INIT or relation the pack names is
-    declared, once: the checks index `blocks` and `inits` without guards.
-    Its persona files are parsed, so `personas` holds each speaker's
-    personas by speaker id.
-    """
-
-    pack: Pack
-    actions: ActionsByType
-    personas: PersonasBySpeaker
-    blocks: Mapping[str, TypeBlock]
-    # Every ActionType by name, and the INITs among them.
-    action_types: Mapping[str, ActionType]
-    inits: Mapping[str, InitAction]
-
-    def __post_init__(self) -> None:
-        """Hold the ActionTypes, personas and lookups read-only."""
-
-        freeze_fields(self)
-
-    @classmethod
-    def of(
-        cls,
-        pack: Pack,
-        actions: ActionsByType,
-        personas: PersonasBySpeaker,
-    ) -> Self:
-        """The pack, its ActionTypes and personas, and lookups over them."""
-
-        action_types = {
-            action.name: action
-            for typed in actions.values()
-            for action in typed
-        }
-
-        return cls(
-            pack=pack,
-            actions=actions,
-            personas=personas,
-            blocks={block.name: block for block in pack.types},
-            action_types=action_types,
-            inits={init.name: init for init in _inits(action_types.values())},
-        )
-
-
-def check_pack(
-    pack: Pack, derive: Callable[[TypeBlock], Iterable[ActionType]]
-) -> ActionsByType:
-    """Refuse a pack breaking a rule, warn of the rest, return ActionTypes."""
-
-    # The checks and the derivation read resolved names, so a dangling one,
-    # a type name given twice, or a persona file the pack lacks, stops the
-    # load first.
-    personas = _resolve_names(pack)
-    # Derived once, so the checks and the loaded pack read the same writes.
-    actions = {block.name: tuple(derive(block)) for block in pack.types}
-    resolved = _ResolvedPack.of(pack, actions, personas)
-    _run_checks(resolved)
-    _run_warnings(resolved)
-
-    return actions
-
-
-def _resolve_names(pack: Pack) -> dict[str, tuple[Persona, ...]]:
+def resolve_names(pack: Pack) -> PersonasBySpeaker:
     """Refuse a pack naming anything it lacks or twice; return its personas."""
 
+    # A dangling name, a type name given twice, or a persona file the pack
+    # lacks stops the load first: the derivations and the checks read
+    # resolved names.
     personas, persona_failures = _read_personas(pack)
     _refuse(
         chain(
@@ -381,7 +319,14 @@ def _resolve_names(pack: Pack) -> dict[str, tuple[Persona, ...]]:
     return personas
 
 
-def _run_checks(resolved: _ResolvedPack) -> None:
+def check(resolved: ResolvedPack, personas: PersonasBySpeaker) -> None:
+    """Refuse a resolved pack breaking a rule, and warn of the rest."""
+
+    _run_checks(resolved, personas)
+    _run_warnings(resolved)
+
+
+def _run_checks(resolved: ResolvedPack, personas: PersonasBySpeaker) -> None:
     """Refuse a pack, its names resolved, that breaks a structural rule."""
 
     _refuse(
@@ -396,7 +341,7 @@ def _run_checks(resolved: _ResolvedPack) -> None:
             _branch_failures(resolved),
             _step_only_failures(resolved),
             _first_value_failures(resolved),
-            _persona_name_failures(resolved),
+            _persona_name_failures(resolved, personas),
             _wording_failures(resolved),
             _anchorless_failures(resolved),
             _window_failures(resolved),
@@ -416,7 +361,7 @@ def _run_checks(resolved: _ResolvedPack) -> None:
     )
 
 
-def _run_warnings(resolved: _ResolvedPack) -> None:
+def _run_warnings(resolved: ResolvedPack) -> None:
     """Warn of each way a pack that passed its checks differs from the usual."""
 
     found = chain(
@@ -429,8 +374,8 @@ def _run_warnings(resolved: _ResolvedPack) -> None:
     )
 
     for failure in found:
-        # Past this function, `check_pack` and the loader, so the warning
-        # points at the line loading the pack.
+        # Past this function, `check` and the loader, so the warning points
+        # at the line loading the pack.
         warnings.warn(PackLoadWarning(failure), stacklevel=4)
 
 
@@ -515,7 +460,8 @@ def _undeclared_names(pack: Pack) -> Iterator[Failure]:
         sources={source.id for source in pack.dialogue.sources},
     )
     for intent in pack.intents:
-        yield from _intent_failures(intent, blocks, declared)
+        role_blocks = _role_blocks(role_types(intent, pack), blocks)
+        yield from _intent_failures(intent, role_blocks, blocks, declared)
 
     for entity_type in pack.live_caps:
         if entity_type not in blocks:
@@ -629,12 +575,14 @@ class _IntentNames:
 
 
 def _intent_failures(
-    intent: Intent, blocks: Mapping[str, TypeBlock], declared: _IntentNames
+    intent: Intent,
+    role_blocks: Mapping[str, tuple[TypeBlock, ...]],
+    blocks: Mapping[str, TypeBlock],
+    declared: _IntentNames,
 ) -> Iterator[Failure]:
     """The undeclared types, links, roles, actors and sources of an intent."""
 
     created = set(intent.created())
-    role_blocks = _role_blocks(intent, blocks)
 
     # An `of` reads a binding made before its own role's.
     earlier: set[str] = set()
@@ -724,30 +672,18 @@ def _value_failures(
 
 
 def _role_blocks(
-    intent: Intent, blocks: Mapping[str, TypeBlock]
+    types: Mapping[str, str | AnyType], blocks: Mapping[str, TypeBlock]
 ) -> dict[str, tuple[TypeBlock, ...]]:
     """Per role of a declared type, the type blocks its entity may be of."""
 
-    found: dict[str, tuple[TypeBlock, ...]] = {}
-
-    for name, role in intent.roles.items():
-        if isinstance(role, Created):
-            continue
-        if role.entity_type is ANY:
-            found[name] = tuple(blocks.values())
-        elif role.entity_type in blocks:
-            found[name] = (blocks[role.entity_type],)
-
-    # A created role is of the type the first INIT creating it makes, once
-    # that INIT resolves; a role also declared keeps its declared type.
-    makers = {
-        init.name: block for block in blocks.values() for init in block.inits
+    # A role of any type may be of every type the pack declares.
+    return {
+        name: tuple(blocks.values())
+        if entity_type is ANY
+        else (blocks[entity_type],)
+        for name, entity_type in types.items()
+        if entity_type is ANY or entity_type in blocks
     }
-    for step in intent.every_step():
-        if isinstance(step, InitStep) and step.action_type in makers:
-            found.setdefault(step.creates, (makers[step.action_type],))
-
-    return found
 
 
 def _read_relation(step: IntentStep) -> str | None:
@@ -789,17 +725,18 @@ def _missing(names: Iterable[str], declared: Set[str]) -> Iterator[str]:
     return (name for name in names if name not in declared)
 
 
-def _window_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _window_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each step whose window is malformed, or sits inside an alternative."""
 
-    for intent in resolved.pack.intents:
+    for resolved_intent in resolved.intents.values():
+        intent = resolved_intent.intent
         for number, step in enumerate(intent.steps):
             where = (intent.name, f"step {number}")
-            if not _window_well_formed(step, first=number == 0):
+            if number in resolved_intent.malformed:
                 yield Failure(Check.WINDOW_WELL_FORMED, where)
 
             for place, inner in _alternative_steps(step):
-                if not _unwindowed(inner):
+                if declares_window(inner):
                     yield Failure(Check.WINDOW_WELL_FORMED, (*where, *place))
 
 
@@ -816,29 +753,7 @@ def _alternative_steps(
             yield (f"alternative {index}", f"step {number}"), inner
 
 
-def _unwindowed(step: IntentStep) -> bool:
-    """Whether the step has no window, no `then` and no bounded ETA."""
-
-    # An ETA with no bound is no ETA, so it needs no window.
-    return (
-        step.after is None
-        and step.then is None
-        and step.eta in (None, (None, None))
-    )
-
-
-def _window_well_formed(step: IntentStep, first: bool) -> bool:
-    """Whether the step's window, ETA and `then` fit together and its place."""
-
-    if step.after is None:
-        return _unwindowed(step)
-
-    fewest, most = step.after
-
-    return step.then is not None and not first and 1 <= fewest <= most
-
-
-def _one_of_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _one_of_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each `one_of` with no alternative, and each empty or unweighted one."""
 
     for intent in resolved.pack.intents:
@@ -858,7 +773,7 @@ def _one_of_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
                     )
 
 
-def _created_before_use_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _created_before_use_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each use of a created role that no earlier step may have created."""
 
     for intent in resolved.pack.intents:
@@ -901,13 +816,12 @@ def _unmade_uses(
         made.add(step.creates)
 
 
-def _eta_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _eta_read_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each ETA reading a relation not a `DayOffset`, or of no role."""
 
-    blocks = resolved.blocks
-
-    for intent in resolved.pack.intents:
-        role_blocks = _role_blocks(intent, blocks)
+    for resolved_intent in resolved.intents.values():
+        intent = resolved_intent.intent
+        role_blocks = _role_blocks(resolved_intent.role_types, resolved.blocks)
         for number, step in enumerate(intent.steps):
             relation = _read_relation(step)
             if relation is None:
@@ -937,49 +851,29 @@ def _eta_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
                 )
 
 
-def _date_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _date_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each windowed step whose ETA its own window can't meet."""
 
-    for intent in resolved.pack.intents:
-        for number, step in enumerate(intent.steps):
-            # A malformed window places the step nowhere; the window check
-            # reports it.
-            if not _window_well_formed(step, first=number == 0):
+    for resolved_intent in resolved.intents.values():
+        windows, etas = resolved_intent.windows, resolved_intent.etas
+        # A malformed window has none, so its step is skipped; the window
+        # check reports it.
+        for number, (window, eta) in enumerate(zip(windows, etas, strict=True)):
+            if window is None or eta is None:
                 continue
 
-            if not _eta_fits_window(step):
+            # An ETA ties a step only to the step before it, and the
+            # sessions between two steps only to each other, so an intent's
+            # dates can be met iff each step's can, judged alone from the
+            # session before it, where generation may have to place it.
+            if not eta_can_be_met(eta, previous=1, session=window.placed(1)):
                 yield Failure(
-                    Check.DATES_CAN_BE_MET, (intent.name, f"step {number}")
+                    Check.DATES_CAN_BE_MET,
+                    (resolved_intent.intent.name, f"step {number}"),
                 )
 
 
-def _eta_fits_window(step: IntentStep) -> bool:
-    """Whether the step's ETA can be met where its window places it."""
-
-    if step.after is None or step.eta is None:
-        return True
-
-    # An ETA ties a step only to the step before it, and the sessions
-    # between two steps only to each other, so an intent's dates can be met
-    # iff each step's can, judged alone from the session before it.
-    fewest, most = step.after
-    sessions_after = most if step.then is Then.FORCE else fewest
-    placed = sessions_after + 1
-    lo, hi = step.eta
-    chain = (
-        DateConstraint(session, session + 1, lower=1)
-        for session in range(1, placed)
-    )
-    # A missing or `from_value` lower bound adds none; the chain already
-    # keeps the sessions in order.
-    eta = DateConstraint(
-        1, placed, lower=lo if isinstance(lo, int) else 0, upper=hi
-    )
-
-    return feasible(placed, (*chain, eta))
-
-
-def _each_type_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _each_type_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each `Each` role left open to any type."""
 
     for intent in resolved.pack.intents:
@@ -988,7 +882,7 @@ def _each_type_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
                 yield Failure(Check.EACH_ROLE_HAS_A_TYPE, (intent.name, name))
 
 
-def _endpoint_filter_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _endpoint_filter_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each checked link of an INIT step whose role's filter can't be named."""
 
     for intent in resolved.pack.intents:
@@ -1012,15 +906,15 @@ def _endpoint_filter_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
                     )
 
 
-def _step_fit_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _step_fit_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each event step whose kind, referent or links don't fit its type."""
 
-    for intent in resolved.pack.intents:
-        role_types = _role_types(intent, resolved.blocks)
-        for where, step in _placed_steps(intent):
+    for resolved_intent in resolved.intents.values():
+        types = _role_types(resolved_intent, resolved.blocks)
+        for where, step in _placed_steps(resolved_intent.intent):
             if isinstance(step, InitStep | MutateStep):
                 action = resolved.action_types[step.action_type]
-                yield from _unfit(where, step, action, role_types, resolved)
+                yield from _unfit(where, step, action, types, resolved)
 
 
 def _unfit(
@@ -1028,7 +922,7 @@ def _unfit(
     step: InitStep | MutateStep,
     action: ActionType,
     role_types: Mapping[str, frozenset[str]],
-    resolved: _ResolvedPack,
+    resolved: ResolvedPack,
 ) -> Iterator[Failure]:
     """The ways the step doesn't fit its ActionType, one failure each."""
 
@@ -1060,13 +954,15 @@ def _unfit(
 
 
 def _role_types(
-    intent: Intent, blocks: Mapping[str, TypeBlock]
+    resolved_intent: ResolvedIntent, blocks: Mapping[str, TypeBlock]
 ) -> dict[str, frozenset[str]]:
     """Per role of a known type, the types its entity may be of."""
 
+    intent = resolved_intent.intent
     found: dict[str, frozenset[str]] = {}
 
-    for name, candidates in _role_blocks(intent, blocks).items():
+    candidates_by_role = _role_blocks(resolved_intent.role_types, blocks)
+    for name, candidates in candidates_by_role.items():
         role = intent.roles.get(name)
         # An `Each` role left open is the `Each` type check's to report.
         if isinstance(role, Each) and role.entity_type is ANY:
@@ -1084,15 +980,20 @@ def _role_types(
     return found
 
 
-def _double_write_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _double_write_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each (role, relation) pair a step group writes twice, once each."""
 
-    for intent in resolved.pack.intents:
-        for number, group in enumerate(_step_groups(intent)):
+    # A step declaring any part of a window was meant for a later session,
+    # so it starts a group even if the window is malformed: a malformed
+    # window is the window check's alone to report.
+    for resolved_intent in resolved.intents.values():
+        intent = resolved_intent.intent
+        for number, group in enumerate(resolved_intent.step_groups):
             doubled = set[tuple[str, str]]()
             # Only one alternative of each `one_of` runs, so the steps of
             # every choice are counted apart.
-            for steps in product(*map(_choices, group)):
+            choices = (_choices(intent.steps[step]) for step in group)
+            for steps in product(*choices):
                 writes = Counter(
                     pair
                     for chosen in steps
@@ -1108,21 +1009,6 @@ def _double_write_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
                 )
 
 
-def _step_groups(intent: Intent) -> list[list[IntentStep]]:
-    """The intent's steps, split where a windowed step waits for a session."""
-
-    groups: list[list[IntentStep]] = []
-
-    # A step declaring any part of a window was meant for a later session,
-    # so a malformed window is the window check's alone to report.
-    for step in intent.steps:
-        if not _unwindowed(step) or not groups:
-            groups.append([])
-        groups[-1].append(step)
-
-    return groups
-
-
 def _choices(step: IntentStep) -> tuple[tuple[Step, ...], ...]:
     """The steps that may run for this one: one alternative's, or itself."""
 
@@ -1133,7 +1019,7 @@ def _choices(step: IntentStep) -> tuple[tuple[Step, ...], ...]:
     return ((step,),)
 
 
-def _writes(step: Step, resolved: _ResolvedPack) -> Iterator[tuple[str, str]]:
+def _writes(step: Step, resolved: ResolvedPack) -> Iterator[tuple[str, str]]:
     """The (role, relation) pairs the step writes, none for a READ."""
 
     if not isinstance(step, InitStep | MutateStep):
@@ -1148,7 +1034,7 @@ def _writes(step: Step, resolved: _ResolvedPack) -> Iterator[tuple[str, str]]:
             yield step.referent, relation
 
 
-def _live_cap_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _live_cap_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each type whose live-cap range is empty or allows no entity."""
 
     for entity_type, bounds in resolved.pack.live_caps.items():
@@ -1160,7 +1046,7 @@ def _live_cap_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
             yield Failure(Check.LIVE_CAP_RANGE_WELL_FORMED, (entity_type,))
 
 
-def _unused_action_type_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _unused_action_type_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each ActionType no intent's event step names, in a behaviour pack."""
 
     # A pack with no behaviour block, such as a test fixture, has no errands
@@ -1181,7 +1067,7 @@ def _unused_action_type_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
                 yield Failure(Check.EVERY_ACTION_TYPE_USED, (action.name,))
 
 
-def _grid_cell_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _grid_cell_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each way a behaviour pack can build no conflict, so no grid cell."""
 
     pack = resolved.pack
@@ -1199,97 +1085,20 @@ def _grid_cell_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
             ("no pair of sources has equal authority",),
         )
 
-    owners = owners_speakers(_speakers(pack), pack.dialogue.owner)
+    owners = owners_speakers(resolved.speakers, pack.dialogue.owner)
     # A conflict is drawn between two writers of one value relation, and
     # every MUTATE writes one, a status move included.
-    framed = framings(pack, resolved.action_types)
     contestable = any(
         framing.source not in owners
         for action in resolved.action_types.values()
         if isinstance(action, MutateAction)
-        for framing in framed[action.name]
+        for framing in resolved.framings[action.name]
     )
     if not contestable:
         yield Failure(
             Check.EVERY_GRID_CELL_BUILDABLE,
             ("no value relation is stated by another source",),
         )
-
-
-def framings(
-    pack: Pack, action_names: Iterable[str]
-) -> Mapping[str, tuple[Framing, ...]]:
-    """Per ActionType, the distinct ways the pack's intent steps frame it."""
-
-    # Read only past name resolution, so every step's ActionType is named.
-    # Dicts as ordered sets, so the framings keep the order first written.
-    found: dict[str, dict[Framing, None]] = {name: {} for name in action_names}
-    dialogue = pack.dialogue
-    speakers = tuple(_speakers(pack))
-
-    # A READ is the core's, so a `DisclosureStep` frames no ActionType.
-    for intent in pack.intents:
-        for step in intent.every_step():
-            if isinstance(step, InitStep | MutateStep):
-                source = default_source(
-                    step.initiator, step.source, speakers, dialogue.sources
-                )
-                framing = Framing(step.initiator, source)
-                found[step.action_type][framing] = None
-
-    return {name: tuple(group) for name, group in found.items()}
-
-
-def _speakers(pack: Pack) -> Iterator[Speaker]:
-    """The pack's speakers as the core reads them: an id and an actor."""
-
-    for speaker in pack.dialogue.speakers:
-        yield Speaker(speaker.id, speaker.represents)
-
-
-def terminal_statuses(
-    status: str | None, actions: Iterable[ActionType]
-) -> frozenset[ValueClass]:
-    """The statuses a type's actions can reach but never leave."""
-
-    reached, left = _reached_and_left(status, actions)
-
-    return reached - left
-
-
-def _type_statuses(
-    status: str | None, actions: Iterable[ActionType]
-) -> frozenset[ValueClass]:
-    """Every status a type's actions start an entity at, reach or leave."""
-
-    reached, left = _reached_and_left(status, actions)
-
-    return reached | left
-
-
-def _reached_and_left(
-    status: str | None, actions: Iterable[ActionType]
-) -> tuple[frozenset[ValueClass], frozenset[ValueClass]]:
-    """The statuses a type's INITs and moves reach, and those moves leave."""
-
-    if status is None:
-        return frozenset(), frozenset()
-
-    reached = set[ValueClass]()
-    left = set[ValueClass]()
-    for action in actions:
-        if isinstance(action, InitAction) and status in action.fixes:
-            reached.add(action.fixes[status])
-        # A move fixes the status it writes, and gates on those it leaves.
-        elif (
-            isinstance(action, MutateAction)
-            and action.relation == status
-            and action.fixes is not None
-        ):
-            reached.add(action.fixes)
-            left |= action.gate[status]
-
-    return frozenset(reached), frozenset(left)
 
 
 # Per type a role's entity may be of, the statuses it may hold; None for a
@@ -1357,14 +1166,14 @@ class _StatusWalk:
     dead: tuple[str, ...] | None
 
 
-def _status_walks(resolved: _ResolvedPack) -> Iterator[_StatusWalk]:
+def _status_walks(resolved: ResolvedPack) -> Iterator[_StatusWalk]:
     """The status walk of each intent, in order."""
 
     for intent in resolved.pack.intents:
         yield _status_walk(intent, resolved)
 
 
-def _status_walk(intent: Intent, resolved: _ResolvedPack) -> _StatusWalk:
+def _status_walk(intent: Intent, resolved: ResolvedPack) -> _StatusWalk:
     """Walk the intent's steps in order, until one no choice gets through."""
 
     walked = _Walked(_bound_statuses(intent, resolved))
@@ -1396,13 +1205,14 @@ def _status_walk(intent: Intent, resolved: _ResolvedPack) -> _StatusWalk:
 
 
 def _bound_statuses(
-    intent: Intent, resolved: _ResolvedPack
+    intent: Intent, resolved: ResolvedPack
 ) -> dict[str, _HeldStatuses]:
     """Per role bound at the start, the statuses its filter lets it hold."""
 
+    resolved_intent = resolved.intents[intent.name]
     held: dict[str, _HeldStatuses] = {}
 
-    for name, types in _role_types(intent, resolved.blocks).items():
+    for name, types in _role_types(resolved_intent, resolved.blocks).items():
         role = intent.roles.get(name)
         if not isinstance(role, Existing | Each):
             continue
@@ -1416,7 +1226,7 @@ def _bound_statuses(
 
 
 def _filtered_statuses(
-    where: Where | None, entity_type: str, resolved: _ResolvedPack
+    where: Where | None, entity_type: str, resolved: ResolvedPack
 ) -> frozenset[ValueClass] | None:
     """The statuses of the type the filter passes, None if it has none."""
 
@@ -1424,19 +1234,19 @@ def _filtered_statuses(
     if status is None:
         return None
 
-    actions = resolved.actions[entity_type]
+    statuses = resolved.statuses[entity_type]
     if where is None:
-        return _type_statuses(status, actions)
+        return statuses
 
-    allowed = where.values.get(status, _type_statuses(status, actions))
+    allowed = where.values.get(status, statuses)
     if where.live:
-        allowed -= terminal_statuses(status, actions)
+        allowed -= resolved.terminal[entity_type]
 
     return allowed
 
 
 def _walk_steps(
-    steps: Iterable[Step], walked: _Walked, resolved: _ResolvedPack
+    steps: Iterable[Step], walked: _Walked, resolved: ResolvedPack
 ) -> _Walked | None:
     """Where walking the steps in order leaves each role, None if stuck."""
 
@@ -1450,7 +1260,7 @@ def _walk_steps(
 
 
 def _walk_step(
-    step: Step, walked: _Walked, resolved: _ResolvedPack
+    step: Step, walked: _Walked, resolved: ResolvedPack
 ) -> _Walked | None:
     """Where the step leaves each role, None if a status gate can't pass."""
 
@@ -1509,7 +1319,7 @@ def _walk_step(
 
 
 def _gated(
-    held: _HeldStatuses, gate: Gate, resolved: _ResolvedPack
+    held: _HeldStatuses, gate: Gate, resolved: ResolvedPack
 ) -> _HeldStatuses | None:
     """The statuses left once the gate's status condition passes, if it can."""
 
@@ -1540,7 +1350,7 @@ def _admitted(
     return statuses & gate[status]
 
 
-def _dead_one_of_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _dead_one_of_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each `one_of` no alternative of which the status walk gets through."""
 
     for walk in _status_walks(resolved):
@@ -1548,7 +1358,7 @@ def _dead_one_of_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
             yield Failure(Check.ONE_OF_HAS_A_WALKABLE_ALTERNATIVE, walk.dead)
 
 
-def _stuck_status_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _stuck_status_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each status the walk reaches from an entry with no way to a terminal."""
 
     walks = [walk.walked for walk in _status_walks(resolved)]
@@ -1566,7 +1376,7 @@ def _stuck_status_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
             for entity_type, status in entries
             if entity_type == block.name
         }
-        terminal = terminal_statuses(block.status, resolved.actions[block.name])
+        terminal = resolved.terminal[block.name]
 
         reached = _reachable(starts, moves)
         stuck = {
@@ -1695,7 +1505,7 @@ def _read_personas(
     return personas, failures
 
 
-def _recipe_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _recipe_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each relation set never, twice or by the wrong means, once each."""
 
     pack = resolved.pack
@@ -1773,7 +1583,7 @@ def _inits(actions: Iterable[ActionType]) -> Iterator[InitAction]:
     return (action for action in actions if isinstance(action, InitAction))
 
 
-def _anchor_writer_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _anchor_writer_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each anchor part that some ActionType extends."""
 
     pack, actions = resolved.pack, resolved.actions
@@ -1784,7 +1594,7 @@ def _anchor_writer_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
             yield Failure(Check.NO_WRITER_ON_ANCHOR, (block.name, part))
 
 
-def _derived_writer_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _derived_writer_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each relation some INIT derives and some ActionType extends."""
 
     pack, actions = resolved.pack, resolved.actions
@@ -1803,7 +1613,7 @@ def _derived_writer_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
             yield Failure(Check.NO_WRITER_ON_DERIVED, (block.name, relation))
 
 
-def _day_offset_writer_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _day_offset_writer_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each relation of class `DayOffset` that some ActionType extends."""
 
     pack, actions = resolved.pack, resolved.actions
@@ -1816,7 +1626,7 @@ def _day_offset_writer_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
                 )
 
 
-def _action_name_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _action_name_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each ActionType name given twice or taken from the core, once each."""
 
     pack = resolved.pack
@@ -1831,7 +1641,7 @@ def _action_name_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
         yield Failure(Check.DISTINCT_ACTION_TYPE_NAMES, (name,))
 
 
-def _wording_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _wording_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each ActionType, relation, type or actor the wording can't say."""
 
     pack = resolved.pack
@@ -1891,7 +1701,7 @@ def _slots(template: str) -> set[str]:
         return set()
 
 
-def _anchorless_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _anchorless_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each type with no anchor parts."""
 
     pack = resolved.pack
@@ -1901,13 +1711,13 @@ def _anchorless_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
             yield Failure(Check.ANCHOR_ON_EVERY_TYPE, (block.name,))
 
 
-def _sampler_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _sampler_read_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each read of a relation not set by the time its sampler draws."""
 
     return chain(_first_read_failures(resolved), _step_read_failures(resolved))
 
 
-def _first_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _first_read_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each read of a relation its INIT has not set before the draw."""
 
     pack, inits = resolved.pack, resolved.inits
@@ -1925,7 +1735,7 @@ def _first_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
             )
 
 
-def _step_read_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _step_read_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each read, by a step sampler, of a relation its type lacks."""
 
     pack, blocks = resolved.pack, resolved.blocks
@@ -1946,7 +1756,7 @@ def _reads(sampler: Block[Any]) -> set[str]:
     return {read.relation for read in reads(sampler)}
 
 
-def _pool_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _pool_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each pool a sampler names that is missing or of another class."""
 
     pack, blocks, inits = resolved.pack, resolved.blocks, resolved.inits
@@ -1981,7 +1791,7 @@ def _pool_holds(values: Values, name: str, cls: type[ValueClass]) -> bool:
     return pool is not None and pool.cls is cls
 
 
-def _branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _branch_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each value a `ByValue` can meet with no branch, and each open read."""
 
     return chain(
@@ -1989,7 +1799,7 @@ def _branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     )
 
 
-def _first_branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _first_branch_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each value a first-value `ByValue` can meet with no branch for it."""
 
     for broken in _first_branch_gaps(resolved).values():
@@ -1998,7 +1808,7 @@ def _first_branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
 
 
 def _first_branch_gaps(
-    resolved: _ResolvedPack,
+    resolved: ResolvedPack,
 ) -> dict[tuple[str, str], set[tuple[str, ...]]]:
     """Each first-value sampler's `ByValue` gaps, keyed as `init_samplers`."""
 
@@ -2061,7 +1871,7 @@ def _starts_at(
     return held
 
 
-def _step_branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _step_branch_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each value a step `ByValue` can meet with no branch, each open read."""
 
     for broken in _step_branch_gaps(resolved).values():
@@ -2070,7 +1880,7 @@ def _step_branch_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
 
 
 def _step_branch_gaps(
-    resolved: _ResolvedPack,
+    resolved: ResolvedPack,
 ) -> dict[tuple[str, str], set[tuple[str, ...]]]:
     """Each step sampler's `ByValue` gaps, keyed as `step_samplers`."""
 
@@ -2112,7 +1922,7 @@ def _step_branch_gaps(
     return gaps
 
 
-def _step_only_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _step_only_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each first-value sampler with a `Step`, each step one with a `Range`."""
 
     pack = resolved.pack
@@ -2128,7 +1938,9 @@ def _step_only_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
             )
 
 
-def _persona_name_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _persona_name_failures(
+    resolved: ResolvedPack, personas: PersonasBySpeaker
+) -> Iterator[Failure]:
     """Each persona named as a pool member or inline option is said."""
 
     pack = resolved.pack
@@ -2143,7 +1955,7 @@ def _persona_name_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
     }
 
     for speaker in pack.dialogue.speakers:
-        for persona in resolved.personas[speaker.id]:
+        for persona in personas[speaker.id]:
             if persona.name.casefold() in rendered:
                 yield Failure(
                     Check.PERSONA_NAMED_LIKE_A_VALUE,
@@ -2183,7 +1995,7 @@ def _held_at_step(
     return held
 
 
-def _first_value_failures(resolved: _ResolvedPack) -> Iterator[Failure]:
+def _first_value_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each first value of a stepped relation off its `Step`'s points."""
 
     pack, actions, blocks = resolved.pack, resolved.actions, resolved.blocks

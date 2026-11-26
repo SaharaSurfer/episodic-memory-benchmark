@@ -277,6 +277,26 @@ class Window:
     max_sessions: int
     then: Then
 
+    def first_session(self, previous: int) -> int:
+        """The window's first session, after the previous step's."""
+
+        return previous + self.min_sessions
+
+    def last_session(self, previous: int) -> int:
+        """The window's last session, after the previous step's."""
+
+        return previous + self.max_sessions
+
+    def placed(self, previous: int) -> int:
+        """The session scenario generation may have to run the step in."""
+
+        # An obligation unrun by its last session is run there; an option
+        # may be taken as early as its first, and dropped after that.
+        if self.then is Then.FORCE:
+            return self.last_session(previous)
+
+        return self.first_session(previous)
+
 
 @dataclass(frozen=True)
 class FromValue:
@@ -408,6 +428,21 @@ class LoadedOneOf:
 type LoadedIntentStep = LoadedStep | LoadedOneOf
 
 
+def step_groups(starts: Iterable[bool]) -> tuple[tuple[int, ...], ...]:
+    """The step numbers landing in each session, given which steps wait."""
+
+    groups: list[list[int]] = []
+
+    # A step waiting for a later session starts a group; any other runs
+    # with the step before it.
+    for number, start in enumerate(starts):
+        if start or not groups:
+            groups.append([])
+        groups[-1].append(number)
+
+    return tuple(tuple(group) for group in groups)
+
+
 @dataclass(frozen=True)
 class LoadedIntent:
     """A named errand: its roles by name and its steps in order."""
@@ -426,16 +461,8 @@ class LoadedIntent:
     def step_groups(self) -> tuple[tuple[int, ...], ...]:
         """The step numbers landing in each session the intent runs in."""
 
-        groups: list[list[int]] = []
-
-        # A windowed step waits for a later session; any other runs with
-        # the step before it.
-        for number, step in enumerate(self.steps):
-            if step.window is not None or not groups:
-                groups.append([])
-            groups[-1].append(number)
-
-        return tuple(tuple(group) for group in groups)
+        # A windowed step waits for a later session.
+        return step_groups(step.window is not None for step in self.steps)
 
     def forced_tail(self, group: int) -> tuple[int, ...]:
         """The `FORCE` step groups from the group on, up to the first `DROP`."""

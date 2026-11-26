@@ -1,35 +1,24 @@
 from collections.abc import Iterator, Mapping
 
-from mbench.core.values.protocol import ValueClass
-from mbench.packs.checks import check_pack, framings, terminal_statuses
+from mbench.packs.checks import check, resolve_names
 from mbench.packs.declared import (
     ANY,
+    AnyType,
     Created,
     DisclosureStep,
     Each,
-    Existing,
-    Fixed,
-    Init,
     InitStep,
-    Intent,
-    IntentStep,
     LiveCapBounds,
-    Move,
     MutateStep,
     OneOf,
     Pack,
-    Sampled,
     Step,
     TypeBlock,
 )
+from mbench.packs.resolved import ResolvedIntent, ResolvedPack
 from mbench.packs.spec import (
-    ActionType,
-    ByType,
-    Copy,
-    CopyLink,
     EntityType,
     Eta,
-    InitAction,
     LiveCapRange,
     LoadedAlt,
     LoadedDisclosureStep,
@@ -41,49 +30,38 @@ from mbench.packs.spec import (
     LoadedPack,
     LoadedRole,
     LoadedStep,
-    MutateAction,
     RoleFilter,
-    Speaker,
     Window,
 )
 
 
 def load(pack: Pack) -> LoadedPack:
-    """The pack as the core reads it, its ActionTypes derived."""
+    """The pack as the core reads it, once it passes its load checks."""
 
-    actions = check_pack(pack, _action_types)
+    personas = resolve_names(pack)
+    resolved = ResolvedPack.of(pack)
+    check(resolved, personas)
 
-    entity_types = [
-        _entity_type(block, actions[block.name]) for block in pack.types
-    ]
-    action_types = [action for typed in actions.values() for action in typed]
-    # Per INIT, the type of the entity it makes.
-    init_types = {
-        action.name: action.referent_type
-        for action in action_types
-        if isinstance(action, InitAction)
-    }
     dialogue = pack.dialogue
-    speakers = {
-        speaker.id: Speaker(speaker.id, speaker.represents)
-        for speaker in dialogue.speakers
-    }
 
     return LoadedPack(
-        entity_types={entity.name: entity for entity in entity_types},
-        action_types={action.name: action for action in action_types},
+        entity_types={
+            block.name: _entity_type(block, resolved) for block in pack.types
+        },
+        action_types=resolved.action_types,
         actors={actor.name: actor for actor in dialogue.actors},
-        speakers=speakers,
+        speakers={speaker.id: speaker for speaker in resolved.speakers},
         sources={source.id: source for source in dialogue.sources},
         owner=dialogue.owner,
         role_filters={
             role_filter.name: role_filter
-            for intent in pack.intents
-            for role_filter in _role_filters(intent, init_types)
+            for intent in resolved.intents.values()
+            for role_filter in _role_filters(intent)
         },
-        framings=framings(pack, (action.name for action in action_types)),
+        framings=resolved.framings,
         intents={
-            intent.name: _loaded_intent(intent) for intent in pack.intents
+            name: _loaded_intent(intent)
+            for name, intent in resolved.intents.items()
         },
         live_caps={
             entity_type: _live_cap_range(bounds)
@@ -104,104 +82,33 @@ def _live_cap_range(bounds: LiveCapBounds) -> LiveCapRange:
     return LiveCapRange(lo, hi)
 
 
-def _entity_type(
-    block: TypeBlock, actions: tuple[ActionType, ...]
-) -> EntityType:
+def _entity_type(block: TypeBlock, resolved: ResolvedPack) -> EntityType:
     """The type's relations with their classes, links, anchor and statuses."""
 
     return EntityType(
         block.name,
         relations={name: rel.cls for name, rel in block.relations.items()},
         status=block.status,
-        terminal=terminal_statuses(block.status, actions),
+        terminal=resolved.terminal[block.name],
         links=block.links,
         anchor=block.anchor,
         nameable=block.nameable,
     )
 
 
-def _action_types(block: TypeBlock) -> Iterator[ActionType]:
-    """The MUTATEs the type's relations name, its status moves, its INITs."""
-
-    for relation, rel in block.relations.items():
-        if rel.extended_by is not None:
-            yield MutateAction(
-                rel.extended_by,
-                referent_type=block.name,
-                relation=relation,
-                gate=rel.gate,
-            )
-
-    if block.status is not None:
-        for move in block.status_moves:
-            yield _move_action(block.name, block.status, move)
-
-    for init in block.inits:
-        yield _init_action(block, init)
-
-
-def _move_action(entity_type: str, status: str, move: Move) -> MutateAction:
-    """The MUTATE writing the move's target, gated on its source statuses."""
-
-    return MutateAction(
-        move.name,
-        referent_type=entity_type,
-        relation=status,
-        gate={**move.gate, status: frozenset(move.from_)},
-        fixes=move.to,
-    )
-
-
-def _init_action(block: TypeBlock, init: Init) -> InitAction:
-    """The INIT on its block's type, its links, fixed and derived values."""
-
-    fixes: dict[str, ValueClass] = {}
-    derives: dict[str, Copy | ByType] = {}
-    copied_links: dict[str, CopyLink] = {}
-
-    for name, provenance in init.provenance.items():
-        match provenance:
-            # The values block holds the sampler, the action keeps nothing.
-            case Sampled():
-                pass
-            case Fixed(value):
-                fixes[name] = value
-            case Copy() | ByType():
-                derives[name] = provenance
-            case CopyLink():
-                copied_links[name] = provenance
-
-    if block.status is not None and init.entry is not None:
-        fixes[block.status] = init.entry
-
-    return InitAction(
-        init.name,
-        referent_type=block.name,
-        links=init.links,
-        fixes=fixes,
-        derives=derives,
-        copied_links=copied_links,
-    )
-
-
-def _role_filters(
-    intent: Intent, init_types: Mapping[str, str]
-) -> Iterator[RoleFilter]:
+def _role_filters(resolved: ResolvedIntent) -> Iterator[RoleFilter]:
     """A filter per role with one, named by the intent and the role."""
+
+    intent = resolved.intent
 
     for name, role in intent.roles.items():
         where = role.where
         if where is None:
             continue
 
-        entity_type = (
-            _created_type(intent, name, init_types)
-            if isinstance(role, Created)
-            else _loaded_type(role)
-        )
         yield RoleFilter(
-            _filter_name(intent, name),
-            entity_type,
+            _filter_name(intent.name, name),
+            _loaded_type(resolved.role_types[name]),
             values=where.values,
             live=where.live,
             no_live_linkers=where.no_live_linkers,
@@ -209,40 +116,22 @@ def _role_filters(
         )
 
 
-def _filter_name(intent: Intent, role: str) -> str:
+def _filter_name(intent: str, role: str) -> str:
     """The name the pack holds the role's filter under."""
 
-    return f"{intent.name}.{role}"
+    return f"{intent}.{role}"
 
 
-def _loaded_type(role: Existing | Each) -> str | None:
+def _loaded_type(entity_type: str | AnyType) -> str | None:
     """The role's type, None for one left open."""
 
-    return None if role.entity_type is ANY else role.entity_type
+    return None if entity_type is ANY else entity_type
 
 
-def _created_type(
-    intent: Intent, role: str, init_types: Mapping[str, str]
-) -> str | None:
-    """The type the first INIT creating the role makes."""
-
-    # None only where no INIT creates the role, which the step checks
-    # refuse: a `creates` on a step whose ActionType is unknown or no INIT.
-    return next(
-        (
-            init_types[step.action_type]
-            for step in intent.every_step()
-            if isinstance(step, InitStep)
-            and step.creates == role
-            and step.action_type in init_types
-        ),
-        None,
-    )
-
-
-def _loaded_intent(intent: Intent) -> LoadedIntent:
+def _loaded_intent(resolved: ResolvedIntent) -> LoadedIntent:
     """The intent with its roles' types and its steps, in order."""
 
+    intent = resolved.intent
     # A created role is filled by its step, not by a binding.
     bound = {
         name: role
@@ -251,7 +140,7 @@ def _loaded_intent(intent: Intent) -> LoadedIntent:
     }
     # Per role with a filter, the filter's name.
     filters = {
-        name: _filter_name(intent, name)
+        name: _filter_name(intent.name, name)
         for name, role in intent.roles.items()
         if role.where is not None
     }
@@ -260,38 +149,52 @@ def _loaded_intent(intent: Intent) -> LoadedIntent:
         intent.name,
         roles={
             name: LoadedRole(
-                _loaded_type(role),
+                _loaded_type(resolved.role_types[name]),
                 each=isinstance(role, Each),
                 filter=filters.get(name),
             )
             for name, role in bound.items()
         },
         steps=tuple(
-            _loaded_intent_step(step, filters) for step in intent.steps
+            _loaded_intent_step(number, resolved, filters)
+            for number in range(len(intent.steps))
         ),
     )
 
 
 def _loaded_intent_step(
-    step: IntentStep, filters: Mapping[str, str]
+    number: int, resolved: ResolvedIntent, filters: Mapping[str, str]
 ) -> LoadedIntentStep:
     """The step, or the `one_of` with each alternative's steps, for the core."""
 
-    if not isinstance(step, OneOf):
-        return _loaded_step(step, filters)
+    step = resolved.intent.steps[number]
+    window, eta = resolved.windows[number], resolved.etas[number]
 
+    if not isinstance(step, OneOf):
+        return _loaded_step(step, filters, window, eta)
+
+    # A step inside an alternative runs with its `one_of`, so it has no
+    # window of its own.
     alternatives = tuple(
         LoadedAlt(
-            tuple(_loaded_step(inner, filters) for inner in alternative.steps),
+            tuple(
+                _loaded_step(inner, filters, None, None)
+                for inner in alternative.steps
+            ),
             weight=alternative.weight,
         )
         for alternative in step.alternatives
     )
 
-    return LoadedOneOf(alternatives, window=_window(step), eta=_eta(step))
+    return LoadedOneOf(alternatives, window=window, eta=eta)
 
 
-def _loaded_step(step: Step, filters: Mapping[str, str]) -> LoadedStep:
+def _loaded_step(
+    step: Step,
+    filters: Mapping[str, str],
+    window: Window | None,
+    eta: Eta | None,
+) -> LoadedStep:
     """The step's ActionType or role, its roles and framing, for the core."""
 
     if isinstance(step, DisclosureStep):
@@ -299,8 +202,8 @@ def _loaded_step(step: Step, filters: Mapping[str, str]) -> LoadedStep:
             step.role,
             initiator=step.initiator,
             source=step.source,
-            window=_window(step),
-            eta=_eta(step),
+            window=window,
+            eta=eta,
         )
 
     if isinstance(step, MutateStep):
@@ -309,8 +212,8 @@ def _loaded_step(step: Step, filters: Mapping[str, str]) -> LoadedStep:
             initiator=step.initiator,
             referent=step.referent,
             source=step.source,
-            window=_window(step),
-            eta=_eta(step),
+            window=window,
+            eta=eta,
         )
 
     return LoadedInitStep(
@@ -320,8 +223,8 @@ def _loaded_step(step: Step, filters: Mapping[str, str]) -> LoadedStep:
         links=step.linked_roles,
         filters=_endpoint_filters(step, filters),
         source=step.source,
-        window=_window(step),
-        eta=_eta(step),
+        window=window,
+        eta=eta,
     )
 
 
@@ -335,26 +238,3 @@ def _endpoint_filters(
         for link, role in step.checked_links.items()
         if role in filters
     }
-
-
-def _window(step: IntentStep) -> Window | None:
-    """The step's window, None for a step running with the one before it."""
-
-    # The window check makes `after` and `then` both given or both not.
-    if step.after is None or step.then is None:
-        return None
-
-    fewest, most = step.after
-
-    return Window(fewest, most, step.then)
-
-
-def _eta(step: IntentStep) -> Eta | None:
-    """The step's ETA, None for one with no bound."""
-
-    if step.eta is None or step.eta == (None, None):
-        return None
-
-    lo, hi = step.eta
-
-    return Eta(lo, hi)

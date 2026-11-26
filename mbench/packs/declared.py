@@ -117,7 +117,7 @@ class TypeBlock:
         # As the author gave them, a duplicate or a move on a type with no
         # status included, so the name checks can report each. The recipe
         # check makes them equal, in order, the names of the ActionTypes the
-        # loader derives on every pack that loads.
+        # resolved pack derives on every pack that loads.
 
         for rel in self.relations.values():
             if rel.extended_by is not None:

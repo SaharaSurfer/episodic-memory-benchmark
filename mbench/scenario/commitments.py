@@ -232,11 +232,11 @@ class Commitments:
     ) -> Iterator[PlannedStep]:
         """The arc's forced tail from the group on, each where it is forced."""
 
-        # Each lands at its window's last session, counted from the one
-        # before.
+        # Each lands where its window places a forced step, counted from
+        # the one before.
         for number in intent.forced_tail(group):
             step = intent.steps[intent.step_groups[number][0]]
-            session = previous + _window(step).max_sessions
+            session = _window(step).placed(previous)
             # The scenario ends first, so it and the steps after it never run.
             if session > self._num_sessions:
                 return
@@ -321,9 +321,9 @@ def _due(commitment: Commitment, session: int) -> bool:
     window = _window(commitment.intent.steps[commitment.step])
 
     return (
-        commitment.previous + window.min_sessions
+        window.first_session(commitment.previous)
         <= session
-        <= commitment.previous + window.max_sessions
+        <= window.last_session(commitment.previous)
     )
 
 
@@ -338,7 +338,7 @@ def _last_session(commitment: Commitment, session: int) -> bool:
 
     window = _window(commitment.intent.steps[commitment.step])
 
-    return session == commitment.previous + window.max_sessions
+    return session == window.last_session(commitment.previous)
 
 
 def _forced(commitment: Commitment, session: int) -> bool:

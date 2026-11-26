@@ -234,6 +234,17 @@ class LogBounds:
         self._etas += _eta_constraints(eta, steps[max(before)], session, offset)
 
 
+def eta_can_be_met(eta: Eta, previous: int, session: int) -> bool:
+    """Whether a step's ETA from the previous step's session can be met."""
+
+    # Every session is at least a day after the one before. A `from_value`
+    # lo is read from an entity, unknown here, so it adds no bound.
+    return feasible(
+        session,
+        [*_gaps(session), *_eta_constraints(eta, previous, session, None)],
+    )
+
+
 def _gaps(last: int) -> list[DateConstraint]:
     """At least a day between each session and the next, up to the last."""
 
