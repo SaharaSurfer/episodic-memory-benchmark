@@ -14,7 +14,7 @@ from mbench.core.dates import (
     planned_constraints,
 )
 from mbench.core.log_builder import LogBuilder
-from mbench.core.records.commands import InitCommand, MutateCommand
+from mbench.core.records.commands import InitCommand, MutateCommand, ReadCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
 from mbench.core.values.day_offset import DayOffset
@@ -22,6 +22,7 @@ from mbench.core.values.factory import Factory
 from mbench.core.values.samplers import Choice
 from mbench.packs.declared import (
     DROP,
+    DisclosureStep,
     EtaBounds,
     EventStep,
     Intent,
@@ -31,7 +32,7 @@ from mbench.packs.declared import (
 from mbench.packs.loader import load
 from mbench.packs.spec import Eta, FromValue, LoadedPack
 from tests.packs.base.behaviour import (
-    INSTALL_AND_REFOCUS,
+    INSTALL_STEP,
     LOGBOOK,
     REPAIR_AND_RETURN,
     REPAIR_OR_RETIRE,
@@ -94,6 +95,19 @@ def _refocus(eta: EtaBounds) -> EventStep:
         REFOCUS_TELESCOPE,
         referent=SCOPE,
         initiator=ASTRONOMER.name,
+        after=(1, 2),
+        then=DROP,
+        eta=eta,
+    )
+
+
+def _read(eta: EtaBounds) -> DisclosureStep:
+    """A READ of the telescope, an option with this ETA."""
+
+    return DisclosureStep(
+        SCOPE,
+        initiator=OBSERVATORY.name,
+        source=LOGBOOK,
         after=(1, 2),
         then=DROP,
         eta=eta,
@@ -200,11 +214,26 @@ class _Writer:
         )
         self._commit(command, step)
 
+    def read(
+        self, scope: NodeId, session: int, step: IntentStep | None = None
+    ) -> None:
+        command = ReadCommand(
+            session, OBSERVATORY.name, source=LOGBOOK, entity=scope
+        )
+        self._commit(command, step)
+
     def _commit(
-        self, command: InitCommand | MutateCommand, step: IntentStep | None
+        self,
+        command: InitCommand | MutateCommand | ReadCommand,
+        step: IntentStep | None,
     ) -> AcceptedCommand:
         run = self._builder.dry_run()
-        outcome = run.fill_and_decide(command, self._factory, step)
+        # A READ writes nothing, so it has no values to fill.
+        outcome = (
+            run.decide(command, step)
+            if isinstance(command, ReadCommand)
+            else run.fill_and_decide(command, self._factory, step)
+        )
         assert isinstance(outcome, AcceptedCommand), outcome
         self._builder.commit(run)
 
@@ -282,21 +311,33 @@ def test_an_eta_with_neither_bound_adds_nothing() -> None:
     assert _constraints(log, pack) == _gaps_and(4)
 
 
-def test_a_from_value_lo_is_the_day_offset_of_the_referent() -> None:
-    # Negative, so the bound is shown to be passed on as written.
-    intent = replace(
-        INSTALL_AND_REFOCUS,
-        steps=(
-            INSTALL_AND_REFOCUS.steps[0],
+@pytest.mark.parametrize(
+    ("step", "act"),
+    [
+        pytest.param(
             _refocus((from_value(INSTALLED_ON), None)),
+            _Writer.refocus,
+            id="mutate-referent",
         ),
-    )
+        pytest.param(
+            _read((from_value(INSTALLED_ON), None)),
+            _Writer.read,
+            id="read-entity",
+        ),
+    ],
+)
+def test_a_from_value_lo_is_the_day_offset_of_the_entity_acted_on_or_stated(
+    step: EventStep | DisclosureStep,
+    act: Callable[[_Writer, NodeId, int, IntentStep], None],
+) -> None:
+    # Negative, so the bound is shown to be passed on as written.
+    intent = Intent("install_then_act", roles={}, steps=(INSTALL_STEP, step))
     pack = _with_install_day(intent, -4)
     writer = _Writer(pack)
-    install, refocus = _steps(INSTALL_AND_REFOCUS)
+    install, acted = _steps(intent)
 
     scope = writer.install(1, install)
-    writer.refocus(scope, 2, refocus)
+    act(writer, scope, 2, acted)
 
     assert _constraints(writer.log, pack) == _gaps_and(
         2, DateConstraint(1, 2, lower=-4)

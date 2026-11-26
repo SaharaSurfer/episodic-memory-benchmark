@@ -324,21 +324,24 @@ def _read_offset(
     offsets: _Offsets,
     intent_step: IntentStep,
 ) -> _Offset:
-    """The `DayOffset` the bound reads from the command's referent entity."""
+    """The bound's `DayOffset`, of the entity the command acts on or states."""
 
-    # Neither an INIT nor a READ acts on an existing entity, so neither has
-    # a `DayOffset` to read; loading lets no such step read one.
-    referent = (
-        None
-        if isinstance(command, InitCommand | ReadCommand)
-        else command.referent
-    )
+    # A MUTATE or TERMINATE acts on its referent, and a READ states its
+    # entity. An INIT acts on no existing entity, so it has no `DayOffset`
+    # to read; loading lets no such step read one.
+    match command:
+        case InitCommand():
+            entity = None
+        case ReadCommand():
+            entity = command.entity
+        case _:
+            entity = command.referent
 
-    written = offsets.get((referent, bound.relation)) if referent else None
+    written = offsets.get((entity, bound.relation)) if entity else None
     if written is None:
         raise ValueError(
             f"{intent_step} reads {bound.relation}, which no entity it acts "
-            "on holds as a `DayOffset`"
+            "on or states holds as a `DayOffset`"
         )
 
     return written

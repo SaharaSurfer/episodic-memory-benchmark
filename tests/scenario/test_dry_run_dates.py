@@ -10,6 +10,7 @@ from mbench.packs.declared import (
     DROP,
     FORCE,
     Alt,
+    DisclosureStep,
     EtaBounds,
     EventStep,
     Intent,
@@ -99,6 +100,24 @@ REFOCUS_IN_TWO = _install_then_refocus(
 # the least: never inside a `REFOCUS_IN_TWO` started with it.
 REFOCUS_AFTER_FOUR_DAYS = _install_then_refocus(
     "refocus_after_four_days", (1, 3), DROP, (4, None)
+)
+
+# Its READ of the new telescope is forced the next session, on or after the
+# install day: a READ's ETA reads the entity it states.
+READ_AFTER_INSTALL_DAY = Intent(
+    "read_after_install_day",
+    roles={},
+    steps=(
+        INSTALL_STEP,
+        DisclosureStep(
+            SCOPE,
+            initiator=OBSERVATORY.name,
+            source=LOGBOOK,
+            after=(1, 1),
+            then=FORCE,
+            eta=(from_value(INSTALLED_ON), None),
+        ),
+    ),
 )
 
 # A camera mounted on the telescope the arc installs.
@@ -215,12 +234,21 @@ def _date_refusals(generated: Generated, intent: str) -> int:
             ),
             id="from-value",
         ),
+        pytest.param(
+            READ_AFTER_INSTALL_DAY,
+            _pack(
+                READ_AFTER_INSTALL_DAY,
+                REFOCUS_SOON,
+                base=INSTALLED_IN_FIVE_DAYS,
+            ),
+            id="read-from-value",
+        ),
     ],
 )
 def test_a_start_squeezing_a_reserved_gap_is_refused_and_counted(
     late: Intent, pack: LoadedPack
 ) -> None:
-    # Session 1 starts the late refocus, reserved for session 2.
+    # Session 1 starts the late step, reserved for session 2.
     generated = generate_in_band([late.name, None], pack, WIDE, 2)
 
     before, after = _starts(generated, session=1)

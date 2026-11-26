@@ -280,7 +280,7 @@ class Window:
 
 @dataclass(frozen=True)
 class FromValue:
-    """An ETA bound read from a `DayOffset` of the step's referent entity."""
+    """An ETA bound: a `DayOffset` of the entity the step acts on or states."""
 
     relation: str
 
