@@ -58,6 +58,12 @@ in {
     before = ["devenv:enterTest"];
   };
 
+  tasks."tests:node" = {
+    exec = "node --test '${config.devenv.root}/tests/**/*.test.js'";
+    after = ["devenv:git-hooks:run"];
+    before = ["devenv:enterTest"];
+  };
+
   scripts.mutation-run = {
     exec = ''
       cd ${config.devenv.root}

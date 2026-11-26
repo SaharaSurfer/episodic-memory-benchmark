@@ -9,6 +9,7 @@ from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
     AcceptedCommand,
     Disclosure,
+    Link,
     Log,
     SessionRow,
 )
@@ -40,6 +41,10 @@ ISSUE = "ISSUE_CARD"
 PAYMENT_CARD = EntityType(
     "PAYMENT_CARD",
     relations={"cardType": CardType, "lastFour": LastFour},
+    links={
+        "heldIn": frozenset({"DEPOSIT_ACCOUNT"}),
+        "billedTo": frozenset({"DEPOSIT_ACCOUNT"}),
+    },
     anchor=("cardType", "lastFour"),
 )
 DEPOSIT_ACCOUNT = EntityType(
@@ -80,10 +85,10 @@ def _said(
     action_type: str,
     entity: NodeId,
     relation: str,
-    value: ValueClass,
+    value: ValueClass | Link,
     node: str,
 ) -> Disclosure:
-    """A disclosure written by hand, creating or re-saying a value node."""
+    """A disclosure written by hand: a value node, a mention or a link."""
 
     return Disclosure(
         session=session,
@@ -95,6 +100,15 @@ def _said(
         value=value,
         node_id=NodeId(node),
     )
+
+
+def _linked(
+    session: int, entity: NodeId, relation: str, target: NodeId
+) -> Disclosure:
+    """A card's INIT linking it to an entity, written by hand."""
+
+    # A link makes an edge, not a value node, so its node id goes unused.
+    return _said(session, ISSUE, entity, relation, Link(target), "unused")
 
 
 def _log(*sessions: tuple[Disclosure, ...]) -> Log:
@@ -123,6 +137,7 @@ ISSUED = (
     _said(2, ISSUE, CARD, "cardType", CardType("debit"), "v0003"),
     _said(2, ISSUE, CARD, "lastFour", LastFour("9012"), "v0004"),
 )
+HELD_IN = _linked(2, CARD, "heldIn", ACCOUNT)
 RENUMBERED = (_said(3, OPEN, ACCOUNT, "lastFour", LastFour("5550"), "v0005"),)
 CONTESTED = (
     *RENUMBERED,
@@ -137,7 +152,7 @@ def _values_of(export: Export, relation: str) -> list[ValueRow]:
 
 
 def test_a_small_log_gives_the_exact_export() -> None:
-    export = viewer_export(_log(OPENED, ISSUED), PACK, FACTS)
+    export = viewer_export(_log(OPENED, (*ISSUED, HELD_IN)), PACK, FACTS)
 
     assert export == {
         "schema": "graph-viewer-export/1",
@@ -217,8 +232,46 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "latest": True,
             },
         ],
+        "links": [
+            {
+                "source": "aaaaa",
+                "target": "bbbbb",
+                "relation": "heldIn",
+                "session": 2,
+            },
+        ],
         "roles": {},
     }
+
+
+# Sorted after CARD by id, but issued with the account, so its link is older.
+OLDER_CARD = NodeId("ccccc")
+
+
+def test_links_are_listed_by_session_before_source() -> None:
+    older_held_in = _linked(1, OLDER_CARD, "heldIn", ACCOUNT)
+    log = _log((*OPENED, older_held_in), (*ISSUED, HELD_IN))
+
+    export = viewer_export(log, PACK, FACTS)
+
+    assert [(link["session"], link["source"]) for link in export["links"]] == [
+        (1, "ccccc"),
+        (2, "aaaaa"),
+    ]
+
+
+def test_one_entitys_links_are_listed_by_relation() -> None:
+    # Said out of name order; the fold keeps links in a set, whose order
+    # changes from run to run, so only the sort can fix theirs.
+    billed_to = _linked(2, CARD, "billedTo", ACCOUNT)
+    log = _log(OPENED, (*ISSUED, HELD_IN, billed_to))
+
+    export = viewer_export(log, PACK, FACTS)
+
+    assert [link["relation"] for link in export["links"]] == [
+        "billedTo",
+        "heldIn",
+    ]
 
 
 def test_a_label_says_the_latest_anchor_value_after_an_update() -> None:

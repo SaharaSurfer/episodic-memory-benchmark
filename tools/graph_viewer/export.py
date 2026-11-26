@@ -68,6 +68,16 @@ class ValueRow(TypedDict):
     latest: bool
 
 
+class LinkRow(TypedDict):
+    """One structural link, from its entity to the entity it points at."""
+
+    source: str
+    target: str
+    relation: str
+    # The session that created the source: a link is written by its INIT.
+    session: int
+
+
 class Export(TypedDict):
     """The viewer export: one scenario's graph as JSON-ready data."""
 
@@ -76,6 +86,7 @@ class Export(TypedDict):
     entity_types: list[EntityTypeRow]
     entities: list[EntityRow]
     values: list[ValueRow]
+    links: list[LinkRow]
     # Filled once challenges exist, keyed by node id; empty for a backbone.
     roles: dict[str, object]
 
@@ -128,6 +139,24 @@ def viewer_export(log: Log, pack: LoadedPack, facts: ScenarioFacts) -> Export:
             for relation in sorted(pack.entity_types[entity.type].relations)
             for value in _chain(graph, (entity.id, relation), created_in, said)
         ],
+        "links": sorted(
+            (
+                {
+                    "source": edge.source,
+                    "target": str(edge.target),
+                    "relation": str(edge.relation),
+                    "session": block.session,
+                }
+                for block in blocks
+                for edge in block.structural_edges
+            ),
+            # Relation last, so one entity's two links keep one order too.
+            key=lambda link: (
+                link["session"],
+                link["source"],
+                link["relation"],
+            ),
+        ),
         "roles": {},
     }
 

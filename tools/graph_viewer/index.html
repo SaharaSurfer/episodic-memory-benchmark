@@ -44,13 +44,16 @@
 // a type keeps its colour from one scenario to the next.
 const TYPE_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4"];
 const SURFACE = "#fcfcfb";
+const INK2 = "#52514e";
 
 let cy;
 // Each entity and its value ids in the export's order, which the ring keeps.
 let rings;
+// The structural links, each from its entity to the entity it points at.
+let links;
 
 // Draw the export's entities as discs, each value a small disc joined to
-// its entity, then lay them out.
+// its entity and each link a line between two entities, then lay them out.
 function build(D) {
   const typeColor = {};
   D.entity_types.forEach((t, i) => {
@@ -73,6 +76,12 @@ function build(D) {
     els.push({ group: "edges", classes: "rel",
       data: { id: "r:" + v.id, source: v.entity, target: v.id, color } });
   }
+  links = D.links.map((l) => ({ source: l.source, target: l.target }));
+  for (const l of D.links) {
+    els.push({ group: "edges", classes: "link", data: {
+      id: "l:" + l.source + ":" + l.relation, source: l.source,
+      target: l.target } });
+  }
 
   if (cy) cy.destroy();
   cy = cytoscape({
@@ -84,7 +93,7 @@ function build(D) {
 
 // No labels on the canvas: an entity is a disc in its type's colour, a
 // value a small disc in its entity's, filled if latest and hollow if a later
-// one replaced it.
+// one replaced it, and a link a grey arrow to the entity it points at.
 function styles() {
   return [
     { selector: "node", style: { "z-index-compare": "manual", label: "",
@@ -101,12 +110,16 @@ function styles() {
       "background-color": "data(color)" } },
     { selector: "edge.rel", style: { "line-color": "data(color)", width: 1,
       opacity: 0.55, "z-index": 7 } },
+    { selector: "edge.link", style: { "line-color": INK2, width: 1.1,
+      opacity: 0.45, "curve-style": "bezier", "target-arrow-shape":
+      "triangle", "target-arrow-color": INK2, "arrow-scale": 0.6,
+      "z-index": 6 } },
   ];
 }
 
 // Place every node by the layout script, then fit them in view.
 function layout() {
-  const at = GraphLayout.layout(rings);
+  const at = GraphLayout.layout(rings, links);
   cy.batch(() => cy.nodes().forEach((n) => n.position(at[n.id()])));
   cy.fit(cy.elements(), 30);
 }
