@@ -80,6 +80,9 @@ class ValueRow(TypedDict):
     versions: int
     # True for each node the fold calls latest: two for a contested pair.
     latest: bool
+    # The later sessions that re-said this node, sorted. A READ re-says only
+    # current values, so a superseded node's list is usually empty.
+    said_in: list[int]
 
 
 class LinkRow(TypedDict):
@@ -231,6 +234,7 @@ def _chain(
             "version": version,
             "versions": len(chain),
             "latest": node in latest,
+            "said_in": sorted(graph.mentions(node.id)),
         }
         for version, node in enumerate(chain, start=1)
     ]

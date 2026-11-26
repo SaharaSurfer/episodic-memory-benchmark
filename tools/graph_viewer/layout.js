@@ -18,6 +18,31 @@ const GraphLayout = (() => {
   const GRID_MARGIN = 120;  // px the grid of spots reaches past the entities
   const SESSION_STEP = 16;  // px between the grid spots a session may take
   const SESSION_PAD = 8;    // px a session box keeps from what it must clear
+  // How hard a session pulls, in placing it, an entity it created or gave a
+  // value to, and one whose values it only re-said.
+  const CREATE_PULL = 1;
+  const MENTION_PULL = 0.3;
+  const sessionId = (index) => "ses:" + index;
+
+  // Each session of the export and the entities it touched: created, gave a
+  // value to or re-said a value of, a re-saying alone pulling more weakly.
+  // A mention covers only the values it re-said, so it is read per value.
+  // D: the viewer export → [{ id, touched: [{ entity, w }] }]
+  function sessionTouches(D) {
+    const touched = Object.fromEntries(D.sessions.map((s) =>
+      [s.index, new Map()]));
+    for (const e of D.entities) touched[e.session].set(e.id, CREATE_PULL);
+    for (const v of D.values) touched[v.session].set(v.entity, CREATE_PULL);
+    // Only after every creation is in, so a re-saying never takes the place
+    // of a creation by the same session.
+    for (const v of D.values) {
+      for (const s of v.said_in) {
+        if (!touched[s].has(v.entity)) touched[s].set(v.entity, MENTION_PULL);
+      }
+    }
+    return D.sessions.map((s) => ({ id: sessionId(s.index),
+      touched: [...touched[s.index]].map(([entity, w]) => ({ entity, w })) }));
+  }
 
   // The smallest ring that seats k values RING_GAP apart.
   const ringRadius = (k) => Math.max(26, k * RING_GAP / (2 * Math.PI));
@@ -185,7 +210,9 @@ const GraphLayout = (() => {
     return at;
   }
 
-  // SESSION_BOX for the page, which draws the boxes the layout places;
-  // ringSlots, placeSessions and LINK_CLEAR for the tests.
-  return { layout, SESSION_BOX, ringSlots, placeSessions, LINK_CLEAR };
+  // sessionTouches, SESSION_BOX and sessionId for the page, which draws the
+  // boxes the layout places; ringSlots, placeSessions, MENTION_PULL and
+  // LINK_CLEAR for the tests.
+  return { layout, sessionTouches, SESSION_BOX, sessionId, ringSlots,
+    placeSessions, MENTION_PULL, LINK_CLEAR };
 })();

@@ -7,6 +7,7 @@ import pytest
 from mbench.core.records.commands import ReadCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
+    READ,
     AcceptedCommand,
     Disclosure,
     Link,
@@ -205,6 +206,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "version": 1,
                 "versions": 1,
                 "latest": True,
+                "said_in": [],
             },
             {
                 "id": "v0004",
@@ -215,6 +217,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "version": 1,
                 "versions": 1,
                 "latest": True,
+                "said_in": [],
             },
             {
                 "id": "v0001",
@@ -225,6 +228,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "version": 1,
                 "versions": 1,
                 "latest": True,
+                "said_in": [],
             },
             {
                 "id": "v0002",
@@ -235,6 +239,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "version": 1,
                 "versions": 1,
                 "latest": True,
+                "said_in": [],
             },
         ],
         "links": [
@@ -353,6 +358,7 @@ def test_a_two_version_chain_has_only_its_last_version_latest() -> None:
             "version": 1,
             "versions": 2,
             "latest": False,
+            "said_in": [],
         },
         {
             "id": "v0005",
@@ -363,6 +369,7 @@ def test_a_two_version_chain_has_only_its_last_version_latest() -> None:
             "version": 2,
             "versions": 2,
             "latest": True,
+            "said_in": [],
         },
     ]
 
@@ -399,6 +406,24 @@ def test_a_date_is_said_from_the_date_of_the_session_that_wrote_it() -> None:
 
     (maturity,) = _values_of(export, "maturity")
     assert maturity["value"] == "15 March"
+
+
+def test_a_read_marks_said_in_only_on_the_values_it_re_said() -> None:
+    # A READ re-says the account's current values, not all of them: the
+    # superseded lastFour is not re-said, nor is the kind this READ skips.
+    # A re-saying makes no node, so its node id goes unused. Sessions 4 and 9
+    # because a set of the two yields 9 first, so only a sort orders them.
+    log = _log(
+        OPENED,
+        RENUMBERED,
+        (_said(4, READ, ACCOUNT, "lastFour", LastFour("5550"), "unused"),),
+        (_said(9, READ, ACCOUNT, "lastFour", LastFour("5550"), "unused"),),
+    )
+
+    export = viewer_export(log, PACK, FACTS)
+
+    said_in = {v["id"]: v["said_in"] for v in export["values"]}
+    assert said_in == {"v0001": [], "v0002": [], "v0005": [4, 9]}
 
 
 @pytest.mark.parametrize(

@@ -25,7 +25,8 @@ function loadLayout() {
   return page.GraphLayout;
 }
 
-const { layout, SESSION_BOX, ringSlots, placeSessions, LINK_CLEAR } =
+const { layout, SESSION_BOX, ringSlots, placeSessions, sessionTouches,
+  MENTION_PULL, LINK_CLEAR } =
   loadLayout();
 
 // The distance along a ring of radius r between two angles.
@@ -205,4 +206,31 @@ test("a session with no free spot keeps the place physics gave it", () => {
   const placed = placeSessions([s], at, [{ x: 0, y: 0, r: 1000 }], []);
 
   assert.deepEqual(placed.s, at.s);
+});
+
+test("a session pulls an entity it only re-said more weakly", () => {
+  // Session 1 made a and b; session 2 gave a a new value, having re-said one
+  // of its old ones first; session 3 re-said a value of each and made c
+  // with no value of its own, as a link alone makes an entity.
+  const D = {
+    sessions: [{ index: 1 }, { index: 2 }, { index: 3 }],
+    entities: [{ id: "a", session: 1 }, { id: "b", session: 1 },
+      { id: "c", session: 3 }],
+    values: [
+      { id: "a1", entity: "a", session: 1, said_in: [2, 3] },
+      { id: "a2", entity: "a", session: 2, said_in: [] },
+      { id: "b1", entity: "b", session: 1, said_in: [3] },
+    ],
+  };
+
+  // Rebuilt here, as the script's objects fail a strict compare with ours.
+  const pulls = Object.fromEntries(sessionTouches(D).map((s) =>
+    [s.id, Object.fromEntries(s.touched.map((t) => [t.entity, t.w]))]));
+
+  assert.deepEqual(pulls, {
+    "ses:1": { a: 1, b: 1 },
+    "ses:2": { a: 1 },
+    "ses:3": { a: MENTION_PULL, b: MENTION_PULL, c: 1 },
+  });
+  assert.ok(pulls["ses:3"].a < pulls["ses:2"].a);
 });

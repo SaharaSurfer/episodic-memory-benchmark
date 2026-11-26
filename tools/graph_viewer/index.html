@@ -50,7 +50,7 @@ const INK = "#0b0b0b";
 const INK2 = "#52514e";
 
 const sessionLabel = (index) => "S-" + String(index).padStart(2, "0");
-const sessionId = (index) => "ses:" + index;
+const { sessionId } = GraphLayout;
 
 let cy;
 // Each entity and its value ids in the export's order, which the ring keeps.
@@ -80,7 +80,8 @@ function build(D) {
   for (const v of D.values) {
     const color = typeColor[entities[v.entity].type];
     els.push({ group: "nodes",
-      classes: "value" + (v.latest ? " latest" : ""),
+      classes: "value" + (v.latest ? " latest" : "") +
+        (v.said_in.length ? " mentioned" : ""),
       data: { id: v.id, color } });
     els.push({ group: "edges", classes: "rel",
       data: { id: "r:" + v.id, source: v.entity, target: v.id, color } });
@@ -92,14 +93,9 @@ function build(D) {
       target: l.target } });
   }
 
-  // A session touched an entity it created or gave a value to. No session
-  // edge is drawn: the touch only pulls the two together in the layout.
-  const touched = Object.fromEntries(D.sessions.map((s) =>
-    [s.index, new Set()]));
-  for (const e of D.entities) touched[e.session].add(e.id);
-  for (const v of D.values) touched[v.session].add(v.entity);
-  sessions = D.sessions.map((s) => ({ id: sessionId(s.index),
-    touched: [...touched[s.index]].map((entity) => ({ entity, w: 1 })) }));
+  // No session edge is drawn: what a session touched only pulls the two
+  // together in the layout.
+  sessions = GraphLayout.sessionTouches(D);
   for (const s of D.sessions) {
     els.push({ group: "nodes", classes: "session", data: {
       id: sessionId(s.index), label: sessionLabel(s.index),
@@ -116,8 +112,9 @@ function build(D) {
 
 // No labels on the canvas but the sessions': an entity is a disc in its
 // type's colour, a value a small disc in its entity's, filled if latest and
-// hollow if a later one replaced it, a link a grey arrow to the entity it
-// points at, and a session a box shaded by its tier.
+// hollow if a later one replaced it and ringed twice if a later session
+// re-said it, a link a grey arrow to the entity it points at, and a session
+// a box shaded by its tier.
 function styles() {
   const box = GraphLayout.SESSION_BOX;
   return [
@@ -133,6 +130,8 @@ function styles() {
       "border-color": "data(color)", "z-index": 15 } },
     { selector: "node.value.latest", style: {
       "background-color": "data(color)" } },
+    { selector: "node.value.mentioned", style: { "border-style": "double",
+      "border-width": 3, width: 9, height: 9 } },
     { selector: "node.session", style: { shape: "round-rectangle",
       width: box.w, height: box.h, "background-color": "data(fill)",
       "border-width": 1, "border-color": INK2, "z-index": 25,
