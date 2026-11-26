@@ -1,7 +1,6 @@
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from enum import StrEnum, auto
 from typing import TYPE_CHECKING
 
 from mbench.core.dates import LogBounds, dating
@@ -41,29 +40,11 @@ from mbench.scenario.bindings import (
     unbound,
 )
 from mbench.scenario.key import ScenarioKey
+from mbench.scenario.report import GroupRefusal, SkipReason, StepRefusal
 
-# Imported for types alone: the commitments read this module's refusals.
+# Imported for types alone: the commitments read this module's `GroupRun`.
 if TYPE_CHECKING:
     from mbench.scenario.commitments import Commitment, Commitments
-
-
-class StepRefusal(StrEnum):
-    """Why generation refused a step legality would not judge, a stable code."""
-
-    # Its type already holds as many live entities as the scenario allows.
-    LIVE_CAP = auto()
-    # The session dates could not meet the constraints with it in the log.
-    DATE_INFEASIBLE = auto()
-
-
-class SkipReason(StrEnum):
-    """Why a step was skipped rather than run or refused, a stable code."""
-
-    # It uses a role created only in an alternative that wasn't drawn.
-    ROLE_UNBOUND = auto()
-
-
-type GroupRefusal = Refusal | FillRefusal | StepRefusal
 
 
 @dataclass(frozen=True)

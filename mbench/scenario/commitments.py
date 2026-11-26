@@ -12,18 +12,16 @@ from mbench.packs.spec import (
     Window,
 )
 from mbench.scenario.bindings import Binding, unbound
-from mbench.scenario.dry_runs import (
-    GroupRefusal,
-    GroupRun,
-    SkipReason,
-    StepRefusal,
-)
+from mbench.scenario.dry_runs import GroupRun
 from mbench.scenario.report import (
     ArcOutcome,
     ArcStepReport,
     DropReason,
+    GroupRefusal,
     SchedulingReason,
     SkippedStep,
+    SkipReason,
+    StepRefusal,
 )
 
 

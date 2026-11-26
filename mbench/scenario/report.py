@@ -3,8 +3,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum, auto
 
 from mbench.config import Band
+from mbench.core.legality.predicate import Refusal
 from mbench.core.records.frozen import freeze_fields
-from mbench.scenario.dry_runs import GroupRefusal, SkipReason
+from mbench.core.values.factory import FillRefusal
 from mbench.scenario.key import ScenarioKey
 
 
@@ -21,6 +22,25 @@ class SessionReport:
     shortfall: int
     # How far forced steps pushed it past the most its band holds; 0 if not.
     forced_overshoot: int
+
+
+class StepRefusal(StrEnum):
+    """Why generation refused a step legality would not judge, a stable code."""
+
+    # Its type already holds as many live entities as the scenario allows.
+    LIVE_CAP = auto()
+    # The session dates could not meet the constraints with it in the log.
+    DATE_INFEASIBLE = auto()
+
+
+class SkipReason(StrEnum):
+    """Why a step was skipped rather than run or refused, a stable code."""
+
+    # It uses a role created only in an alternative that wasn't drawn.
+    ROLE_UNBOUND = auto()
+
+
+type GroupRefusal = Refusal | FillRefusal | StepRefusal
 
 
 class ArcOutcome(StrEnum):

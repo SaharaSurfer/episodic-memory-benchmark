@@ -11,8 +11,7 @@ from mbench.packs.declared import (
     MutateStep,
 )
 from mbench.packs.loader import load
-from mbench.scenario.dry_runs import StepRefusal
-from mbench.scenario.report import ArcOutcome, ArcStepReport
+from mbench.scenario.report import ArcOutcome, ArcStepReport, StepRefusal
 from tests.packs.base.behaviour import (
     ATTACH,
     INSTALL,

@@ -11,7 +11,6 @@ from mbench.scenario.catalogue import (
     catalogue,
     render,
 )
-from mbench.scenario.dry_runs import SkipReason, StepRefusal
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import (
     ArcOutcome,
@@ -20,6 +19,8 @@ from mbench.scenario.report import (
     GroupTally,
     SchedulingReason,
     SessionReport,
+    SkipReason,
+    StepRefusal,
 )
 from tests.packs.base.behaviour import (
     ATTACH,

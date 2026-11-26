@@ -4,10 +4,9 @@ from mbench.core.dates import feasible, log_constraints
 from mbench.packs.declared import DROP, Intent, Pack
 from mbench.packs.spec import LoadedPack, Then
 from mbench.scenario.choosers import Uniform
-from mbench.scenario.dry_runs import StepRefusal
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
-from mbench.scenario.report import ArcOutcome, ArcStepReport
+from mbench.scenario.report import ArcOutcome, ArcStepReport, StepRefusal
 from tests.packs.base.behaviour import with_intents
 from tests.packs.base.pack import BASE_PACK
 from tests.scenario.fixtures import (

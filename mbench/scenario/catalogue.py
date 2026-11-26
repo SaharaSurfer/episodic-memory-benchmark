@@ -8,14 +8,15 @@ from mbench.core.folds.graph import EdgeKind, fold_trace
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.log import Log
 from mbench.packs.spec import LoadedIntent, LoadedPack
-from mbench.scenario.dry_runs import GroupRefusal, StepRefusal
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import (
     ArcOutcome,
     DropReason,
     GenerationReport,
+    GroupRefusal,
     GroupTally,
     SchedulingReason,
+    StepRefusal,
 )
 
 # One backbone of a batch: what decided it, its base log and its report.

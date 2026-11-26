@@ -18,17 +18,15 @@ from mbench.packs.spec import (
     Window,
 )
 from mbench.scenario.commitments import Commitments
-from mbench.scenario.dry_runs import (
-    GroupRefusal,
-    GroupRun,
-    SkipReason,
-    StepRefusal,
-)
+from mbench.scenario.dry_runs import GroupRun
 from mbench.scenario.report import (
     ArcOutcome,
     ArcStepReport,
+    GroupRefusal,
     SchedulingReason,
     SkippedStep,
+    SkipReason,
+    StepRefusal,
 )
 
 SCOPE = "scope"

@@ -2,9 +2,9 @@ from hypothesis import given
 
 from mbench.packs.loader import load
 from mbench.scenario.choosers import Uniform
-from mbench.scenario.dry_runs import StepRefusal
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
+from mbench.scenario.report import StepRefusal
 from tests.packs.base.behaviour import (
     RETIRE_LIVE,
     SYNTHETIC_PACK,

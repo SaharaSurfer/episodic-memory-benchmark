@@ -34,13 +34,9 @@ from mbench.packs.loader import load
 from mbench.packs.spec import LoadedPack
 from mbench.scenario.bindings import Binding, bindings
 from mbench.scenario.commitments import Commitment, Commitments
-from mbench.scenario.dry_runs import (
-    DryRuns,
-    GroupRefusal,
-    GroupRun,
-    StepRefusal,
-)
+from mbench.scenario.dry_runs import DryRuns, GroupRun
 from mbench.scenario.key import ScenarioKey
+from mbench.scenario.report import GroupRefusal, StepRefusal
 from tests.packs.base.behaviour import (
     ATTACH,
     CAMERA_ROLE,
