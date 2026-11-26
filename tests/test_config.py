@@ -10,7 +10,7 @@ from mbench.config import (
     load_config,
     parse_config,
 )
-from mbench.packs.catalog import UnknownPack
+from mbench.packs.lookup import UnknownPack
 
 COMMITTED = Path(__file__).resolve().parent.parent / "benchmark.toml"
 
@@ -182,7 +182,7 @@ def test_an_unknown_field_is_refused(text: str, field: str) -> None:
     assert _refusal(text) == f"{field}: unknown field"
 
 
-# The catalog's own tests pin its message; here only that it is the cause.
+# The pack lookup's own tests pin its message; here only that it is the cause.
 def test_a_pack_no_concrete_pack_has_is_refused() -> None:
     with pytest.raises(BadConfig) as refused:
         parse_config(_document(pack='"kites"'))

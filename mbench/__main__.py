@@ -5,9 +5,9 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from mbench.config import BadConfig, BenchmarkConfig, load_config
-from mbench.packs.catalog import NotAPack, find_pack
 from mbench.packs.checks import PackLoadError
 from mbench.packs.loader import load
+from mbench.packs.lookup import NotAPack, find_pack
 from mbench.packs.spec import LoadedPack
 from mbench.scenario.catalogue import Scenario, catalogue, render
 from mbench.scenario.choosers import Uniform

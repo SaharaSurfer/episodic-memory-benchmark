@@ -5,7 +5,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from mbench.packs.catalog import UnknownPack, check_pack_name
+from mbench.packs.lookup import UnknownPack, check_pack_name
 
 
 class BadConfig(ValueError):

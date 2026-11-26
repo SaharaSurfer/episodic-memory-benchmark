@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 import mbench.packs
-from mbench.packs.catalog import (
+from mbench.packs.lookup import (
     NotAPack,
     UnknownPack,
     available_packs,
