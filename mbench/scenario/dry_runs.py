@@ -34,8 +34,12 @@ from mbench.packs.spec import (
     LoadedPack,
     LoadedStep,
 )
-from mbench.scenario.choosers import Binding
-from mbench.scenario.intents import each_matches, existing_roles, unbound
+from mbench.scenario.bindings import (
+    Binding,
+    each_matches,
+    existing_roles,
+    unbound,
+)
 from mbench.scenario.key import ScenarioKey
 
 # Imported for types alone: the commitments read this module's refusals.

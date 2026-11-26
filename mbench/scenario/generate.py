@@ -7,9 +7,9 @@ from mbench.core.log_builder import LogBuilder
 from mbench.core.records.log import Log, SessionRow
 from mbench.core.records.seeds import fork_seed, fork_stream
 from mbench.packs.spec import LoadedPack
+from mbench.scenario.bindings import Binding, bindings
 from mbench.scenario.calendar import plan_calendar
 from mbench.scenario.choosers import (
-    Binding,
     Candidate,
     CandidateKind,
     Chooser,
@@ -19,7 +19,6 @@ from mbench.scenario.choosers import (
 )
 from mbench.scenario.commitments import Commitments
 from mbench.scenario.dry_runs import DryRuns, GroupRun
-from mbench.scenario.intents import bindings
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import (
     GenerationReport,

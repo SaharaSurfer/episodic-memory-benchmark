@@ -10,7 +10,9 @@ from mbench.packs.spec import (
     LoadedPack,
     LoadedRole,
 )
-from mbench.scenario.choosers import Binding
+
+# The entities an intent's roles are bound to, in the roles' order.
+type Binding = tuple[NodeId, ...]
 
 
 def bindings(

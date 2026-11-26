@@ -16,9 +16,9 @@ from mbench.packs.declared import (
 )
 from mbench.packs.loader import load
 from mbench.packs.spec import LoadedPack
-from mbench.scenario.choosers import Binding, Uniform
+from mbench.scenario.bindings import Binding, bindings
+from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
-from mbench.scenario.intents import bindings
 from mbench.scenario.key import ScenarioKey
 from tests.packs.base.behaviour import (
     ATTACH,

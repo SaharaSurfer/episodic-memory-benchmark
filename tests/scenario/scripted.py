@@ -34,8 +34,8 @@ from mbench.packs.spec import (
     LoadedPack,
     LoadedStep,
 )
+from mbench.scenario.bindings import Binding
 from mbench.scenario.choosers import (
-    Binding,
     Candidate,
     CandidateKind,
     Chooser,

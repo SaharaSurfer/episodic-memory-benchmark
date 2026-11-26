@@ -4,10 +4,7 @@ from random import Random
 from typing import Protocol
 
 from mbench.config import Band
-from mbench.core.records.ids import NodeId
-
-# The entities an intent's roles are bound to, in the roles' order.
-type Binding = tuple[NodeId, ...]
+from mbench.scenario.bindings import Binding
 
 
 @dataclass(frozen=True)

@@ -32,7 +32,7 @@ from mbench.packs.declared import (
 )
 from mbench.packs.loader import load
 from mbench.packs.spec import LoadedPack
-from mbench.scenario.choosers import Binding
+from mbench.scenario.bindings import Binding, bindings
 from mbench.scenario.commitments import Commitment, Commitments
 from mbench.scenario.dry_runs import (
     DryRuns,
@@ -40,7 +40,6 @@ from mbench.scenario.dry_runs import (
     GroupRun,
     StepRefusal,
 )
-from mbench.scenario.intents import bindings
 from mbench.scenario.key import ScenarioKey
 from tests.packs.base.behaviour import (
     ATTACH,
