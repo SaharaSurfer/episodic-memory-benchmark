@@ -1,6 +1,6 @@
 import pytest
 
-from mbench.packs.checks import Check
+from mbench.packs.checks.rules import Check
 from mbench.packs.declared import LiveCapBounds
 from mbench.packs.loader import load
 from mbench.packs.spec import LiveCapRange

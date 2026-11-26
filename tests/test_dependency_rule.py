@@ -135,10 +135,12 @@ def test_importing_the_pack_machinery_is_allowed(tmp_path: Path) -> None:
         "from ..packs import spec\n"
         "from mbench.packs import loader, checks\n"
         "from mbench.packs.loader import load\n"
-        "import mbench.packs.checks\n",
+        "import mbench.packs.checks\n"
+        "from mbench.packs.checks.run import check\n",
     )
     _write(root, "packs/loader.py")
-    _write(root, "packs/checks.py")
+    _write(root, "packs/checks/__init__.py")
+    _write(root, "packs/checks/run.py")
 
     assert concrete_pack_imports(root) == []
 

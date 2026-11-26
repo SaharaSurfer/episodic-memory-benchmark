@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.declared import Pack
+from mbench.packs.lookup import is_pack_folder
 from mbench.packs.spec import LoadedPack
 
 WORD = re.compile(r"[A-Za-z_]\w*")
@@ -92,9 +93,9 @@ def concrete_pack_imports(package_root: Path) -> list[ForbiddenImport]:
 
 
 def _is_concrete_pack(package_root: Path, name: str) -> bool:
-    """Whether `packs.<name>` is a subpackage, not a pack machinery module."""
+    """Whether `packs.<name>` is a subpackage that is not pack machinery."""
 
-    return (package_root / "packs" / name / "__init__.py").is_file()
+    return is_pack_folder(package_root / "packs" / name)
 
 
 def _concrete_pack_of(package_root: Path, relative: Path) -> str | None:

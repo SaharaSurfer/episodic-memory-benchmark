@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.checks import Check, Failure, PackLoadWarning
+from mbench.packs.checks.rules import Check, Failure, PackLoadWarning
 from mbench.packs.declared import (
     FORCE,
     Alt,

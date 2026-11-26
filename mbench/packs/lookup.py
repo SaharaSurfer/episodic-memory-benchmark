@@ -4,6 +4,10 @@ from pathlib import Path
 import mbench.packs
 from mbench.packs.declared import Pack
 
+# Pack machinery that is a package itself, so it lives as a subpackage of
+# the packs package like a concrete pack; the pack lookup must skip it.
+_MACHINERY = frozenset({"checks"})
+
 
 class UnknownPack(LookupError):
     """A pack name that names no concrete pack."""
@@ -14,7 +18,7 @@ class NotAPack(TypeError):
 
 
 def available_packs() -> tuple[str, ...]:
-    """The names of the concrete packs: subpackages of the packs package."""
+    """The concrete packs: subpackages of the packs package, bar machinery."""
 
     folders = (Path(root) for root in mbench.packs.__path__)
 
@@ -23,9 +27,15 @@ def available_packs() -> tuple[str, ...]:
             entry.name
             for folder in folders
             for entry in folder.iterdir()
-            if (entry / "__init__.py").is_file()
+            if is_pack_folder(entry)
         )
     )
+
+
+def is_pack_folder(folder: Path) -> bool:
+    """Whether a folder in the packs package holds a concrete pack."""
+
+    return (folder / "__init__.py").is_file() and folder.name not in _MACHINERY
 
 
 def check_pack_name(name: str) -> None:

@@ -6,7 +6,7 @@ from mbench.core.folds.registry import Entry, Registry, Stamped
 from mbench.core.legality.role_filters import Verdict, judge
 from mbench.core.records.frozen import freeze
 from mbench.core.records.ids import NodeId
-from mbench.packs.checks import Check
+from mbench.packs.checks.rules import Check
 from mbench.packs.declared import (
     ANY,
     AnyType,

@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from mbench.packs.checks import Check
+from mbench.packs.checks.rules import Check
 from mbench.packs.declared import (
     FORCE,
     Alt,

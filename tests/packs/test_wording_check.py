@@ -5,7 +5,7 @@ import pytest
 
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import Choice
-from mbench.packs.checks import Check
+from mbench.packs.checks.rules import Check
 from mbench.packs.declared import Pack, Rel
 from mbench.packs.loader import load
 from tests.packs.base.errors import load_error

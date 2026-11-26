@@ -1,0 +1,233 @@
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from enum import Enum
+
+from mbench.packs.personas import Persona
+
+# Per speaker id, the personas its file holds.
+type PersonasBySpeaker = Mapping[str, tuple[Persona, ...]]
+
+
+class Check(Enum):
+    """A structural rule a declared pack is checked against at load.
+
+    Each mistake is reported by exactly one check, so a load error names the
+    rule the author broke and no echo of it. A check that skips a case says
+    which check owns it.
+    """
+
+    UNDECLARED_NAME = "a name resolves to nothing the pack declares"
+    DISTINCT_TYPE_NAMES = (
+        "type names are distinct, so a type's name finds one type block"
+    )
+    DISTINCT_INTENT_NAMES = (
+        "intent names are distinct, so an intent's name finds one intent"
+    )
+    STEP_ACTION_TYPE_DECLARED = (
+        "every event step names an ActionType some type block declares, so a"
+        " misspelt name stops the load"
+    )
+    ONE_DECLARATION_PER_ROLE = (
+        "an intent declares each role once, in its roles or by the one step"
+        " creating it, so a role's name finds one entity"
+    )
+    PERSONA_FILE = (
+        "each speaker's persona file exists, and each of its lines is one"
+        " JSON object of exactly the string fields `name` and `text`"
+    )
+    ONE_RECIPE_PER_RELATION = (
+        "an INIT sets each relation of its type once, a sampled one by its"
+        " sampler; only entry statuses and moves set a status, and only on a"
+        " type with a status relation"
+    )
+    NO_WRITER_ON_ANCHOR = (
+        "no ActionType extends an anchor part, so an entity's name never"
+        " changes"
+    )
+    NO_WRITER_ON_DERIVED = (
+        "no ActionType extends a relation an INIT derives with `Copy` or"
+        " `ByType`, so it never drifts from what it was derived from"
+    )
+    NO_WRITER_ON_DAY_OFFSET = (
+        "no ActionType extends a relation of class `DayOffset`, so offsets"
+        " written in one session compare as calendar days"
+    )
+    DISTINCT_ACTION_TYPE_NAMES = (
+        "ActionType names are distinct and none is the core's `READ` or"
+        " `CONTEST`, so a name finds one ActionType and the core's action"
+        " types stay the core's"
+    )
+    SAMPLER_READS_WHAT_IS_SET = (
+        "a first-value sampler reads only relations its INIT fixes or draws"
+        " earlier, never a derived one, and a step sampler only relations of"
+        " its type, so every draw has what it reads"
+    )
+    POOL_OF_THE_RELATIONS_CLASS = (
+        "every pool a sampler names, nested ones included, exists and holds"
+        " the class of the relation the sampler draws"
+    )
+    BRANCH_FOR_EVERY_VALUE = (
+        "a `ByValue`, first-value or step, has a branch for every value its"
+        " read relation can hold by then, and never reads one drawn by a"
+        " `Range` or a `Step`, nor, in a step sampler, one some ActionType"
+        " extends, so no draw finds itself without a branch and a step meets"
+        " the branch its entity's INIT chose"
+    )
+    STEP_ONLY_IN_STEP_SAMPLERS = (
+        "a first-value sampler holds no `Step`, as a first draw has no"
+        " current value to move from, and a step sampler draws from a `Range`"
+        " only through a `Step`, so every next value is a move, not a jump"
+    )
+    FIRST_VALUE_ON_STEP_RANGE = (
+        "every value a stepped relation starts at is a point of its `Step`'s"
+        " range, so every step lands on a point and a value at an end moves"
+        " only inwards"
+    )
+    PERSONA_NAMED_LIKE_A_VALUE = (
+        "no persona is named, case aside, as any value of a pool or an inline"
+        " `Choice` list is said, so a greeting can't read as a fact"
+    )
+    WORDING_COMPLETE = (
+        "every ActionType has a verb with a `{referent}` slot, every askable"
+        " relation a noun phrase, every relation of a pack class a render"
+        " hint, every type a noun and a mention template whose slots are"
+        " exactly its anchor parts, and every actor a noun, so every fact can"
+        " be put into words"
+    )
+    ANCHOR_ON_EVERY_TYPE = (
+        "every type has an anchor, so an entity of it can always be named"
+    )
+    WINDOW_WELL_FORMED = (
+        "a step has both a window `after=(min, max)` and its `then=`, or"
+        " neither; a window has `1 <= min <= max`, as no window already means"
+        " the previous step's session; an ETA comes only with a window; an"
+        " intent's first step has none, having no step to count from; and a"
+        " step inside a `one_of` alternative has none, as its `one_of`"
+        " carries it"
+    )
+    ONE_OF_WELL_FORMED = (
+        "a `one_of` has at least one alternative, each of at least one step"
+        " and a weight of at least 1, so the draw always has a step group to"
+        " draw by weight"
+    )
+    CREATED_BEFORE_USE = (
+        "a step uses a role the intent creates only after an earlier step"
+        " creates it, in at least one alternative of a `one_of` it follows,"
+        " so a role is never used before its entity can exist"
+    )
+    ETA_READS_A_DAY_OFFSET = (
+        "an ETA bound read `from_value` names a `DayOffset` relation of the"
+        " step's referent, so the bound is a number of days an entity the"
+        " step acts on holds"
+    )
+    DATES_CAN_BE_MET = (
+        "each windowed step's ETA can be met when every session is at least"
+        " a day after the one before and the step is placed where scenario"
+        " generation may have to run it: a `FORCE` step at its window's last"
+        " session, a `DROP` step at its first; only the bounds that exist"
+        " count, and a `from_value` bound, unknown at load, adds none; so no"
+        " arc is undatable by construction"
+    )
+    EACH_ROLE_HAS_A_TYPE = (
+        "an `Each` role names its type, as only an `Existing` role may leave"
+        " it open, so every step over it fits each entity it expands to"
+    )
+    ENDPOINT_FILTER_NAMEABLE = (
+        "every link of an INIT step names its role's filter or opts out with"
+        " `unchecked`, and a named filter refers to no other role (`of`) and"
+        " is not an `Each` role's, as the command stores no bindings"
+    )
+    LIVE_CAP_RANGE_WELL_FORMED = (
+        "a live cap's range has `1 <= lo <= hi`, so every cap drawn is a"
+        " number of entities and lets at least one of its type live"
+    )
+    STEP_FITS_ACTION_TYPE = (
+        "every event step fits its ActionType: an `InitStep` names an INIT"
+        " and a `MutateStep` a MUTATE; the referent is a role of the"
+        " ActionType's type, which a role open to `ANY` has only if its filter"
+        " fixes it; and each link an `InitStep` names is one its type"
+        " declares, to a role of a type the link may point at"
+    )
+    NO_PAIR_WRITTEN_TWICE = (
+        "no step group writes one (role, relation) pair twice, in any choice"
+        " of its alternatives: an INIT writes every relation of its type on"
+        " the role it creates, a MUTATE its relation on its referent; two"
+        " roles are two entities, and a step over an `Each` role writes once"
+        " per entity; so no intent is refused every time for writing a pair"
+        " twice in one session"
+    )
+    ONE_OF_HAS_A_WALKABLE_ALTERNATIVE = (
+        "every `one_of` has an alternative the status walk gets through: the"
+        " intent's steps walked in order, a role holds the statuses its filter"
+        " allows (`live` its type's non-terminal ones, no condition all) or"
+        " the entry status of the INIT creating it, each status a gate admits"
+        " must meet them, and a status move then sets its target; so no"
+        " decision step is dead by construction"
+    )
+    EVERY_GRID_CELL_BUILDABLE = (
+        "some pair of sources, or one document twice, has equal authority,"
+        " and some value relation's MUTATE has a framing whose source is not"
+        " the owner's speaker, so a conflict has two sources to come from and"
+        " a value to contest; judged only in a pack with a behaviour block"
+    )
+    EVERY_ACTION_TYPE_USED = (
+        "every ActionType appears in some intent's event step, an"
+        " alternative's included, so every ActionType can occur; judged only"
+        " in a pack with a behaviour block"
+    )
+    # A warning, not an error: a pack may leave a type out of the world on
+    # purpose.
+    INIT_ON_EVERY_TYPE = (
+        "every type has an INIT; one with none never exists in an empty world"
+    )
+    # A warning: a pack may keep a live status with no way out on purpose.
+    STATUS_REACHES_TERMINAL = (
+        "every status reachable, by the status moves the status walk makes,"
+        " from the entry status of an INIT step it gets through reaches a"
+        " terminal one; a status with no way out fills its type's live cap"
+    )
+
+
+@dataclass(frozen=True)
+class Failure:
+    """One broken rule, with the names that break it."""
+
+    check: Check
+    # The dangling or offending names, each after the name it hangs on.
+    names: tuple[str, ...]
+
+    def __str__(self) -> str:
+        """The rule's name and wording, then the names breaking it."""
+
+        return (
+            f"{self.check.name} ({self.check.value}): {', '.join(self.names)}"
+        )
+
+
+class PackLoadError(ValueError):
+    """A declared pack breaks its rules; carries every failure found."""
+
+    def __init__(self, failures: Iterable[Failure]) -> None:
+        """Hold the failures and list them in the message."""
+
+        self.failures = tuple(failures)
+
+        lines = [f"- {failure}" for failure in self.failures]
+        super().__init__("pack fails its load checks:\n" + "\n".join(lines))
+
+    @property
+    def checks(self) -> frozenset[Check]:
+        """The rules the pack breaks."""
+
+        return frozenset(failure.check for failure in self.failures)
+
+
+class PackLoadWarning(UserWarning):
+    """A declared pack differs from the usual shape; it still loads."""
+
+    def __init__(self, failure: Failure) -> None:
+        """Hold the unkept rule and its names, and state both."""
+
+        self.failure = failure
+
+        super().__init__(str(failure))

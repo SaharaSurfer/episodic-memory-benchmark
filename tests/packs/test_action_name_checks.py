@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 
 from mbench.core.records.log import CONTEST, READ
-from mbench.packs.checks import Check
+from mbench.packs.checks.rules import Check
 from mbench.packs.declared import Pack, Rel, TypeBlock
 from tests.packs.base.errors import load_error
 from tests.packs.base.pack import (

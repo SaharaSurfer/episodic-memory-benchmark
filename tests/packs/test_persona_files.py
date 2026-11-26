@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from mbench.packs.checks import Check
+from mbench.packs.checks.rules import Check
 from tests.packs.base.errors import load_error
 from tests.packs.base.pack import BASE_PACK, STARGAZER
 from tests.packs.base.persona_files import with_persona_lines

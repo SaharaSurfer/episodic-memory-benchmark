@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from mbench.core.values.samplers import Block, ByValue, Choice, Range, Step
-from mbench.packs.checks import Check
+from mbench.packs.checks.rules import Check
 from mbench.packs.declared import Fixed, Pack, Provenance, Rel, Sampled
 from mbench.packs.loader import load
 from mbench.packs.spec import Copy

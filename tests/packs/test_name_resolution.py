@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from mbench.packs.checks import Check, PackLoadError
+from mbench.packs.checks.rules import Check, PackLoadError
 from mbench.packs.declared import (
     Dialogue,
     Direction,

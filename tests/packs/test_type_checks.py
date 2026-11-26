@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from mbench.packs.checks import Check, Failure, PackLoadWarning
+from mbench.packs.checks.rules import Check, Failure, PackLoadWarning
 from mbench.packs.declared import Pack, TypeBlock
 from mbench.packs.loader import load
 from tests.packs.base.errors import load_error

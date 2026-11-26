@@ -1,6 +1,6 @@
 from collections.abc import Iterator, Mapping
 
-from mbench.packs.checks import check, resolve_names
+from mbench.packs.checks.run import check, resolve_names
 from mbench.packs.declared import (
     ANY,
     AnyType,

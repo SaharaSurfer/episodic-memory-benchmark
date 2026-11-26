@@ -5,13 +5,13 @@ from pathlib import Path
 import pytest
 
 import mbench.packs
+from mbench.packs.finance import PACK as FINANCE_PACK
 from mbench.packs.lookup import (
     NotAPack,
     UnknownPack,
     available_packs,
     find_pack,
 )
-from mbench.packs.finance import PACK as FINANCE_PACK
 from tests.packs.base.pack import BASE_PACK
 
 PACKS = mbench.packs.__name__
@@ -63,18 +63,30 @@ def test_the_available_packs_are_the_subpackages_of_the_packs_package(
     assert available_packs() == ("boats", "lamps")
 
 
+def test_a_pack_machinery_subpackage_is_not_a_pack(
+    packs_folder: Path,
+) -> None:
+    _write(packs_folder, "lamps/__init__.py")
+    _write(packs_folder, "checks/__init__.py")
+
+    assert available_packs() == ("lamps",)
+
+
 @pytest.mark.parametrize(
     "name",
-    ["kites", "registry", "drafts"],
-    ids=["missing", "module", "no_init"],
+    ["kites", "registry", "drafts", "checks"],
+    ids=["missing", "module", "no_init", "machinery"],
 )
 def test_an_unknown_pack_is_refused_without_importing_it(
     packs_folder: Path, name: str
 ) -> None:
     _working_pack(packs_folder, "lamps")
     _working_pack(packs_folder, "boats")
-    # Importing this module would raise instead of refusing the name.
+    # Importing either of these would raise instead of refusing the name.
     _write(packs_folder, "registry.py", "raise RuntimeError('imported')\n")
+    _write(
+        packs_folder, "checks/__init__.py", "raise RuntimeError('imported')\n"
+    )
     _write(packs_folder, "drafts/notes.txt")
 
     with pytest.raises(UnknownPack) as refused:

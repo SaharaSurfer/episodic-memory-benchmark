@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from dataclasses import replace
 
-from mbench.packs.checks import Check
+from mbench.packs.checks.rules import Check
 from mbench.packs.declared import (
     EventStep,
     InitStep,

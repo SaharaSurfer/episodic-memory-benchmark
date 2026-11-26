@@ -1,6 +1,6 @@
 import pytest
 
-from mbench.packs.checks import PackLoadError
+from mbench.packs.checks.rules import PackLoadError
 from mbench.packs.declared import Pack
 from mbench.packs.loader import load
 

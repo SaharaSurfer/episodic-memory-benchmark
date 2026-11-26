@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from mbench.config import BadConfig, BenchmarkConfig, load_config
-from mbench.packs.checks import PackLoadError
+from mbench.packs.checks.rules import PackLoadError
 from mbench.packs.loader import load
 from mbench.packs.lookup import NotAPack, find_pack
 from mbench.packs.spec import LoadedPack
