@@ -23,7 +23,6 @@ from tests.scenario.scripted import (
     live_counts,
 )
 
-LIVE_CAP = str(StepRefusal.LIVE_CAP)
 PACK = load(SYNTHETIC_PACK)
 
 
@@ -71,7 +70,9 @@ def test_a_type_with_no_range_is_never_refused(key: ScenarioKey) -> None:
     _, _, report = generate(key, UNRANGED_TURNOVER, UNIFORM_CONFIG, Uniform())
 
     assert report.live_caps == {}
-    assert not any(reason == LIVE_CAP for _, reason in report.refusals)
+    assert not any(
+        reason is StepRefusal.LIVE_CAP for _, reason in report.refusals
+    )
 
 
 @given(key=UNIFORM_KEYS)

@@ -1,7 +1,11 @@
+from collections.abc import Mapping
+from typing import cast
+
 import pytest
 
 from mbench.core.dates import PlannedStep
 from mbench.core.legality.predicate import Refusal
+from mbench.core.log_builder import DryRun
 from mbench.core.records.ids import NodeId
 from mbench.packs.spec import (
     Eta,
@@ -14,7 +18,12 @@ from mbench.packs.spec import (
     Window,
 )
 from mbench.scenario.commitments import Commitments
-from mbench.scenario.dry_runs import GroupRefusal, SkipReason, StepRefusal
+from mbench.scenario.dry_runs import (
+    GroupRefusal,
+    GroupRun,
+    SkipReason,
+    StepRefusal,
+)
 from mbench.scenario.report import (
     ArcOutcome,
     ArcStepReport,
@@ -67,6 +76,21 @@ def _read(
     )
 
 
+def _read_now(role: str) -> LoadedDisclosureStep:
+    """A read-out of the arc's entity in the role, with the step before."""
+
+    return LoadedDisclosureStep(role, ASTRONOMER, "logbook")
+
+
+def _run(
+    entities: Mapping[str, NodeId], skipped: tuple[int, ...] = ()
+) -> GroupRun:
+    """A passing run leaving these entities and skipped steps."""
+
+    # Commitments read a run's entities and skipped steps, never its log.
+    return GroupRun(cast(DryRun, None), entities, skipped)
+
+
 def _arc(name: str, *later: LoadedIntentStep) -> LoadedIntent:
     """An arc installing a telescope, then running these steps."""
 
@@ -78,7 +102,7 @@ def _start(
 ) -> int:
     """Start the arc on the telescope it installs; its instance."""
 
-    return commitments.start(intent, (), INSTALLED, session)
+    return commitments.start(intent, (), _run(INSTALLED), session)
 
 
 def _due(commitments: Commitments, session: int) -> list[tuple[int, int]]:
@@ -259,7 +283,7 @@ def test_forced_steps_of_one_session_come_by_intent_instance() -> None:
     second = _start(commitments, refocus_in_two)
 
     assert _forced(commitments, 2) == [(first, 1)]
-    commitments.advance(first, INSTALLED, session=2, forced=True)
+    commitments.advance(first, _run(INSTALLED), session=2, forced=True)
 
     assert _forced(commitments, 3) == [(first, 2), (second, 1)]
     assert commitments.arc_steps == (
@@ -281,7 +305,7 @@ def test_a_force_step_advanced_earlier_in_its_window_is_not_forced() -> None:
     instance = _start(commitments, intent)
 
     assert not _forced(commitments, 2)
-    commitments.advance(instance, INSTALLED, session=2)
+    commitments.advance(instance, _run(INSTALLED), session=2)
 
     # Session 3 forces the second refocus, not the first again.
     assert _forced(commitments, 3) == [(instance, 2)]
@@ -374,7 +398,7 @@ def test_a_role_made_by_an_advanced_step_binds_the_steps_after_it() -> None:
     instance = _start(commitments, intent)
 
     commitments.advance(
-        instance, {**INSTALLED, CAMERA: NodeId("camera")}, session=2
+        instance, _run({**INSTALLED, CAMERA: NodeId("camera")}), session=2
     )
 
     assert _forced(commitments, 3) == [(instance, 2)]
@@ -394,13 +418,41 @@ def test_a_group_on_a_role_an_advanced_step_never_made_is_skipped() -> None:
     commitments = Commitments(num_sessions=4)
     instance = _start(commitments, intent)
 
-    commitments.advance(instance, INSTALLED, session=2)
+    commitments.advance(instance, _run(INSTALLED), session=2)
 
     assert commitments.skipped_steps == (
         SkippedStep(intent.name, instance, 2, SkipReason.ROLE_UNBOUND),
     )
     assert not _forced(commitments, 3)
     assert _due(commitments, 3) == [(instance, 3)]
+
+
+def test_skipped_steps_of_runs_and_whole_groups_come_by_instance() -> None:
+    # No camera is ever mounted. The first arc's refocus runs, and the
+    # read-out beside it is skipped; the second arc's read-out at its
+    # install is skipped, then its later group whole.
+    refocus_and_read = _arc(
+        "refocus_and_read", _refocus((1, 1), Then.DROP), _read_now(CAMERA)
+    )
+    read_at_install = LoadedIntent(
+        "read_at_install",
+        roles={},
+        steps=(INSTALL, _read_now(CAMERA), _read(CAMERA, (1, 1))),
+    )
+    commitments = Commitments(num_sessions=3)
+    first = _start(commitments, refocus_and_read)
+    # Recorded before the first arc's, which comes when it advances.
+    second = commitments.start(
+        read_at_install, (), _run(INSTALLED, skipped=(1,)), session=1
+    )
+
+    commitments.advance(first, _run(INSTALLED, skipped=(2,)), session=2)
+
+    assert commitments.skipped_steps == (
+        SkippedStep(refocus_and_read.name, first, 2, SkipReason.ROLE_UNBOUND),
+        SkippedStep(read_at_install.name, second, 1, SkipReason.ROLE_UNBOUND),
+        SkippedStep(read_at_install.name, second, 2, SkipReason.ROLE_UNBOUND),
+    )
 
 
 # Forced a session or two on, at least five days later; then forced two

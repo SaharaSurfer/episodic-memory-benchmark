@@ -1,4 +1,4 @@
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 
 from mbench.core.dates import PlannedStep
@@ -12,11 +12,17 @@ from mbench.packs.spec import (
     Window,
 )
 from mbench.scenario.choosers import Binding
-from mbench.scenario.dry_runs import GroupRefusal, SkipReason, StepRefusal
+from mbench.scenario.dry_runs import (
+    GroupRefusal,
+    GroupRun,
+    SkipReason,
+    StepRefusal,
+)
 from mbench.scenario.intents import unbound
 from mbench.scenario.report import (
     ArcOutcome,
     ArcStepReport,
+    DropReason,
     SchedulingReason,
     SkippedStep,
 )
@@ -54,7 +60,7 @@ class Commitment:
     def step(self) -> int:
         """The group's windowed step, the one the arc waits for."""
 
-        return self.steps[0]
+        return self.intent.first_step(self.group)
 
 
 class Commitments:
@@ -87,9 +93,14 @@ class Commitments:
 
     @property
     def skipped_steps(self) -> tuple[SkippedStep, ...]:
-        """Every step of a group skipped whole for a role never bound."""
+        """Every step skipped for a role never bound, by instance, then step."""
 
-        return tuple(self._skipped_steps)
+        return tuple(
+            sorted(
+                self._skipped_steps,
+                key=lambda skipped: (skipped.instance, skipped.step),
+            )
+        )
 
     def forced(self, session: int) -> list[Commitment]:
         """Each `FORCE` step whose window ends with the session."""
@@ -109,12 +120,13 @@ class Commitments:
         self,
         intent: LoadedIntent,
         binding: Binding,
-        entities: Mapping[str, NodeId],
+        run: GroupRun,
         session: int,
     ) -> int:
         """Number the started intent, and pend its arc's next step group."""
 
         self._started += 1
+        self._skip_steps(intent, self._started, run.skipped)
 
         self._pend(
             Commitment(
@@ -122,7 +134,7 @@ class Commitments:
                 self._started,
                 group=1,
                 binding=binding,
-                entities=entities,
+                entities=run.entities,
                 previous=session,
             )
         )
@@ -132,7 +144,7 @@ class Commitments:
     def advance(
         self,
         instance: int,
-        entities: Mapping[str, NodeId],
+        run: GroupRun,
         session: int,
         forced: bool = False,
     ) -> None:
@@ -142,12 +154,13 @@ class Commitments:
         self._held_by_dates.pop(instance, None)
         outcome = ArcOutcome.FORCED if forced else ArcOutcome.CHOSEN
         self._report(commitment, outcome, _gap(commitment, session))
+        self._skip_steps(commitment.intent, instance, run.skipped)
 
         self._pend(
             replace(
                 commitment,
                 group=commitment.group + 1,
-                entities=entities,
+                entities=run.entities,
                 previous=session,
             )
         )
@@ -167,7 +180,7 @@ class Commitments:
             self._held_by_dates[instance] = session
             return
 
-        self._drop(commitment, str(reason), _gap(commitment, session))
+        self._drop(commitment, reason, _gap(commitment, session))
 
     def passed(self, instance: int) -> None:
         """Note that the arc's step passed a dry run, so no refusal holds it."""
@@ -185,7 +198,7 @@ class Commitments:
 
             # Kept out by its dates to the end, it was never the chooser's
             # to pick.
-            reason: str = SchedulingReason.WINDOW_MISSED
+            reason: DropReason = SchedulingReason.WINDOW_MISSED
             if self._held_by_dates.get(commitment.instance) == session:
                 reason = StepRefusal.DATE_INFEASIBLE
             self._drop(commitment, reason, _gap(commitment, session))
@@ -235,7 +248,7 @@ class Commitments:
         # Each lands where its window places a forced step, counted from
         # the one before.
         for number in intent.forced_tail(group):
-            step = intent.steps[intent.step_groups[number][0]]
+            step = intent.steps[intent.first_step(number)]
             session = _window(step).placed(previous)
             # The scenario ends first, so it and the steps after it never run.
             if session > self._num_sessions:
@@ -256,15 +269,9 @@ class Commitments:
         # A group that can only be skipped is settled now, and the window
         # of the one after it runs from the session the arc last ran in.
         while commitment.group < groups and _unbound(commitment):
-            for number in commitment.steps:
-                self._skipped_steps.append(
-                    SkippedStep(
-                        commitment.intent.name,
-                        commitment.instance,
-                        number,
-                        SkipReason.ROLE_UNBOUND,
-                    )
-                )
+            self._skip_steps(
+                commitment.intent, commitment.instance, commitment.steps
+            )
             self._report(
                 commitment,
                 ArcOutcome.SKIPPED,
@@ -276,8 +283,18 @@ class Commitments:
         if commitment.group < groups:
             self._pending[commitment.instance] = commitment
 
+    def _skip_steps(
+        self, intent: LoadedIntent, instance: int, steps: Iterable[int]
+    ) -> None:
+        """Record the arc's steps as skipped for a role it never bound."""
+
+        self._skipped_steps.extend(
+            SkippedStep(intent.name, instance, number, SkipReason.ROLE_UNBOUND)
+            for number in steps
+        )
+
     def _drop(
-        self, commitment: Commitment, reason: str, gap: int | None
+        self, commitment: Commitment, reason: DropReason, gap: int | None
     ) -> None:
         """End the arc at its pending step, reporting why."""
 
@@ -290,7 +307,7 @@ class Commitments:
         commitment: Commitment,
         outcome: ArcOutcome,
         gap: int | None,
-        reason: str | None = None,
+        reason: DropReason | None = None,
     ) -> None:
         """Add the arc step's outcome to the report."""
 

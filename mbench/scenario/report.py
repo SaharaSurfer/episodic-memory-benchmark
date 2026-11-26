@@ -4,7 +4,7 @@ from enum import StrEnum, auto
 
 from mbench.config import Band
 from mbench.core.records.frozen import freeze_fields
-from mbench.scenario.dry_runs import SkipReason
+from mbench.scenario.dry_runs import GroupRefusal, SkipReason
 from mbench.scenario.key import ScenarioKey
 
 
@@ -45,6 +45,10 @@ class SchedulingReason(StrEnum):
     SCENARIO_ENDED = auto()
 
 
+# Why an arc step was dropped or skipped.
+type DropReason = GroupRefusal | SchedulingReason | SkipReason
+
+
 @dataclass(frozen=True)
 class ArcStepReport:
     """One windowed step of an arc: whether it ran, when, and if not, why."""
@@ -59,7 +63,7 @@ class ArcStepReport:
     gap: int | None
     # For a dropped step, its dry run's refusal or a `SchedulingReason`; for
     # a skipped one, why it was skipped.
-    reason: str | None = None
+    reason: DropReason | None = None
 
 
 @dataclass(frozen=True)
@@ -96,7 +100,9 @@ class GenerationReport:
     live_caps: Mapping[str, int] = field(default_factory=dict)
     # Per (intent, reason), how many of its starts' dry runs were refused
     # for it. A refused due step is dropped, so `arc_steps` holds it.
-    refusals: Mapping[tuple[str, str], int] = field(default_factory=dict)
+    refusals: Mapping[tuple[str, GroupRefusal], int] = field(
+        default_factory=dict
+    )
     # Every arc step chosen, forced, dropped or skipped, in the order each
     # was settled.
     arc_steps: tuple[ArcStepReport, ...] = ()

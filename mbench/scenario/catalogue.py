@@ -8,10 +8,11 @@ from mbench.core.folds.graph import EdgeKind, fold_trace
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.log import Log
 from mbench.packs.spec import LoadedIntent, LoadedPack
-from mbench.scenario.dry_runs import StepRefusal
+from mbench.scenario.dry_runs import GroupRefusal, StepRefusal
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import (
     ArcOutcome,
+    DropReason,
     GenerationReport,
     GroupTally,
     SchedulingReason,
@@ -68,12 +69,16 @@ class CatalogueReport:
     # why the group never ran.
     never_run: Mapping[tuple[str, int], Dead] = field(default_factory=dict)
     # Per (intent, reason), the start dry runs refused for it.
-    refusals: Mapping[tuple[str, str], int] = field(default_factory=dict)
+    refusals: Mapping[tuple[str, GroupRefusal], int] = field(
+        default_factory=dict
+    )
     # Per arc, the start dry runs refused because the dates couldn't be met.
     date_infeasible_starts: Mapping[str, int] = field(default_factory=dict)
     # Per (intent, step, reason), the due steps dropped for it; those still
     # pending when the scenario ended are in `scenario_ended`.
-    dropped: Mapping[tuple[str, int, str], int] = field(default_factory=dict)
+    dropped: Mapping[tuple[str, int, DropReason], int] = field(
+        default_factory=dict
+    )
     # Per (intent, step) of a `one_of`, its runs that left out a refused
     # alternative.
     blocked_one_ofs: Mapping[tuple[str, int], int] = field(default_factory=dict)
@@ -188,7 +193,10 @@ def _dead(
     never_run: dict[tuple[str, int], Dead] = {}
 
     for name in sorted(pack.intents):
-        first, *later = (steps[0] for steps in pack.intents[name].step_groups)
+        intent = pack.intents[name]
+        first, *later = (
+            intent.first_step(group) for group in range(len(intent.step_groups))
+        )
 
         start = tallies.get((name, first), GroupTally())
         if not start.ran:
@@ -225,10 +233,10 @@ def _is_arc(intent: LoadedIntent) -> bool:
 
 def _dropped(
     reports: list[GenerationReport],
-) -> dict[tuple[str, int, str], int]:
+) -> dict[tuple[str, int, DropReason], int]:
     """Per (intent, step, reason), the due steps dropped or skipped."""
 
-    dropped: Counter[tuple[str, int, str]] = Counter(
+    dropped: Counter[tuple[str, int, DropReason]] = Counter(
         (arc_step.intent, arc_step.step, arc_step.reason)
         for report in reports
         for arc_step in report.arc_steps

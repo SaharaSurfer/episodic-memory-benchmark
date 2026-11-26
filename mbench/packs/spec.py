@@ -464,6 +464,11 @@ class LoadedIntent:
         # A windowed step waits for a later session.
         return step_groups(step.window is not None for step in self.steps)
 
+    def first_step(self, group: int) -> int:
+        """The number of the group's first step, the one it is known by."""
+
+        return self.step_groups[group][0]
+
     def forced_tail(self, group: int) -> tuple[int, ...]:
         """The `FORCE` step groups from the group on, up to the first `DROP`."""
 
@@ -471,7 +476,7 @@ class LoadedIntent:
 
         # A `DROP` step may never run, so nothing after it is sure to.
         for number in range(group, len(self.step_groups)):
-            window = self.steps[self.step_groups[number][0]].window
+            window = self.steps[self.first_step(number)].window
             # A group after the first starts at a windowed step.
             assert window is not None
             if window.then is not Then.FORCE:

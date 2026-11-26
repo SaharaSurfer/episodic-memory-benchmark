@@ -117,7 +117,7 @@ class DryRuns:
         self._log_bounds: _Committed | None = None
         self._tried: Counter[tuple[str, int]] = Counter()
         self._passed: Counter[tuple[str, int]] = Counter()
-        self._refusals: Counter[tuple[str, str]] = Counter()
+        self._refusals: Counter[tuple[str, GroupRefusal]] = Counter()
 
     @property
     def tried(self) -> Mapping[tuple[str, int], int]:
@@ -132,7 +132,7 @@ class DryRuns:
         return self._passed
 
     @property
-    def refusals(self) -> Mapping[tuple[str, str], int]:
+    def refusals(self) -> Mapping[tuple[str, GroupRefusal], int]:
         """Per (intent, reason), the starts' dry runs refused for it."""
 
         return self._refusals
@@ -157,9 +157,9 @@ class DryRuns:
 
         run = self._run_group(trial, seed, _bound_roles(intent, binding))
 
-        self._tally(intent.name, first_step(intent), run)
+        self._tally(intent.name, intent.first_step(0), run)
         if not isinstance(run, GroupRun):
-            self._refusals[(intent.name, str(run))] += 1
+            self._refusals[(intent.name, run)] += 1
         return run
 
     def due(
@@ -443,12 +443,6 @@ class _Committed:
     log: Log
     bounds: LogBounds
     days: list[int] | None
-
-
-def first_step(intent: LoadedIntent) -> int:
-    """The number of the intent's first step, the one a start is tallied by."""
-
-    return intent.step_groups[0][0]
 
 
 def _bound_roles(intent: LoadedIntent, binding: Binding) -> dict[str, NodeId]:

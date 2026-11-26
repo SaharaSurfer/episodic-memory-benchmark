@@ -18,19 +18,13 @@ from mbench.scenario.choosers import (
     SessionContext,
 )
 from mbench.scenario.commitments import Commitments
-from mbench.scenario.dry_runs import (
-    DryRuns,
-    GroupRun,
-    SkipReason,
-    first_step,
-)
+from mbench.scenario.dry_runs import DryRuns, GroupRun
 from mbench.scenario.intents import bindings
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import (
     GenerationReport,
     GroupTally,
     SessionReport,
-    SkippedStep,
 )
 
 
@@ -69,13 +63,7 @@ def generate(
         live_caps=caps,
         refusals=dict(dry_runs.refusals),
         arc_steps=commitments.arc_steps,
-        # Those inside a run and those of a group skipped whole, merged.
-        skipped_steps=tuple(
-            sorted(
-                [*generation.skipped_steps, *commitments.skipped_steps],
-                key=lambda skipped: (skipped.instance, skipped.step),
-            )
-        ),
+        skipped_steps=commitments.skipped_steps,
         blocked_one_ofs=generation.blocked_one_ofs,
         step_groups=generation.step_groups(),
     )
@@ -104,8 +92,6 @@ class _Generation:
         self._dry_runs = dry_runs
         self._chooser_stream: Random = fork_stream(key.seed, "chooser")
         self.picks: list[Pick] = []
-        # Steps a run left out for a role it never bound.
-        self.skipped_steps: list[SkippedStep] = []
         # Per (intent, step) of a `one_of`, its runs that left out a refused
         # alternative.
         self.blocked_one_ofs: Counter[tuple[str, int]] = Counter()
@@ -144,18 +130,14 @@ class _Generation:
             run = legal[pick]
             if pick.instance is None:
                 intent = self._pack.intents[pick.intent]
-                instance = self._commitments.start(
-                    intent, pick.binding, run.entities, ctx.index
-                )
-                self._commit(pick.intent, first_step(intent), instance, run)
+                self._commitments.start(intent, pick.binding, run, ctx.index)
+                self._commit(pick.intent, intent.first_step(0), run)
                 started.add((pick.intent, pick.binding))
             else:
                 # A due step names its own.
                 assert pick.step is not None
-                self._commit(pick.intent, pick.step, pick.instance, run)
-                self._commitments.advance(
-                    pick.instance, run.entities, ctx.index
-                )
+                self._commit(pick.intent, pick.step, run)
+                self._commitments.advance(pick.instance, run, ctx.index)
             self.picks.append(Pick(ctx.index, len(legal), pick))
             said += pick.disclosures
 
@@ -181,31 +163,20 @@ class _Generation:
                 self._commitments.refused(commitment.instance, run, session)
                 continue
 
-            self._commit(
-                commitment.intent.name,
-                commitment.step,
-                commitment.instance,
-                run,
-            )
+            self._commit(commitment.intent.name, commitment.step, run)
             self._commitments.advance(
-                commitment.instance, run.entities, session, forced=True
+                commitment.instance, run, session, forced=True
             )
             said += run.disclosures
 
         return said
 
-    def _commit(
-        self, intent: str, step: int, instance: int, run: GroupRun
-    ) -> None:
+    def _commit(self, intent: str, step: int, run: GroupRun) -> None:
         """Add the run of the step's group to the log, and to the report."""
 
         self._builder.commit(run.run)
         self._ran[(intent, step)] += 1
 
-        for skipped in run.skipped:
-            self.skipped_steps.append(
-                SkippedStep(intent, instance, skipped, SkipReason.ROLE_UNBOUND)
-            )
         for one_of in run.blocked:
             self.blocked_one_ofs[(intent, one_of)] += 1
 
@@ -236,7 +207,7 @@ class _Generation:
                         intent.name, CandidateKind.START, binding, disclosures
                     )
                     legal[candidate] = run
-                    self._offered[(intent.name, first_step(intent))] += 1
+                    self._offered[(intent.name, intent.first_step(0))] += 1
 
         # Due steps continue an errand already started, so none is left out
         # for having started this session.

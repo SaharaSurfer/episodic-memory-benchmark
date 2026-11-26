@@ -153,9 +153,7 @@ class _Scenario:
         assert isinstance(run, GroupRun), run
 
         self.builder.commit(run.run)
-        self.commitments.start(
-            self.pack.intents[intent], binding, run.entities, session
-        )
+        self.commitments.start(self.pack.intents[intent], binding, run, session)
         return run
 
     def commitment(self, intent: str, session: int) -> Commitment:
@@ -180,7 +178,7 @@ class _Scenario:
         assert isinstance(run, GroupRun), run
 
         self.builder.commit(run.run)
-        self.commitments.advance(commitment.instance, run.entities, session)
+        self.commitments.advance(commitment.instance, run, session)
         return run
 
 
@@ -236,11 +234,11 @@ READ_CAMERA_AT_ONCE = _decide_then(
 SPARE_AT_ONCE = _decide_then("spare_at_once", INSTALL_SPARE)
 
 
-def _keeping(intent: Intent, kept: Alt) -> Intent:
-    """The intent with its decision holding only this alternative."""
+def _keeping(intent: Intent, *kept: Alt) -> Intent:
+    """The intent with its decision holding only these, in this order."""
 
     repair, _, *later = intent.steps
-    decision = replace(DECISION_STEP, alternatives=(kept,))
+    decision = replace(DECISION_STEP, alternatives=kept)
 
     return replace(intent, steps=(repair, decision, *later))
 
@@ -333,13 +331,42 @@ def test_with_the_first_alternative_at_the_live_cap_the_second_is_drawn(
     assert run.blocked == (1,)
 
 
-def test_with_every_alternative_refused_the_first_refusal_is_returned() -> None:
-    # Session 3 retires the telescope while it is away for repair, so it can
-    # neither come back nor be retired again.
-    scenario = _repaired(PACK)
-    scenario.run_start(RETIRE_LIVE.name, session=3)
+# The spare is a second telescope, so it counts against their cap.
+SPARE_ALT = Alt((INSTALL_SPARE,))
+RETURN_THEN_SPARE = _keeping(
+    replace(REPAIR_OR_RETIRE, name="return_then_spare"),
+    RETURN_AND_ATTACH,
+    SPARE_ALT,
+)
+SPARE_THEN_RETURN = _keeping(
+    replace(REPAIR_OR_RETIRE, name="spare_then_return"),
+    SPARE_ALT,
+    RETURN_AND_ATTACH,
+)
+REFUSALS_PACK = load(
+    with_intents(RETIRE_LIVE, RETURN_THEN_SPARE, SPARE_THEN_RETURN)
+)
 
-    assert scenario.due(REPAIR_OR_RETIRE.name, session=4) is Refusal.GATE_FAILED
+
+@pytest.mark.parametrize(
+    ("intent", "refusal"),
+    [
+        pytest.param(RETURN_THEN_SPARE, Refusal.GATE_FAILED, id="return"),
+        pytest.param(SPARE_THEN_RETURN, StepRefusal.LIVE_CAP, id="spare"),
+    ],
+)
+def test_with_every_alternative_refused_the_first_ones_refusal_is_returned(
+    intent: Intent, refusal: GroupRefusal
+) -> None:
+    # Session 3 retires the telescope while it is away for repair, so it
+    # can't come back, and installs another, so no spare fits the cap.
+    scenario = _Scenario(REFUSALS_PACK, num_sessions=5, caps={TELESCOPE: 1})
+    _installed(scenario, 1)
+    scenario.run_start(intent.name, session=2)
+    scenario.run_start(RETIRE_LIVE.name, session=3)
+    _installed(scenario, 1, session=3)
+
+    assert scenario.due(intent.name, session=4) is refusal
 
 
 def test_a_run_names_only_the_roles_its_drawn_alternative_made() -> None:
@@ -491,7 +518,7 @@ def test_a_refused_expanded_step_refuses_the_whole_candidate() -> None:
     assert isinstance(passed_before, GroupRun)
     assert scenario.start(REFOCUS_EVERY.name, session=2) is Refusal.NOT_LIVE
     assert scenario.dry_runs.refusals == {
-        (REFOCUS_EVERY.name, str(Refusal.NOT_LIVE)): 1
+        (REFOCUS_EVERY.name, Refusal.NOT_LIVE): 1
     }
 
 
@@ -540,7 +567,7 @@ def test_at_the_cap_an_init_is_refused_until_one_turns_terminal() -> None:
 
     assert at_cap is StepRefusal.LIVE_CAP
     assert scenario.dry_runs.refusals == {
-        (INSTALL.name, str(StepRefusal.LIVE_CAP)): 1
+        (INSTALL.name, StepRefusal.LIVE_CAP): 1
     }
     assert isinstance(scenario.start(INSTALL.name, session=2), GroupRun)
 
@@ -771,7 +798,7 @@ def test_a_start_squeezing_a_reserved_gap_is_refused_and_counted(
         is StepRefusal.DATE_INFEASIBLE
     )
     assert scenario.dry_runs.refusals == {
-        (REFOCUS_SOON.name, str(StepRefusal.DATE_INFEASIBLE)): 1
+        (REFOCUS_SOON.name, StepRefusal.DATE_INFEASIBLE): 1
     }
 
 
