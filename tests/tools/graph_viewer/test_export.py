@@ -1,6 +1,18 @@
+import datetime
+from dataclasses import replace
+from decimal import Decimal
+
+import pytest
+
 from mbench.core.records.commands import ReadCommand
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import AcceptedCommand, Disclosure, Log
+from mbench.core.records.log import (
+    AcceptedCommand,
+    Disclosure,
+    Log,
+    SessionRow,
+)
+from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import (
     Actor,
@@ -11,14 +23,20 @@ from mbench.packs.spec import (
     SourceKind,
 )
 from tests.testpack.values import CardType, DepositKind, LastFour, ProductName
-from tools.graph_viewer.export import ScenarioFacts, viewer_export
+from tools.graph_viewer.export import (
+    Export,
+    ScenarioFacts,
+    ValueRow,
+    viewer_export,
+)
 
 FACTS = ScenarioFacts(pack="viewerpack", seed=7, num_sessions=4, levels=(4, 8))
 
 OPEN = "OPEN_DEPOSIT_ACCOUNT"
 ISSUE = "ISSUE_CARD"
 
-# Declared out of name order, so the export is seen to keep the pack's order.
+# Types and an account's relations are declared out of name order: the export
+# lists types and their relations as declared, but values by relation name.
 PAYMENT_CARD = EntityType(
     "PAYMENT_CARD",
     relations={"cardType": CardType, "lastFour": LastFour},
@@ -27,8 +45,9 @@ PAYMENT_CARD = EntityType(
 DEPOSIT_ACCOUNT = EntityType(
     "DEPOSIT_ACCOUNT",
     relations={
-        "kind": DepositKind,
         "lastFour": LastFour,
+        "kind": DepositKind,
+        "maturity": DayOffset,
         "productName": ProductName,
     },
     anchor=("kind", "lastFour"),
@@ -104,6 +123,17 @@ ISSUED = (
     _said(2, ISSUE, CARD, "cardType", CardType("debit"), "v0003"),
     _said(2, ISSUE, CARD, "lastFour", LastFour("9012"), "v0004"),
 )
+RENUMBERED = (_said(3, OPEN, ACCOUNT, "lastFour", LastFour("5550"), "v0005"),)
+CONTESTED = (
+    *RENUMBERED,
+    _said(3, OPEN, ACCOUNT, "lastFour", LastFour("1234"), "v0006"),
+)
+
+
+def _values_of(export: Export, relation: str) -> list[ValueRow]:
+    """The export's value rows of the relation, in the export's order."""
+
+    return [v for v in export["values"] if v["relation"] == relation]
 
 
 def test_a_small_log_gives_the_exact_export() -> None:
@@ -126,7 +156,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
             {
                 "name": "DEPOSIT_ACCOUNT",
                 "anchor": ["kind", "lastFour"],
-                "relations": ["kind", "lastFour", "productName"],
+                "relations": ["lastFour", "kind", "maturity", "productName"],
             },
         ],
         "entities": [
@@ -145,14 +175,54 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "label": "checking · ending 4471",
             },
         ],
+        "values": [
+            {
+                "id": "v0003",
+                "entity": "aaaaa",
+                "relation": "cardType",
+                "value": "debit",
+                "session": 2,
+                "version": 1,
+                "versions": 1,
+                "latest": True,
+            },
+            {
+                "id": "v0004",
+                "entity": "aaaaa",
+                "relation": "lastFour",
+                "value": "ending 9012",
+                "session": 2,
+                "version": 1,
+                "versions": 1,
+                "latest": True,
+            },
+            {
+                "id": "v0001",
+                "entity": "bbbbb",
+                "relation": "kind",
+                "value": "checking",
+                "session": 1,
+                "version": 1,
+                "versions": 1,
+                "latest": True,
+            },
+            {
+                "id": "v0002",
+                "entity": "bbbbb",
+                "relation": "lastFour",
+                "value": "ending 4471",
+                "session": 1,
+                "version": 1,
+                "versions": 1,
+                "latest": True,
+            },
+        ],
         "roles": {},
     }
 
 
 def test_a_label_says_the_latest_anchor_value_after_an_update() -> None:
-    renumbered = _said(3, OPEN, ACCOUNT, "lastFour", LastFour("5550"), "v0005")
-
-    export = viewer_export(_log(OPENED, (renumbered,)), PACK, FACTS)
+    export = viewer_export(_log(OPENED, RENUMBERED), PACK, FACTS)
 
     (account,) = export["entities"]
     assert account["anchor"] == {"kind": "checking", "lastFour": "ending 5550"}
@@ -162,12 +232,7 @@ def test_a_label_says_the_latest_anchor_value_after_an_update() -> None:
 
 
 def test_a_contested_anchor_value_says_both_values() -> None:
-    contested = (
-        _said(3, OPEN, ACCOUNT, "lastFour", LastFour("5550"), "v0005"),
-        _said(3, OPEN, ACCOUNT, "lastFour", LastFour("1234"), "v0006"),
-    )
-
-    export = viewer_export(_log(OPENED, contested), PACK, FACTS)
+    export = viewer_export(_log(OPENED, CONTESTED), PACK, FACTS)
 
     (account,) = export["entities"]
     assert account["label"] == "checking · ending 1234 / ending 5550"
@@ -181,3 +246,79 @@ def test_an_anchor_value_never_said_is_left_out_of_the_label() -> None:
     (account,) = export["entities"]
     assert account["anchor"] == {"kind": "checking"}
     assert account["label"] == "checking"
+
+
+def test_a_two_version_chain_has_only_its_last_version_latest() -> None:
+    export = viewer_export(_log(OPENED, RENUMBERED), PACK, FACTS)
+
+    assert _values_of(export, "lastFour") == [
+        {
+            "id": "v0002",
+            "entity": "bbbbb",
+            "relation": "lastFour",
+            "value": "ending 4471",
+            "session": 1,
+            "version": 1,
+            "versions": 2,
+            "latest": False,
+        },
+        {
+            "id": "v0005",
+            "entity": "bbbbb",
+            "relation": "lastFour",
+            "value": "ending 5550",
+            "session": 3,
+            "version": 2,
+            "versions": 2,
+            "latest": True,
+        },
+    ]
+
+
+def test_both_halves_of_a_contested_value_are_latest() -> None:
+    export = viewer_export(_log(OPENED, CONTESTED), PACK, FACTS)
+
+    chain = [
+        (v["id"], v["version"], v["versions"], v["latest"])
+        for v in _values_of(export, "lastFour")
+    ]
+    assert chain == [
+        ("v0002", 1, 3, False),
+        ("v0005", 2, 3, True),
+        ("v0006", 3, 3, True),
+    ]
+
+
+# Said in a later session than the one that made its entity.
+MATURES = _said(3, OPEN, ACCOUNT, "maturity", DayOffset(Decimal(14)), "v0007")
+
+
+def test_a_date_is_said_from_the_date_of_the_session_that_wrote_it() -> None:
+    log = _log(OPENED, (MATURES,))
+    dated = replace(
+        log,
+        sessions={
+            1: SessionRow(1, date=datetime.date(2025, 1, 1)),
+            3: SessionRow(3, date=datetime.date(2025, 3, 1)),
+        },
+    )
+
+    export = viewer_export(dated, PACK, FACTS)
+
+    (maturity,) = _values_of(export, "maturity")
+    assert maturity["value"] == "15 March"
+
+
+@pytest.mark.parametrize(
+    ("days", "said"),
+    [(14, "+14 days"), (1, "+1 day"), (0, "+0 days"), (-3, "-3 days")],
+)
+def test_a_date_of_an_undated_session_is_said_as_days_from_it(
+    days: int, said: str
+) -> None:
+    offset = replace(MATURES, value=DayOffset(Decimal(days)))
+
+    export = viewer_export(_log(OPENED, (offset,)), PACK, FACTS)
+
+    (maturity,) = _values_of(export, "maturity")
+    assert maturity["value"] == said

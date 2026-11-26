@@ -37,6 +37,7 @@
 <script src="/vendor/layout-base.js"></script>
 <script src="/vendor/cose-base.js"></script>
 <script src="/vendor/cytoscape-fcose.js"></script>
+<script src="/layout.js"></script>
 <script>
 "use strict";
 // Five hues far apart, one per entity type in the pack's declared order, so
@@ -45,16 +46,33 @@ const TYPE_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4"];
 const SURFACE = "#fcfcfb";
 
 let cy;
+// Each entity and its value ids in the export's order, which the ring keeps.
+let rings;
 
-// Draw the export's entities as discs, then lay them out.
+// Draw the export's entities as discs, each value a small disc joined to
+// its entity, then lay them out.
 function build(D) {
   const typeColor = {};
   D.entity_types.forEach((t, i) => {
     typeColor[t.name] = TYPE_COLORS[i % TYPE_COLORS.length];
   });
+  const entities = Object.fromEntries(D.entities.map((e) => [e.id, e]));
+  const valuesOf = Object.fromEntries(D.entities.map((e) => [e.id, []]));
+  for (const v of D.values) valuesOf[v.entity].push(v.id);
+  rings = D.entities.map((e) => ({ id: e.id, values: valuesOf[e.id] }));
 
   const els = D.entities.map((e) => ({ group: "nodes", classes: "entity",
     data: { id: e.id, color: typeColor[e.type] } }));
+  // Every version is its own node, in the export's order: by relation, then
+  // along the update chain.
+  for (const v of D.values) {
+    const color = typeColor[entities[v.entity].type];
+    els.push({ group: "nodes",
+      classes: "value" + (v.latest ? " latest" : ""),
+      data: { id: v.id, color } });
+    els.push({ group: "edges", classes: "rel",
+      data: { id: "r:" + v.id, source: v.entity, target: v.id, color } });
+  }
 
   if (cy) cy.destroy();
   cy = cytoscape({
@@ -64,23 +82,32 @@ function build(D) {
   layout();
 }
 
-// No labels on the canvas: an entity is a disc in its type's colour.
+// No labels on the canvas: an entity is a disc in its type's colour, a
+// value a small disc in its entity's, filled if latest and hollow if a later
+// one replaced it.
 function styles() {
   return [
-    { selector: "node", style: { label: "", "border-width": 0,
-      "overlay-opacity": 0 } },
+    { selector: "node", style: { "z-index-compare": "manual", label: "",
+      "border-width": 0, "overlay-opacity": 0 } },
+    { selector: "edge", style: { "z-index-compare": "manual", "z-index": 5,
+      "overlay-opacity": 0, "curve-style": "straight", width: 1.25 } },
     { selector: "node.entity", style: { width: 22, height: 22,
       "background-color": "data(color)", "border-width": 1.5,
-      "border-color": SURFACE } },
+      "border-color": SURFACE, "z-index": 20 } },
+    { selector: "node.value", style: { width: 7, height: 7,
+      "background-color": SURFACE, "border-width": 1.5,
+      "border-color": "data(color)", "z-index": 15 } },
+    { selector: "node.value.latest", style: {
+      "background-color": "data(color)" } },
+    { selector: "edge.rel", style: { "line-color": "data(color)", width: 1,
+      opacity: 0.55, "z-index": 7 } },
   ];
 }
 
-// Spread the entities with fCoSE and fit them in view.
+// Place every node by the layout script, then fit them in view.
 function layout() {
-  cy.layout({ name: "fcose", animate: false, fit: false, randomize: true,
-    quality: "proof", nodeDimensionsIncludeLabels: false, nodeSeparation: 60,
-    gravity: 0.25, numIter: 2500, packComponents: true,
-    nodeRepulsion: 16000 }).run();
+  const at = GraphLayout.layout(rings);
+  cy.batch(() => cy.nodes().forEach((n) => n.position(at[n.id()])));
   cy.fit(cy.elements(), 30);
 }
 

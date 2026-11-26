@@ -34,8 +34,11 @@ def test_the_root_gives_the_page(viewer: Viewer) -> None:
     assert response.body == PAGE.encode()
 
 
-def test_the_page_loads_the_library_files_in_their_order() -> None:
-    assert PAGE_SCRIPTS == [f"/vendor/{name}" for name in VENDORED]
+def test_the_page_loads_the_library_then_the_layout_script() -> None:
+    assert PAGE_SCRIPTS == [
+        *(f"/vendor/{name}" for name in VENDORED),
+        "/layout.js",
+    ]
 
 
 @pytest.mark.parametrize("script", PAGE_SCRIPTS)

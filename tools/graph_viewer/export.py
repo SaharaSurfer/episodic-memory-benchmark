@@ -1,9 +1,14 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TypedDict
+from datetime import date
+from typing import TypedDict, cast
 
-from mbench.core.folds.graph import EntityNode, Graph, fold_trace
+from mbench.core.folds.graph import EntityNode, Graph, Pair, fold_trace
+from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
-from mbench.core.values.rendering import say
+from mbench.core.values.day_offset import DayOffset
+from mbench.core.values.protocol import ValueClass
+from mbench.core.values.rendering import needs_writing_date, say
 from mbench.packs.spec import EntityType, LoadedPack
 
 # Tells a page which shape of export it reads, so a mismatch is noticed.
@@ -48,6 +53,21 @@ class EntityRow(TypedDict):
     label: str
 
 
+class ValueRow(TypedDict):
+    """One value node: what it says and where it stands in its chain."""
+
+    id: str
+    entity: str
+    relation: str
+    value: str
+    session: int
+    # Counts from 1 along the pair's update chain, to `versions`.
+    version: int
+    versions: int
+    # True for each node the fold calls latest: two for a contested pair.
+    latest: bool
+
+
 class Export(TypedDict):
     """The viewer export: one scenario's graph as JSON-ready data."""
 
@@ -55,6 +75,7 @@ class Export(TypedDict):
     meta: Meta
     entity_types: list[EntityTypeRow]
     entities: list[EntityRow]
+    values: list[ValueRow]
     # Filled once challenges exist, keyed by node id; empty for a backbone.
     roles: dict[str, object]
 
@@ -63,11 +84,17 @@ def viewer_export(log: Log, pack: LoadedPack, facts: ScenarioFacts) -> Export:
     """The viewer export of the scenario the log records."""
 
     graph = fold_trace(log.records, pack)
+    blocks = [graph.block(session) for session in graph.session_nodes()]
     created_in = {
-        entity.id: session
-        for session in graph.session_nodes()
-        for entity in graph.block(session).entity_nodes
+        **{e.id: block.session for block in blocks for e in block.entity_nodes},
+        **{v.id: block.session for block in blocks for v in block.value_nodes},
     }
+    # A value is said as of the session that wrote it, which dates a DayOffset.
+    said = {
+        node.id: _say(node.value, log.sessions[created_in[node.id]].date)
+        for node in graph.value_nodes()
+    }
+    entities = sorted(graph.entity_nodes(), key=lambda e: e.id)
 
     return {
         "schema": SCHEMA,
@@ -91,20 +118,31 @@ def viewer_export(log: Log, pack: LoadedPack, facts: ScenarioFacts) -> Export:
                 entity,
                 pack.entity_types[entity.type],
                 created_in[entity.id],
+                said,
             )
-            for entity in sorted(graph.entity_nodes(), key=lambda e: e.id)
+            for entity in entities
+        ],
+        "values": [
+            value
+            for entity in entities
+            for relation in sorted(pack.entity_types[entity.type].relations)
+            for value in _chain(graph, (entity.id, relation), created_in, said)
         ],
         "roles": {},
     }
 
 
 def _entity(
-    graph: Graph, entity: EntityNode, entity_type: EntityType, session: int
+    graph: Graph,
+    entity: EntityNode,
+    entity_type: EntityType,
+    session: int,
+    said: Mapping[NodeId, str],
 ) -> EntityRow:
     """The entity's row, its anchor values said as the dialogue says them."""
 
     anchor = {
-        relation: _latest_said(graph, entity, relation)
+        relation: _latest_said(graph, (entity.id, relation), said)
         for relation in entity_type.anchor
         if graph.versions((entity.id, relation))
     }
@@ -118,9 +156,46 @@ def _entity(
     }
 
 
-def _latest_said(graph: Graph, entity: EntityNode, relation: str) -> str:
+def _chain(
+    graph: Graph,
+    pair: Pair,
+    created_in: Mapping[NodeId, int],
+    said: Mapping[NodeId, str],
+) -> list[ValueRow]:
+    """The rows of the pair's value nodes, in update-chain order."""
+
+    entity, relation = pair
+    chain = graph.update_chain(pair)
+    latest = graph.latest(pair)
+
+    return [
+        {
+            "id": node.id,
+            "entity": entity,
+            "relation": relation,
+            "value": said[node.id],
+            "session": created_in[node.id],
+            "version": version,
+            "versions": len(chain),
+            "latest": node in latest,
+        }
+        for version, node in enumerate(chain, start=1)
+    ]
+
+
+def _latest_said(graph: Graph, pair: Pair, said: Mapping[NodeId, str]) -> str:
     """The pair's latest value as said; both, for a contested one."""
 
-    latest = graph.latest((entity.id, relation))
+    return " / ".join(sorted(said[node.id] for node in graph.latest(pair)))
 
-    return " / ".join(sorted(say(node.value) for node in latest))
+
+def _say(value: ValueClass, writing_date: date | None) -> str:
+    """The value as the dialogue says it, given its session's date."""
+
+    # A backbone's sessions are undated until challenges solve the dates, so
+    # a date can only be said as the days from the session that wrote it.
+    if writing_date is None and needs_writing_date(type(value)):
+        days = int(cast(DayOffset, value).payload)
+        return f"{days:+d} day" if abs(days) == 1 else f"{days:+d} days"
+
+    return say(value, writing_date)
