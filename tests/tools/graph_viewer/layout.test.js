@@ -26,8 +26,11 @@ function loadLayout() {
 }
 
 const { layout, SESSION_BOX, ringSlots, placeSessions, sessionTouches,
-  MENTION_PULL, LINK_CLEAR } =
+  fillFrame, MENTION_PULL, LINK_CLEAR } =
   loadLayout();
+
+// Any canvas, for the tests that don't look at the picture's shape.
+const CANVAS = { w: 1600, h: 1000 };
 
 // The distance along a ring of radius r between two angles.
 function arc(r, a, b) {
@@ -75,7 +78,7 @@ test("each value keeps clear of its own entity's links", () => {
     { source: "b", target: "hub" }];
   const partners = { hub: ["a", "b"], a: ["hub"], b: ["hub"] };
 
-  const at = layout(entities, links, []);
+  const at = layout(entities, links, [], CANVAS);
 
   for (const e of entities) {
     const c = at[e.id];
@@ -121,7 +124,7 @@ test("no session box covers a ring, a link or another box", () => {
   // A box reaches this far from its centre at its corners.
   const reach = Math.hypot(SESSION_BOX.w, SESSION_BOX.h) / 2;
 
-  const at = layout(entities, links, sessions);
+  const at = layout(entities, links, sessions, CANVAS);
 
   for (const s of sessions) {
     const p = at[s.id];
@@ -233,4 +236,92 @@ test("a session pulls an entity it only re-said more weakly", () => {
     "ses:3": { a: MENTION_PULL, b: MENTION_PULL, c: 1 },
   });
   assert.ok(pulls["ses:3"].a < pulls["ses:2"].a);
+});
+
+// Points along a slanted line, a little scattered off it, so the picture
+// has a long axis that lies along neither side of the canvas. A disc keeps
+// its size while the plane stretches, so only for points does the box land
+// exactly on the canvas's proportions; larger discs end near them.
+const slanted = Array.from({ length: 9 }, (_, i) => ({ id: "e" + i,
+  x: 60 * i, y: 35 * i + (i % 2 ? 25 : -25), r: 0 }));
+
+// The width over the height of the box around the discs placed at `at`.
+function proportions(discs, at) {
+  const span = (k) => Math.max(...discs.map((d) => at[d.id][k] + d.r)) -
+    Math.min(...discs.map((d) => at[d.id][k] - d.r));
+  return span("x") / span("y");
+}
+
+// A cross of four discs, its long arm along x and its short one along y.
+const arm = (id, x, y) => ({ id, x, y, r: 20 });
+const cross = [arm("left", -200, 0), arm("top", 0, 20),
+  arm("bottom", 0, -20), arm("right", 200, 0)];
+
+for (const [shape, canvas] of [["wide", { w: 1600, h: 900 }],
+  ["tall", { w: 500, h: 1000 }]]) {
+  test(`the long axis comes to lie along a ${shape} canvas's long side`,
+    () => {
+      // The cross turned a radian about a far-off point.
+      const cos = Math.cos(1), sin = Math.sin(1);
+      const turned = cross.map((d) => ({ ...d,
+        x: 500 + d.x * cos - d.y * sin, y: -300 + d.x * sin + d.y * cos }));
+
+      const at = fillFrame(turned, canvas);
+
+      // The long arm's ends share a height on a wide canvas, a column on a
+      // tall one; it is centred on the origin, so that height or column is 0.
+      const across = shape === "wide" ? "y" : "x";
+      assert.ok(Math.abs(at.left[across]) < 1e-6);
+      assert.ok(Math.abs(at.right[across]) < 1e-6);
+    });
+
+  test(`the picture takes a ${shape} canvas's proportions`, () => {
+    const at = fillFrame(slanted, canvas);
+
+    assert.ok(Math.abs(proportions(slanted, at) - canvas.w / canvas.h) <
+      1e-9);
+  });
+}
+
+test("the picture is stretched more than it is squeezed", () => {
+  // The cross is far wider than a square canvas and already lies flat: its
+  // width is squeezed and its height stretched, the latter more.
+  const dist = (at, a, b) => Math.hypot(at[a].x - at[b].x, at[a].y - at[b].y);
+
+  const at = fillFrame(cross, { w: 800, h: 800 });
+
+  // Each as a share of its distance before: 400 across, 40 up and down.
+  const squeeze = dist(at, "left", "right") / 400;
+  const stretch = dist(at, "top", "bottom") / 40;
+  assert.ok(squeeze < 1);
+  assert.ok(stretch > 1 / squeeze);
+});
+
+test("one or two entities, too few to have a shape, stay where they are", () => {
+  // Their box can have no height, which no stretch could fix.
+  const two = slanted.slice(0, 2);
+
+  const at = fillFrame(two, { w: 1600, h: 900 });
+
+  // Copied, as the script's objects fail a strict compare with ours.
+  for (const d of two) assert.deepEqual({ ...at[d.id] }, { x: d.x, y: d.y });
+});
+
+test("the whole layout takes the shape of the canvas it is given", () => {
+  // A chain of linked entities, which physics lays out in no set direction.
+  const entities = Array.from({ length: 6 }, (_, i) => ({ id: "e" + i,
+    values: ["e" + i + ":v0", "e" + i + ":v1"] }));
+  const links = entities.slice(1).map((e, i) =>
+    ({ source: entities[i].id, target: e.id }));
+  const box = (at) => {
+    const span = (k) => Math.max(...entities.map((e) => at[e.id][k])) -
+      Math.min(...entities.map((e) => at[e.id][k]));
+    return { w: span("x"), h: span("y") };
+  };
+
+  const wide = box(layout(entities, links, [], { w: 1600, h: 900 }));
+  const tall = box(layout(entities, links, [], { w: 500, h: 1000 }));
+
+  assert.ok(wide.w > wide.h);
+  assert.ok(tall.h > tall.w);
 });

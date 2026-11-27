@@ -22,6 +22,11 @@ const GraphLayout = (() => {
   // value to, and one whose values it only re-said.
   const CREATE_PULL = 1;
   const MENTION_PULL = 0.3;
+  // The proportions, width over height, assumed for a canvas not yet sized.
+  const USUAL_ASPECT = 1.6;
+  // The share, in powers, of a reshaping that goes into stretching one axis;
+  // the rest squeezes the other. Squeezing crowds the discs, so most of it.
+  const STRETCH_SHARE = 0.75;
   const sessionId = (index) => "ses:" + index;
 
   // Each session of the export and the entities it touched: created, gave a
@@ -111,6 +116,44 @@ const GraphLayout = (() => {
     return { r, at };
   }
 
+  // Shape the picture to the canvas. Turning and stretching the whole plane
+  // keeps a crossing-free picture crossing-free, so: turn it until its long
+  // axis lies along the canvas's long side, then stretch one axis and
+  // squeeze the other (less) until the box around the discs has the
+  // canvas's proportions. Fewer than three discs have no shape worth fitting.
+  // discs: [{ id, x, y, r }], canvas: { w, h } → { id: { x, y } }
+  function fillFrame(discs, canvas) {
+    if (discs.length < 3) {
+      return Object.fromEntries(discs.map((d) => [d.id, { x: d.x, y: d.y }]));
+    }
+    const target = canvas.w && canvas.h ? canvas.w / canvas.h : USUAL_ASPECT;
+
+    const mx = discs.reduce((a, d) => a + d.x, 0) / discs.length;
+    const my = discs.reduce((a, d) => a + d.y, 0) / discs.length;
+    let sxx = 0, syy = 0, sxy = 0;
+    for (const d of discs) {
+      sxx += (d.x - mx) ** 2; syy += (d.y - my) ** 2;
+      sxy += (d.x - mx) * (d.y - my);
+    }
+
+    // The angle of the long axis; turn it flat, or upright for a tall canvas.
+    const turn = -Math.atan2(2 * sxy, sxx - syy) / 2 +
+      (target < 1 ? Math.PI / 2 : 0);
+    const cos = Math.cos(turn), sin = Math.sin(turn);
+    const turned = discs.map((d) => {
+      const x = d.x - mx, y = d.y - my;
+      return { x: x * cos - y * sin, y: x * sin + y * cos, r: d.r };
+    });
+
+    const span = (k) => Math.max(...turned.map((p) => p[k] + p.r)) -
+      Math.min(...turned.map((p) => p[k] - p.r));
+    const ratio = target / (span("x") / span("y"));
+    const kx = ratio ** (ratio > 1 ? STRETCH_SHARE : 1 - STRETCH_SHARE);
+    const ky = kx / ratio;
+    return Object.fromEntries(discs.map((d, i) =>
+      [d.id, { x: turned[i].x * kx, y: turned[i].y * ky }]));
+  }
+
   // The distance from a point to the segment a to b.
   function toSegment(x, y, a, b) {
     const dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
@@ -176,12 +219,14 @@ const GraphLayout = (() => {
   // as the disc its ring will occupy, and the rings are placed afterwards.
   // A link takes room on the ring, so each one makes the disc larger.
   // Sessions join the simulation, pulling on the entities they touched, and
-  // are moved last to free spots near those entities.
+  // are moved last to free spots near those entities. Before the rings go
+  // on, the entities are shaped to the canvas's proportions; the sessions are
+  // not, as they are placed afresh.
   // entities: [{ id, values: [value id in chain order] }],
   // links: [{ source, target }],
-  // sessions: [{ id, touched: [{ entity, w: how hard it pulls }] }]
-  // → { id: { x, y } } for every entity, value and session
-  function layout(entities, links, sessions) {
+  // sessions: [{ id, touched: [{ entity, w: how hard it pulls }] }],
+  // canvas: { w, h } → { id: { x, y } } for every entity, value and session
+  function layout(entities, links, sessions, canvas) {
     const linksOf = Object.fromEntries(entities.map((e) => [e.id, []]));
     for (const l of links) {
       linksOf[l.source].push(l.target);
@@ -189,12 +234,15 @@ const GraphLayout = (() => {
     }
     const pulls = sessions.flatMap((s) =>
       s.touched.map((t) => ({ source: s.id, target: t.entity })));
-    const at = force(entities.map((e) => ({ id: e.id,
-      size: 2 * (ringRadius(e.values.length +
-        SLOTS_PER_LINK * linksOf[e.id].length) +
-        RING_MARGIN) }))
+    const sizes = Object.fromEntries(entities.map((e) => [e.id,
+      2 * (ringRadius(e.values.length +
+        SLOTS_PER_LINK * linksOf[e.id].length) + RING_MARGIN)]));
+    const at = force(entities.map((e) => ({ id: e.id, size: sizes[e.id] }))
       .concat(sessions.map((s) => ({ id: s.id,
         size: SESSION_BOX.w + SESSION_ROOM }))), links, pulls);
+
+    Object.assign(at, fillFrame(entities.map((e) => ({ id: e.id,
+      x: at[e.id].x, y: at[e.id].y, r: sizes[e.id] / 2 })), canvas));
 
     const discs = [];
     for (const e of entities) {
@@ -211,8 +259,8 @@ const GraphLayout = (() => {
   }
 
   // sessionTouches, SESSION_BOX and sessionId for the page, which draws the
-  // boxes the layout places; ringSlots, placeSessions, MENTION_PULL and
-  // LINK_CLEAR for the tests.
+  // boxes the layout places; ringSlots, placeSessions, fillFrame,
+  // MENTION_PULL and LINK_CLEAR for the tests.
   return { layout, sessionTouches, SESSION_BOX, sessionId, ringSlots,
-    placeSessions, MENTION_PULL, LINK_CLEAR };
+    placeSessions, fillFrame, MENTION_PULL, LINK_CLEAR };
 })();

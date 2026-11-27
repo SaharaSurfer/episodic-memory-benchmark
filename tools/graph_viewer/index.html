@@ -177,9 +177,11 @@ function styles() {
   ];
 }
 
-// Place every node by the layout script, then fit them in view.
+// Place every node by the layout script, shaped to the canvas as it is now,
+// then fit them in view.
 function layout() {
-  const at = GraphLayout.layout(rings, links, sessions);
+  const at = GraphLayout.layout(rings, links, sessions,
+    { w: cy.width(), h: cy.height() });
   cy.batch(() => cy.nodes().forEach((n) => n.position(at[n.id()])));
   cy.fit(cy.elements(), 30);
 }
