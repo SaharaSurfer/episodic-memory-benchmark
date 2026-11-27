@@ -1,8 +1,9 @@
 import json
+import re
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from mbench.config import BenchmarkConfig
 from mbench.packs.spec import LoadedPack
@@ -36,6 +37,8 @@ FILES = {
 
 EXPORT = "/export"
 DEFAULT_SEED = 0
+# ASCII digits only: `int` would also take a sign, spaces and underscores.
+WHOLE_NUMBER = re.compile(r"[0-9]+")
 
 
 @dataclass(frozen=True)
@@ -57,24 +60,42 @@ class Viewer:
     def respond(self, target: str) -> Response:
         """The answer to a request for the target: a path and its query."""
 
-        path = urlsplit(target).path
+        parts = urlsplit(target)
+        path = parts.path
 
         if path == EXPORT:
-            return self._export()
+            return self._export(parse_qs(parts.query, keep_blank_values=True))
 
         if path in FILES:
             file, content_type = FILES[path]
             return Response(HTTPStatus.OK, content_type, file.read_bytes())
 
-        return Response(
-            HTTPStatus.NOT_FOUND, TEXT, f"not found: {path}\n".encode()
-        )
+        return _text(HTTPStatus.NOT_FOUND, f"not found: {path}")
 
-    def _export(self) -> Response:
-        """The viewer export of the default scenario, generated now."""
+    def _export(self, query: dict[str, list[str]]) -> Response:
+        """The viewer export of the scenario the query names, generated now."""
 
         levels = self.config.grid.num_sessions
-        key = ScenarioKey(DEFAULT_SEED, min(levels))
+
+        seed_text = _first_value(query, "seed", str(DEFAULT_SEED))
+        if not WHOLE_NUMBER.fullmatch(seed_text):
+            return _text(
+                HTTPStatus.BAD_REQUEST,
+                f"seed needs a whole number of 0 or more: {seed_text!r}",
+            )
+
+        level_text = _first_value(query, "num_sessions", str(min(levels)))
+        # Not a number reads as no level, so both mistakes get the one message.
+        level = int(level_text) if WHOLE_NUMBER.fullmatch(level_text) else 0
+        if level not in levels:
+            listed = ", ".join(str(n) for n in levels)
+            return _text(
+                HTTPStatus.BAD_REQUEST,
+                f"num_sessions needs one of the levels {listed}:"
+                f" {level_text!r}",
+            )
+
+        key = ScenarioKey(int(seed_text), level)
         log, _, _ = generate(key, self.pack, self.config.tiers, Uniform())
         facts = ScenarioFacts(
             pack=self.config.pack,
@@ -85,3 +106,15 @@ class Viewer:
 
         body = json.dumps(viewer_export(log, self.pack, facts))
         return Response(HTTPStatus.OK, JSON, body.encode())
+
+
+def _first_value(query: dict[str, list[str]], name: str, default: str) -> str:
+    """The query's value for the name, its first if given twice."""
+
+    return query.get(name, [default])[0]
+
+
+def _text(status: HTTPStatus, message: str) -> Response:
+    """A response of one line of plain text."""
+
+    return Response(status, TEXT, f"{message}\n".encode())
