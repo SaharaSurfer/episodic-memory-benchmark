@@ -21,8 +21,9 @@
     display: grid; grid-template-rows: auto 1fr;
   }
   header {
-    display: flex; gap: 12px; align-items: center; padding: 10px 16px;
-    background: var(--raised); border-bottom: 1px solid var(--rule);
+    display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+    padding: 10px 16px; background: var(--raised);
+    border-bottom: 1px solid var(--rule);
   }
   h1 { font-size: 14px; margin: 0; }
   #scenario { display: flex; gap: 6px; align-items: center; margin: 0; }
@@ -37,12 +38,32 @@
     border-color: #cfcec9; }
   button:focus-visible, select:focus-visible, input:focus-visible {
     outline: 2px solid var(--ink); outline-offset: 1px; }
-  #seed { width: 9ch; font-variant-numeric: tabular-nums; }
+  /* Ten digits clear of the padding and border (box-sizing is border-box). */
+  #seed { width: calc(10ch + 24px); font-variant-numeric: tabular-nums; }
   #state { color: var(--ink2); }
   #state.failed { color: #b3261e; }
   body.busy #cy { opacity: .45; }
   body.busy { cursor: progress; }
   #cy { position: relative; min-height: 0; }
+  /* Its own row, so a status line that changes length never moves it and
+     so never resizes the canvas under a layout. */
+  #legend { flex-basis: 100%; display: flex; gap: 8px 24px;
+    flex-wrap: wrap; align-items: center; }
+  #types, #key { display: flex; gap: 8px; flex-wrap: wrap; }
+  .type { display: inline-flex; gap: 7px; align-items: center;
+    padding: 4px 11px 4px 9px; border-radius: 999px; background: var(--wash);
+    white-space: nowrap; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+    flex: none; }
+  .type .count { margin-left: 5px; padding-left: 9px;
+    border-left: 1px solid #d9d8d3; color: var(--ink2); font-weight: 600;
+    font-variant-numeric: tabular-nums; }
+  #key { gap: 12px; color: var(--ink2); font-size: 11px; }
+  #key span { display: inline-flex; gap: 5px; align-items: center;
+    white-space: nowrap; }
+  #key i { width: 16px; height: 10px; border-radius: 3px;
+    border: 1px solid var(--ink2); }
+  .actions { margin-left: auto; display: flex; gap: 6px; }
 </style>
 </head>
 <body>
@@ -57,6 +78,14 @@
     <button type="button" id="new" title="draw a fresh seed">New backbone</button>
   </form>
   <span id="state" role="status"></span>
+  <span class="actions">
+    <button type="button" id="fit" title="fit the whole graph in view">Fit</button>
+    <button type="button" id="relayout" title="run the layout again">Re-layout</button>
+  </span>
+  <div id="legend">
+    <span id="types"></span>
+    <span id="key"></span>
+  </div>
 </header>
 <div id="cy"></div>
 
@@ -75,6 +104,8 @@ const TIER_FILL = { short: "#f7f5ef", medium: "#dcd6c6", long: "#b3aa93" };
 const SURFACE = "#fcfcfb";
 const INK = "#0b0b0b";
 const INK2 = "#52514e";
+// The type legend's names: "credit_card" reads "credit card".
+const typeName = (name) => name.toLowerCase().replaceAll("_", " ");
 
 const sessionLabel = (index) => "S-" + String(index).padStart(2, "0");
 const { sessionId } = GraphLayout;
@@ -131,13 +162,62 @@ function build(D) {
       fill: TIER_FILL[s.tier_name] || "#eee" } });
   }
 
+  renderTypes(D, typeColor);
   if (cy) cy.destroy();
   cy = cytoscape({
     container: document.getElementById("cy"), elements: els,
-    style: styles(), minZoom: 0.03, maxZoom: 8,
+    style: styles(), minZoom: 0.03, maxZoom: 8, boxSelectionEnabled: false,
+    autoungrabify: true,  // nodes can't be dragged; the layout owns them
   });
   return layout();
 }
+
+// The legend: each entity type in the pack's order, its colour and how many
+// entities of it the picture holds. A legend only, it filters nothing.
+function renderTypes(D, typeColor) {
+  const counts = {};
+  for (const e of D.entities) counts[e.type] = (counts[e.type] || 0) + 1;
+
+  document.getElementById("types").replaceChildren(...D.entity_types.map(
+    (t) => {
+      const item = document.createElement("span");
+      item.className = "type";
+      const swatch = document.createElement("span");
+      swatch.className = "swatch";
+      swatch.style.background = typeColor[t.name];
+      const count = document.createElement("span");
+      count.className = "count";
+      count.textContent = counts[t.name] || 0;
+      item.append(swatch, typeName(t.name), count);
+      return item;
+    }));
+}
+
+// The key to the marks, drawn in grey: on the canvas they take their entity
+// type's colour. A mention never lights a superseded value, so the
+// mentioned mark is drawn filled, as most of them are. Then the three tier
+// shades of the session boxes.
+function renderKey() {
+  const mark = (body) => `<svg width="18" height="18" viewBox="0 0 18 18"
+    fill="none" stroke="${INK2}" stroke-width="1.5">${body}</svg>`;
+  const marks = [
+    [mark(`<circle cx="9" cy="9" r="3.5" fill="${INK2}" stroke="none"/>`),
+      "latest value"],
+    [mark('<circle cx="9" cy="9" r="3"/>'), "superseded value"],
+    [mark('<circle cx="9" cy="9" r="5" stroke-width="1"/>' +
+      `<circle cx="9" cy="9" r="2.5" fill="${INK2}" stroke-width="1"/>`),
+      "mentioned later"],
+    [mark('<circle cx="9" cy="9" r="5.5" stroke-width="3"/>'),
+      "terminal entity"],
+  ];
+
+  const tiers = Object.entries(TIER_FILL).map(([name, fill]) =>
+    [`<i style="background:${fill}"></i>`, name + " session"]);
+
+  document.getElementById("key").innerHTML = [...marks, ...tiers]
+    .map(([drawn, text]) => `<span>${drawn}${text}</span>`).join("");
+}
+renderKey();
 
 // No labels on the canvas but the sessions': an entity is a disc in its
 // type's colour, hollow if its status is terminal, a value a small disc in
@@ -147,6 +227,10 @@ function build(D) {
 function styles() {
   const box = GraphLayout.SESSION_BOX;
   return [
+    // No grey disc where the background is pressed; overlay-opacity 0 below
+    // takes the halo off a pressed node or edge.
+    { selector: "core", style: { "active-bg-opacity": 0,
+      "active-bg-size": 0 } },
     { selector: "node", style: { "z-index-compare": "manual", label: "",
       "border-width": 0, "overlay-opacity": 0 } },
     { selector: "edge", style: { "z-index-compare": "manual", "z-index": 5,
@@ -181,11 +265,24 @@ function styles() {
 // Place every node by the layout script, shaped to the canvas as it is now,
 // then fit them in view. Returns the faults untangle found and left.
 function layout() {
+  // The legend may have changed the header's height since the last read.
+  cy.resize();
   const { at, faults } = GraphLayout.layout(rings, links, sessions,
     { w: cy.width(), h: cy.height() });
   cy.batch(() => cy.nodes().forEach((n) => n.position(at[n.id()])));
-  cy.fit(cy.elements(), 30);
+  fit();
   return faults;
+}
+
+// Put the whole graph in view.
+const fit = () => cy.fit(cy.elements(":visible"), 30);
+
+// How long the drawing took and how much untangle undid, for checking the
+// layout by eye.
+function reportDrawn(ms, faults) {
+  stateLine.className = "";
+  stateLine.textContent = `Drawn in ${ms} ms · untangle ` +
+    `${faults.before} → ${faults.after} faults`;
 }
 
 // What the page asks for, kept in its address: a seed and a level, each
@@ -239,10 +336,7 @@ async function request(seed, level) {
   const ms = Math.round(performance.now() - t0);
   showScenario(D.meta);
   document.body.classList.remove("busy");
-  // As the prototype's status line: how long the drawing took and how
-  // much untangle undid, for checking the layout by eye.
-  stateLine.textContent = `Drawn in ${ms} ms · untangle ` +
-    `${faults.before} → ${faults.after} faults`;
+  reportDrawn(ms, faults);
 }
 
 // Put the drawn scenario in the controls and the address.
@@ -282,6 +376,22 @@ document.getElementById("new").addEventListener("click", () => {
   const seed = String(Math.floor(Math.random() * 1000000));
   seedField.value = seed;
   request(seed, levelMenu.value);
+});
+
+document.getElementById("fit").addEventListener("click", () => {
+  if (cy) fit();
+});
+// Lay the same scenario out again, shaped to the canvas as it is now.
+document.getElementById("relayout").addEventListener("click", () => {
+  // While a request is out, its answer will be drawn and laid out anyway.
+  if (!cy || document.body.classList.contains("busy")) return;
+  const t0 = performance.now();
+  const faults = layout();
+  // A refusal's message stays until the next request: it says why the
+  // picture is the old one.
+  if (stateLine.className !== "failed") {
+    reportDrawn(Math.round(performance.now() - t0), faults);
+  }
 });
 
 // Open the scenario the address names; what it leaves out, the server picks.
