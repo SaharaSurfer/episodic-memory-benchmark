@@ -141,12 +141,14 @@ let links;
 let sessions;
 // The export's records by node id, for the hover tip.
 let records;
+// The id of the selected node, or null: one selection at a time.
+let selectedId = null;
 
 // Draw the export's entities as discs, each value a small disc joined to
 // its entity, each link a line between two entities and each session a
 // labelled box, then lay them out. The session edges and the chain arrows
-// are drawn too, hidden until a node is hovered; none of them enters the
-// layout. Returns the faults untangle found and left.
+// are drawn too, hidden until a node is hovered or selected; none of them
+// enters the layout. Returns the faults untangle found and left.
 function build(D) {
   const typeColor = {};
   D.entity_types.forEach((t, i) => {
@@ -236,9 +238,11 @@ function build(D) {
     autoungrabify: true,  // nodes can't be dragged; the layout owns them
   });
   // Destroying the old graph takes the hovered node with it and no mouseout
-  // fires, so its tip would stay up.
+  // fires, so its tip would stay up; the selected node goes with it too.
   hideTip();
+  selectedId = null;
   hovering();
+  selecting();
   return layout();
 }
 
@@ -317,6 +321,34 @@ function hovering() {
   });
 }
 
+// Clicking an entity or a value selects it, and selecting another moves the
+// selection there; clicking the selected node again, or the background,
+// clears it.
+function selecting() {
+  cy.on("tap", "node.entity, node.value", (ev) => {
+    const id = ev.target.id();
+    select(selectedId === id ? null : id);
+  });
+  cy.on("tap", (ev) => {
+    if (ev.target === cy) select(null);
+  });
+}
+
+// Select the node with this id, or clear the selection with null. The node,
+// its edges and the nodes at their other ends stay lit; the rest fades.
+function select(id) {
+  selectedId = id;
+  cy.batch(() => {
+    cy.elements().removeClass("faded picked on");
+    if (id === null) return;
+    const n = cy.getElementById(id);
+    const set = selectionOf(n);
+    cy.elements().not(set).addClass("faded");
+    set.edges().addClass("on");
+    n.addClass("picked");
+  });
+}
+
 // What a node brings with it: the node, the edges that touch it and the
 // nodes at their other end, nothing further out. A session reaches the
 // entities it created or re-said, and through each of them only the values
@@ -389,7 +421,8 @@ renderKey();
 // ringed twice if a later session re-said it, a link a grey arrow to the
 // entity it points at, and a session a box shaded by its tier. The session
 // edges and the chain arrows are there but invisible until their node is
-// hovered (.peek).
+// hovered (.peek) or selected (.on). A selection fades all it doesn't keep
+// (.faded), down to nothing for the session edges and the chain arrows.
 function styles() {
   const box = GraphLayout.SESSION_BOX;
   return [
@@ -425,6 +458,8 @@ function styles() {
       opacity: 0.45, "curve-style": "bezier", "target-arrow-shape":
       "triangle", "target-arrow-color": INK2, "arrow-scale": 0.6,
       "z-index": 6 } },
+    { selector: "edge.link.on", style: { opacity: 1, width: 1.6,
+      "z-index": 30 } },
     // Session to entity: solid if created there, dotted if re-said there.
     { selector: "edge.touch", style: { "line-color": MUTED, width: 0.7,
       opacity: 0, "z-index": 4 } },
@@ -439,10 +474,18 @@ function styles() {
       opacity: 0, width: 1.2, "line-style": "dashed",
       "target-arrow-shape": "triangle", "target-arrow-color": "data(color)",
       "arrow-scale": 0.5, "z-index": 8 } },
-    { selector: "edge.touch.peek, edge.occ.peek, edge.said.peek, " +
-      "edge.chain.peek", style: { opacity: 0.9, width: 1.1, "z-index": 30 } },
+    { selector: "edge.touch.on, edge.occ.on, edge.said.on, edge.chain.on, " +
+      "edge.touch.peek, edge.occ.peek, edge.said.peek, edge.chain.peek",
+      style: { opacity: 0.9, width: 1.1, "z-index": 30 } },
     { selector: "node.hover", style: { "border-color": INK,
       "border-width": 2, "z-index": 45 } },
+    { selector: ".faded", style: { opacity: 0.08 } },
+    { selector: "edge.touch.faded, edge.occ.faded, edge.said.faded, " +
+      "edge.chain.faded", style: { opacity: 0 } },
+    // A node hovered outside the selection still shows its edges, dimmed.
+    { selector: "edge.peek.faded", style: { opacity: 0.5 } },
+    { selector: "node.picked", style: { "border-color": INK,
+      "border-width": 2.5, "z-index": 40 } },
   ];
 }
 
