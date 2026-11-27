@@ -26,8 +26,8 @@ function loadLayout() {
 }
 
 const { layout, SESSION_BOX, ringSlots, placeSessions, sessionTouches,
-  fillFrame, MENTION_PULL, LINK_CLEAR } =
-  loadLayout();
+  fillFrame, untangle, MENTION_PULL, LINK_CLEAR, THROUGH_SLACK,
+  OVERLAP_SLACK, OVERLAP_COST } = loadLayout();
 
 // Any canvas, for the tests that don't look at the picture's shape.
 const CANVAS = { w: 1600, h: 1000 };
@@ -78,7 +78,7 @@ test("each value keeps clear of its own entity's links", () => {
     { source: "b", target: "hub" }];
   const partners = { hub: ["a", "b"], a: ["hub"], b: ["hub"] };
 
-  const at = layout(entities, links, [], CANVAS);
+  const at = layout(entities, links, [], CANVAS).at;
 
   for (const e of entities) {
     const c = at[e.id];
@@ -124,7 +124,7 @@ test("no session box covers a ring, a link or another box", () => {
   // A box reaches this far from its centre at its corners.
   const reach = Math.hypot(SESSION_BOX.w, SESSION_BOX.h) / 2;
 
-  const at = layout(entities, links, sessions, CANVAS);
+  const at = layout(entities, links, sessions, CANVAS).at;
 
   for (const s of sessions) {
     const p = at[s.id];
@@ -319,9 +319,91 @@ test("the whole layout takes the shape of the canvas it is given", () => {
     return { w: span("x"), h: span("y") };
   };
 
-  const wide = box(layout(entities, links, [], { w: 1600, h: 900 }));
-  const tall = box(layout(entities, links, [], { w: 500, h: 1000 }));
+  const wide = box(layout(entities, links, [], { w: 1600, h: 900 }).at);
+  const tall = box(layout(entities, links, [], { w: 500, h: 1000 }).at);
 
   assert.ok(wide.w > wide.h);
   assert.ok(tall.h > tall.w);
+});
+
+// Discs of one size, so each test's geometry is read off its coordinates:
+// a link must pass more than R - THROUGH_SLACK from another disc's centre,
+// and two centres must be more than 2R - OVERLAP_SLACK apart.
+const R = 20;
+const ent = (id, x, y) => ({ id, x, y, r: R });
+const link = (source, target) => ({ source, target });
+
+// Whether the open segments a to b and c to d cross: the same test as the
+// layout's own, so a mistake in that formula would pass here too.
+function segmentsCross(a, b, c, d) {
+  const side = (p, q, r) =>
+    Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
+  return side(a, b, c) * side(a, b, d) < 0 &&
+    side(c, d, a) * side(c, d, b) < 0;
+}
+
+test("two crossing links are uncrossed", () => {
+  const discs = [ent("a", -100, 0), ent("b", 100, 0), ent("c", 0, -100),
+    ent("d", 0, 100)];
+
+  const { at, before, after } =
+    untangle(discs, [link("a", "b"), link("c", "d")]);
+
+  assert.equal(before, 1);
+  assert.equal(after, 0);
+  assert.ok(!segmentsCross(at.a, at.b, at.c, at.d));
+});
+
+test("a link running through another entity's ring is moved off it", () => {
+  // c sits on the line from a to b and has no link of its own.
+  const discs = [ent("a", -150, 0), ent("b", 150, 0), ent("c", 0, 5)];
+
+  const { at, before, after } = untangle(discs, [link("a", "b")]);
+
+  assert.equal(before, 1);
+  assert.equal(after, 0);
+  assert.ok(toSegment(at.c, at.a, at.b) >= R - THROUGH_SLACK);
+});
+
+test("two overlapping rings are parted", () => {
+  const discs = [ent("a", 0, 0), ent("b", 30, 0)];
+
+  const { at, before, after } = untangle(discs, [link("a", "b")]);
+
+  assert.equal(before, OVERLAP_COST);
+  assert.equal(after, 0);
+  assert.ok(Math.hypot(at.a.x - at.b.x, at.a.y - at.b.y) >=
+    2 * R - OVERLAP_SLACK);
+});
+
+test("an entity moves together with the leaves hanging off it", () => {
+  // h, with leaves l1 and l2, is linked into the chain m to k; o, linked to
+  // nothing, overlaps h, so h must move, and only around k.
+  const discs = [ent("m", -100, 0), ent("k", 0, 0), ent("h", 100, 0),
+    ent("l1", 100, 80), ent("l2", 100, -80), ent("o", 120, 20)];
+  const links = [link("m", "k"), link("k", "h"), link("h", "l1"),
+    link("h", "l2")];
+
+  const { at, after } = untangle(discs, links);
+
+  assert.equal(after, 0);
+  assert.notDeepEqual({ ...at.h }, { x: 100, y: 0 });
+  for (const [leaf, dy] of [["l1", 80], ["l2", -80]]) {
+    assert.ok(Math.abs(at[leaf].x - at.h.x) < 1e-9);
+    assert.ok(Math.abs(at[leaf].y - at.h.y - dy) < 1e-9);
+  }
+});
+
+test("an entity no spot would improve stays where it is", () => {
+  // c, linked to nothing, sits on hub b, so b's links to its leaves a1 and
+  // a2 run through c wherever the leaves go, and b, whose only neighbours
+  // are its own leaves, has no spot to try.
+  const discs = [ent("b", 0, 0), ent("a1", -100, 0), ent("a2", 100, 0),
+    ent("c", 0, 0)];
+
+  const { at, before, after } =
+    untangle(discs, [link("b", "a1"), link("b", "a2")]);
+
+  assert.equal(after, before);
+  for (const d of discs) assert.deepEqual({ ...at[d.id] }, { x: d.x, y: d.y });
 });

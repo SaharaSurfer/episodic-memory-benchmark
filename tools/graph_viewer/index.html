@@ -89,7 +89,8 @@ let sessions;
 
 // Draw the export's entities as discs, each value a small disc joined to
 // its entity, each link a line between two entities and each session a
-// labelled box, then lay them out.
+// labelled box, then lay them out. Returns the faults untangle found and
+// left.
 function build(D) {
   const typeColor = {};
   D.entity_types.forEach((t, i) => {
@@ -135,7 +136,7 @@ function build(D) {
     container: document.getElementById("cy"), elements: els,
     style: styles(), minZoom: 0.03, maxZoom: 8,
   });
-  layout();
+  return layout();
 }
 
 // No labels on the canvas but the sessions': an entity is a disc in its
@@ -178,12 +179,13 @@ function styles() {
 }
 
 // Place every node by the layout script, shaped to the canvas as it is now,
-// then fit them in view.
+// then fit them in view. Returns the faults untangle found and left.
 function layout() {
-  const at = GraphLayout.layout(rings, links, sessions,
+  const { at, faults } = GraphLayout.layout(rings, links, sessions,
     { w: cy.width(), h: cy.height() });
   cy.batch(() => cy.nodes().forEach((n) => n.position(at[n.id()])));
   cy.fit(cy.elements(), 30);
+  return faults;
 }
 
 // What the page asks for, kept in its address: a seed and a level, each
@@ -232,10 +234,15 @@ async function request(seed, level) {
   stateLine.textContent = "Laying out…";
   await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
   if (ticket !== latest) return;
-  build(D);
+  const t0 = performance.now();
+  const faults = build(D);
+  const ms = Math.round(performance.now() - t0);
   showScenario(D.meta);
   document.body.classList.remove("busy");
-  stateLine.textContent = "";
+  // As the prototype's status line: how long the drawing took and how
+  // much untangle undid, for checking the layout by eye.
+  stateLine.textContent = `Drawn in ${ms} ms · untangle ` +
+    `${faults.before} → ${faults.after} faults`;
 }
 
 // Put the drawn scenario in the controls and the address.

@@ -27,6 +27,18 @@ const GraphLayout = (() => {
   // The share, in powers, of a reshaping that goes into stretching one axis;
   // the rest squeezes the other. Squeezing crowds the discs, so most of it.
   const STRETCH_SHARE = 0.75;
+  // Untangle's search: how many passes at most, how many spots it tries on
+  // each circle around a neighbour, and how far beyond touching each circle
+  // lies, one snug and one roomier.
+  const UNTANGLE_PASSES = 6;
+  const SPOTS_PER_CIRCLE = 24;
+  const SPOT_GAPS = [24, 90];
+  // px of a disc a link may graze, and two discs may share, before either
+  // counts as a fault. An overlap costs more than a crossing, as it hides
+  // values; three crossings are worth parting two discs.
+  const THROUGH_SLACK = 6;
+  const OVERLAP_SLACK = 8;
+  const OVERLAP_COST = 3;
   const sessionId = (index) => "ses:" + index;
 
   // Each session of the export and the entities it touched: created, gave a
@@ -162,6 +174,103 @@ const GraphLayout = (() => {
     return Math.hypot(x - a.x - t * dx, y - a.y - t * dy);
   }
 
+  // fCoSE minimises spring energy, not crossings, and leaves some that
+  // moving one entity would undo. This is a local search on its result. A
+  // fault is a link crossing a link, a link running through another
+  // entity's disc, or two discs overlapping. Each entity in a fault, with
+  // the leaf entities hanging off it, tries spots around each of its
+  // neighbours and takes the one with the fewest faults, if that is fewer
+  // than now. The link graph of a backbone is nearly a forest, which is why
+  // so simple a search clears it; nothing guarantees it on a denser one.
+  // discs: [{ id, x, y, r }], links: [{ source, target }]
+  // → { at: { id: { x, y } }, before: faults found, after: faults left }
+  function untangle(discs, links) {
+    const N = discs.map((d) => ({ x: d.x, y: d.y, r: d.r, adj: [] }));
+    const index = new Map(discs.map((d, i) => [d.id, i]));
+    const L = links.map((l) => [index.get(l.source), index.get(l.target)]);
+    L.forEach(([a, b]) => { N[a].adj.push(b); N[b].adj.push(a); });
+
+    const side = (p, q, r) => Math.sign((q.x - p.x) * (r.y - p.y) -
+      (q.y - p.y) * (r.x - p.x));
+    // Links that share an entity meet there, which is no crossing.
+    const cross = ([a, b], [c, d]) => a !== c && a !== d && b !== c &&
+      b !== d && side(N[a], N[b], N[c]) * side(N[a], N[b], N[d]) < 0 &&
+      side(N[c], N[d], N[a]) * side(N[c], N[d], N[b]) < 0;
+    const through = ([a, b], k) => k !== a && k !== b &&
+      toSegment(N[k].x, N[k].y, N[a], N[b]) < N[k].r - THROUGH_SLACK;
+    const overlap = (i, k) => i !== k && Math.hypot(N[i].x - N[k].x,
+      N[i].y - N[k].y) < N[i].r + N[k].r - OVERLAP_SLACK;
+
+    // The faults that involve a group of entities, each counted once; `hit`,
+    // if given, collects every entity in one.
+    const faults = (group, hit) => {
+      const mark = (...ids) => { if (hit) ids.forEach((i) => hit.add(i)); };
+      const mine = new Set(group);
+      let f = 0;
+      L.forEach((m, mi) => {
+        const own = mine.has(m[0]) || mine.has(m[1]);
+        L.forEach((l, li) => {
+          if (!own || (li < mi && (mine.has(l[0]) || mine.has(l[1])))) return;
+          if (li !== mi && cross(m, l)) { f++; mark(...m, ...l); }
+        });
+        N.forEach((_, k) => {
+          if ((own || mine.has(k)) && through(m, k)) { f++; mark(...m, k); }
+        });
+      });
+
+      for (const i of group) {
+        N.forEach((_, k) => {
+          if ((!mine.has(k) || k > i) && overlap(i, k)) {
+            f += OVERLAP_COST; mark(i, k);
+          }
+        });
+      }
+
+      return f;
+    };
+
+    const all = N.map((_, i) => i);
+    const before = faults(all);
+    for (let pass = 0; pass < UNTANGLE_PASSES; pass++) {
+      const hit = new Set();
+      if (!faults(all, hit)) break;
+      let moved = false;
+      // Leaves first: moving one disturbs nothing else.
+      const order = [...hit].sort((a, b) => N[a].adj.length - N[b].adj.length);
+      for (const i of order) {
+        const leaves = N[i].adj.length > 1
+          ? N[i].adj.filter((k) => N[k].adj.length === 1) : [];
+        const group = [i, ...leaves];
+        const home = group.map((k) => ({ x: N[k].x, y: N[k].y }));
+        const shift = (x, y) => group.forEach((k, g) => {
+          N[k].x = home[g].x + x - home[0].x;
+          N[k].y = home[g].y + y - home[0].y;
+        });
+        let best = null, least = faults(group);
+        if (!least) continue;
+
+        for (const k of N[i].adj.filter((k) => !leaves.includes(k))) {
+          for (const gap of SPOT_GAPS) {
+            for (let s = 0; s < SPOTS_PER_CIRCLE; s++) {
+              const d = N[i].r + N[k].r + gap;
+              const t = s / SPOTS_PER_CIRCLE * 2 * Math.PI;
+              const x = N[k].x + d * Math.cos(t), y = N[k].y + d * Math.sin(t);
+              shift(x, y);
+              const f = faults(group);
+              if (f < least) { least = f; best = { x, y }; }
+            }
+          }
+        }
+        shift(best ? best.x : home[0].x, best ? best.y : home[0].y);
+        moved ||= !!best;
+      }
+      if (!moved) break;
+    }
+
+    return { at: Object.fromEntries(discs.map((d, i) =>
+      [d.id, { x: N[i].x, y: N[i].y }])), before, after: faults(all) };
+  }
+
   // Each session goes to the grid spot with the least total distance to the
   // entities it touched, weighted, among spots clear of every ring, link line
   // and session already placed. Busiest first, so the sessions that touched
@@ -220,12 +329,13 @@ const GraphLayout = (() => {
   // A link takes room on the ring, so each one makes the disc larger.
   // Sessions join the simulation, pulling on the entities they touched, and
   // are moved last to free spots near those entities. Before the rings go
-  // on, the entities are shaped to the canvas's proportions; the sessions are
-  // not, as they are placed afresh.
+  // on, the entities are shaped to the canvas's proportions, then untangled;
+  // the sessions are not, as they are placed afresh.
   // entities: [{ id, values: [value id in chain order] }],
   // links: [{ source, target }],
   // sessions: [{ id, touched: [{ entity, w: how hard it pulls }] }],
-  // canvas: { w, h } → { id: { x, y } } for every entity, value and session
+  // canvas: { w, h } → { at: { id: { x, y } } for every entity, value and
+  // session, faults: { before, after } untangle }
   function layout(entities, links, sessions, canvas) {
     const linksOf = Object.fromEntries(entities.map((e) => [e.id, []]));
     for (const l of links) {
@@ -241,8 +351,11 @@ const GraphLayout = (() => {
       .concat(sessions.map((s) => ({ id: s.id,
         size: SESSION_BOX.w + SESSION_ROOM }))), links, pulls);
 
-    Object.assign(at, fillFrame(entities.map((e) => ({ id: e.id,
-      x: at[e.id].x, y: at[e.id].y, r: sizes[e.id] / 2 })), canvas));
+    const discsOf = () => entities.map((e) => ({ id: e.id,
+      x: at[e.id].x, y: at[e.id].y, r: sizes[e.id] / 2 }));
+    Object.assign(at, fillFrame(discsOf(), canvas));
+    const { at: untangled, before, after } = untangle(discsOf(), links);
+    Object.assign(at, untangled);
 
     const discs = [];
     for (const e of entities) {
@@ -255,12 +368,14 @@ const GraphLayout = (() => {
     }
     const segs = links.map((l) => [at[l.source], at[l.target]]);
     Object.assign(at, placeSessions(sessions, at, discs, segs));
-    return at;
+    return { at, faults: { before, after } };
   }
 
   // sessionTouches, SESSION_BOX and sessionId for the page, which draws the
-  // boxes the layout places; ringSlots, placeSessions, fillFrame,
-  // MENTION_PULL and LINK_CLEAR for the tests.
+  // boxes the layout places; ringSlots, placeSessions, fillFrame, untangle,
+  // MENTION_PULL, LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK and OVERLAP_COST
+  // for the tests.
   return { layout, sessionTouches, SESSION_BOX, sessionId, ringSlots,
-    placeSessions, fillFrame, MENTION_PULL, LINK_CLEAR };
+    placeSessions, fillFrame, untangle, MENTION_PULL, LINK_CLEAR,
+    THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST };
 })();
