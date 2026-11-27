@@ -74,6 +74,10 @@
   #sessions .session { flex: none; border-radius: 5px; padding: 3px 7px; font-size: 11px;
     line-height: 1.25; min-width: 38px; text-align: center;
     font-variant-numeric: tabular-nums; }
+  #tip { position: fixed; pointer-events: none; background: var(--ink);
+    color: #fff; box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
+    padding: 5px 9px; border-radius: 5px; font-size: 12px; display: none;
+    max-width: 320px; z-index: 20; }
 </style>
 </head>
 <body>
@@ -99,6 +103,7 @@
 </header>
 <div id="sessions"></div>
 <div id="cy"></div>
+<div id="tip"></div>
 
 <script src="/vendor/cytoscape.min.js"></script>
 <script src="/vendor/layout-base.js"></script>
@@ -119,6 +124,9 @@ const INK2 = "#52514e";
 const typeName = (name) => name.toLowerCase().replaceAll("_", " ");
 
 const sessionLabel = (index) => "S-" + String(index).padStart(2, "0");
+// Text from the export, made safe to put into the page as HTML.
+const esc = (t) => String(t).replace(/[&<>"]/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 // A tier the page doesn't know is drawn grey, on the canvas and the strip.
 const tierFill = (tierName) => TIER_FILL[tierName] || "#eee";
 const { sessionId } = GraphLayout;
@@ -130,6 +138,8 @@ let rings;
 let links;
 // Each session and the entities it touched, each with how hard it pulls.
 let sessions;
+// The export's records by node id, for the hover tip.
+let records;
 
 // Draw the export's entities as discs, each value a small disc joined to
 // its entity, each link a line between two entities and each session a
@@ -175,6 +185,13 @@ function build(D) {
       fill: tierFill(s.tier_name) } });
   }
 
+  records = {};
+  for (const e of D.entities) records[e.id] = { kind: "entity", row: e };
+  for (const v of D.values) records[v.id] = { kind: "value", row: v };
+  for (const s of D.sessions) {
+    records[sessionId(s.index)] = { kind: "session", row: s };
+  }
+
   renderTypes(D, typeColor);
   renderSessions(D);
   if (cy) cy.destroy();
@@ -183,6 +200,10 @@ function build(D) {
     style: styles(), minZoom: 0.03, maxZoom: 8, boxSelectionEnabled: false,
     autoungrabify: true,  // nodes can't be dragged; the layout owns them
   });
+  // Destroying the old graph takes the hovered node with it and no mouseout
+  // fires, so its tip would stay up.
+  hideTip();
+  hoverTips();
   return layout();
 }
 
@@ -223,6 +244,46 @@ function renderSessions(D) {
     return item;
   });
   document.getElementById("sessions").replaceChildren(title, ...items);
+}
+
+const tip = document.getElementById("tip");
+// Take the tip down.
+const hideTip = () => { tip.style.display = "none"; };
+
+// Hovering a node shows its tip, which follows the pointer and goes when
+// the pointer leaves the node.
+function hoverTips() {
+  // Just below and right of the pointer.
+  const follow = (ev) => {
+    const r = cy.container().getBoundingClientRect();
+    tip.style.left = r.left + ev.renderedPosition.x + 12 + "px";
+    tip.style.top = r.top + ev.renderedPosition.y + 12 + "px";
+  };
+  cy.on("mouseover", "node", (ev) => {
+    tip.innerHTML = tipText(ev.target.id());
+    follow(ev);
+    tip.style.display = "block";
+  });
+  cy.on("mousemove", (ev) => {
+    if (tip.style.display === "block") follow(ev);
+  });
+  cy.on("mouseout", "node", hideTip);
+}
+
+// The tip says only what the node is: an entity its anchor label, type and
+// status, a value its relation, value and session, a session its label and
+// tier.
+function tipText(id) {
+  const { kind, row } = records[id];
+  if (kind === "session") {
+    return `<b>${sessionLabel(row.index)}</b> · ${esc(row.tier_name)}`;
+  }
+  if (kind === "entity") {
+    return `<b>${esc(row.label)}</b> · ${esc(typeName(row.type))}` +
+      (row.status ? ` · ${esc(row.status)}` : "");
+  }
+  return `${esc(row.relation)}: <b>${esc(row.value)}</b> · ` +
+    sessionLabel(row.session);
 }
 
 // The key to the marks, drawn in grey: on the canvas they take their entity
