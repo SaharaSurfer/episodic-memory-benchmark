@@ -649,8 +649,8 @@ function layout() {
   // The legend and the session strip may have changed their height since
   // the last read.
   cy.resize();
-  const { at, faults } = GraphLayout.layout(picture.rings, picture.links,
-    picture.sessions, { w: cy.width(), h: cy.height() });
+  const { at, faults } = GraphLayout.layout(picture,
+    { w: cy.width(), h: cy.height() });
   cy.batch(() => cy.nodes().forEach((n) => n.position(at[n.id()])));
   fit();
   return faults;

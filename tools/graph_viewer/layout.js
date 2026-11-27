@@ -1,7 +1,9 @@
 "use strict";
 
 // The graph viewer's layout, as functions of plain data that return
-// positions: the page hands in what to place and applies what comes back.
+// positions: the page hands in the picture and the canvas's size and applies
+// what comes back. Of the picture it reads only `rings`, `links` and
+// `sessions`, so any object with those three will do.
 const GraphLayout = (() => {
   const RING_GAP = 14;     // px between neighbouring values on a ring
   const RING_MARGIN = 12;  // px of an entity's disc beyond its ring
@@ -52,9 +54,10 @@ const GraphLayout = (() => {
   const ringRadius = (k) => Math.max(26, k * RING_GAP / (2 * Math.PI));
 
   // Spread the entities and sessions, each a disc of its own diameter, with
-  // fCoSE: the one place the library is reached. A link is a short, stiff
-  // spring, so linked entities end up next to each other; a session's pull
-  // is a long, weak one, so the entities it reached drift together.
+  // fCoSE: the one place the library is reached, and the layout's default
+  // force stage. A link is a short, stiff spring, so linked entities end up
+  // next to each other; a session's pull is a long, weak one, so the
+  // entities it reached drift together.
   // nodes: [{ id, size }], links and pulls: [{ source, target }]
   // → { id: { x, y } }
   function force(nodes, links, pulls) {
@@ -317,14 +320,17 @@ const GraphLayout = (() => {
   // Sessions join the simulation, pulling on the entities they reached, and
   // are moved last to free spots near those entities. Before the rings go
   // on, the entities are shaped to the canvas's proportions, then untangled;
-  // the sessions are not, as they are placed afresh.
-  // entities: [{ id, values: [value id in chain order] }],
-  // links: [{ source, target }],
-  // reached: [{ id, reach: [{ entity, how: "made" | "mentioned" }] }] for
-  // each session, canvas: { w, h } → { at: { id: { x, y } } for every entity, value and
-  // session, faults: { before, after } untangle }
-  function layout(entities, links, reached, canvas) {
-    const sessions = weigh(reached);
+  // the sessions are not, as they are placed afresh. The force stage can be
+  // swapped for another of force's shape, so a test can place by hand.
+  // picture: { rings: [{ id, values: [value id in chain order] }],
+  //   links: [{ source, target }],
+  //   sessions: [{ id, reach: [{ entity, how: "made" | "mentioned" }] }] },
+  // canvas: { w, h }, options: { force }
+  // → { at: { id: { x, y } } for every entity, value and session,
+  //   faults: { before, after } untangle }
+  function layout(picture, canvas, { force: spread = force } = {}) {
+    const { rings: entities, links } = picture;
+    const sessions = weigh(picture.sessions);
     const linksOf = Object.fromEntries(entities.map((e) => [e.id, []]));
     for (const l of links) {
       linksOf[l.source].push(l.target);
@@ -335,7 +341,7 @@ const GraphLayout = (() => {
     const sizes = Object.fromEntries(entities.map((e) => [e.id,
       2 * (ringRadius(e.values.length +
         SLOTS_PER_LINK * linksOf[e.id].length) + RING_MARGIN)]));
-    const at = force(entities.map((e) => ({ id: e.id, size: sizes[e.id] }))
+    const at = spread(entities.map((e) => ({ id: e.id, size: sizes[e.id] }))
       .concat(sessions.map((s) => ({ id: s.id,
         size: SESSION_BOX.w + SESSION_ROOM }))), links, pulls);
 
@@ -359,9 +365,11 @@ const GraphLayout = (() => {
     return { at, faults: { before, after } };
   }
 
-  // SESSION_BOX for the page, which draws the boxes the layout places;
-  // ringSlots, placeSessions, weigh, fillFrame, untangle, LINK_CLEAR,
-  // THROUGH_SLACK, OVERLAP_SLACK and OVERLAP_COST for the tests.
-  return { layout, SESSION_BOX, ringSlots, placeSessions, weigh, fillFrame,
-    untangle, LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST };
+  return {
+    // For the page, which draws the boxes the layout places.
+    layout, SESSION_BOX,
+    // For the stage tests, whose geometry fill and untangle would disturb.
+    ringSlots, placeSessions, fillFrame, untangle,
+    LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST,
+  };
 })();

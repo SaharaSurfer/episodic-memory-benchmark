@@ -29,18 +29,42 @@ function loadScripts() {
 }
 
 const { GraphLayout, GraphPicture } = loadScripts();
-const { layout, SESSION_BOX, ringSlots, placeSessions, weigh, fillFrame,
-  untangle, LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST } =
-  GraphLayout;
+const { layout, SESSION_BOX, ringSlots, placeSessions, fillFrame, untangle,
+  LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST } = GraphLayout;
 
 // Any canvas, for the tests that don't look at the picture's shape.
 const CANVAS = { w: 1600, h: 1000 };
+// A wide and a tall canvas, for the tests that do.
+const WIDE = { w: 1600, h: 900 };
+const TALL = { w: 500, h: 1000 };
 
 // The distance along a ring of radius r between two angles.
 function arc(r, a, b) {
   const d = Math.abs(a - b) % (2 * Math.PI);
   return Math.min(d, 2 * Math.PI - d) * r;
 }
+
+const far = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+
+// The distance from a point to the segment a to b: a copy of the layout's
+// own, so a mistake in that formula would pass here too.
+function toSegment(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
+  const t = Math.max(0, Math.min(1,
+    len ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / len : 0));
+  return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+}
+
+// Whether the open segments a to b and c to d cross: the same test as the
+// layout's own, so a mistake in that formula would pass here too.
+function segmentsCross(a, b, c, d) {
+  const side = (p, q, r) =>
+    Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
+  return side(a, b, c) * side(a, b, d) < 0 &&
+    side(c, d, a) * side(c, d, b) < 0;
+}
+
+// --- ringSlots ---
 
 test("a ring without links seats exactly its values", () => {
   const { angles } = ringSlots(5, []);
@@ -69,101 +93,12 @@ test("a ring crowded by links grows until its values fit", () => {
   assert.ok(r > free);
 });
 
-test("each value keeps clear of its own entity's links", () => {
-  // A hub with two linked entities, so each ring has a link line to clear.
-  const values = (entity, k) =>
-    Array.from({ length: k }, (_, i) => `${entity}:v${i}`);
-  const entities = [
-    { id: "hub", values: values("hub", 10) },
-    { id: "a", values: values("a", 6) },
-    { id: "b", values: values("b", 6) },
-  ];
-  const links = [{ source: "a", target: "hub" },
-    { source: "b", target: "hub" }];
-  const partners = { hub: ["a", "b"], a: ["hub"], b: ["hub"] };
+// --- placeSessions ---
 
-  const at = layout(entities, links, [], CANVAS).at;
-
-  for (const e of entities) {
-    const c = at[e.id];
-    for (const v of e.values) {
-      const p = at[v], r = Math.hypot(p.x - c.x, p.y - c.y);
-      const angle = Math.atan2(p.y - c.y, p.x - c.x);
-      for (const other of partners[e.id]) {
-        const line = Math.atan2(at[other].y - c.y, at[other].x - c.x);
-        // Rounding in the positions costs a hair of the clearance.
-        assert.ok(arc(r, angle, line) >= LINK_CLEAR - 1e-6);
-      }
-    }
-  }
-});
-
-// The distance from a point to the segment a to b: a copy of the layout's
-// own, so a mistake in that formula would pass here too.
-function toSegment(p, a, b) {
-  const dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
-  const t = Math.max(0, Math.min(1,
-    len ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / len : 0));
-  return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
-}
-
-test("no session box covers a ring, a link or another box", () => {
-  // Three entities in a chain of links and four sessions, three of which
-  // touched them in overlapping ways and one of which touched nothing.
-  const values = (entity, k) =>
-    Array.from({ length: k }, (_, i) => `${entity}:v${i}`);
-  const entities = [
-    { id: "a", values: values("a", 8) },
-    { id: "b", values: values("b", 14) },
-    { id: "c", values: values("c", 5) },
-  ];
-  const links = [{ source: "a", target: "b" }, { source: "c", target: "b" }];
-  const made = (...ids) => ids.map((entity) => ({ entity, how: "made" }));
-  const sessions = [
-    { id: "s1", reach: made("a", "b") },
-    { id: "s2", reach: made("b") },
-    { id: "s3", reach: made("b", "c") },
-    { id: "s4", reach: made() },
-  ];
-  // A box reaches this far from its centre at its corners.
-  const reach = Math.hypot(SESSION_BOX.w, SESSION_BOX.h) / 2;
-
-  const at = layout(entities, links, sessions, CANVAS).at;
-
-  for (const s of sessions) {
-    const p = at[s.id];
-    for (const e of entities) {
-      const c = at[e.id];
-      const r = Math.max(...e.values.map((v) =>
-        Math.hypot(at[v].x - c.x, at[v].y - c.y)));
-      assert.ok(Math.hypot(p.x - c.x, p.y - c.y) >= r + reach);
-    }
-    for (const l of links) {
-      assert.ok(toSegment(p, at[l.source], at[l.target]) >= reach);
-    }
-    for (const o of sessions) {
-      if (o === s) continue;
-      const q = at[o.id];
-      assert.ok(Math.abs(p.x - q.x) >= SESSION_BOX.w ||
-        Math.abs(p.y - q.y) >= SESSION_BOX.h);
-    }
-  }
-});
-
-// Placement alone, on entities set by hand rather than by physics: each is
-// a disc of radius 30, and no link lines are drawn.
+// Placement alone, on entities set by hand rather than by the force stage:
+// each is a disc of radius 30, and no link lines are drawn.
 const disc = (x, y) => ({ x, y, r: 30 });
 const discsAt = (at) => Object.values(at).map((p) => disc(p.x, p.y));
-const far = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
-
-test("a session goes beside the entity it touched", () => {
-  const at = { a: { x: 0, y: 0 }, b: { x: 240, y: 0 } };
-  const s = { id: "s", touched: [{ entity: "b", w: 1 }] };
-
-  const { s: p } = placeSessions([s], at, discsAt(at), []);
-
-  assert.ok(far(p, at.b) < far(p, at.a));
-});
 
 test("a session goes nearer the entity it pulls on harder", () => {
   const at = { a: { x: 0, y: 0 }, b: { x: 240, y: 0 } };
@@ -205,50 +140,18 @@ test("a session that touched nothing goes to the top left", () => {
   }
 });
 
-test("a session with no free spot keeps the place physics gave it", () => {
-  // One entity whose disc covers every spot the grid offers.
-  const at = { a: { x: 0, y: 0 }, s: { x: 7, y: 9 } };
-  const s = { id: "s", touched: [{ entity: "a", w: 1 }] };
+test("a session with no free spot keeps the place the force stage gave it",
+  () => {
+    // One entity whose disc covers every spot the grid offers.
+    const at = { a: { x: 0, y: 0 }, s: { x: 7, y: 9 } };
+    const s = { id: "s", touched: [{ entity: "a", w: 1 }] };
 
-  const placed = placeSessions([s], at, [{ x: 0, y: 0, r: 1000 }], []);
+    const placed = placeSessions([s], at, [{ x: 0, y: 0, r: 1000 }], []);
 
-  assert.deepEqual(placed.s, at.s);
-});
+    assert.deepEqual(placed.s, at.s);
+  });
 
-test("a session pulls an entity it only re-said more weakly", () => {
-  const at = { a: { x: 0, y: 0 }, b: { x: 240, y: 0 } };
-  const s = { id: "s", reach: [{ entity: "a", how: "mentioned" },
-    { entity: "b", how: "made" }] };
-
-  const { s: p } = placeSessions(weigh([s]), at, discsAt(at), []);
-
-  assert.ok(far(p, at.b) < far(p, at.a));
-});
-
-test("the layout places every node the picture draws, and nothing else", () => {
-  // Two sessions: the first makes a and b, linked, the second makes c and
-  // re-says a's value. Only the keys are checked, so fCoSE's randomness
-  // doesn't matter.
-  const D = {
-    sessions: [{ index: 1, tier_name: "short" }, { index: 2, tier_name: "long" }],
-    entity_types: [{ name: "person", relations: ["name"] }],
-    entities: [{ id: "a", type: "person", session: 1 },
-      { id: "b", type: "person", session: 1 },
-      { id: "c", type: "person", session: 2 }],
-    values: [
-      { id: "a1", entity: "a", relation: "name", session: 1, said_in: [2] },
-      { id: "c1", entity: "c", relation: "name", session: 2, said_in: [] },
-    ],
-    links: [{ source: "a", target: "b", relation: "knows", session: 1 }],
-  };
-  const picture = GraphPicture.of(D);
-  const nodes = picture.elements.filter((e) => e.group === "nodes")
-    .map((e) => e.data.id);
-
-  const { at } = layout(picture.rings, picture.links, picture.sessions, CANVAS);
-
-  assert.deepEqual(Object.keys(at).sort(), nodes.sort());
-});
+// --- fillFrame ---
 
 // Points along a slanted line, a little scattered off it, so the picture
 // has a long axis that lies along neither side of the canvas. A disc keeps
@@ -269,8 +172,7 @@ const arm = (id, x, y) => ({ id, x, y, r: 20 });
 const cross = [arm("left", -200, 0), arm("top", 0, 20),
   arm("bottom", 0, -20), arm("right", 200, 0)];
 
-for (const [shape, canvas] of [["wide", { w: 1600, h: 900 }],
-  ["tall", { w: 500, h: 1000 }]]) {
+for (const [shape, canvas] of [["wide", WIDE], ["tall", TALL]]) {
   test(`the long axis comes to lie along a ${shape} canvas's long side`,
     () => {
       // The cross turned a radian about a far-off point.
@@ -298,7 +200,7 @@ for (const [shape, canvas] of [["wide", { w: 1600, h: 900 }],
 test("the picture is stretched more than it is squeezed", () => {
   // The cross is far wider than a square canvas and already lies flat: its
   // width is squeezed and its height stretched, the latter more.
-  const dist = (at, a, b) => Math.hypot(at[a].x - at[b].x, at[a].y - at[b].y);
+  const dist = (at, a, b) => far(at[a], at[b]);
 
   const at = fillFrame(cross, { w: 800, h: 800 });
 
@@ -309,34 +211,20 @@ test("the picture is stretched more than it is squeezed", () => {
   assert.ok(stretch > 1 / squeeze);
 });
 
-test("one or two entities, too few to have a shape, stay where they are", () => {
-  // Their box can have no height, which no stretch could fix.
-  const two = slanted.slice(0, 2);
+test("one or two entities, too few to have a shape, stay where they are",
+  () => {
+    // Their box can have no height, which no stretch could fix.
+    const two = slanted.slice(0, 2);
 
-  const at = fillFrame(two, { w: 1600, h: 900 });
+    const at = fillFrame(two, WIDE);
 
-  // Copied, as the script's objects fail a strict compare with ours.
-  for (const d of two) assert.deepEqual({ ...at[d.id] }, { x: d.x, y: d.y });
-});
+    // Copied, as the script's objects fail a strict compare with ours.
+    for (const d of two) {
+      assert.deepEqual({ ...at[d.id] }, { x: d.x, y: d.y });
+    }
+  });
 
-test("the whole layout takes the shape of the canvas it is given", () => {
-  // A chain of linked entities, which physics lays out in no set direction.
-  const entities = Array.from({ length: 6 }, (_, i) => ({ id: "e" + i,
-    values: ["e" + i + ":v0", "e" + i + ":v1"] }));
-  const links = entities.slice(1).map((e, i) =>
-    ({ source: entities[i].id, target: e.id }));
-  const box = (at) => {
-    const span = (k) => Math.max(...entities.map((e) => at[e.id][k])) -
-      Math.min(...entities.map((e) => at[e.id][k]));
-    return { w: span("x"), h: span("y") };
-  };
-
-  const wide = box(layout(entities, links, [], { w: 1600, h: 900 }).at);
-  const tall = box(layout(entities, links, [], { w: 500, h: 1000 }).at);
-
-  assert.ok(wide.w > wide.h);
-  assert.ok(tall.h > tall.w);
-});
+// --- untangle ---
 
 // Discs of one size, so each test's geometry is read off its coordinates:
 // a link must pass more than R - THROUGH_SLACK from another disc's centre,
@@ -345,16 +233,7 @@ const R = 20;
 const ent = (id, x, y) => ({ id, x, y, r: R });
 const link = (source, target) => ({ source, target });
 
-// Whether the open segments a to b and c to d cross: the same test as the
-// layout's own, so a mistake in that formula would pass here too.
-function segmentsCross(a, b, c, d) {
-  const side = (p, q, r) =>
-    Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
-  return side(a, b, c) * side(a, b, d) < 0 &&
-    side(c, d, a) * side(c, d, b) < 0;
-}
-
-test("two crossing links are uncrossed", () => {
+test("a crossing counts as one fault, and is undone", () => {
   const discs = [ent("a", -100, 0), ent("b", 100, 0), ent("c", 0, -100),
     ent("d", 0, 100)];
 
@@ -384,8 +263,7 @@ test("two overlapping rings are parted", () => {
 
   assert.equal(before, OVERLAP_COST);
   assert.equal(after, 0);
-  assert.ok(Math.hypot(at.a.x - at.b.x, at.a.y - at.b.y) >=
-    2 * R - OVERLAP_SLACK);
+  assert.ok(far(at.a, at.b) >= 2 * R - OVERLAP_SLACK);
 });
 
 test("an entity moves together with the leaves hanging off it", () => {
@@ -418,4 +296,144 @@ test("an entity no spot would improve stays where it is", () => {
 
   assert.equal(after, before);
   for (const d of discs) assert.deepEqual({ ...at[d.id] }, { x: d.x, y: d.y });
+});
+
+// --- layout: the stages together ---
+
+// A force stage that puts every node at a spot set by hand, so the stages
+// after it run with no randomness in them.
+const placedAt = (spots) => (nodes) =>
+  Object.fromEntries(nodes.map((n) => [n.id, { ...spots[n.id] }]));
+
+// Four entities placed by hand so that the link a to b crosses the link c
+// to d, and two sessions: one reached a and c, the other reached nothing.
+// c and d are large and sit one above the other, just clear of each other,
+// so the picture is taller than wide and only the fill makes it wide. A
+// canvas this wide squeezes it hard from top to bottom: c's and d's rings
+// come to overlap, and only untangle, run after the fill, parts them again.
+// Both sessions start on the crossing, so only their placing moves them off
+// the links and each other.
+const values = (entity, k) =>
+  Array.from({ length: k }, (_, i) => `${entity}:v${i}`);
+const hand = {
+  rings: [{ id: "a", values: values("a", 4) },
+    { id: "b", values: values("b", 4) },
+    { id: "c", values: values("c", 40) },
+    { id: "d", values: values("d", 40) }],
+  links: [{ source: "a", target: "b" }, { source: "c", target: "d" }],
+  sessions: [
+    { id: "s1", reach: [{ entity: "a", how: "made" },
+      { entity: "c", how: "mentioned" }] },
+    { id: "s0", reach: [] },
+  ],
+};
+const handSpots = { a: { x: -130, y: 0 }, b: { x: 130, y: 0 },
+  c: { x: 0, y: -120 }, d: { x: 0, y: 120 },
+  s1: { x: 0, y: 0 }, s0: { x: 0, y: 0 } };
+const layOutByHand = () => layout(hand, { w: 3000, h: 600 },
+  { force: placedAt(handSpots) });
+
+// Each entity's ring: its centre and the radius its values sit at.
+const ringsOf = (at) => hand.rings.map((e) => ({ e, c: at[e.id],
+  r: Math.max(...e.values.map((v) => far(at[v], at[e.id]))) }));
+
+test("the layout untangles after it fills: no links cross, no rings overlap",
+  () => {
+    const { at, faults } = layOutByHand();
+
+    assert.ok(faults.before > 0);
+    assert.equal(faults.after, 0);
+    assert.ok(!segmentsCross(at.a, at.b, at.c, at.d));
+    const rings = ringsOf(at);
+    for (const p of rings) {
+      for (const q of rings) {
+        if (p !== q) assert.ok(far(p.c, q.c) >= p.r + q.r);
+      }
+    }
+  });
+
+test("each value sits on its entity's ring, clear of its links", () => {
+  const { at } = layOutByHand();
+  const partners = (id) => hand.links.flatMap((l) =>
+    l.source === id ? [l.target] : l.target === id ? [l.source] : []);
+
+  for (const { e, c, r } of ringsOf(at)) {
+    for (const v of e.values) {
+      // Rounding in the positions costs a hair of the radius and clearance.
+      assert.ok(Math.abs(far(at[v], c) - r) < 1e-6);
+      const angle = Math.atan2(at[v].y - c.y, at[v].x - c.x);
+      for (const other of partners(e.id)) {
+        const line = Math.atan2(at[other].y - c.y, at[other].x - c.x);
+        assert.ok(arc(r, angle, line) >= LINK_CLEAR - 1e-6);
+      }
+    }
+  }
+});
+
+test("no session box covers a ring, a link or another box", () => {
+  const { at } = layOutByHand();
+  // A box reaches this far from its centre at its corners.
+  const reach = Math.hypot(SESSION_BOX.w, SESSION_BOX.h) / 2;
+
+  for (const s of hand.sessions) {
+    const p = at[s.id];
+    for (const { c, r } of ringsOf(at)) assert.ok(far(p, c) >= r + reach);
+    for (const l of hand.links) {
+      assert.ok(toSegment(p, at[l.source], at[l.target]) >= reach);
+    }
+    for (const o of hand.sessions) {
+      if (o === s) continue;
+      const q = at[o.id];
+      assert.ok(Math.abs(p.x - q.x) >= SESSION_BOX.w ||
+        Math.abs(p.y - q.y) >= SESSION_BOX.h);
+    }
+  }
+});
+
+test("the entities take the shape of a wide canvas", () => {
+  const { at } = layOutByHand();
+  const span = (k) => Math.max(...hand.rings.map((e) => at[e.id][k])) -
+    Math.min(...hand.rings.map((e) => at[e.id][k]));
+
+  assert.ok(span("x") > span("y"));
+});
+
+test("a session pulls an entity it only re-said more weakly", () => {
+  // Two unlinked entities far apart: fill leaves fewer than three where they
+  // are, and untangle has nothing to undo, so the pulls alone place it.
+  const picture = { rings: [{ id: "a", values: [] }, { id: "b", values: [] }],
+    links: [], sessions: [{ id: "s", reach: [
+      { entity: "a", how: "mentioned" }, { entity: "b", how: "made" }] }] };
+  const spots = { a: { x: 0, y: 0 }, b: { x: 400, y: 0 }, s: { x: 200, y: 0 } };
+
+  const { at } = layout(picture, CANVAS, { force: placedAt(spots) });
+
+  assert.ok(far(at.s, at.b) < far(at.s, at.a));
+});
+
+// --- layout: with fCoSE ---
+
+test("the layout places every node the picture draws, and nothing else", () => {
+  // Two sessions: the first makes a and b, linked, the second makes c and
+  // re-says a's value. The one test of fCoSE itself: only the keys are
+  // checked, so its randomness doesn't matter.
+  const D = {
+    sessions: [{ index: 1, tier_name: "short" }, { index: 2, tier_name: "long" }],
+    entity_types: [{ name: "person", relations: ["name"] }],
+    entities: [{ id: "a", type: "person", session: 1 },
+      { id: "b", type: "person", session: 1 },
+      { id: "c", type: "person", session: 2 }],
+    values: [
+      { id: "a1", entity: "a", relation: "name", session: 1, said_in: [2] },
+      { id: "c1", entity: "c", relation: "name", session: 2, said_in: [] },
+    ],
+    links: [{ source: "a", target: "b", relation: "knows", session: 1 }],
+  };
+  const picture = GraphPicture.of(D);
+  const nodes = picture.elements.filter((e) => e.group === "nodes")
+    .map((e) => e.data.id);
+
+  const { at } = layout(picture, CANVAS);
+
+  assert.deepEqual(Object.keys(at).sort(), nodes.sort());
 });
