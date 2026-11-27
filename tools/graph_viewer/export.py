@@ -65,6 +65,12 @@ class EntityRow(TypedDict):
     session: int
     anchor: dict[str, str]
     label: str
+    # The latest status as said, both values for a contested one; null for a
+    # type with no status relation.
+    status: str | None
+    # Whether the one latest status is terminal; null with no status relation
+    # or a contested status, which is neither.
+    terminal: bool | None
 
 
 class ValueRow(TypedDict):
@@ -203,13 +209,40 @@ def _entity(
         if graph.versions((entity.id, relation))
     }
 
+    status, terminal = _status(graph, entity, entity_type, said)
+
     return {
         "id": entity.id,
         "type": entity.type,
         "session": session,
         "anchor": anchor,
         "label": " · ".join(anchor.values()),
+        "status": status,
+        "terminal": terminal,
     }
+
+
+def _status(
+    graph: Graph,
+    entity: EntityNode,
+    entity_type: EntityType,
+    said: Mapping[NodeId, str],
+) -> tuple[str | None, bool | None]:
+    """The entity's latest status as said, and whether it is terminal."""
+
+    if entity_type.status is None:
+        return None, None
+
+    pair = (entity.id, entity_type.status)
+    latest = graph.latest(pair)
+    if len(latest) != 1:
+        # A contested status is neither terminal nor live, as the registry's
+        # liveness has it. A status never said, as in a log whose INIT skipped
+        # the status it fixes, is null.
+        return _latest_said(graph, pair, said) or None, None
+
+    (only,) = latest
+    return said[only.id], only.value in entity_type.terminal
 
 
 def _chain(

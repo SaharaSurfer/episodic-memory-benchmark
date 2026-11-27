@@ -73,7 +73,8 @@ function build(D) {
   for (const v of D.values) valuesOf[v.entity].push(v.id);
   rings = D.entities.map((e) => ({ id: e.id, values: valuesOf[e.id] }));
 
-  const els = D.entities.map((e) => ({ group: "nodes", classes: "entity",
+  const els = D.entities.map((e) => ({ group: "nodes",
+    classes: "entity" + (e.terminal ? " terminal" : ""),
     data: { id: e.id, color: typeColor[e.type] } }));
   // Every version is its own node, in the export's order: by relation, then
   // along the update chain.
@@ -111,10 +112,10 @@ function build(D) {
 }
 
 // No labels on the canvas but the sessions': an entity is a disc in its
-// type's colour, a value a small disc in its entity's, filled if latest and
-// hollow if a later one replaced it and ringed twice if a later session
-// re-said it, a link a grey arrow to the entity it points at, and a session
-// a box shaded by its tier.
+// type's colour, hollow if its status is terminal, a value a small disc in
+// its entity's, filled if latest and hollow if a later one replaced it and
+// ringed twice if a later session re-said it, a link a grey arrow to the
+// entity it points at, and a session a box shaded by its tier.
 function styles() {
   const box = GraphLayout.SESSION_BOX;
   return [
@@ -125,6 +126,9 @@ function styles() {
     { selector: "node.entity", style: { width: 22, height: 22,
       "background-color": "data(color)", "border-width": 1.5,
       "border-color": SURFACE, "z-index": 20 } },
+    { selector: "node.entity.terminal", style: {
+      "background-color": SURFACE, "border-width": 3.5,
+      "border-color": "data(color)" } },
     { selector: "node.value", style: { width: 7, height: 7,
       "background-color": SURFACE, "border-width": 1.5,
       "border-color": "data(color)", "z-index": 15 } },

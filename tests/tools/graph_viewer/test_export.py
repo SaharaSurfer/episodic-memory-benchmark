@@ -24,7 +24,13 @@ from mbench.packs.spec import (
     Source,
     SourceKind,
 )
-from tests.testpack.values import CardType, DepositKind, LastFour, ProductName
+from tests.testpack.values import (
+    CardType,
+    DepositKind,
+    LastFour,
+    LifecycleStatus,
+    ProductName,
+)
 from tools.graph_viewer.export import (
     Export,
     ScenarioFacts,
@@ -39,9 +45,16 @@ ISSUE = "ISSUE_CARD"
 
 # Types and an account's relations are declared out of name order: the export
 # lists types and their relations as declared, but values by relation name.
+# A card has a status and an account none, so both kinds of type are here.
 PAYMENT_CARD = EntityType(
     "PAYMENT_CARD",
-    relations={"cardType": CardType, "lastFour": LastFour},
+    relations={
+        "cardType": CardType,
+        "lastFour": LastFour,
+        "hasStatus": LifecycleStatus,
+    },
+    status="hasStatus",
+    terminal=frozenset({LifecycleStatus("closed")}),
     links={
         "heldIn": frozenset({"DEPOSIT_ACCOUNT"}),
         "billedTo": frozenset({"DEPOSIT_ACCOUNT"}),
@@ -68,7 +81,11 @@ PACK = LoadedPack(
     },
     action_types={
         OPEN: InitAction(OPEN, referent_type=DEPOSIT_ACCOUNT.name),
-        ISSUE: InitAction(ISSUE, referent_type=PAYMENT_CARD.name),
+        ISSUE: InitAction(
+            ISSUE,
+            referent_type=PAYMENT_CARD.name,
+            fixes={"hasStatus": LifecycleStatus("active")},
+        ),
     },
     actors={"CLIENT": Actor("CLIENT")},
     speakers={},
@@ -144,6 +161,9 @@ CONTESTED = (
     *RENUMBERED,
     _said(3, OPEN, ACCOUNT, "lastFour", LastFour("1234"), "v0006"),
 )
+ACTIVE = _said(2, ISSUE, CARD, "hasStatus", LifecycleStatus("active"), "v0008")
+# The action type is only the frame: the fold reads the value alone.
+CLOSED = _said(3, ISSUE, CARD, "hasStatus", LifecycleStatus("closed"), "v0009")
 
 
 def _values_of(export: Export, relation: str) -> list[ValueRow]:
@@ -153,7 +173,9 @@ def _values_of(export: Export, relation: str) -> list[ValueRow]:
 
 
 def test_a_small_log_gives_the_exact_export() -> None:
-    export = viewer_export(_log(OPENED, (*ISSUED, HELD_IN)), PACK, FACTS)
+    log = _log(OPENED, (*ISSUED, ACTIVE, HELD_IN), (CLOSED,))
+
+    export = viewer_export(log, PACK, FACTS)
 
     assert export == {
         "schema": "graph-viewer-export/1",
@@ -167,12 +189,13 @@ def test_a_small_log_gives_the_exact_export() -> None:
         "sessions": [
             {"index": 1, "tier": None, "tier_name": None, "date": None},
             {"index": 2, "tier": None, "tier_name": None, "date": None},
+            {"index": 3, "tier": None, "tier_name": None, "date": None},
         ],
         "entity_types": [
             {
                 "name": "PAYMENT_CARD",
                 "anchor": ["cardType", "lastFour"],
-                "relations": ["cardType", "lastFour"],
+                "relations": ["cardType", "lastFour", "hasStatus"],
             },
             {
                 "name": "DEPOSIT_ACCOUNT",
@@ -187,6 +210,8 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "session": 2,
                 "anchor": {"cardType": "debit", "lastFour": "ending 9012"},
                 "label": "debit · ending 9012",
+                "status": "closed",
+                "terminal": True,
             },
             {
                 "id": "bbbbb",
@@ -194,6 +219,8 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "session": 1,
                 "anchor": {"kind": "checking", "lastFour": "ending 4471"},
                 "label": "checking · ending 4471",
+                "status": None,
+                "terminal": None,
             },
         ],
         "values": [
@@ -205,6 +232,28 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "session": 2,
                 "version": 1,
                 "versions": 1,
+                "latest": True,
+                "said_in": [],
+            },
+            {
+                "id": "v0008",
+                "entity": "aaaaa",
+                "relation": "hasStatus",
+                "value": "active",
+                "session": 2,
+                "version": 1,
+                "versions": 2,
+                "latest": False,
+                "said_in": [],
+            },
+            {
+                "id": "v0009",
+                "entity": "aaaaa",
+                "relation": "hasStatus",
+                "value": "closed",
+                "session": 3,
+                "version": 2,
+                "versions": 2,
                 "latest": True,
                 "said_in": [],
             },
@@ -439,3 +488,34 @@ def test_a_date_of_an_undated_session_is_said_as_days_from_it(
 
     (maturity,) = _values_of(export, "maturity")
     assert maturity["value"] == said
+
+
+def test_a_card_in_a_live_status_is_not_terminal() -> None:
+    export = viewer_export(_log((*ISSUED, ACTIVE)), PACK, FACTS)
+
+    (card,) = export["entities"]
+    assert (card["status"], card["terminal"]) == ("active", False)
+
+
+def test_a_contested_status_says_both_and_is_not_terminal() -> None:
+    # One session said the card both closed and locked: the fold keeps both
+    # as latest, so whether it is terminal can't be read.
+    locked = _said(
+        3, ISSUE, CARD, "hasStatus", LifecycleStatus("locked"), "v0010"
+    )
+    log = _log((*ISSUED, ACTIVE), (CLOSED, locked))
+
+    export = viewer_export(log, PACK, FACTS)
+
+    (card,) = export["entities"]
+    assert (card["status"], card["terminal"]) == ("closed / locked", None)
+    latest = {v["id"]: v["latest"] for v in _values_of(export, "hasStatus")}
+    assert latest == {"v0008": False, "v0009": True, "v0010": True}
+
+
+def test_a_status_never_said_is_null() -> None:
+    # The fold takes a card whose INIT skipped the status it fixes.
+    export = viewer_export(_log(ISSUED), PACK, FACTS)
+
+    (card,) = export["entities"]
+    assert (card["status"], card["terminal"]) == (None, None)
