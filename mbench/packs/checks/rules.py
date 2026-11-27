@@ -213,7 +213,9 @@ class PackLoadError(ValueError):
         self.failures = tuple(failures)
 
         lines = [f"- {failure}" for failure in self.failures]
-        super().__init__("pack fails its load checks:\n" + "\n".join(lines))
+        # No "pack" in front: a declared pack has no name, so whoever knows it
+        # puts "pack '<name>'" before this.
+        super().__init__("fails its load checks:\n" + "\n".join(lines))
 
     @property
     def checks(self) -> frozenset[Check]:

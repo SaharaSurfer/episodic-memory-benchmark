@@ -1,17 +1,12 @@
 import sys
-import tomllib
 from argparse import ArgumentParser, ArgumentTypeError
 from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from mbench.config import BadConfig, load_config
-from mbench.packs.checks.rules import PackLoadError
-from mbench.packs.loader import load
-from mbench.packs.lookup import NotAPack, find_pack
+from mbench.startup import COMMITTED_CONFIG, BenchmarkLoadError, load_benchmark
 from tools.graph_viewer.routes import Viewer
 
-COMMITTED_CONFIG = Path(__file__).resolve().parents[2] / "benchmark.toml"
 # The loopback address only, so starting the viewer exposes nothing.
 LOOPBACK = "127.0.0.1"
 PORT = 8765
@@ -25,24 +20,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     config_path: Path = options.config
     port: int = options.port
 
-    # A mistake in the config or its pack ends with its message, not a
-    # traceback, as the catalogue command does: the reader fixes the file.
     try:
-        config = load_config(config_path)
-        pack = load(find_pack(config.pack))
-    except OSError as error:
-        return _fail(f"{config_path}: {error.strerror or error}")
-    except tomllib.TOMLDecodeError as error:
-        return _fail(f"{config_path}: not TOML: {error}")
-    except PackLoadError as error:
-        failures = "; ".join(str(failure) for failure in error.failures)
-        return _fail(f"{config_path}: pack fails its load checks: {failures}")
-    except (BadConfig, NotAPack) as error:
-        return _fail(f"{config_path}: {error}")
+        benchmark = load_benchmark(config_path)
+    except BenchmarkLoadError as error:
+        return _fail(str(error))
 
-    server = ThreadingHTTPServer(
-        (LOOPBACK, port), _handler(Viewer(config, pack))
-    )
+    server = ThreadingHTTPServer((LOOPBACK, port), _handler(Viewer(benchmark)))
 
     print(f"Graph viewer at http://{LOOPBACK}:{port}/ (Ctrl-C stops it)")
     try:

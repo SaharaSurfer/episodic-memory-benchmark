@@ -1,28 +1,14 @@
 import subprocess
 import sys
-from dataclasses import replace
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import pytest
 
-from mbench.packs.declared import Pack
-from mbench.packs.lookup import find_pack
+from mbench.startup import BenchmarkLoadError
 from tools.graph_viewer import __main__ as command
 
 ROOT = Path(__file__).resolve().parents[3]
-
-# The committed config with only its cheapest level.
-SMALL = """\
-pack = "finance"
-
-[tiers]
-edges = [8, 16, 28, 44]
-mix = [1, 2, 1]
-
-[grid]
-num_sessions = [8]
-"""
 
 
 @pytest.fixture
@@ -56,27 +42,6 @@ def bound(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
     return addresses
 
 
-def _config(folder: Path, text: str = SMALL) -> Path:
-    """A config file holding the text, in the folder."""
-
-    path = folder / "benchmark.toml"
-    path.write_text(text)
-    return path
-
-
-def _ends_with_one_line(
-    capsys: pytest.CaptureFixture[str], argv: list[str], message: str
-) -> None:
-    """The command fails, printing one line holding the message, no more."""
-
-    assert command.main(argv) == 1
-
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert len(captured.err.splitlines()) == 1
-    assert message in captured.err
-
-
 @pytest.mark.parametrize(
     ("argv", "port"),
     [([], command.PORT), (["--port", "9123"], 9123)],
@@ -105,64 +70,26 @@ def test_a_port_not_from_1_to_65535_is_refused(
     assert f"needs a port from 1 to 65535: {port!r}" in capsys.readouterr().err
 
 
-def test_a_missing_config_ends_naming_the_file(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    config = tmp_path / "absent.toml"
-
-    _ends_with_one_line(capsys, ["--config", str(config)], str(config))
-
-
-def test_a_config_not_toml_ends_naming_the_file(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    config = _config(tmp_path, "pack = \n")
-
-    _ends_with_one_line(
-        capsys, ["--config", str(config)], f"{config}: not TOML"
-    )
-
-
-@pytest.mark.parametrize(
-    ("old", "new", "message"),
-    [
-        ('"finance"', '"kites"', "no pack named 'kites'; available: finance"),
-        ("[8]", "[7]", "grid.num_sessions"),
-    ],
-    ids=["unknown_pack", "bad_field"],
-)
-def test_a_bad_config_ends_with_its_message(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    old: str,
-    new: str,
-    message: str,
-) -> None:
-    config = _config(tmp_path, SMALL.replace(old, new))
-
-    _ends_with_one_line(capsys, ["--config", str(config)], message)
-
-
-def test_a_pack_that_fails_to_load_ends_with_its_failures(
-    tmp_path: Path,
+def test_a_benchmark_that_fails_to_load_ends_with_its_whole_message(
+    bound: list[tuple[str, int]],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    # The finance pack with its persona files gone: it fails its load checks.
-    def without_personas(name: str) -> Pack:
-        return replace(find_pack(name), folder=tmp_path)
+    def refused(path: Path) -> None:
+        raise BenchmarkLoadError("what went wrong\n- a detail")
 
-    monkeypatch.setattr(command, "find_pack", without_personas)
+    monkeypatch.setattr(command, "load_benchmark", refused)
 
-    _ends_with_one_line(
-        capsys,
-        ["--config", str(_config(tmp_path))],
-        "pack fails its load checks: ",
-    )
+    assert command.main([]) == 1
+
+    captured = capsys.readouterr()
+    assert bound == []
+    assert captured.out == ""
+    assert captured.err == "error: what went wrong\n- a detail\n"
 
 
 def test_it_runs_as_a_module_without_a_traceback(tmp_path: Path) -> None:
-    config = _config(tmp_path, SMALL.replace('"finance"', '"kites"'))
+    config = tmp_path / "absent.toml"
 
     done = subprocess.run(
         [sys.executable, "-m", "tools.graph_viewer", "--config", str(config)],
@@ -173,5 +100,5 @@ def test_it_runs_as_a_module_without_a_traceback(tmp_path: Path) -> None:
     )
 
     assert done.returncode == 1
-    assert len(done.stderr.splitlines()) == 1
+    assert done.stderr.startswith("error: ")
     assert "Traceback" not in done.stderr

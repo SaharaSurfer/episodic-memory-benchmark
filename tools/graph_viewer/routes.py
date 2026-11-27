@@ -5,11 +5,10 @@ from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from mbench.config import BenchmarkConfig
-from mbench.packs.spec import LoadedPack
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
+from mbench.startup import Benchmark
 from tools.graph_viewer.export import ScenarioFacts, viewer_export
 
 HERE = Path(__file__).resolve().parent
@@ -53,10 +52,9 @@ class Response:
 
 @dataclass(frozen=True)
 class Viewer:
-    """The viewer's routes, over the config and pack loaded at start."""
+    """The viewer's routes, over the benchmark loaded at start."""
 
-    config: BenchmarkConfig
-    pack: LoadedPack
+    benchmark: Benchmark
 
     def respond(self, target: str) -> Response:
         """The answer to a request for the target: a path and its query."""
@@ -76,7 +74,8 @@ class Viewer:
     def _export(self, query: dict[str, list[str]]) -> Response:
         """The viewer export of the scenario the query names, generated now."""
 
-        levels = self.config.grid.num_sessions
+        config, pack = self.benchmark.config, self.benchmark.pack
+        levels = config.grid.num_sessions
 
         seed_text = _first_value(query, "seed", str(DEFAULT_SEED))
         if not WHOLE_NUMBER.fullmatch(seed_text):
@@ -97,15 +96,15 @@ class Viewer:
             )
 
         key = ScenarioKey(int(seed_text), level)
-        log, _, _ = generate(key, self.pack, self.config.tiers, Uniform())
+        log, _, _ = generate(key, pack, config.tiers, Uniform())
         facts = ScenarioFacts(
-            pack=self.config.pack,
+            pack=config.pack,
             seed=key.seed,
             num_sessions=key.num_sessions,
             levels=levels,
         )
 
-        body = json.dumps(viewer_export(log, self.pack, facts))
+        body = json.dumps(viewer_export(log, pack, facts))
         return Response(HTTPStatus.OK, JSON, body.encode())
 
 

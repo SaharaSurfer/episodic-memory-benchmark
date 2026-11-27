@@ -5,20 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from mbench.__main__ import COMMITTED_CONFIG, main
+from mbench import __main__ as command
 from mbench.config import load_config
-
-# The committed config with only its cheapest level, so a run takes a second.
-SMALL = """\
-pack = "finance"
-
-[tiers]
-edges = [8, 16, 28, 44]
-mix = [1, 2, 1]
-
-[grid]
-num_sessions = [8]
-"""
+from mbench.startup import COMMITTED_CONFIG, BenchmarkLoadError
+from tests.benchmark_config import write_config
 
 # Runs the command with every open for writing recorded, wherever it points,
 # and lists them on standard error once the command is done. Bytecode is off,
@@ -46,14 +36,6 @@ finally:
 """
 
 
-def _config(folder: Path, text: str = SMALL) -> Path:
-    """A config file holding the text, in the folder."""
-
-    path = folder / "benchmark.toml"
-    path.write_text(text)
-    return path
-
-
 def _python(
     *args: str, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[str]:
@@ -74,7 +56,7 @@ def test_two_seeds_of_the_default_config_print_each_tiers_lengths(
 ) -> None:
     config = load_config(COMMITTED_CONFIG)
 
-    assert main(["--seeds", "2"]) == 0
+    assert command.main(["--seeds", "2"]) == 0
 
     out = capsys.readouterr().out
     scenarios = 2 * len(config.grid.num_sessions)
@@ -89,7 +71,14 @@ def test_the_same_options_print_the_same_report_under_any_hash_seed(
 ) -> None:
     # In separate processes, so a report built in set order shows: one
     # process hashes strings the same way every time, and would hide it.
-    args = ["-m", "mbench", "--seeds", "2", "--config", str(_config(tmp_path))]
+    args = [
+        "-m",
+        "mbench",
+        "--seeds",
+        "2",
+        "--config",
+        str(write_config(tmp_path)),
+    ]
 
     first, second = (
         _python(*args, env={"PYTHONHASHSEED": seed}) for seed in ("1", "2")
@@ -101,7 +90,7 @@ def test_the_same_options_print_the_same_report_under_any_hash_seed(
 
 
 def test_a_run_writes_nothing_to_disk(tmp_path: Path) -> None:
-    config = _config(tmp_path)
+    config = write_config(tmp_path)
 
     done = _python(
         "-c",
@@ -118,52 +107,19 @@ def test_a_run_writes_nothing_to_disk(tmp_path: Path) -> None:
     assert done.stderr.splitlines()[-1] == "writes: []"
 
 
-@pytest.mark.parametrize(
-    ("old", "new", "message"),
-    [
-        ('"finance"', '"kites"', "no pack named 'kites'; available: finance"),
-        ("[8]", "[7]", "grid.num_sessions"),
-    ],
-    ids=["unknown_pack", "bad_field"],
-)
-def test_a_bad_config_ends_with_its_message(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    old: str,
-    new: str,
-    message: str,
+def test_a_benchmark_that_fails_to_load_ends_with_its_whole_message(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _config(tmp_path, SMALL.replace(old, new))
+    def refused(path: Path) -> None:
+        raise BenchmarkLoadError("what went wrong\n- a detail")
 
-    assert main(["--config", str(config)]) == 1
+    monkeypatch.setattr(command, "load_benchmark", refused)
+
+    assert command.main([]) == 1
 
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert message in captured.err
-
-
-def test_a_config_not_toml_ends_naming_the_file(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    config = _config(tmp_path, "pack = \n")
-
-    assert main(["--config", str(config)]) == 1
-
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert f"{config}: not TOML" in captured.err
-
-
-def test_a_missing_config_ends_naming_the_file(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    config = tmp_path / "absent.toml"
-
-    assert main(["--config", str(config)]) == 1
-
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert str(config) in captured.err
+    assert captured.err == "error: what went wrong\n- a detail\n"
 
 
 @pytest.mark.parametrize("seeds", ["0", "-1", "two"])
@@ -171,7 +127,9 @@ def test_a_seed_count_not_one_or_more_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], seeds: str
 ) -> None:
     with pytest.raises(SystemExit) as raised:
-        main(["--seeds", seeds, "--config", str(_config(tmp_path))])
+        command.main(
+            ["--seeds", seeds, "--config", str(write_config(tmp_path))]
+        )
 
     assert raised.value.code != 0
     assert f"needs a whole number of 1 or more: {seeds!r}" in (
@@ -180,10 +138,10 @@ def test_a_seed_count_not_one_or_more_is_refused(
 
 
 def test_it_runs_as_a_module_of_mbench(tmp_path: Path) -> None:
-    config = _config(tmp_path, SMALL.replace('"finance"', '"kites"'))
+    config = tmp_path / "absent.toml"
 
     done = _python("-m", "mbench", "--config", str(config))
 
     assert done.returncode == 1
-    assert "available: finance" in done.stderr
+    assert done.stderr.startswith("error: ")
     assert "Traceback" not in done.stderr

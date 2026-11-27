@@ -1,20 +1,16 @@
 import sys
-import tomllib
 from argparse import ArgumentParser, ArgumentTypeError
 from collections.abc import Sequence
 from pathlib import Path
 
-from mbench.config import BadConfig, BenchmarkConfig, Tiers, load_config
-from mbench.packs.checks.rules import PackLoadError
-from mbench.packs.loader import load
-from mbench.packs.lookup import NotAPack, find_pack
+from mbench.config import BenchmarkConfig, Tiers
 from mbench.packs.spec import LoadedPack
 from mbench.scenario.catalogue import Scenario, catalogue, render
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
+from mbench.startup import COMMITTED_CONFIG, BenchmarkLoadError, load_benchmark
 
-COMMITTED_CONFIG = Path(__file__).resolve().parents[1] / "benchmark.toml"
 DEFAULT_SEEDS = 10
 
 
@@ -24,19 +20,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     options = _parser().parse_args(argv)
     config_path: Path = options.config
 
-    # A mistake in the config or its pack ends with its message, not a
-    # traceback: the reader fixes the file, not the code. An unknown pack
-    # name is the config's mistake, refused as it loads.
     try:
-        config = load_config(config_path)
-        pack = load(find_pack(config.pack))
-    except OSError as error:
-        return _fail(f"{config_path}: {error.strerror or error}")
-    except tomllib.TOMLDecodeError as error:
-        return _fail(f"{config_path}: not TOML: {error}")
-    except (BadConfig, NotAPack, PackLoadError) as error:
-        return _fail(f"{config_path}: {error}")
+        benchmark = load_benchmark(config_path)
+    except BenchmarkLoadError as error:
+        return _fail(str(error))
 
+    config, pack = benchmark.config, benchmark.pack
     seeds = range(options.seeds)
     batch = [_scenario(key, pack, config.tiers) for key in _keys(config, seeds)]
 

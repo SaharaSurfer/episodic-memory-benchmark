@@ -6,13 +6,10 @@ from urllib.parse import quote
 
 import pytest
 
-from mbench.config import load_config
-from mbench.packs.loader import load
-from mbench.packs.lookup import find_pack
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
-from tools.graph_viewer.__main__ import COMMITTED_CONFIG
+from mbench.startup import COMMITTED_CONFIG, load_benchmark
 from tools.graph_viewer.export import ScenarioFacts, viewer_export
 from tools.graph_viewer.routes import VENDORED, Viewer
 
@@ -26,9 +23,7 @@ PAGE_SCRIPTS = re.findall(r'<script src="([^"]+)">', PAGE)
 def viewer() -> Viewer:
     """The viewer over the committed config and its pack."""
 
-    config = load_config(COMMITTED_CONFIG)
-
-    return Viewer(config, load(find_pack(config.pack)))
+    return Viewer(load_benchmark(COMMITTED_CONFIG))
 
 
 def test_the_root_gives_the_page(viewer: Viewer) -> None:
@@ -61,6 +56,8 @@ def test_every_script_of_the_page_is_served(
 def test_the_export_route_gives_seed_0_at_the_smallest_level(
     viewer: Viewer,
 ) -> None:
+    levels = viewer.benchmark.config.grid.num_sessions
+
     response = viewer.respond("/export")
 
     assert response.status == HTTPStatus.OK
@@ -68,18 +65,16 @@ def test_the_export_route_gives_seed_0_at_the_smallest_level(
     exported = json.loads(response.body)
     assert exported["schema"] == "graph-viewer-export/1"
     assert exported["meta"]["seed"] == 0
-    assert exported["meta"]["num_sessions"] == min(
-        viewer.config.grid.num_sessions
-    )
+    assert exported["meta"]["num_sessions"] == min(levels)
     assert exported["entities"]
 
 
 def test_a_named_seed_and_level_give_that_scenarios_export(
     viewer: Viewer,
 ) -> None:
-    config = viewer.config
+    config, pack = viewer.benchmark.config, viewer.benchmark.pack
     key = ScenarioKey(seed=7, num_sessions=sorted(config.grid.num_sessions)[1])
-    log, _, _ = generate(key, viewer.pack, config.tiers, Uniform())
+    log, _, _ = generate(key, pack, config.tiers, Uniform())
     facts = ScenarioFacts(
         pack=config.pack,
         seed=key.seed,
@@ -96,18 +91,16 @@ def test_a_named_seed_and_level_give_that_scenarios_export(
     exported = json.loads(response.body)
     assert exported["meta"]["seed"] == key.seed
     assert exported["meta"]["num_sessions"] == key.num_sessions
-    assert exported == json.loads(
-        json.dumps(viewer_export(log, viewer.pack, facts))
-    )
+    assert exported == json.loads(json.dumps(viewer_export(log, pack, facts)))
 
 
 def test_a_seed_alone_is_at_the_smallest_level(viewer: Viewer) -> None:
+    levels = viewer.benchmark.config.grid.num_sessions
+
     exported = json.loads(viewer.respond("/export?seed=4").body)
 
     assert exported["meta"]["seed"] == 4
-    assert exported["meta"]["num_sessions"] == min(
-        viewer.config.grid.num_sessions
-    )
+    assert exported["meta"]["num_sessions"] == min(levels)
 
 
 def test_leading_zeros_name_the_same_seed_and_level(viewer: Viewer) -> None:
@@ -145,7 +138,7 @@ def test_a_seed_not_a_whole_number_of_0_or_more_is_refused(
 def test_a_num_sessions_outside_the_levels_is_refused_listing_them(
     viewer: Viewer, num_sessions: str
 ) -> None:
-    levels = ", ".join(map(str, viewer.config.grid.num_sessions))
+    levels = ", ".join(map(str, viewer.benchmark.config.grid.num_sessions))
 
     response = viewer.respond(f"/export?num_sessions={quote(num_sessions)}")
 

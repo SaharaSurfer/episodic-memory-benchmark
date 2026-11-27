@@ -392,6 +392,16 @@ def test_the_message_names_the_check_and_every_dangling_name() -> None:
     assert COMET in message
 
 
+def test_the_message_lists_one_failure_per_line_under_its_heading() -> None:
+    # No "pack" in front: whoever knows the pack's name puts it there.
+    error = load_error(TWO_DANGLING)
+
+    assert str(error).splitlines() == [
+        "fails its load checks:",
+        *(f"- {failure}" for failure in error.failures),
+    ]
+
+
 def test_dangling_noun_phrase_keys_are_reported_in_order() -> None:
     # Declared out of order, so only sorting puts the telescope first.
     pack = with_noun_phrases(

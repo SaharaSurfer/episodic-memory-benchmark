@@ -8,7 +8,7 @@ from mbench.packs.spec import LoadedPack
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
-from tools.graph_viewer.__main__ import COMMITTED_CONFIG
+from mbench.startup import COMMITTED_CONFIG
 from tools.graph_viewer.export import Export, ScenarioFacts, viewer_export
 
 PACK = "finance"
