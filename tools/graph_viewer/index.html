@@ -11,6 +11,7 @@
 <style>
   :root {
     --surface: #fcfcfb; --raised: #ffffff;
+    --wash: #f4f3f0;
     --ink: #0b0b0b; --ink2: #52514e; --rule: #e4e3df;
   }
   * { box-sizing: border-box; }
@@ -24,12 +25,38 @@
     background: var(--raised); border-bottom: 1px solid var(--rule);
   }
   h1 { font-size: 14px; margin: 0; }
+  #scenario { display: flex; gap: 6px; align-items: center; margin: 0; }
+  #scenario label { color: var(--ink2); }
+  button, select, input {
+    font: inherit; color: var(--ink); background: var(--raised);
+    border: 1px solid var(--rule); border-radius: 6px;
+    padding: 5px 11px; line-height: 1.3;
+  }
+  button, select { cursor: pointer; }
+  button:hover, select:hover { background: var(--wash);
+    border-color: #cfcec9; }
+  button:focus-visible, select:focus-visible, input:focus-visible {
+    outline: 2px solid var(--ink); outline-offset: 1px; }
+  #seed { width: 9ch; font-variant-numeric: tabular-nums; }
+  #state { color: var(--ink2); }
+  #state.failed { color: #b3261e; }
+  body.busy #cy { opacity: .45; }
+  body.busy { cursor: progress; }
   #cy { position: relative; min-height: 0; }
 </style>
 </head>
 <body>
 <header>
   <h1>Graph viewer</h1>
+  <form id="scenario">
+    <label for="seed">Seed</label>
+    <input id="seed" inputmode="numeric" autocomplete="off"
+      title="type a seed and press Enter">
+    <label for="level">Sessions</label>
+    <select id="level" title="the number of sessions"></select>
+    <button type="button" id="new" title="draw a fresh seed">New backbone</button>
+  </form>
+  <span id="state" role="status"></span>
 </header>
 <div id="cy"></div>
 
@@ -157,7 +184,101 @@ function layout() {
   cy.fit(cy.elements(), 30);
 }
 
-fetch("/export").then((r) => r.json()).then(build);
+// What the page asks for, kept in its address: a seed and a level, each
+// left out when blank so the server picks its default.
+function scenarioQuery(seed, level) {
+  const q = new URLSearchParams();
+  if (seed !== "") q.set("seed", seed);
+  if (level !== "") q.set("num_sessions", level);
+  return q;
+}
+
+const seedField = document.getElementById("seed");
+const levelMenu = document.getElementById("level");
+const stateLine = document.getElementById("state");
+// Only the latest request may draw: an older answer arriving late is dropped.
+let latest = 0;
+// The scenario on screen, which the controls return to after a refusal.
+let shown = null;
+
+// Ask the server for the scenario and draw it in place. While it is out the
+// page says so; a refusal shows the server's message and keeps the picture.
+async function request(seed, level) {
+  const ticket = ++latest;
+  const query = scenarioQuery(seed, level);
+  document.body.classList.add("busy");
+  stateLine.className = "";
+  stateLine.textContent = "Generating…";
+
+  let D;
+  try {
+    const r = await fetch("/export?" + query);
+    if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
+    D = await r.json();
+  } catch (err) {
+    if (ticket !== latest) return;
+    if (shown) showScenario(shown);
+    else offerLevels();
+    document.body.classList.remove("busy");
+    stateLine.className = "failed";
+    stateLine.textContent = err.message;
+    return;
+  }
+  if (ticket !== latest) return;
+
+  // Let the browser paint before the layout holds the thread.
+  stateLine.textContent = "Laying out…";
+  await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+  if (ticket !== latest) return;
+  build(D);
+  showScenario(D.meta);
+  document.body.classList.remove("busy");
+  stateLine.textContent = "";
+}
+
+// Put the drawn scenario in the controls and the address.
+function showScenario(meta) {
+  shown = meta;
+  levelMenu.replaceChildren(...meta.levels.map((n) => new Option(n, n)));
+  levelMenu.value = meta.num_sessions;
+  seedField.value = meta.seed;
+  const q = scenarioQuery(String(meta.seed), String(meta.num_sessions));
+  history.replaceState(null, "", "?" + q);
+}
+
+// Fill the level menu, with none chosen, when no scenario has been drawn:
+// a refused first load leaves no meta.levels to read. The levels come only
+// with an export, so the default one is fetched for them and not drawn.
+async function offerLevels() {
+  try {
+    const r = await fetch("/export");
+    if (!r.ok) return;
+    const { levels } = (await r.json()).meta;
+    if (shown) return;
+    levelMenu.replaceChildren(...levels.map((n) => new Option(n, n)));
+    levelMenu.selectedIndex = -1;
+  } catch {
+    // The menu stays empty; New backbone still asks at the default level.
+  }
+}
+
+// Ask for what the controls say: on Enter in the seed field or a new level.
+const requestControls = () => request(seedField.value, levelMenu.value);
+document.getElementById("scenario").addEventListener("submit", (e) => {
+  e.preventDefault();
+  requestControls();
+});
+levelMenu.addEventListener("change", requestControls);
+document.getElementById("new").addEventListener("click", () => {
+  const seed = String(Math.floor(Math.random() * 1000000));
+  seedField.value = seed;
+  request(seed, levelMenu.value);
+});
+
+// Open the scenario the address names; what it leaves out, the server picks.
+const asked = new URLSearchParams(location.search);
+seedField.value = asked.get("seed") ?? "";
+request(seedField.value, asked.get("num_sessions") ?? "");
 </script>
 </body>
 </html>
