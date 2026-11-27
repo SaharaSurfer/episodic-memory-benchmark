@@ -120,6 +120,7 @@ const TIER_FILL = { short: "#f7f5ef", medium: "#dcd6c6", long: "#b3aa93" };
 const SURFACE = "#fcfcfb";
 const INK = "#0b0b0b";
 const INK2 = "#52514e";
+const MUTED = "#a3a29d";
 // The type legend's names: "credit_card" reads "credit card".
 const typeName = (name) => name.toLowerCase().replaceAll("_", " ");
 
@@ -143,8 +144,9 @@ let records;
 
 // Draw the export's entities as discs, each value a small disc joined to
 // its entity, each link a line between two entities and each session a
-// labelled box, then lay them out. Returns the faults untangle found and
-// left.
+// labelled box, then lay them out. The session edges and the chain arrows
+// are drawn too, hidden until a node is hovered; none of them enters the
+// layout. Returns the faults untangle found and left.
 function build(D) {
   const typeColor = {};
   D.entity_types.forEach((t, i) => {
@@ -159,7 +161,10 @@ function build(D) {
     classes: "entity" + (e.terminal ? " terminal" : ""),
     data: { id: e.id, color: typeColor[e.type] } }));
   // Every version is its own node, in the export's order: by relation, then
-  // along the update chain.
+  // along the update chain. Each hangs off its entity, off the session it
+  // occurred in and off each session that mentioned it, and a dashed arrow
+  // runs to it from the version it replaced.
+  const chains = {};
   for (const v of D.values) {
     const color = typeColor[entities[v.entity].type];
     els.push({ group: "nodes",
@@ -168,6 +173,19 @@ function build(D) {
       data: { id: v.id, color } });
     els.push({ group: "edges", classes: "rel",
       data: { id: "r:" + v.id, source: v.entity, target: v.id, color } });
+    els.push({ group: "edges", classes: "occ", data: { id: "oc:" + v.id,
+      source: sessionId(v.session), target: v.id } });
+    for (const s of v.said_in) {
+      els.push({ group: "edges", classes: "said", data: {
+        id: "sd:" + v.id + ":" + s, source: v.id, target: sessionId(s) } });
+    }
+
+    const chain = (chains[v.entity + "|" + v.relation] ||= []);
+    if (chain.length) {
+      els.push({ group: "edges", classes: "chain", data: { id: "ch:" + v.id,
+        source: chain.at(-1), target: v.id, color } });
+    }
+    chain.push(v.id);
   }
   links = D.links.map((l) => ({ source: l.source, target: l.target }));
   for (const l of D.links) {
@@ -176,13 +194,30 @@ function build(D) {
       target: l.target } });
   }
 
-  // No session edge is drawn: what a session touched only pulls the two
-  // together in the layout.
+  // What a session touched pulls the two together in the layout, with no
+  // regard to how it touched it.
   sessions = GraphLayout.sessionTouches(D);
   for (const s of D.sessions) {
     els.push({ group: "nodes", classes: "session", data: {
       id: sessionId(s.index), label: sessionLabel(s.index),
       fill: tierFill(s.tier_name) } });
+  }
+
+  // A session has an edge to an entity only for what concerns the entity
+  // itself: "born" where it created the entity, "said-only" where it
+  // mentioned a value of it and didn't create it. That second edge is a
+  // summary drawn here, not an edge of the graph. A new value of an older
+  // entity is the value's business: the session reaches it by the value's
+  // own edge.
+  const touched = {};
+  for (const v of D.values) {
+    for (const s of v.said_in) touched[s + "|" + v.entity] = "said-only";
+  }
+  for (const e of D.entities) touched[e.session + "|" + e.id] = "born";
+  for (const [key, how] of Object.entries(touched)) {
+    const [s, entity] = key.split("|");
+    els.push({ group: "edges", classes: "touch " + how, data: {
+      id: "t:" + key, source: sessionId(s), target: entity } });
   }
 
   records = {};
@@ -203,7 +238,7 @@ function build(D) {
   // Destroying the old graph takes the hovered node with it and no mouseout
   // fires, so its tip would stay up.
   hideTip();
-  hoverTips();
+  hovering();
   return layout();
 }
 
@@ -250,9 +285,10 @@ const tip = document.getElementById("tip");
 // Take the tip down.
 const hideTip = () => { tip.style.display = "none"; };
 
-// Hovering a node shows its tip, which follows the pointer and goes when
-// the pointer leaves the node.
-function hoverTips() {
+// Hovering a node shows its tip, which follows the pointer, and the edges a
+// selection of it would show, without fading anything. Both go when the
+// pointer leaves the node.
+function hovering() {
   // Just below and right of the pointer.
   const follow = (ev) => {
     const r = cy.container().getBoundingClientRect();
@@ -260,14 +296,49 @@ function hoverTips() {
     tip.style.top = r.top + ev.renderedPosition.y + 12 + "px";
   };
   cy.on("mouseover", "node", (ev) => {
-    tip.innerHTML = tipText(ev.target.id());
+    const n = ev.target;
+    cy.batch(() => {
+      n.addClass("hover");
+      selectionOf(n).edges().addClass("peek");
+    });
+    tip.innerHTML = tipText(n.id());
     follow(ev);
     tip.style.display = "block";
   });
   cy.on("mousemove", (ev) => {
     if (tip.style.display === "block") follow(ev);
   });
-  cy.on("mouseout", "node", hideTip);
+  cy.on("mouseout", "node", (ev) => {
+    cy.batch(() => {
+      ev.target.removeClass("hover");
+      cy.edges(".peek").removeClass("peek");
+    });
+    hideTip();
+  });
+}
+
+// What a node brings with it: the node, the edges that touch it and the
+// nodes at their other end, nothing further out. A session reaches the
+// entities it created or re-said, and through each of them only the values
+// that occurred or were mentioned in this session; a new value of any other
+// entity it reaches directly, by the value's own edge.
+function selectionOf(n) {
+  const { kind, row } = records[n.id()];
+  if (kind !== "session") {
+    const edges = n.connectedEdges();
+    return edges.union(edges.connectedNodes()).union(n);
+  }
+
+  const s = row.index;
+  const touch = n.connectedEdges(".touch");
+  const rels = touch.targets().connectedEdges(".rel").filter((e) => {
+    const v = records[e.target().id()].row;
+    return v.session === s || v.said_in.includes(s);
+  });
+  const direct = n.connectedEdges(".occ").filter((e) =>
+    !rels.targets().has(e.target()));
+  return n.union(touch).union(touch.targets()).union(rels)
+    .union(rels.targets()).union(direct).union(direct.targets());
 }
 
 // The tip says only what the node is: an entity its anchor label, type and
@@ -316,7 +387,9 @@ renderKey();
 // type's colour, hollow if its status is terminal, a value a small disc in
 // its entity's, filled if latest and hollow if a later one replaced it and
 // ringed twice if a later session re-said it, a link a grey arrow to the
-// entity it points at, and a session a box shaded by its tier.
+// entity it points at, and a session a box shaded by its tier. The session
+// edges and the chain arrows are there but invisible until their node is
+// hovered (.peek).
 function styles() {
   const box = GraphLayout.SESSION_BOX;
   return [
@@ -352,6 +425,24 @@ function styles() {
       opacity: 0.45, "curve-style": "bezier", "target-arrow-shape":
       "triangle", "target-arrow-color": INK2, "arrow-scale": 0.6,
       "z-index": 6 } },
+    // Session to entity: solid if created there, dotted if re-said there.
+    { selector: "edge.touch", style: { "line-color": MUTED, width: 0.7,
+      opacity: 0, "z-index": 4 } },
+    { selector: "edge.touch.said-only", style: { "line-style": "dotted",
+      "line-color": INK2 } },
+    // A value's own session edges, and the old → new arrow of its chain.
+    { selector: "edge.occ", style: { "line-color": MUTED, width: 0.6,
+      opacity: 0, "z-index": 4 } },
+    { selector: "edge.said", style: { "line-color": INK2, width: 0.8,
+      "line-style": "dotted", opacity: 0, "z-index": 4 } },
+    { selector: "edge.chain", style: { "line-color": "data(color)",
+      opacity: 0, width: 1.2, "line-style": "dashed",
+      "target-arrow-shape": "triangle", "target-arrow-color": "data(color)",
+      "arrow-scale": 0.5, "z-index": 8 } },
+    { selector: "edge.touch.peek, edge.occ.peek, edge.said.peek, " +
+      "edge.chain.peek", style: { opacity: 0.9, width: 1.1, "z-index": 30 } },
+    { selector: "node.hover", style: { "border-color": INK,
+      "border-width": 2, "z-index": 45 } },
   ];
 }
 
