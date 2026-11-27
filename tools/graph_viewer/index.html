@@ -13,15 +13,17 @@
     --surface: #fcfcfb; --raised: #ffffff;
     --wash: #f4f3f0;
     --ink: #0b0b0b; --ink2: #52514e; --muted: #8a8984; --rule: #e4e3df;
+    --panel: 380px;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0; height: 100vh; color: var(--ink); background: var(--surface);
     font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
     display: grid; grid-template-rows: auto auto 1fr;
+    grid-template-columns: 1fr var(--panel);
   }
   header {
-    display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+    grid-column: 1 / 3; display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
     padding: 10px 16px; background: var(--raised);
     border-bottom: 1px solid var(--rule);
   }
@@ -44,7 +46,7 @@
   #state.failed { color: #b3261e; }
   body.busy #cy { opacity: .45; }
   body.busy { cursor: progress; }
-  #cy { position: relative; min-height: 0; }
+  #cy { grid-column: 1; grid-row: 3; position: relative; min-height: 0; }
   /* Its own row, so a status line that changes length never moves it and
      so never resizes the canvas under a layout. */
   #legend { flex-basis: 100%; display: flex; gap: 8px 24px;
@@ -66,7 +68,7 @@
   .actions { margin-left: auto; display: flex; gap: 6px; }
   /* One row that scrolls sideways, so however many sessions there are, they
      never take height from the canvas. */
-  #sessions { display: flex; gap: 4px; padding: 8px 16px;
+  #sessions { grid-column: 1 / 3; display: flex; gap: 4px; padding: 8px 16px;
     border-bottom: 1px solid var(--rule); overflow-x: auto;
     scrollbar-width: thin; }
   #sessions .title { color: var(--ink2); font-size: 11px; align-self: center;
@@ -78,6 +80,28 @@
   #sessions .session:hover { border-color: var(--muted); }
   #sessions .session.on { border-color: var(--ink);
     box-shadow: inset 0 0 0 1px var(--ink); font-weight: 600; }
+  aside { grid-column: 2; grid-row: 3; border-left: 1px solid var(--rule);
+    background: var(--raised); overflow: auto; padding: 18px 18px 24px;
+    scrollbar-width: thin; min-height: 0; }
+  aside h2 { font-size: 16px; line-height: 1.3; margin: 0 0 4px;
+    display: flex; gap: 8px; align-items: center; }
+  aside .sub { color: var(--ink2); margin: 0 0 12px; }
+  aside table { border-collapse: collapse; width: 100%; font-size: 12.5px;
+    margin-bottom: 14px; }
+  aside td { border-top: 1px solid var(--rule); padding: 5px 6px;
+    vertical-align: top; }
+  aside tr:first-child td { border-top: 0; }
+  aside td:first-child { color: var(--ink2); white-space: nowrap;
+    padding-left: 0; padding-right: 14px; }
+  aside .latest { font-weight: 600; }
+  aside .stale { color: var(--muted); }
+  aside a { color: inherit; cursor: pointer; text-decoration: underline;
+    text-decoration-color: #c4c3be; text-underline-offset: 2px; }
+  aside a:hover { text-decoration-color: var(--ink); }
+  aside summary { cursor: pointer; color: var(--ink2); font-size: 12px; }
+  aside pre { font: 11px/1.45 ui-monospace, Menlo, Consolas, monospace;
+    white-space: pre-wrap; word-break: break-all; background: var(--wash);
+    padding: 10px; border-radius: 6px; }
   #tip { position: fixed; pointer-events: none; background: var(--ink);
     color: #fff; box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
     padding: 5px 9px; border-radius: 5px; font-size: 12px; display: none;
@@ -107,6 +131,7 @@
 </header>
 <div id="sessions"></div>
 <div id="cy"></div>
+<aside id="panel"></aside>
 <div id="tip"></div>
 
 <script src="/vendor/cytoscape.min.js"></script>
@@ -137,6 +162,13 @@ const tierFill = (tierName) => TIER_FILL[tierName] || "#eee";
 const { sessionId } = GraphLayout;
 
 let cy;
+// The export on screen, which the side panel reads.
+let scenario;
+// Each entity type's colour, by type name.
+let typeColor;
+// Each (entity, relation) pair's value rows in update-chain order, keyed
+// "entity|relation".
+let chains;
 // Each entity and its value ids in the export's order, which the ring keeps.
 let rings;
 // The structural links, each from its entity to the entity it points at.
@@ -155,7 +187,8 @@ let selectedId = null;
 // are drawn too, hidden until a node is hovered or selected; none of them
 // enters the layout. Returns the faults untangle found and left.
 function build(D) {
-  const typeColor = {};
+  scenario = D;
+  typeColor = {};
   D.entity_types.forEach((t, i) => {
     typeColor[t.name] = TYPE_COLORS[i % TYPE_COLORS.length];
   });
@@ -171,7 +204,7 @@ function build(D) {
   // along the update chain. Each hangs off its entity, off the session it
   // occurred in and off each session that mentioned it, and a dashed arrow
   // runs to it from the version it replaced.
-  const chains = {};
+  chains = {};
   for (const v of D.values) {
     const color = typeColor[entities[v.entity].type];
     els.push({ group: "nodes",
@@ -190,9 +223,9 @@ function build(D) {
     const chain = (chains[v.entity + "|" + v.relation] ||= []);
     if (chain.length) {
       els.push({ group: "edges", classes: "chain", data: { id: "ch:" + v.id,
-        source: chain.at(-1), target: v.id, color } });
+        source: chain.at(-1).id, target: v.id, color } });
     }
-    chain.push(v.id);
+    chain.push(v);
   }
   links = D.links.map((l) => ({ source: l.source, target: l.target }));
   for (const l of D.links) {
@@ -246,6 +279,7 @@ function build(D) {
   // fires, so its tip would stay up; the selected node goes with it too.
   hideTip();
   selectedId = null;
+  renderPanel();
   hovering();
   selecting();
   return layout();
@@ -366,6 +400,7 @@ function select(id) {
   for (const b of document.querySelectorAll("#sessions .session")) {
     b.classList.toggle("on", b.dataset.id === id);
   }
+  renderPanel();
 }
 
 // What a node brings with it: the node, the edges that touch it and the
@@ -416,6 +451,128 @@ function tipText(id) {
   return `${esc(row.relation)}: <b>${esc(row.value)}</b> · ` +
     sessionLabel(row.session);
 }
+
+const panel = document.getElementById("panel");
+
+// The side panel: the selected entity's or value's detail, or with neither
+// selected the scenario's counts.
+function renderPanel() {
+  const { kind, row } = records[selectedId] || {};
+  if (kind === "entity") panel.innerHTML = entityPanel(row);
+  else if (kind === "value") panel.innerHTML = valuePanel(row);
+  else panel.innerHTML = countsPanel();
+}
+
+// An entity named in the panel: its type's swatch and its label, which
+// selects it when clicked.
+function entityLink(id) {
+  const { row } = records[id];
+  return `<span class="swatch" style="background:${typeColor[row.type]}">` +
+    `</span> <a data-id="${esc(id)}">${esc(row.label || id)}</a>`;
+}
+
+// A session named in the panel, which selects it when clicked.
+const sessionLink = (index) =>
+  `<a data-session="${esc(index)}">${sessionLabel(index)}</a>`;
+
+// One version of a chain: its value, which selects it, and its session; bold
+// if latest, grey if a later one replaced it.
+const versionText = (v) =>
+  `<span class="${v.latest ? "latest" : "stale"}"><a data-id="${esc(v.id)}">` +
+  `${esc(v.value)}</a> (${sessionLabel(v.session)})</span>`;
+
+// The export's own record, folded away under the detail.
+const exportRecord = (row) => `<details><summary>export record</summary>` +
+  `<pre>${esc(JSON.stringify(row, null, 1))}</pre></details>`;
+
+// An entity's type, label, id, status and where and how it was created; then
+// every pair of it with its whole update chain, in the type's relation order
+// with the anchor's marked, then its links out and in.
+function entityPanel(e) {
+  const type = scenario.entity_types.find((t) => t.name === e.type);
+  const out = scenario.links.filter((l) => l.source === e.id);
+  const inn = scenario.links.filter((l) => l.target === e.id);
+  const rows = type.relations.filter((r) => chains[e.id + "|" + r]).map((r) => {
+    const chain = chains[e.id + "|" + r].map((v) => {
+      const said = v.said_in.length ? ` <span class="stale">re-said ` +
+        `${v.said_in.map(sessionLabel).join(", ")}</span>` : "";
+      return versionText(v) + said;
+    }).join(" → ");
+    const anchor = chains[e.id + "|" + r][0].anchor_part ? " ⚓" : "";
+    return `<tr><td>${esc(r)}${anchor}</td>` +
+      `<td>${chain}</td></tr>`;
+  }).join("");
+  const by = e.init_action ? ` by ${esc(e.init_action)}` : "";
+
+  return `<h2><span class="swatch" style="background:${typeColor[e.type]}">` +
+    `</span>${esc(e.label)}</h2>
+    <div class="sub">${esc(typeName(e.type))} · id ${esc(e.id)} · from
+    ${sessionLink(e.session)}${by} · status ${esc(e.status ?? "–")}</div>
+    <table>${rows}
+    ${out.map((l) => `<tr><td>${esc(l.relation)} →</td>` +
+      `<td>${entityLink(l.target)}</td></tr>`).join("")}
+    ${inn.map((l) => `<tr><td>← ${esc(l.relation)}</td>` +
+      `<td>${entityLink(l.source)}</td></tr>`).join("")}
+    </table>
+    ${exportRecord(e)}`;
+}
+
+// A value's id, relation and value, where it stands in its chain, the
+// sessions that made and re-said it, its class, and the frame it was first
+// said in: who said it under which ActionType, which is no fact of the value.
+function valuePanel(v) {
+  const chain = chains[v.entity + "|" + v.relation];
+  const f = v.frame;
+
+  return `<h2>${esc(v.relation)}: ${esc(v.value)}</h2>
+    <div class="sub">of ${entityLink(v.entity)} · id ${esc(v.id)}</div>
+    <table>
+      <tr><td>version</td><td>${esc(v.version)} of ${esc(v.versions)}
+        ${v.latest ? "(latest)" : "(stale)"}</td></tr>
+      <tr><td>occurred in</td><td>${sessionLink(v.session)}</td></tr>
+      <tr><td>re-said in</td><td>${v.said_in.map(sessionLink).join(", ") ||
+        "–"}</td></tr>
+      <tr><td>value class</td><td>${esc(v.value_class)}` +
+        `${v.anchor_part ? " · anchor part" : ""}</td></tr>
+      <tr><td title="the frame of the disclosure that made this node: who
+        said it, under which ActionType">frame, not a fact</td><td>source
+        ${esc(f.source)} · ActionType ${esc(f.action_type)} · initiator
+        ${esc(f.initiator)}</td></tr>
+      <tr><td>chain</td><td>${chain.map(versionText).join(" → ")}</td></tr>
+    </table>
+    ${exportRecord(v)}`;
+}
+
+// The scenario on screen and how much of each kind it holds.
+function countsPanel() {
+  const m = scenario.meta;
+  const mentions = scenario.values.reduce((n, v) => n + v.said_in.length, 0);
+
+  return `<h2>Scenario</h2>
+    <div class="sub">pack ${esc(m.pack)} · seed ${esc(m.seed)} ·
+    ${esc(m.num_sessions)} sessions</div>
+    <table>
+      <tr><td>entities</td><td>${scenario.entities.length}</td></tr>
+      <tr><td>value nodes</td><td>${scenario.values.length}</td></tr>
+      <tr><td>structural links</td><td>${scenario.links.length}</td></tr>
+      <tr><td>mentions</td><td>${mentions}</td></tr>
+      <tr><td>roles</td><td>${Object.keys(scenario.roles).length ?
+        "present" : "none on a backbone"}</td></tr>
+    </table>`;
+}
+
+// A name in the panel selects what it names; an entity or a value is also
+// brought to the centre of the canvas.
+panel.addEventListener("click", (ev) => {
+  const named = ev.target.closest("[data-id]");
+  if (named) {
+    select(named.dataset.id);
+    cy.animate({ center: { eles: cy.getElementById(named.dataset.id) } },
+      { duration: 250 });
+  }
+  const session = ev.target.closest("[data-session]");
+  if (session) select(sessionId(Number(session.dataset.session)));
+});
 
 // The key to the marks, drawn in grey: on the canvas they take their entity
 // type's colour. A mention never lights a superseded value, so the

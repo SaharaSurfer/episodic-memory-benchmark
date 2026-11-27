@@ -10,8 +10,10 @@ from mbench.core.records.log import (
     READ,
     AcceptedCommand,
     Disclosure,
+    InitEvent,
     Link,
     Log,
+    Record,
     SessionRow,
 )
 from mbench.core.values.day_offset import DayOffset
@@ -89,7 +91,10 @@ PACK = LoadedPack(
     },
     actors={"CLIENT": Actor("CLIENT")},
     speakers={},
-    sources={"operator": Source("operator", SourceKind.DOCUMENT, authority=1)},
+    sources={
+        "operator": Source("operator", SourceKind.DOCUMENT, authority=1),
+        "statement": Source("statement", SourceKind.DOCUMENT, authority=1),
+    },
     owner="CLIENT",
 )
 
@@ -129,21 +134,35 @@ def _linked(
     return _said(session, ISSUE, entity, relation, Link(target), "unused")
 
 
-def _log(*sessions: tuple[Disclosure, ...]) -> Log:
-    """A log of one accepted command per session, holding its disclosures."""
+def _log(*sessions: tuple[Record, ...]) -> Log:
+    """A log of one accepted command per session, holding its records."""
 
-    # The export folds the records alone, so any command can carry them.
+    # The export reads the records alone, so any command can carry them.
     return Log().append(
         AcceptedCommand(
             ReadCommand(
                 session=records[0].session,
                 initiator="CLIENT",
                 source="operator",
-                entity=records[0].entity,
+                entity=CARD,
             ),
             records,
         )
         for records in sessions
+    )
+
+
+def _created(session: int, action_type: str, entity: NodeId) -> InitEvent:
+    """An INIT event written by hand, naming only its ActionType."""
+
+    # The export reads only which ActionType created the entity, so the
+    # values it wrote are left out.
+    return InitEvent(
+        session=session,
+        initiator="CLIENT",
+        action_type=action_type,
+        new_id=entity,
+        writes={},
     )
 
 
@@ -172,8 +191,27 @@ def _values_of(export: Export, relation: str) -> list[ValueRow]:
     return [v for v in export["values"] if v["relation"] == relation]
 
 
+# The frames of the hand-built disclosures, all said by the operator.
+OPENED_BY_OPERATOR = {
+    "source": "operator",
+    "action_type": OPEN,
+    "initiator": "CLIENT",
+}
+ISSUED_BY_OPERATOR = {
+    "source": "operator",
+    "action_type": ISSUE,
+    "initiator": "CLIENT",
+}
+OPEN_EVENT = _created(1, OPEN, ACCOUNT)
+ISSUE_EVENT = _created(2, ISSUE, CARD)
+
+
 def test_a_small_log_gives_the_exact_export() -> None:
-    log = _log(OPENED, (*ISSUED, ACTIVE, HELD_IN), (CLOSED,))
+    log = _log(
+        (OPEN_EVENT, *OPENED),
+        (ISSUE_EVENT, *ISSUED, ACTIVE, HELD_IN),
+        (CLOSED,),
+    )
 
     export = viewer_export(log, PACK, FACTS)
 
@@ -212,6 +250,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "label": "debit · ending 9012",
                 "status": "closed",
                 "terminal": True,
+                "init_action": ISSUE,
             },
             {
                 "id": "bbbbb",
@@ -221,6 +260,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "label": "checking · ending 4471",
                 "status": None,
                 "terminal": None,
+                "init_action": OPEN,
             },
         ],
         "values": [
@@ -234,6 +274,9 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "versions": 1,
                 "latest": True,
                 "said_in": [],
+                "value_class": "card_type",
+                "anchor_part": True,
+                "frame": ISSUED_BY_OPERATOR,
             },
             {
                 "id": "v0008",
@@ -245,6 +288,9 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "versions": 2,
                 "latest": False,
                 "said_in": [],
+                "value_class": "lifecycle_status",
+                "anchor_part": False,
+                "frame": ISSUED_BY_OPERATOR,
             },
             {
                 "id": "v0009",
@@ -256,6 +302,9 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "versions": 2,
                 "latest": True,
                 "said_in": [],
+                "value_class": "lifecycle_status",
+                "anchor_part": False,
+                "frame": ISSUED_BY_OPERATOR,
             },
             {
                 "id": "v0004",
@@ -267,6 +316,9 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "versions": 1,
                 "latest": True,
                 "said_in": [],
+                "value_class": "last_four",
+                "anchor_part": True,
+                "frame": ISSUED_BY_OPERATOR,
             },
             {
                 "id": "v0001",
@@ -278,6 +330,9 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "versions": 1,
                 "latest": True,
                 "said_in": [],
+                "value_class": "deposit_kind",
+                "anchor_part": True,
+                "frame": OPENED_BY_OPERATOR,
             },
             {
                 "id": "v0002",
@@ -289,6 +344,9 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "versions": 1,
                 "latest": True,
                 "said_in": [],
+                "value_class": "last_four",
+                "anchor_part": True,
+                "frame": OPENED_BY_OPERATOR,
             },
         ],
         "links": [
@@ -408,6 +466,9 @@ def test_a_two_version_chain_has_only_its_last_version_latest() -> None:
             "versions": 2,
             "latest": False,
             "said_in": [],
+            "value_class": "last_four",
+            "anchor_part": True,
+            "frame": OPENED_BY_OPERATOR,
         },
         {
             "id": "v0005",
@@ -419,6 +480,9 @@ def test_a_two_version_chain_has_only_its_last_version_latest() -> None:
             "versions": 2,
             "latest": True,
             "said_in": [],
+            "value_class": "last_four",
+            "anchor_part": True,
+            "frame": OPENED_BY_OPERATOR,
         },
     ]
 
@@ -519,3 +583,33 @@ def test_a_status_never_said_is_null() -> None:
 
     (card,) = export["entities"]
     assert (card["status"], card["terminal"]) == (None, None)
+
+
+def test_a_frame_is_of_the_disclosure_that_made_the_node() -> None:
+    # A later READ by another source re-says the node under its own id, as a
+    # generated mention does; it adds a mention, never a frame.
+    re_said = Disclosure(
+        session=4,
+        source="statement",
+        action_type=READ,
+        initiator="CLIENT",
+        entity=ACCOUNT,
+        relation="lastFour",
+        value=LastFour("5550"),
+        node_id=NodeId("v0005"),
+    )
+    log = _log(OPENED, RENUMBERED, (re_said,))
+
+    export = viewer_export(log, PACK, FACTS)
+
+    (_, renumbered) = _values_of(export, "lastFour")
+    assert renumbered["said_in"] == [4]
+    assert renumbered["frame"] == OPENED_BY_OPERATOR
+
+
+def test_an_entity_no_init_event_created_has_no_init_action() -> None:
+    # A log of disclosures alone, as most hand-built logs are.
+    export = viewer_export(_log(OPENED), PACK, FACTS)
+
+    (account,) = export["entities"]
+    assert account["init_action"] is None

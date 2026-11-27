@@ -5,7 +5,7 @@ from typing import TypedDict, cast
 
 from mbench.core.folds.graph import EntityNode, Graph, Pair, fold_trace
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import Log
+from mbench.core.records.log import Disclosure, InitEvent, Log
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import needs_writing_date, say
@@ -71,6 +71,17 @@ class EntityRow(TypedDict):
     # Whether the one latest status is terminal; null with no status relation
     # or a contested status, which is neither.
     terminal: bool | None
+    # The ActionType of the INIT event that created it; null in a log of
+    # disclosures alone, as a hand-built one may be.
+    init_action: str | None
+
+
+class Frame(TypedDict):
+    """Who said a value node first, and under which ActionType."""
+
+    source: str
+    action_type: str
+    initiator: str
 
 
 class ValueRow(TypedDict):
@@ -80,6 +91,8 @@ class ValueRow(TypedDict):
     entity: str
     relation: str
     value: str
+    # The value class's tag, as the log names it.
+    value_class: str
     session: int
     # Counts from 1 along the pair's update chain, to `versions`.
     version: int
@@ -89,6 +102,10 @@ class ValueRow(TypedDict):
     # The later sessions that re-said this node, sorted. A READ re-says only
     # current values, so a superseded node's list is usually empty.
     said_in: list[int]
+    # Whether the relation is part of its entity type's anchor.
+    anchor_part: bool
+    # The frame of the disclosure that made the node, never a fact of it.
+    frame: Frame
 
 
 class LinkRow(TypedDict):
@@ -130,6 +147,12 @@ def viewer_export(log: Log, pack: LoadedPack, facts: ScenarioFacts) -> Export:
         for node in graph.value_nodes()
     }
     entities = sorted(graph.entity_nodes(), key=lambda e: e.id)
+    init_actions = {
+        record.new_id: record.action_type
+        for record in log.records
+        if isinstance(record, InitEvent)
+    }
+    frames = _frames(log)
 
     return {
         "schema": SCHEMA,
@@ -163,6 +186,7 @@ def viewer_export(log: Log, pack: LoadedPack, facts: ScenarioFacts) -> Export:
                 pack.entity_types[entity.type],
                 created_in[entity.id],
                 said,
+                init_actions.get(entity.id),
             )
             for entity in entities
         ],
@@ -170,7 +194,14 @@ def viewer_export(log: Log, pack: LoadedPack, facts: ScenarioFacts) -> Export:
             value
             for entity in entities
             for relation in sorted(pack.entity_types[entity.type].relations)
-            for value in _chain(graph, (entity.id, relation), created_in, said)
+            for value in _chain(
+                graph,
+                (entity.id, relation),
+                relation in pack.entity_types[entity.type].anchor,
+                created_in,
+                said,
+                frames,
+            )
         ],
         "links": sorted(
             (
@@ -200,6 +231,7 @@ def _entity(
     entity_type: EntityType,
     session: int,
     said: Mapping[NodeId, str],
+    init_action: str | None,
 ) -> EntityRow:
     """The entity's row, its anchor values said as the dialogue says them."""
 
@@ -219,6 +251,7 @@ def _entity(
         "label": " · ".join(anchor.values()),
         "status": status,
         "terminal": terminal,
+        "init_action": init_action,
     }
 
 
@@ -248,8 +281,10 @@ def _status(
 def _chain(
     graph: Graph,
     pair: Pair,
+    anchor_part: bool,
     created_in: Mapping[NodeId, int],
     said: Mapping[NodeId, str],
+    frames: Mapping[NodeId, Frame],
 ) -> list[ValueRow]:
     """The rows of the pair's value nodes, in update-chain order."""
 
@@ -263,14 +298,34 @@ def _chain(
             "entity": entity,
             "relation": relation,
             "value": said[node.id],
+            "value_class": node.value.tag,
             "session": created_in[node.id],
             "version": version,
             "versions": len(chain),
             "latest": node in latest,
             "said_in": sorted(graph.mentions(node.id)),
+            "anchor_part": anchor_part,
+            "frame": frames[node.id],
         }
         for version, node in enumerate(chain, start=1)
     ]
+
+
+def _frames(log: Log) -> dict[NodeId, Frame]:
+    """The frame of each node id's first disclosure in the log."""
+
+    # A node is made by the first disclosure that names its id; a later one
+    # naming it only re-says it, as a mention.
+    frames: dict[NodeId, Frame] = {}
+    for record in log.records:
+        if isinstance(record, Disclosure) and record.node_id not in frames:
+            frames[record.node_id] = {
+                "source": record.source,
+                "action_type": record.action_type,
+                "initiator": record.initiator,
+            }
+
+    return frames
 
 
 def _latest_said(graph: Graph, pair: Pair, said: Mapping[NodeId, str]) -> str:

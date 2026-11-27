@@ -10,6 +10,7 @@ import pytest
 from mbench.core.folds.graph import EdgeKind, Graph, Pair, fold_trace
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
+from mbench.packs.spec import InitAction
 from tests.tools.graph_viewer.backbone import Backbone, generate_backbone
 from tools.graph_viewer.export import Export, ValueRow
 
@@ -212,6 +213,27 @@ def test_every_session_a_node_or_link_names_is_listed(
 
     assert graph.session_nodes() <= listed
     assert named <= listed
+
+
+def test_every_entity_was_created_by_an_init_of_its_type(
+    backbone: Backbone,
+) -> None:
+    for entity in backbone.export["entities"]:
+        assert entity["init_action"] is not None
+        action = backbone.pack.action_types[entity["init_action"]]
+
+        assert isinstance(action, InitAction)
+        assert action.referent_type == entity["type"]
+
+
+def test_every_value_is_framed_by_a_source_and_actiontype_of_the_pack(
+    backbone: Backbone,
+) -> None:
+    for value in backbone.export["values"]:
+        frame = value["frame"]
+
+        assert frame["source"] in backbone.pack.sources
+        assert frame["action_type"] in backbone.pack.action_types
 
 
 def test_a_backbone_has_no_roles(export: Export) -> None:
