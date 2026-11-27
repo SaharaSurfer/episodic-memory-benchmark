@@ -39,9 +39,10 @@ def test_the_root_gives_the_page(viewer: Viewer) -> None:
     assert response.body == PAGE.encode()
 
 
-def test_the_page_loads_the_library_then_the_layout_script() -> None:
+def test_the_page_loads_the_library_then_the_picture_then_the_layout() -> None:
     assert PAGE_SCRIPTS == [
         *(f"/vendor/{name}" for name in VENDORED),
+        "/picture.js",
         "/layout.js",
     ]
 

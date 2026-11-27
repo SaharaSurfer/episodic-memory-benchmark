@@ -10,7 +10,7 @@ const VIEWER = path.join(__dirname, "../../../tools/graph_viewer");
 
 // The page's scripts, run in the order the page loads them. The library's
 // animation loop needs timers even with animation off.
-function loadLayout() {
+function loadScripts() {
   const page = vm.createContext({ setTimeout, clearTimeout, setInterval,
     clearInterval });
   page.window = page;
@@ -20,14 +20,18 @@ function loadLayout() {
   }
   vm.runInContext("cytoscape.use(cytoscapeFcose);", page);
   // A top-level const stays out of the context's globals, so hand it over.
-  vm.runInContext(fs.readFileSync(path.join(VIEWER, "layout.js"), "utf8") +
-    "\nglobalThis.GraphLayout = GraphLayout;", page);
-  return page.GraphLayout;
+  for (const [file, name] of [["picture.js", "GraphPicture"],
+    ["layout.js", "GraphLayout"]]) {
+    vm.runInContext(fs.readFileSync(path.join(VIEWER, file), "utf8") +
+      `\nglobalThis.${name} = ${name};`, page);
+  }
+  return page;
 }
 
-const { layout, SESSION_BOX, ringSlots, placeSessions, sessionTouches,
-  fillFrame, untangle, MENTION_PULL, LINK_CLEAR, THROUGH_SLACK,
-  OVERLAP_SLACK, OVERLAP_COST } = loadLayout();
+const { GraphLayout, GraphPicture } = loadScripts();
+const { layout, SESSION_BOX, ringSlots, placeSessions, weigh, fillFrame,
+  untangle, LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST } =
+  GraphLayout;
 
 // Any canvas, for the tests that don't look at the picture's shape.
 const CANVAS = { w: 1600, h: 1000 };
@@ -114,12 +118,12 @@ test("no session box covers a ring, a link or another box", () => {
     { id: "c", values: values("c", 5) },
   ];
   const links = [{ source: "a", target: "b" }, { source: "c", target: "b" }];
-  const touched = (...ids) => ids.map((entity) => ({ entity, w: 1 }));
+  const made = (...ids) => ids.map((entity) => ({ entity, how: "made" }));
   const sessions = [
-    { id: "s1", touched: touched("a", "b") },
-    { id: "s2", touched: touched("b") },
-    { id: "s3", touched: touched("b", "c") },
-    { id: "s4", touched: touched() },
+    { id: "s1", reach: made("a", "b") },
+    { id: "s2", reach: made("b") },
+    { id: "s3", reach: made("b", "c") },
+    { id: "s4", reach: made() },
   ];
   // A box reaches this far from its centre at its corners.
   const reach = Math.hypot(SESSION_BOX.w, SESSION_BOX.h) / 2;
@@ -212,30 +216,38 @@ test("a session with no free spot keeps the place physics gave it", () => {
 });
 
 test("a session pulls an entity it only re-said more weakly", () => {
-  // Session 1 made a and b; session 2 gave a a new value, having re-said one
-  // of its old ones first; session 3 re-said a value of each and made c
-  // with no value of its own, as a link alone makes an entity.
+  const at = { a: { x: 0, y: 0 }, b: { x: 240, y: 0 } };
+  const s = { id: "s", reach: [{ entity: "a", how: "mentioned" },
+    { entity: "b", how: "made" }] };
+
+  const { s: p } = placeSessions(weigh([s]), at, discsAt(at), []);
+
+  assert.ok(far(p, at.b) < far(p, at.a));
+});
+
+test("the layout places every node the picture draws, and nothing else", () => {
+  // Two sessions: the first makes a and b, linked, the second makes c and
+  // re-says a's value. Only the keys are checked, so fCoSE's randomness
+  // doesn't matter.
   const D = {
-    sessions: [{ index: 1 }, { index: 2 }, { index: 3 }],
-    entities: [{ id: "a", session: 1 }, { id: "b", session: 1 },
-      { id: "c", session: 3 }],
+    sessions: [{ index: 1, tier_name: "short" }, { index: 2, tier_name: "long" }],
+    entity_types: [{ name: "person", relations: ["name"] }],
+    entities: [{ id: "a", type: "person", session: 1 },
+      { id: "b", type: "person", session: 1 },
+      { id: "c", type: "person", session: 2 }],
     values: [
-      { id: "a1", entity: "a", session: 1, said_in: [2, 3] },
-      { id: "a2", entity: "a", session: 2, said_in: [] },
-      { id: "b1", entity: "b", session: 1, said_in: [3] },
+      { id: "a1", entity: "a", relation: "name", session: 1, said_in: [2] },
+      { id: "c1", entity: "c", relation: "name", session: 2, said_in: [] },
     ],
+    links: [{ source: "a", target: "b", relation: "knows", session: 1 }],
   };
+  const picture = GraphPicture.of(D);
+  const nodes = picture.elements.filter((e) => e.group === "nodes")
+    .map((e) => e.data.id);
 
-  // Rebuilt here, as the script's objects fail a strict compare with ours.
-  const pulls = Object.fromEntries(sessionTouches(D).map((s) =>
-    [s.id, Object.fromEntries(s.touched.map((t) => [t.entity, t.w]))]));
+  const { at } = layout(picture.rings, picture.links, picture.sessions, CANVAS);
 
-  assert.deepEqual(pulls, {
-    "ses:1": { a: 1, b: 1 },
-    "ses:2": { a: 1 },
-    "ses:3": { a: MENTION_PULL, b: MENTION_PULL, c: 1 },
-  });
-  assert.ok(pulls["ses:3"].a < pulls["ses:2"].a);
+  assert.deepEqual(Object.keys(at).sort(), nodes.sort());
 });
 
 // Points along a slanted line, a little scattered off it, so the picture

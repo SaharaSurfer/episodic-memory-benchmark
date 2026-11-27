@@ -1,0 +1,233 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+const VIEWER = path.join(__dirname, "../../../tools/graph_viewer");
+
+// The picture script alone, as the page loads it: it needs no library.
+function loadPicture() {
+  const page = vm.createContext({});
+  // A top-level const stays out of the context's globals, so hand it over.
+  vm.runInContext(fs.readFileSync(path.join(VIEWER, "picture.js"), "utf8") +
+    "\nglobalThis.GraphPicture = GraphPicture;", page);
+  return page.GraphPicture;
+}
+
+const GraphPicture = loadPicture();
+
+// Three sessions. Session 1 creates a and the terminal b, a's name and
+// phone, b's number and a link from a to b. Session 2 creates c and its
+// first name, gives the older a a new name, re-says b's number and links c
+// to a. Session 3 creates nothing, gives c a new name and re-says a's new
+// name and c's old one.
+const value = (id, entity, relation, session,
+  { saidIn = [], latest = false } = {}) => ({ id, entity, relation,
+  value: id.toUpperCase(), session, said_in: saidIn, latest });
+const D = {
+  sessions: [{ index: 1, tier_name: "short" },
+    { index: 2, tier_name: "long" }, { index: 3, tier_name: "medium" }],
+  entity_types: [{ name: "person", relations: ["name", "phone"] },
+    { name: "card", relations: ["number"] }],
+  entities: [{ id: "a", type: "person", session: 1, terminal: false },
+    { id: "b", type: "card", session: 1, terminal: true },
+    { id: "c", type: "person", session: 2, terminal: false }],
+  values: [
+    value("a1", "a", "name", 1),
+    value("a2", "a", "name", 2, { saidIn: [3], latest: true }),
+    value("ap1", "a", "phone", 1, { latest: true }),
+    value("b1", "b", "number", 1, { saidIn: [2], latest: true }),
+    value("c1", "c", "name", 2, { saidIn: [3] }),
+    value("c2", "c", "name", 3, { latest: true }),
+  ],
+  links: [{ source: "a", target: "b", relation: "holds", session: 1 },
+    { source: "c", target: "a", relation: "knows", session: 2 }],
+};
+
+const picture = GraphPicture.of(D);
+// The script's objects fail a strict compare with ours, so each is copied
+// into this realm first; a set of ids becomes a sorted array.
+const plain = (x) => JSON.parse(JSON.stringify(x));
+const sorted = (ids) => [...ids].sort();
+const edgesOf = (cls, of = picture) => of.elements
+  .filter((e) => e.group === "edges" && e.classes.split(" ").includes(cls))
+  .map((e) => plain({ ...e.data, classes: e.classes }));
+
+test("each record is found by its id, with its kind", () => {
+  const kinds = Object.fromEntries(Object.entries(picture.records)
+    .map(([id, r]) => [id, r.kind]));
+
+  assert.deepEqual(plain(kinds), {
+    a: "entity", b: "entity", c: "entity",
+    a1: "value", a2: "value", ap1: "value", b1: "value", c1: "value",
+    c2: "value",
+    "ses:1": "session", "ses:2": "session", "ses:3": "session",
+    "l:a:holds": "link", "l:c:knows": "link",
+  });
+  assert.equal(picture.records.a2.row, D.values[1]);
+});
+
+test("each pair's chain is in order, with an arrow to each later version", () => {
+  const ids = (chain) => plain(chain.map((v) => v.id));
+
+  assert.deepEqual(ids(picture.chains.a.name), ["a1", "a2"]);
+  assert.deepEqual(ids(picture.chains.a.phone), ["ap1"]);
+  assert.deepEqual(ids(picture.chains.b.number), ["b1"]);
+  assert.deepEqual(ids(picture.chains.c.name), ["c1", "c2"]);
+  // None from a's name to its phone, which follows it in the export.
+  assert.deepEqual(edgesOf("chain").map((e) => [e.source, e.target]),
+    [["a1", "a2"], ["c1", "c2"]]);
+});
+
+test("each node carries its classes, and its colour or its label and fill", () => {
+  const nodes = Object.fromEntries(picture.elements
+    .filter((e) => e.group === "nodes")
+    .map((e) => [e.data.id, plain({ classes: e.classes, ...e.data })]));
+  // A colour per type, in the order the pack declares the types.
+  const [person, card] = GraphPicture.TYPE_COLORS;
+  const { short, long, medium } = GraphPicture.TIER_FILL;
+  const node = (id, classes, data) => ({ classes, id, ...data });
+
+  assert.deepEqual(nodes, {
+    a: node("a", "entity", { color: person }),
+    b: node("b", "entity terminal", { color: card }),
+    c: node("c", "entity", { color: person }),
+    a1: node("a1", "value", { color: person }),
+    a2: node("a2", "value latest mentioned", { color: person }),
+    ap1: node("ap1", "value latest", { color: person }),
+    b1: node("b1", "value latest mentioned", { color: card }),
+    c1: node("c1", "value mentioned", { color: person }),
+    c2: node("c2", "value latest", { color: person }),
+    "ses:1": node("ses:1", "session", { label: "S-01", fill: short }),
+    "ses:2": node("ses:2", "session", { label: "S-02", fill: long }),
+    "ses:3": node("ses:3", "session", { label: "S-03", fill: medium }),
+  });
+});
+
+test("a session's block holds what it made and said, and nothing else", () => {
+  assert.deepEqual(plain(picture.blocks[2]), {
+    entities: ["c"],
+    values: ["a2", "c1"],
+    mentions: ["b1"],
+    links: ["l:c:knows"],
+  });
+  assert.deepEqual(plain(picture.blocks[3]), {
+    entities: [], values: ["c2"], mentions: ["a2", "c1"], links: [],
+  });
+});
+
+test("a session has an edge to each entity it created or only re-said", () => {
+  const edges = edgesOf("touch").map((e) =>
+    [e.source, e.target, e.classes].join(" ")).sort();
+
+  // None from session 2 to a, which it only gave a new value, nor from
+  // session 3 to c for its new value: those are the values' own edges.
+  assert.deepEqual(edges, [
+    "ses:1 a touch born", "ses:1 b touch born", "ses:2 b touch said-only",
+    "ses:2 c touch born", "ses:3 a touch said-only", "ses:3 c touch said-only",
+  ]);
+});
+
+// One session that creates x, gives it a value and re-says that value.
+const selfSaid = GraphPicture.of({
+  sessions: [{ index: 1, tier_name: "short" }],
+  entity_types: [{ name: "person", relations: ["name"] }],
+  entities: [{ id: "x", type: "person", session: 1, terminal: false }],
+  values: [value("x1", "x", "name", 1, { saidIn: [1], latest: true })],
+  links: [],
+});
+
+test("a session that created an entity and re-said its value is born there", () => {
+  assert.deepEqual(edgesOf("touch", selfSaid).map((e) => e.classes),
+    ["touch born"]);
+});
+
+test("a value that occurred in a session isn't said there too", () => {
+  const { ids, saidHere } = selfSaid.selection("ses:1");
+
+  assert.ok(ids.has("r:x1"));
+  assert.equal(saidHere.size, 0);
+});
+
+test("a session's selection keeps its block and how it reaches it", () => {
+  const { ids, saidHere } = picture.selection("ses:2");
+
+  assert.deepEqual(sorted(ids), sorted([
+    "ses:2",
+    // The entity it created and the one it re-said a value of.
+    "t:2:c", "c", "t:2:b", "b",
+    // Their values that are in the block.
+    "r:c1", "c1", "r:b1", "b1",
+    // A new value of an entity it has no edge to, by the value's own edge.
+    "oc:a2", "a2",
+    // Not the link it created out of c.
+  ]));
+  assert.deepEqual(sorted(saidHere), ["r:b1"]);
+});
+
+test("a session's selection keeps its block, and says here exactly its mentions", () => {
+  const { ids, saidHere } = picture.selection("ses:3");
+
+  assert.deepEqual(sorted(ids), sorted([
+    "ses:3", "t:3:a", "a", "t:3:c", "c",
+    "r:a2", "a2", "r:c1", "c1", "r:c2", "c2",
+  ]));
+  assert.deepEqual(sorted(saidHere), ["r:a2", "r:c1"]);
+});
+
+test("an entity's selection is it, its edges and their far ends", () => {
+  const { ids, saidHere } = picture.selection("b");
+
+  assert.deepEqual(sorted(ids), sorted([
+    "b", "r:b1", "b1", "l:a:holds", "a", "t:1:b", "ses:1", "t:2:b", "ses:2",
+  ]));
+  assert.equal(saidHere.size, 0);
+});
+
+test("a value's selection is it, its edges and their far ends", () => {
+  const { ids, saidHere } = picture.selection("a2");
+
+  assert.deepEqual(sorted(ids), sorted([
+    "a2", "r:a2", "a", "oc:a2", "ses:2", "sd:a2:3", "ses:3", "ch:a2", "a1",
+  ]));
+  assert.equal(saidHere.size, 0);
+});
+
+test("a session reaches an entity it made, or only mentioned", () => {
+  const reach = Object.fromEntries(picture.sessions.map((s) =>
+    [s.id, Object.fromEntries(s.reach.map((r) => [r.entity, r.how]))]));
+
+  // Session 3 gave c a new value and re-said an old one: made wins.
+  assert.deepEqual(plain(reach), {
+    "ses:1": { a: "made", b: "made" },
+    "ses:2": { c: "made", a: "made", b: "mentioned" },
+    "ses:3": { c: "made", a: "mentioned" },
+  });
+});
+
+test("the elements form a graph: unique ids, every edge between two nodes", () => {
+  const ids = picture.elements.map((e) => e.data.id);
+  const nodes = new Set(picture.elements
+    .filter((e) => e.group === "nodes").map((e) => e.data.id));
+  const edges = picture.elements.filter((e) => e.group === "edges");
+
+  assert.equal(new Set(ids).size, ids.length);
+  for (const e of edges) {
+    assert.ok(nodes.has(e.data.source), e.data.id);
+    assert.ok(nodes.has(e.data.target), e.data.id);
+  }
+  assert.equal(nodes.size,
+    D.entities.length + D.values.length + D.sessions.length);
+});
+
+test("each entity's links out and in", () => {
+  const ends = (links) => plain(links.map((l) => l.source + ">" + l.target));
+
+  assert.deepEqual(ends(picture.linksOut.a), ["a>b"]);
+  assert.deepEqual(ends(picture.linksIn.a), ["c>a"]);
+  assert.deepEqual(ends(picture.linksOut.b), []);
+  assert.deepEqual(ends(picture.linksIn.b), ["a>b"]);
+});

@@ -8,7 +8,7 @@ const GraphLayout = (() => {
   const LINK_CLEAR = 9;    // px a value keeps from a link's line
   // Ring slots a link's clearance costs, so fCoSE sizes the disc it gets.
   const SLOTS_PER_LINK = 1.3;
-  // How hard a session pulls the entities it touched together. Tried 0 (off),
+  // How hard a session pulls the entities it reached together. Tried 0 (off),
   // 0.01, 0.03 and 0.08: stronger puts sessions nearer their entities and
   // leaves more tangles to undo; 0.03 is the balance chosen between them.
   const SESSION_PULL = 0.03;
@@ -39,27 +39,14 @@ const GraphLayout = (() => {
   const THROUGH_SLACK = 6;
   const OVERLAP_SLACK = 8;
   const OVERLAP_COST = 3;
-  const sessionId = (index) => "ses:" + index;
+  // How hard a session pulls an entity, by how it reached it.
+  const PULL = { made: CREATE_PULL, mentioned: MENTION_PULL };
 
-  // Each session of the export and the entities it touched: created, gave a
-  // value to or re-said a value of, a re-saying alone pulling more weakly.
-  // A mention covers only the values it re-said, so it is read per value.
-  // D: the viewer export → [{ id, touched: [{ entity, w }] }]
-  function sessionTouches(D) {
-    const touched = Object.fromEntries(D.sessions.map((s) =>
-      [s.index, new Map()]));
-    for (const e of D.entities) touched[e.session].set(e.id, CREATE_PULL);
-    for (const v of D.values) touched[v.session].set(v.entity, CREATE_PULL);
-    // Only after every creation is in, so a re-saying never takes the place
-    // of a creation by the same session.
-    for (const v of D.values) {
-      for (const s of v.said_in) {
-        if (!touched[s].has(v.entity)) touched[s].set(v.entity, MENTION_PULL);
-      }
-    }
-    return D.sessions.map((s) => ({ id: sessionId(s.index),
-      touched: [...touched[s.index]].map(([entity, w]) => ({ entity, w })) }));
-  }
+  // Each session with the weight of its pull on each entity it reached.
+  // sessions: [{ id, reach: [{ entity, how }] }]
+  // → [{ id, touched: [{ entity, w }] }]
+  const weigh = (sessions) => sessions.map((s) => ({ id: s.id,
+    touched: s.reach.map((r) => ({ entity: r.entity, w: PULL[r.how] })) }));
 
   // The smallest ring that seats k values RING_GAP apart.
   const ringRadius = (k) => Math.max(26, k * RING_GAP / (2 * Math.PI));
@@ -67,7 +54,7 @@ const GraphLayout = (() => {
   // Spread the entities and sessions, each a disc of its own diameter, with
   // fCoSE: the one place the library is reached. A link is a short, stiff
   // spring, so linked entities end up next to each other; a session's pull
-  // is a long, weak one, so the entities it touched drift together.
+  // is a long, weak one, so the entities it reached drift together.
   // nodes: [{ id, size }], links and pulls: [{ source, target }]
   // → { id: { x, y } }
   function force(nodes, links, pulls) {
@@ -272,9 +259,9 @@ const GraphLayout = (() => {
   }
 
   // Each session goes to the grid spot with the least total distance to the
-  // entities it touched, weighted, among spots clear of every ring, link line
-  // and session already placed. Busiest first, so the sessions that touched
-  // most get the spots nearest their entities. A session that touched
+  // entities it reached, weighted, among spots clear of every ring, link line
+  // and session already placed. Busiest first, so the sessions that reached
+  // most get the spots nearest their entities. A session that reached
   // nothing goes to the grid's corner; one with no free spot left keeps the
   // place physics gave it.
   // sessions: [{ id, touched: [{ entity, w }] }], at: { id: { x, y } },
@@ -327,16 +314,17 @@ const GraphLayout = (() => {
   // fCoSE spreads the entities and their links alone, each entity as large
   // as the disc its ring will occupy, and the rings are placed afterwards.
   // A link takes room on the ring, so each one makes the disc larger.
-  // Sessions join the simulation, pulling on the entities they touched, and
+  // Sessions join the simulation, pulling on the entities they reached, and
   // are moved last to free spots near those entities. Before the rings go
   // on, the entities are shaped to the canvas's proportions, then untangled;
   // the sessions are not, as they are placed afresh.
   // entities: [{ id, values: [value id in chain order] }],
   // links: [{ source, target }],
-  // sessions: [{ id, touched: [{ entity, w: how hard it pulls }] }],
-  // canvas: { w, h } → { at: { id: { x, y } } for every entity, value and
+  // reached: [{ id, reach: [{ entity, how: "made" | "mentioned" }] }] for
+  // each session, canvas: { w, h } → { at: { id: { x, y } } for every entity, value and
   // session, faults: { before, after } untangle }
-  function layout(entities, links, sessions, canvas) {
+  function layout(entities, links, reached, canvas) {
+    const sessions = weigh(reached);
     const linksOf = Object.fromEntries(entities.map((e) => [e.id, []]));
     for (const l of links) {
       linksOf[l.source].push(l.target);
@@ -371,11 +359,9 @@ const GraphLayout = (() => {
     return { at, faults: { before, after } };
   }
 
-  // sessionTouches, SESSION_BOX and sessionId for the page, which draws the
-  // boxes the layout places; ringSlots, placeSessions, fillFrame, untangle,
-  // MENTION_PULL, LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK and OVERLAP_COST
-  // for the tests.
-  return { layout, sessionTouches, SESSION_BOX, sessionId, ringSlots,
-    placeSessions, fillFrame, untangle, MENTION_PULL, LINK_CLEAR,
-    THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST };
+  // SESSION_BOX for the page, which draws the boxes the layout places;
+  // ringSlots, placeSessions, weigh, fillFrame, untangle, LINK_CLEAR,
+  // THROUGH_SLACK, OVERLAP_SLACK and OVERLAP_COST for the tests.
+  return { layout, SESSION_BOX, ringSlots, placeSessions, weigh, fillFrame,
+    untangle, LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST };
 })();

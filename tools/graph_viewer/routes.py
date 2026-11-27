@@ -31,6 +31,7 @@ VENDORED = (
 # request never names a file on disk itself.
 FILES = {
     "/": (HERE / "index.html", HTML),
+    "/picture.js": (HERE / "picture.js", SCRIPT),
     "/layout.js": (HERE / "layout.js", SCRIPT),
     **{f"/vendor/{name}": (VENDOR / name, SCRIPT) for name in VENDORED},
 }
