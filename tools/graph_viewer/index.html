@@ -662,9 +662,8 @@ const fit = () => cy.fit(cy.elements(":visible"), 30);
 // How long the drawing took and how much untangle undid, for checking the
 // layout by eye.
 function reportDrawn(ms, faults) {
-  stateLine.className = "";
-  stateLine.textContent = `Drawn in ${ms} ms · untangle ` +
-    `${faults.before} → ${faults.after} faults`;
+  enter("drawn", `Drawn in ${ms} ms · untangle ` +
+    `${faults.before} → ${faults.after} faults`);
 }
 
 // What the page asks for, kept in its address: a seed and a level, each
@@ -679,19 +678,35 @@ function scenarioQuery(seed, level) {
 const seedField = document.getElementById("seed");
 const levelMenu = document.getElementById("level");
 const stateLine = document.getElementById("state");
-// Only the latest request may draw: an older answer arriving late is dropped.
+// The number of the latest request. Only the latest request may draw or
+// write the state line: after each await, a request whose number is no
+// longer this one returns, so an older answer arriving late is dropped.
 let latest = 0;
 // The scenario on screen, which the controls return to after a refusal.
 let shown = null;
+// Where the page's scenario request stands: "none" before the first,
+// "generating" while the server makes it, "laying out" while it is drawn,
+// "drawn" once it is, "refused" when the server turned it down.
+let phase = "none";
+// Whether a request in this phase is out: its answer is yet to be drawn.
+const isOut = (p) => p === "generating" || p === "laying out";
+
+// Move the request to this phase and say so on the state line. The only
+// writer of phase, of the body's busy class and of the state line's failed
+// class; those two classes are for the stylesheet, and nothing reads them.
+function enter(next, text) {
+  phase = next;
+  document.body.classList.toggle("busy", isOut(next));
+  stateLine.classList.toggle("failed", next === "refused");
+  stateLine.textContent = text;
+}
 
 // Ask the server for the scenario and draw it in place. While it is out the
 // page says so; a refusal shows the server's message and keeps the picture.
 async function request(seed, level) {
   const ticket = ++latest;
   const query = scenarioQuery(seed, level);
-  document.body.classList.add("busy");
-  stateLine.className = "";
-  stateLine.textContent = "Generating…";
+  enter("generating", "Generating…");
 
   let D;
   try {
@@ -702,22 +717,19 @@ async function request(seed, level) {
     if (ticket !== latest) return;
     if (shown) showScenario(shown);
     else offerLevels();
-    document.body.classList.remove("busy");
-    stateLine.className = "failed";
-    stateLine.textContent = err.message;
+    enter("refused", err.message);
     return;
   }
   if (ticket !== latest) return;
 
   // Let the browser paint before the layout holds the thread.
-  stateLine.textContent = "Laying out…";
+  enter("laying out", "Laying out…");
   await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
   if (ticket !== latest) return;
   const t0 = performance.now();
   const faults = build(D);
   const ms = Math.round(performance.now() - t0);
   showScenario(D.meta);
-  document.body.classList.remove("busy");
   reportDrawn(ms, faults);
 }
 
@@ -766,12 +778,12 @@ document.getElementById("fit").addEventListener("click", () => {
 // Lay the same scenario out again, shaped to the canvas as it is now.
 document.getElementById("relayout").addEventListener("click", () => {
   // While a request is out, its answer will be drawn and laid out anyway.
-  if (!cy || document.body.classList.contains("busy")) return;
+  if (!cy || isOut(phase)) return;
   const t0 = performance.now();
   const faults = layout();
   // A refusal's message stays until the next request: it says why the
   // picture is the old one.
-  if (stateLine.className !== "failed") {
+  if (phase === "drawn") {
     reportDrawn(Math.round(performance.now() - t0), faults);
   }
 });
