@@ -18,7 +18,7 @@
   body {
     margin: 0; height: 100vh; color: var(--ink); background: var(--surface);
     font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-    display: grid; grid-template-rows: auto 1fr;
+    display: grid; grid-template-rows: auto auto 1fr;
   }
   header {
     display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
@@ -64,6 +64,16 @@
   #key i { width: 16px; height: 10px; border-radius: 3px;
     border: 1px solid var(--ink2); }
   .actions { margin-left: auto; display: flex; gap: 6px; }
+  /* One row that scrolls sideways, so however many sessions there are, they
+     never take height from the canvas. */
+  #sessions { display: flex; gap: 4px; padding: 8px 16px;
+    border-bottom: 1px solid var(--rule); overflow-x: auto;
+    scrollbar-width: thin; }
+  #sessions .title { color: var(--ink2); font-size: 11px; align-self: center;
+    margin-right: 8px; white-space: nowrap; }
+  #sessions .session { flex: none; border-radius: 5px; padding: 3px 7px; font-size: 11px;
+    line-height: 1.25; min-width: 38px; text-align: center;
+    font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -87,6 +97,7 @@
     <span id="key"></span>
   </div>
 </header>
+<div id="sessions"></div>
 <div id="cy"></div>
 
 <script src="/vendor/cytoscape.min.js"></script>
@@ -108,6 +119,8 @@ const INK2 = "#52514e";
 const typeName = (name) => name.toLowerCase().replaceAll("_", " ");
 
 const sessionLabel = (index) => "S-" + String(index).padStart(2, "0");
+// A tier the page doesn't know is drawn grey, on the canvas and the strip.
+const tierFill = (tierName) => TIER_FILL[tierName] || "#eee";
 const { sessionId } = GraphLayout;
 
 let cy;
@@ -159,10 +172,11 @@ function build(D) {
   for (const s of D.sessions) {
     els.push({ group: "nodes", classes: "session", data: {
       id: sessionId(s.index), label: sessionLabel(s.index),
-      fill: TIER_FILL[s.tier_name] || "#eee" } });
+      fill: tierFill(s.tier_name) } });
   }
 
   renderTypes(D, typeColor);
+  renderSessions(D);
   if (cy) cy.destroy();
   cy = cytoscape({
     container: document.getElementById("cy"), elements: els,
@@ -191,6 +205,24 @@ function renderTypes(D, typeColor) {
       item.append(swatch, typeName(t.name), count);
       return item;
     }));
+}
+
+// The strip under the header: every session by index, shaded as its box on
+// the canvas is. A strip only, it picks nothing.
+function renderSessions(D) {
+  const title = document.createElement("span");
+  title.className = "title";
+  title.textContent = "Sessions";
+
+  const items = D.sessions.map((s) => {
+    const item = document.createElement("span");
+    item.className = "session";
+    item.style.background = tierFill(s.tier_name);
+    item.textContent = sessionLabel(s.index);
+    item.title = item.textContent + " · " + s.tier_name;
+    return item;
+  });
+  document.getElementById("sessions").replaceChildren(title, ...items);
 }
 
 // The key to the marks, drawn in grey: on the canvas they take their entity
@@ -265,7 +297,8 @@ function styles() {
 // Place every node by the layout script, shaped to the canvas as it is now,
 // then fit them in view. Returns the faults untangle found and left.
 function layout() {
-  // The legend may have changed the header's height since the last read.
+  // The legend and the session strip may have changed their height since
+  // the last read.
   cy.resize();
   const { at, faults } = GraphLayout.layout(rings, links, sessions,
     { w: cy.width(), h: cy.height() });
