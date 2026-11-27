@@ -12,7 +12,7 @@
   :root {
     --surface: #fcfcfb; --raised: #ffffff;
     --wash: #f4f3f0;
-    --ink: #0b0b0b; --ink2: #52514e; --rule: #e4e3df;
+    --ink: #0b0b0b; --ink2: #52514e; --muted: #8a8984; --rule: #e4e3df;
   }
   * { box-sizing: border-box; }
   body {
@@ -71,9 +71,13 @@
     scrollbar-width: thin; }
   #sessions .title { color: var(--ink2); font-size: 11px; align-self: center;
     margin-right: 8px; white-space: nowrap; }
-  #sessions .session { flex: none; border-radius: 5px; padding: 3px 7px; font-size: 11px;
+  #sessions .session { flex: none; border: 1px solid transparent;
+    border-radius: 5px; padding: 3px 7px; font-size: 11px;
     line-height: 1.25; min-width: 38px; text-align: center;
     font-variant-numeric: tabular-nums; }
+  #sessions .session:hover { border-color: var(--muted); }
+  #sessions .session.on { border-color: var(--ink);
+    box-shadow: inset 0 0 0 1px var(--ink); font-weight: 600; }
   #tip { position: fixed; pointer-events: none; background: var(--ink);
     color: #fff; box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
     padding: 5px 9px; border-radius: 5px; font-size: 12px; display: none;
@@ -141,7 +145,8 @@ let links;
 let sessions;
 // The export's records by node id, for the hover tip.
 let records;
-// The id of the selected node, or null: one selection at a time.
+// The id of the selected node, or null: one selection at a time, whether an
+// entity, a value or a session.
 let selectedId = null;
 
 // Draw the export's entities as discs, each value a small disc joined to
@@ -268,18 +273,21 @@ function renderTypes(D, typeColor) {
 }
 
 // The strip under the header: every session by index, shaded as its box on
-// the canvas is. A strip only, it picks nothing.
+// the canvas is. Clicking one does what clicking its box does.
 function renderSessions(D) {
   const title = document.createElement("span");
   title.className = "title";
   title.textContent = "Sessions";
 
   const items = D.sessions.map((s) => {
-    const item = document.createElement("span");
+    const item = document.createElement("button");
+    item.type = "button";
     item.className = "session";
+    item.dataset.id = sessionId(s.index);
     item.style.background = tierFill(s.tier_name);
     item.textContent = sessionLabel(s.index);
     item.title = item.textContent + " · " + s.tier_name;
+    item.addEventListener("click", () => toggleSelection(item.dataset.id));
     return item;
   });
   document.getElementById("sessions").replaceChildren(title, ...items);
@@ -303,7 +311,10 @@ function hovering() {
     const n = ev.target;
     cy.batch(() => {
       n.addClass("hover");
-      selectionOf(n).edges().addClass("peek");
+      const set = selectionOf(n);
+      set.edges().addClass("peek");
+      // While something is selected its own marks stay as they are.
+      if (selectedId === null) markSaidHere(set, n);
     });
     tip.innerHTML = tipText(n.id());
     follow(ev);
@@ -316,37 +327,45 @@ function hovering() {
     cy.batch(() => {
       ev.target.removeClass("hover");
       cy.edges(".peek").removeClass("peek");
+      if (selectedId === null) cy.edges(".said-here").removeClass("said-here");
     });
     hideTip();
   });
 }
 
-// Clicking an entity or a value selects it, and selecting another moves the
-// selection there; clicking the selected node again, or the background,
-// clears it.
+// Clicking a node selects it, and selecting another moves the selection
+// there; clicking the selected node again, or the background, clears it.
 function selecting() {
-  cy.on("tap", "node.entity, node.value", (ev) => {
-    const id = ev.target.id();
-    select(selectedId === id ? null : id);
-  });
+  cy.on("tap", "node", (ev) => toggleSelection(ev.target.id()));
   cy.on("tap", (ev) => {
     if (ev.target === cy) select(null);
   });
 }
 
+// Select the node with this id, or clear the selection if it is the one
+// selected: a click on any node, and on a session's button in the strip,
+// both come here.
+const toggleSelection = (id) => select(selectedId === id ? null : id);
+
 // Select the node with this id, or clear the selection with null. The node,
-// its edges and the nodes at their other ends stay lit; the rest fades.
+// its edges and the nodes at their other ends stay lit; the rest fades. The
+// strip marks the session selected, if it is one.
 function select(id) {
   selectedId = id;
   cy.batch(() => {
-    cy.elements().removeClass("faded picked on");
+    cy.elements().removeClass("faded picked on said-here");
     if (id === null) return;
     const n = cy.getElementById(id);
     const set = selectionOf(n);
     cy.elements().not(set).addClass("faded");
     set.edges().addClass("on");
+    markSaidHere(set, n);
     n.addClass("picked");
   });
+
+  for (const b of document.querySelectorAll("#sessions .session")) {
+    b.classList.toggle("on", b.dataset.id === id);
+  }
 }
 
 // What a node brings with it: the node, the edges that touch it and the
@@ -371,6 +390,15 @@ function selectionOf(n) {
     !rels.targets().has(e.target()));
   return n.union(touch).union(touch.targets()).union(rels)
     .union(rels.targets()).union(direct).union(direct.targets());
+}
+
+// In a session's selection, mark the value edges it reaches only because the
+// session re-said the value, not because the value occurred there.
+function markSaidHere(set, n) {
+  const { kind, row } = records[n.id()];
+  if (kind !== "session") return;
+  set.edges(".rel").filter((e) =>
+    records[e.target().id()].row.session !== row.index).addClass("said-here");
 }
 
 // The tip says only what the node is: an entity its anchor label, type and
@@ -477,6 +505,9 @@ function styles() {
     { selector: "edge.touch.on, edge.occ.on, edge.said.on, edge.chain.on, " +
       "edge.touch.peek, edge.occ.peek, edge.said.peek, edge.chain.peek",
       style: { opacity: 0.9, width: 1.1, "z-index": 30 } },
+    // In a session's selection, a value only re-said there hangs off a dotted
+    // edge from its entity.
+    { selector: "edge.rel.said-here", style: { "line-style": "dotted" } },
     { selector: "node.hover", style: { "border-color": INK,
       "border-width": 2, "z-index": 45 } },
     { selector: ".faded", style: { opacity: 0.08 } },
