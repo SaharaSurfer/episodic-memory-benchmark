@@ -51,7 +51,7 @@
      so never resizes the canvas under a layout. */
   #legend { flex-basis: 100%; display: flex; gap: 8px 24px;
     flex-wrap: wrap; align-items: center; }
-  #types, #key { display: flex; gap: 8px; flex-wrap: wrap; }
+  #types { display: flex; gap: 8px; flex-wrap: wrap; }
   .type { display: inline-flex; gap: 7px; align-items: center;
     padding: 4px 11px 4px 9px; border-radius: 999px; background: var(--wash);
     white-space: nowrap; }
@@ -60,10 +60,11 @@
   .type .count { margin-left: 5px; padding-left: 9px;
     border-left: 1px solid #d9d8d3; color: var(--ink2); font-weight: 600;
     font-variant-numeric: tabular-nums; }
-  #key { gap: 12px; color: var(--ink2); font-size: 11px; }
-  #key span { display: inline-flex; gap: 5px; align-items: center;
+  #sessions .tiers { margin-left: auto; padding-left: 16px; display: flex;
+    gap: 12px; color: var(--ink2); font-size: 11px; align-items: center; }
+  #sessions .tiers span { display: inline-flex; gap: 5px; align-items: center;
     white-space: nowrap; }
-  #key i { width: 16px; height: 10px; border-radius: 3px;
+  #sessions .tiers i { width: 12px; height: 12px; border-radius: 3px;
     border: 1px solid var(--ink2); }
   .actions { margin-left: auto; display: flex; gap: 6px; }
   /* One row that scrolls sideways, so however many sessions there are, they
@@ -83,6 +84,9 @@
   aside { grid-column: 2; grid-row: 3; border-left: 1px solid var(--rule);
     background: var(--raised); overflow: auto; padding: 18px 18px 24px;
     scrollbar-width: thin; min-height: 0; }
+  /* The counts and the key fit the panel, so they don't scroll; a node's or
+     a session's detail can run longer and does. */
+  aside.overview { overflow: hidden; }
   aside h2 { font-size: 16px; line-height: 1.3; margin: 0 0 4px;
     display: flex; gap: 8px; align-items: center; }
   aside .sub { color: var(--ink2); margin: 0 0 12px; }
@@ -98,6 +102,18 @@
   aside a { color: inherit; cursor: pointer; text-decoration: underline;
     text-decoration-color: #c4c3be; text-underline-offset: 2px; }
   aside a:hover { text-decoration-color: var(--ink); }
+  aside h3 { font-size: 11px; letter-spacing: .07em; text-transform: uppercase;
+    color: var(--muted); font-weight: 600; margin: 22px 0 8px;
+    padding-top: 14px; border-top: 1px solid var(--rule); }
+  aside dl { margin: 0; display: grid; gap: 7px 12px; align-items: center; }
+  aside dt, aside dd { margin: 0; }
+  aside dl.keys { grid-template-columns: max-content 1fr;
+    align-items: baseline; }
+  aside dl.keys dt { font-weight: 600; font-size: 12px; white-space: nowrap; }
+  aside dl dd { color: var(--ink2); font-size: 12.5px; }
+  aside dl.marks { grid-template-columns: 40px 1fr; }
+  aside dl.marks dt { display: flex; }
+  aside .note { color: var(--muted); font-size: 12px; margin: 12px 0 8px; }
   aside summary { cursor: pointer; color: var(--ink2); font-size: 12px; }
   aside pre { font: 11px/1.45 ui-monospace, Menlo, Consolas, monospace;
     white-space: pre-wrap; word-break: break-all; background: var(--wash);
@@ -126,7 +142,6 @@
   </span>
   <div id="legend">
     <span id="types"></span>
-    <span id="key"></span>
   </div>
 </header>
 <div id="sessions"></div>
@@ -307,7 +322,8 @@ function renderTypes(D, typeColor) {
 }
 
 // The strip under the header: every session by index, shaded as its box on
-// the canvas is. Clicking one does what clicking its box does.
+// the canvas is, then at its end the key to the three shades. Clicking a
+// session does what clicking its box does.
 function renderSessions(D) {
   const title = document.createElement("span");
   title.className = "title";
@@ -324,7 +340,11 @@ function renderSessions(D) {
     item.addEventListener("click", () => toggleSelection(item.dataset.id));
     return item;
   });
-  document.getElementById("sessions").replaceChildren(title, ...items);
+  const tiers = document.createElement("span");
+  tiers.className = "tiers";
+  tiers.innerHTML = Object.entries(TIER_FILL).map(([name, fill]) =>
+    `<span><i style="background:${fill}"></i>${name}</span>`).join("");
+  document.getElementById("sessions").replaceChildren(title, ...items, tiers);
 }
 
 const tip = document.getElementById("tip");
@@ -375,6 +395,12 @@ function selecting() {
     if (ev.target === cy) select(null);
   });
 }
+
+// Esc clears the selection too, unless it is meant for a scenario control.
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape" || ev.target.closest("input, select")) return;
+  if (cy) select(null);
+});
 
 // Select the node with this id, or clear the selection if it is the one
 // selected: a click on any node, and on a session's button in the strip,
@@ -454,13 +480,15 @@ function tipText(id) {
 
 const panel = document.getElementById("panel");
 
-// The side panel: the selected entity's or value's detail, or with neither
-// selected the scenario's counts.
+// The side panel: the selected entity's, value's or session's detail, or
+// with nothing selected the scenario's counts.
 function renderPanel() {
   const { kind, row } = records[selectedId] || {};
   if (kind === "entity") panel.innerHTML = entityPanel(row);
   else if (kind === "value") panel.innerHTML = valuePanel(row);
+  else if (kind === "session") panel.innerHTML = sessionPanel(row);
   else panel.innerHTML = countsPanel();
+  panel.classList.toggle("overview", kind === undefined);
 }
 
 // An entity named in the panel: its type's swatch and its label, which
@@ -543,6 +571,35 @@ function valuePanel(v) {
     ${exportRecord(v)}`;
 }
 
+// A session's label, tier and date, if it has one, then its session block
+// as the selection lights it: the entities it created, the values it
+// created and the values it mentioned, each value with its entity.
+function sessionPanel(s) {
+  const i = s.index;
+  const newEntities = scenario.entities.filter((e) => e.session === i);
+  const newValues = scenario.values.filter((v) => v.session === i);
+  const mentioned = scenario.values.filter((v) => v.said_in.includes(i));
+  const date = s.date == null ? "" : ` · date ${esc(s.date)}`;
+  const heading = (text, n) =>
+    `<tr><td colspan="2"><b>${text} (${n})</b></td></tr>`;
+  const valueRow = (v) => `<tr><td>${entityLink(v.entity)}</td><td>` +
+    `<span class="${v.latest ? "latest" : "stale"}"><a data-id="` +
+    `${esc(v.id)}">${esc(v.relation)}: ${esc(v.value)}</a></span></td></tr>`;
+
+  return `<h2>${sessionLabel(i)}</h2>
+    <div class="sub">tier ${esc(s.tier_name)}${date}</div>
+    <table>
+      ${heading("new entities", newEntities.length)}
+      ${newEntities.map((e) =>
+        `<tr><td colspan="2">${entityLink(e.id)}</td></tr>`).join("")}
+      ${heading("new values", newValues.length)}
+      ${newValues.map(valueRow).join("")}
+      ${heading("mentions", mentioned.length)}
+      ${mentioned.map(valueRow).join("")}
+    </table>
+    ${exportRecord(s)}`;
+}
+
 // The scenario on screen and how much of each kind it holds.
 function countsPanel() {
   const m = scenario.meta;
@@ -558,8 +615,61 @@ function countsPanel() {
       <tr><td>mentions</td><td>${mentions}</td></tr>
       <tr><td>roles</td><td>${Object.keys(scenario.roles).length ?
         "present" : "none on a backbone"}</td></tr>
-    </table>`;
+    </table>
+    ${HELP}`;
 }
+
+// One mark of the key, drawn in grey: on the canvas it takes its entity
+// type's colour.
+const mark = (body) => `<svg width="40" height="18" viewBox="0 0 40 18"
+  fill="none" stroke="${INK2}" stroke-width="1.5">${body}</svg>`;
+
+// Under the counts: how to work the canvas, and the key to every mark on
+// it. A mention never lights a superseded value, so the mentioned mark is
+// drawn filled, as most of them are.
+const HELP = `
+  <h3>Controls</h3>
+  <dl class="keys">
+    <dt>Hover</dt><dd>a node: what it is, and its session edges</dd>
+    <dt>Click</dt><dd>a node or a session: its details and edges</dd>
+    <dt>Esc</dt><dd>or a click on the background: clear the selection</dd>
+    <dt>Scroll, drag</dt><dd>zoom and pan</dd>
+  </dl>
+  <h3>Nodes</h3>
+  <dl class="marks">
+    <dt>${mark(`<circle cx="20" cy="9" r="7" fill="${INK2}" stroke="none"/>`)}
+      </dt><dd>Entity, in a live status</dd>
+    <dt>${mark('<circle cx="20" cy="9" r="5.5" stroke-width="3"/>')}</dt>
+    <dd>Entity, in a terminal status</dd>
+    <dt>${mark(`<circle cx="20" cy="9" r="3.5" fill="${INK2}" stroke="none"/>`)}
+      </dt><dd>Value, the latest of its chain</dd>
+    <dt>${mark('<circle cx="20" cy="9" r="3"/>')}</dt>
+    <dd>Value, stale: a later one replaced it</dd>
+    <dt>${mark('<circle cx="20" cy="9" r="5" stroke-width="1"/>' +
+      `<circle cx="20" cy="9" r="2.5" fill="${INK2}" stroke-width="1"/>`)}</dt>
+    <dd>Value that a later session said again</dd>
+    <dt>${mark(`<rect x="7" y="3" width="26" height="12" rx="3"
+      fill="${TIER_FILL.medium}" stroke-width="1"/>`)}</dt>
+    <dd>Session; the shade is its length</dd>
+  </dl>
+  <h3>Edges</h3>
+  <dl class="marks">
+    <dt>${mark('<path d="M4 9H36" stroke-width="1"/>')}</dt>
+    <dd>Entity to each of its values</dd>
+    <dt>${mark(`<path d="M4 9H30" stroke="${MUTED}"/>
+      <path d="M36 9l-7-3.5v7z" fill="${MUTED}" stroke="none"/>`)}</dt>
+    <dd>Link from one entity to another</dd>
+  </dl>
+  <p class="note">The rest show only for the node you hover or select:</p>
+  <dl class="marks">
+    <dt>${mark('<path d="M4 9H36" stroke-width="1"/>')}</dt>
+    <dd>Session to an entity it created, or to a value new in it</dd>
+    <dt>${mark('<path d="M4 9H36" stroke-dasharray="1.5 3"/>')}</dt>
+    <dd>Session to an entity or value it said again</dd>
+    <dt>${mark(`<path d="M4 9H30" stroke-dasharray="5 3"/>
+      <path d="M36 9l-7-3.5v7z" fill="${INK2}" stroke="none"/>`)}</dt>
+    <dd>Old value to the one that replaced it</dd>
+  </dl>`;
 
 // A name in the panel selects what it names; an entity or a value is also
 // brought to the centre of the canvas.
@@ -574,31 +684,6 @@ panel.addEventListener("click", (ev) => {
   if (session) select(sessionId(Number(session.dataset.session)));
 });
 
-// The key to the marks, drawn in grey: on the canvas they take their entity
-// type's colour. A mention never lights a superseded value, so the
-// mentioned mark is drawn filled, as most of them are. Then the three tier
-// shades of the session boxes.
-function renderKey() {
-  const mark = (body) => `<svg width="18" height="18" viewBox="0 0 18 18"
-    fill="none" stroke="${INK2}" stroke-width="1.5">${body}</svg>`;
-  const marks = [
-    [mark(`<circle cx="9" cy="9" r="3.5" fill="${INK2}" stroke="none"/>`),
-      "latest value"],
-    [mark('<circle cx="9" cy="9" r="3"/>'), "superseded value"],
-    [mark('<circle cx="9" cy="9" r="5" stroke-width="1"/>' +
-      `<circle cx="9" cy="9" r="2.5" fill="${INK2}" stroke-width="1"/>`),
-      "mentioned later"],
-    [mark('<circle cx="9" cy="9" r="5.5" stroke-width="3"/>'),
-      "terminal entity"],
-  ];
-
-  const tiers = Object.entries(TIER_FILL).map(([name, fill]) =>
-    [`<i style="background:${fill}"></i>`, name + " session"]);
-
-  document.getElementById("key").innerHTML = [...marks, ...tiers]
-    .map(([drawn, text]) => `<span>${drawn}${text}</span>`).join("");
-}
-renderKey();
 
 // No labels on the canvas but the sessions': an entity is a disc in its
 // type's colour, hollow if its status is terminal, a value a small disc in
