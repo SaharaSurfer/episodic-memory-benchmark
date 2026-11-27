@@ -27,7 +27,7 @@ print(json.dumps(generate_backbone().export))
 
 @pytest.fixture(scope="module")
 def backbone() -> Backbone:
-    """The generated finance backbone every test checks."""
+    """The generated backbone every test checks."""
 
     return generate_backbone()
 

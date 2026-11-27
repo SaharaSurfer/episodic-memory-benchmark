@@ -5,11 +5,9 @@ from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from mbench.scenario.choosers import Uniform
-from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import Benchmark
-from tools.graph_viewer.export import ScenarioFacts, viewer_export
+from tools.graph_viewer.scenario import scenario_export
 
 HERE = Path(__file__).resolve().parent
 VENDOR = HERE / "vendor"
@@ -74,8 +72,7 @@ class Viewer:
     def _export(self, query: dict[str, list[str]]) -> Response:
         """The viewer export of the scenario the query names, generated now."""
 
-        config, pack = self.benchmark.config, self.benchmark.pack
-        levels = config.grid.num_sessions
+        levels = self.benchmark.config.grid.num_sessions
 
         seed_text = _first_value(query, "seed", str(DEFAULT_SEED))
         if not WHOLE_NUMBER.fullmatch(seed_text):
@@ -96,15 +93,7 @@ class Viewer:
             )
 
         key = ScenarioKey(int(seed_text), level)
-        log, _, _ = generate(key, pack, config.tiers, Uniform())
-        facts = ScenarioFacts(
-            pack=config.pack,
-            seed=key.seed,
-            num_sessions=key.num_sessions,
-            levels=levels,
-        )
-
-        body = json.dumps(viewer_export(log, pack, facts))
+        body = json.dumps(scenario_export(self.benchmark, key).export)
         return Response(HTTPStatus.OK, JSON, body.encode())
 
 

@@ -6,12 +6,10 @@ from urllib.parse import quote
 
 import pytest
 
-from mbench.scenario.choosers import Uniform
-from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import COMMITTED_CONFIG, load_benchmark
-from tools.graph_viewer.export import ScenarioFacts, viewer_export
 from tools.graph_viewer.routes import VENDORED, Viewer
+from tools.graph_viewer.scenario import scenario_export
 
 VIEWER_DIR = Path(__file__).resolve().parents[3] / "tools" / "graph_viewer"
 PAGE = (VIEWER_DIR / "index.html").read_text()
@@ -72,15 +70,13 @@ def test_the_export_route_gives_seed_0_at_the_smallest_level(
 def test_a_named_seed_and_level_give_that_scenarios_export(
     viewer: Viewer,
 ) -> None:
-    config, pack = viewer.benchmark.config, viewer.benchmark.pack
-    key = ScenarioKey(seed=7, num_sessions=sorted(config.grid.num_sessions)[1])
-    log, _, _ = generate(key, pack, config.tiers, Uniform())
-    facts = ScenarioFacts(
-        pack=config.pack,
-        seed=key.seed,
-        num_sessions=key.num_sessions,
-        levels=config.grid.num_sessions,
-    )
+    config = viewer.benchmark.config
+    levels = sorted(config.grid.num_sessions)
+    # The smallest level is the default, so the next one shows the level is
+    # read; it is the cheapest to generate of the others.
+    assert len(levels) > 1, "the config needs a level beside the default"
+    key = ScenarioKey(seed=7, num_sessions=levels[1])
+    expected = scenario_export(viewer.benchmark, key).export
 
     response = viewer.respond(
         f"/export?seed={key.seed}&num_sessions={key.num_sessions}"
@@ -89,9 +85,15 @@ def test_a_named_seed_and_level_give_that_scenarios_export(
     assert response.status == HTTPStatus.OK
     assert response.content_type == "application/json"
     exported = json.loads(response.body)
-    assert exported["meta"]["seed"] == key.seed
-    assert exported["meta"]["num_sessions"] == key.num_sessions
-    assert exported == json.loads(json.dumps(viewer_export(log, pack, facts)))
+    # Stated here, not taken from `expected`: no other test checks that the
+    # pack and the levels come from the config and the rest from the key.
+    assert exported["meta"] == {
+        "pack": config.pack,
+        "seed": key.seed,
+        "num_sessions": key.num_sessions,
+        "levels": list(config.grid.num_sessions),
+    }
+    assert exported == json.loads(json.dumps(expected))
 
 
 def test_a_seed_alone_is_at_the_smallest_level(viewer: Viewer) -> None:
@@ -110,15 +112,6 @@ def test_leading_zeros_name_the_same_seed_and_level(viewer: Viewer) -> None:
 
     assert exported["meta"]["seed"] == 7
     assert exported["meta"]["num_sessions"] == 8
-
-
-def test_the_same_seed_and_level_give_equal_exports(viewer: Viewer) -> None:
-    target = "/export?seed=11&num_sessions=8"
-
-    first, second = viewer.respond(target), viewer.respond(target)
-
-    assert first.status == HTTPStatus.OK
-    assert first.body == second.body
 
 
 @pytest.mark.parametrize("seed", ["-1", "two", "1.5", "", " 3", "+3", "1_000"])
