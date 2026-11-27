@@ -1,8 +1,10 @@
 import json
 import re
-from dataclasses import dataclass
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
+from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
 from mbench.scenario.key import ScenarioKey
@@ -37,6 +39,9 @@ EXPORT = "/export"
 DEFAULT_SEED = 0
 # ASCII digits only: `int` would also take a sign, spaces and underscores.
 WHOLE_NUMBER = re.compile(r"[0-9]+")
+# The exports kept, so one asked for again is not generated again. The
+# largest level's is about 170 kB, so all of them stay within a few MB.
+EXPORTS_KEPT = 32
 
 
 @dataclass(frozen=True)
@@ -48,11 +53,50 @@ class Response:
     body: bytes
 
 
+class ExportCache:
+    """The latest export bodies asked for, by scenario key."""
+
+    def __init__(self, capacity: int) -> None:
+        """Start with none kept, to hold at most `capacity`."""
+
+        self._capacity = capacity
+        self._bodies: OrderedDict[ScenarioKey, bytes] = OrderedDict()
+        # The server answers each request on a thread of its own.
+        self._lock = Lock()
+
+    def get(self, key: ScenarioKey) -> bytes | None:
+        """The key's body if kept, now the last one to be dropped."""
+
+        with self._lock:
+            body = self._bodies.get(key)
+            if body is not None:
+                self._bodies.move_to_end(key)
+
+            return body
+
+    def put(self, key: ScenarioKey, body: bytes) -> None:
+        """Keep the key's body, dropping the one asked for longest ago."""
+
+        with self._lock:
+            self._bodies[key] = body
+            self._bodies.move_to_end(key)
+            while len(self._bodies) > self._capacity:
+                self._bodies.popitem(last=False)
+
+
 @dataclass(frozen=True)
 class Viewer:
     """The viewer's routes, over the benchmark loaded at start."""
 
     benchmark: Benchmark
+    # A scenario is its key's alone under one benchmark, so a kept export
+    # never goes stale.
+    _exports: ExportCache = field(
+        default_factory=lambda: ExportCache(EXPORTS_KEPT),
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
     def respond(self, target: str) -> Response:
         """The answer to a request for the target: a path and its query."""
@@ -70,7 +114,7 @@ class Viewer:
         return _text(HTTPStatus.NOT_FOUND, f"not found: {path}")
 
     def _export(self, query: dict[str, list[str]]) -> Response:
-        """The viewer export of the scenario the query names, generated now."""
+        """The viewer export of the scenario the query names."""
 
         levels = self.benchmark.config.grid.num_sessions
 
@@ -93,8 +137,15 @@ class Viewer:
             )
 
         key = ScenarioKey(int(seed_text), level)
-        body = json.dumps(scenario_export(self.benchmark, key).export)
-        return Response(HTTPStatus.OK, JSON, body.encode())
+        body = self._exports.get(key)
+        if body is None:
+            # Outside the lock, so one slow scenario holds up no other; two
+            # requests for the same new key each generate it, to equal bodies.
+            export = scenario_export(self.benchmark, key).export
+            body = json.dumps(export).encode()
+            self._exports.put(key, body)
+
+        return Response(HTTPStatus.OK, JSON, body)
 
 
 def _first_value(query: dict[str, list[str]], name: str, default: str) -> str:

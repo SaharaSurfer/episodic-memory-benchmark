@@ -261,6 +261,40 @@ const GraphLayout = (() => {
       [d.id, { x: N[i].x, y: N[i].y }])), before, after: faults(all) };
   }
 
+  // The spots of a grid, SESSION_STEP apart over a box, that no obstacle
+  // covers, column by column. An obstacle is tried only against the spots of
+  // the box around it: trying every spot against every obstacle took about
+  // half a second at 32 sessions.
+  // box: { x0, x1, y0, y1 }, obstacles: [{ x0, x1, y0, y1, covers(x, y) }],
+  // each with the box it covers nothing outside of → [{ x, y }]
+  function freeSpots(box, obstacles) {
+    const xs = [], ys = [];
+    for (let x = box.x0; x <= box.x1; x += SESSION_STEP) xs.push(x);
+    for (let y = box.y0; y <= box.y1; y += SESSION_STEP) ys.push(y);
+
+    // The grid lines an interval reaches, and one more on each side: a line
+    // is a sum of steps, so it may lie a rounding off where division puts it.
+    const lines = (from, to, origin, count) => [
+      Math.max(0, Math.floor((from - origin) / SESSION_STEP) - 1),
+      Math.min(count - 1, Math.ceil((to - origin) / SESSION_STEP) + 1)];
+    const covered = new Uint8Array(xs.length * ys.length);
+    for (const o of obstacles) {
+      const [i0, i1] = lines(o.x0, o.x1, box.x0, xs.length);
+      const [j0, j1] = lines(o.y0, o.y1, box.y0, ys.length);
+      for (let i = i0; i <= i1; i++) {
+        for (let j = j0; j <= j1; j++) {
+          if (o.covers(xs[i], ys[j])) covered[i * ys.length + j] = 1;
+        }
+      }
+    }
+
+    const spots = [];
+    xs.forEach((x, i) => ys.forEach((y, j) => {
+      if (!covered[i * ys.length + j]) spots.push({ x, y });
+    }));
+    return spots;
+  }
+
   // Each session goes to the grid spot with the least total distance to the
   // entities it reached, weighted, among spots clear of every ring, link line
   // and session already placed. Busiest first, so the sessions that reached
@@ -277,27 +311,31 @@ const GraphLayout = (() => {
     const x1 = Math.max(...xs) + GRID_MARGIN;
     const y0 = Math.min(...ys) - GRID_MARGIN;
     const y1 = Math.max(...ys) + GRID_MARGIN;
-    const spots = [];
-    for (let x = x0; x <= x1; x += SESSION_STEP) {
-      for (let y = y0; y <= y1; y += SESSION_STEP) {
-        if (discs.some((d) => Math.hypot(d.x - x, d.y - y) <
-          d.r + W / 2 + PAD)) continue;
-        if (segs.some(([a, b]) => toSegment(x, y, a, b) < H / 2 + PAD)) {
-          continue;
-        }
-        spots.push({ x, y });
-      }
-    }
+    const spots = freeSpots({ x0, x1, y0, y1 }, discs.map((d) => {
+      const reach = d.r + W / 2 + PAD;
+      return { x0: d.x - reach, x1: d.x + reach, y0: d.y - reach,
+        y1: d.y + reach,
+        covers: (x, y) => Math.hypot(d.x - x, d.y - y) < reach };
+    }).concat(segs.map(([a, b]) => {
+      const reach = H / 2 + PAD;
+      return { x0: Math.min(a.x, b.x) - reach, x1: Math.max(a.x, b.x) + reach,
+        y0: Math.min(a.y, b.y) - reach, y1: Math.max(a.y, b.y) + reach,
+        covers: (x, y) => toSegment(x, y, a, b) < reach };
+    })));
 
     const placed = [], out = {};
     const order = [...sessions].sort((a, b) =>
       b.touched.length - a.touched.length);
     for (const s of order) {
       let best = null, bestCost = Infinity;
+      const pulls = s.touched.map((t) => ({ w: t.w, x: at[t.entity].x,
+        y: at[t.entity].y }));
       for (const p of spots) {
-        let cost = s.touched.length ? 0 : Math.hypot(p.x - x0, p.y - y0);
-        for (const t of s.touched) {
-          cost += t.w * Math.hypot(at[t.entity].x - p.x, at[t.entity].y - p.y);
+        let cost = pulls.length ? 0 : Math.hypot(p.x - x0, p.y - y0);
+        // The sum only grows, so a spot is dropped once it has lost.
+        for (const t of pulls) {
+          cost += t.w * Math.hypot(t.x - p.x, t.y - p.y);
+          if (cost >= bestCost) break;
         }
         if (cost >= bestCost) continue;
         if (placed.some((q) => Math.abs(q.x - p.x) < W + PAD &&

@@ -7,9 +7,10 @@ from urllib.parse import quote
 import pytest
 
 from mbench.scenario.key import ScenarioKey
-from mbench.startup import COMMITTED_CONFIG, load_benchmark
-from tools.graph_viewer.routes import VENDORED, Viewer
-from tools.graph_viewer.scenario import scenario_export
+from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
+from tools.graph_viewer import routes
+from tools.graph_viewer.routes import VENDORED, ExportCache, Viewer
+from tools.graph_viewer.scenario import ScenarioExport, scenario_export
 
 VIEWER_DIR = Path(__file__).resolve().parents[3] / "tools" / "graph_viewer"
 PAGE = (VIEWER_DIR / "index.html").read_text()
@@ -112,6 +113,45 @@ def test_leading_zeros_name_the_same_seed_and_level(viewer: Viewer) -> None:
 
     assert exported["meta"]["seed"] == 7
     assert exported["meta"]["num_sessions"] == 8
+
+
+def test_a_scenario_asked_for_again_is_not_generated_again(
+    viewer: Viewer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    generated: list[ScenarioKey] = []
+
+    def counted(benchmark: Benchmark, key: ScenarioKey) -> ScenarioExport:
+        generated.append(key)
+        return scenario_export(benchmark, key)
+
+    monkeypatch.setattr(routes, "scenario_export", counted)
+    # Its own viewer, which has kept nothing yet.
+    fresh = Viewer(viewer.benchmark)
+
+    first = fresh.respond("/export?seed=11")
+    # Another spelling of the same key.
+    again = fresh.respond("/export?seed=011")
+    other = fresh.respond("/export?seed=12")
+
+    smallest = min(viewer.benchmark.config.grid.num_sessions)
+    assert generated == [ScenarioKey(11, smallest), ScenarioKey(12, smallest)]
+    assert again == first
+    assert other.body != first.body
+
+
+def test_a_full_cache_drops_the_export_asked_for_longest_ago() -> None:
+    cache = ExportCache(capacity=2)
+    one, two, three = (ScenarioKey(seed, 8) for seed in (1, 2, 3))
+    cache.put(one, b"one")
+    cache.put(two, b"two")
+    # Asked for since `two` was, so `two` is now the oldest.
+    assert cache.get(one) == b"one"
+
+    cache.put(three, b"three")
+
+    assert cache.get(two) is None
+    assert cache.get(one) == b"one"
+    assert cache.get(three) == b"three"
 
 
 @pytest.mark.parametrize("seed", ["-1", "two", "1.5", "", " 3", "+3", "1_000"])

@@ -65,7 +65,8 @@ def _parser() -> ArgumentParser:
         prog="python -m tools.graph_viewer",
         description=(
             "Serve the graph viewer on the loopback address. Each scenario is"
-            " generated on request; nothing is written to disk."
+            " generated when first asked for and kept in memory; nothing is"
+            " written to disk."
         ),
     )
     parser.add_argument(
