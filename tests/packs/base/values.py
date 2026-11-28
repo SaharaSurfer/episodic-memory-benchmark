@@ -3,7 +3,12 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import ClassVar, Self
 
-from mbench.core.values.protocol import PackValueClass, Zone, ZonedValueClass
+from mbench.core.values.protocol import (
+    PackValueClass,
+    UniquenessScope,
+    Zone,
+    ZonedValueClass,
+)
 
 
 @dataclass(frozen=True)
@@ -112,6 +117,17 @@ class CameraModel(_Word):
         return self.payload.capitalize()
 
 
+@dataclass(frozen=True)
+class Serial(_Word):
+    """The serial number engraved on a telescope, none shared in a scenario."""
+
+    tag: ClassVar[str] = "serial"
+    scope: ClassVar[UniquenessScope] = UniquenessScope.SCENARIO
+    MEMBERS: ClassVar[frozenset[str]] = frozenset(
+        {"S1", "S2", "S3", "S4", "S5"}
+    )
+
+
 NORTH = MountCode("north")
 SOUTH = MountCode("south")
 EAST = MountCode("east")
@@ -129,3 +145,4 @@ RETIRED = Condition("retired")
 STORED = Condition("stored")
 PINHOLE = CameraModel("pinhole")
 REFLEX = CameraModel("reflex")
+SERIALS = tuple(Serial(member) for member in sorted(Serial.MEMBERS))

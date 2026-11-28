@@ -77,13 +77,30 @@ def merged_before(
 ) -> tuple[AcceptedCommand, ...]:
     """The merged commands a new injection at the point would follow."""
 
-    # A new injection goes after every earlier one at its point.
-    new = _Key(point.session, point.after, _INJECTED, len(injections))
+    return _split(base, injections, point)[0]
 
-    return tuple(
-        keyed.accepted
-        for keyed in sorted(_keyed(base, injections), key=lambda k: k.key)
-        if keyed.key < new
+
+def merged_after(
+    base: Log, injections: Sequence[Injection], point: SlotPoint
+) -> tuple[AcceptedCommand, ...]:
+    """The merged commands a new injection at the point would precede."""
+
+    return _split(base, injections, point)[1]
+
+
+def _split(
+    base: Log, injections: Sequence[Injection], point: SlotPoint
+) -> tuple[tuple[AcceptedCommand, ...], tuple[AcceptedCommand, ...]]:
+    """The merged commands before a new injection at the point, and after."""
+
+    # A new injection goes after every earlier one at its point, so no
+    # command sorts equal to it.
+    new = _Key(point.session, point.after, _INJECTED, len(injections))
+    ordered = sorted(_keyed(base, injections), key=lambda keyed: keyed.key)
+
+    return (
+        tuple(keyed.accepted for keyed in ordered if keyed.key < new),
+        tuple(keyed.accepted for keyed in ordered if keyed.key > new),
     )
 
 

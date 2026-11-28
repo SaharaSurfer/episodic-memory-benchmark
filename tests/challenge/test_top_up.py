@@ -1,4 +1,3 @@
-from dataclasses import replace
 from decimal import Decimal
 
 import pytest
@@ -24,6 +23,7 @@ from mbench.core.values.protocol import ValueClass
 from mbench.packs.declared import Existing, Intent, MutateStep
 from mbench.packs.spec import LoadedMutateStep, LoadedPack
 from tests.challenge.building import (
+    FOUR_VERSIONS,
     SEEDS,
     THREE_VERSIONS,
     TWO_VERSIONS,
@@ -83,9 +83,6 @@ OBSERVATORY_REFOCUS = Intent(
         ),
     ),
 )
-
-
-FOUR_VERSIONS = replace(TWO_VERSIONS, versions=4)
 
 
 def _millimetres(*lengths: int) -> list[FocalLength]:

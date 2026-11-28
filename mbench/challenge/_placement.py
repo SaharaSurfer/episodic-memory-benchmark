@@ -1,6 +1,7 @@
 import random
 from collections.abc import Iterator
 
+from mbench.challenge._avoid import held_later
 from mbench.challenge._merge import Slot, SlotPoint
 from mbench.challenge._mirrored import made_in, window_admits
 from mbench.challenge._partial_log import PartialMergedLog, Placed, Refused
@@ -77,7 +78,6 @@ def _place_top_up(
 
     holder = target.holder
     streams = _Streams(task_seed, slot, pack)
-    avoid = {holder.relation: earlier}
     last = partial.after_last_write(target)
     made = made_in(base, holder.entity)
     refused: list[PlacementRefusal] = []
@@ -85,15 +85,28 @@ def _place_top_up(
     for point in _points(base, pack, holder, last, streams.sampler):
         # A top-up is a dry run of one step, so each point opens its own.
         run = partial.dry_run()
-        entry = run.registry_at(point).entry(holder.entity)
+        registry = run.registry_at(point)
+        entry = registry.entry(holder.entity)
         if entry is None:
             continue
         current = true_value(entry, holder.relation)
         if current is None:
             continue
 
+        # An injection lands mid-history, so besides what `Fresh` rules out
+        # it avoids every identifier held after it: the registry at the
+        # point sees only those before.
+        later = held_later(
+            run.after(point), registry, pack, holder.type, holder.relation
+        )
+        avoid = {holder.relation: earlier | later}
+
         # A fill holds only where it was drawn, so each point draws anew.
         value = streams.factory.next_value(entry, holder.relation, avoid)
+        if value is FillRefusal.EXCLUSION_LIST_EMPTY:
+            recorder.placement_refused(PlacementRefusal.EXCLUSION_LIST_EMPTY)
+            refused.append(PlacementRefusal.EXCLUSION_LIST_EMPTY)
+            continue
         if isinstance(value, FillRefusal):
             continue
         action = pack.action_for(holder.type, holder.relation, (current, value))

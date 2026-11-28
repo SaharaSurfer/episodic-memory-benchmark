@@ -8,6 +8,7 @@ from mbench.challenge._merge import (
     Slot,
     SlotPoint,
     merge,
+    merged_after,
     merged_before,
 )
 from mbench.challenge._refusals import PlacementRefusal
@@ -127,6 +128,13 @@ class PartialMergedLog:
             self._pack,
         )
 
+    def _after(
+        self, run: tuple[Injection, ...], point: SlotPoint
+    ) -> tuple[AcceptedCommand, ...]:
+        """The merged commands after the point, kept and the run's in place."""
+
+        return merged_after(self._base, self._kept + run, point)
+
     def _decide(
         self, command: Command, registry: Registry, allocator: IdAllocator
     ) -> AcceptedCommand | Refusal:
@@ -186,6 +194,13 @@ class DryRun:
         self._check_point(point)
 
         return self._partial._registry_at(self._injections, point)
+
+    def after(self, point: SlotPoint) -> tuple[AcceptedCommand, ...]:
+        """The merged commands a step at the point would come before."""
+
+        self._check_point(point)
+
+        return self._partial._after(self._injections, point)
 
     def step(
         self,

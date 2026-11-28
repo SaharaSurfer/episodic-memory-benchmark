@@ -15,6 +15,8 @@ class PlacementRefusal(StrEnum):
     ANCHOR_SAME_ZONE = auto()
     # The predicate's identifier uniqueness: a scoped identifier held.
     IDENTIFIER_TAKEN = auto()
+    # The factory had no value left off the step's avoid-list.
+    EXCLUSION_LIST_EMPTY = auto()
     # A later command, base or injected, would be illegal or store an
     # untrue disclosure.
     DOWNSTREAM_REPLAY = auto()

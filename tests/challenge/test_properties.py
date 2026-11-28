@@ -1,9 +1,10 @@
 import datetime
+import math
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import asdict, dataclass, fields, is_dataclass, replace
+from dataclasses import asdict, dataclass, fields, is_dataclass
 from functools import cache
-from itertools import pairwise
+from itertools import combinations, pairwise
 
 import pytest
 from hypothesis import assume, given, settings
@@ -37,6 +38,7 @@ from mbench.core.records.log import (
     Record,
 )
 from mbench.core.step_groups import boundaries
+from mbench.core.values.protocol import UniquenessScope, ValueClass
 from mbench.packs.finance import PACK as FINANCE_PACK
 from mbench.packs.loader import load
 from mbench.packs.spec import LoadedIntentStep, LoadedPack
@@ -45,6 +47,7 @@ from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
 from tests.challenge.building import (
     CONFIG,
+    FOUR_VERSIONS,
     ONE_VERSION,
     TWO_VERSIONS,
     assert_placement_ran_out,
@@ -53,11 +56,14 @@ from tests.challenge.writer import (
     CONDITION_UNASKED,
     FOCAL_LENGTH_PACK,
     PACK,
+    SERIAL_PACK,
     Writer,
     focal_length_backbone,
+    serial_backbone,
 )
 from tests.core.datings import meets
 from tests.packs.base.behaviour import REPAIR_OR_RETIRE
+from tests.packs.base.values import SERIALS
 from tests.scenario.scripted import SEEDS, UNIFORM_TIERS
 
 # Per axis, the values construction still refuses. A ticket that builds a
@@ -333,6 +339,40 @@ def the_target_spec_holds_no_field_of_the_evaluation_key(case: Case) -> None:
             assert (type(part), part) not in held, (field.name, part)
 
 
+def no_two_entities_share_a_scoped_identifier_in_its_scope(case: Case) -> None:
+    graph = case.challenge.g_noisy
+    # Per scoped identifier and its scope (None for the scenario, else the
+    # holder's type), each holder with the sessions it held it from and to.
+    spans: defaultdict[
+        tuple[ValueClass, str | None], list[tuple[NodeId, int, float]]
+    ] = defaultdict(list)
+
+    for entity in graph.entity_nodes():
+        for relation in case.pack.entity_types[entity.type].relations:
+            chain = graph.update_chain((entity.id, relation))
+            starts = [graph.occurred_in(node.id) for node in chain]
+            # Both halves of a conflict, which either may name the entity.
+            for node, start in zip(chain, starts, strict=True):
+                value = node.value
+                if value.scope is UniquenessScope.NONE:
+                    continue
+                # Held until the pair's next write: a conflict's other half
+                # is of the same session.
+                end = min((s for s in starts if s > start), default=math.inf)
+                scope = (
+                    entity.type if value.scope is UniquenessScope.TYPE else None
+                )
+                spans[(value, scope)].append((entity.id, start, end))
+
+    # A value freed by one entity may go to another, but never while held.
+    for key, held in spans.items():
+        for (one, start, end), (other, other_start, other_end) in combinations(
+            held, 2
+        ):
+            if one != other:
+                assert end <= other_start or other_end <= start, (key, held)
+
+
 # Every property, each written once as a check of one built case. Each runs
 # on the synthetic pack under Hypothesis and on a fixed finance batch; a rule
 # that means something in some cells only returns early on the spec.
@@ -346,6 +386,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_dates_meet_every_constraint,
     every_read_discloses_its_pairs_current_value,
     the_target_spec_holds_no_field_of_the_evaluation_key,
+    no_two_entities_share_a_scoped_identifier_in_its_scope,
 )
 
 
@@ -509,6 +550,14 @@ def _refitted_to_700() -> Log:
     return base
 
 
+def _serial_taken_later() -> Log:
+    """A telescope at S1; two at S2 and S3 installed later, then read."""
+
+    _, s2, s3, *_ = SERIALS
+
+    return serial_backbone((), (s2, s3))
+
+
 @dataclass(frozen=True)
 class ToppedUp:
     """A hand-written backbone every build of the cell tops up."""
@@ -524,7 +573,8 @@ class ToppedUp:
 # Backbones whose asked pairs are short of the cell, so every build tops one
 # up: generated ones seldom do, and a rule of the injection holds on nothing
 # without one. Each of the first three puts a point off limits a sweep must
-# keep; the last takes two top-ups, up to four versions.
+# keep; the fourth takes two top-ups, up to four versions; the last tops up
+# scoped identifiers that later installs hold.
 TOPPED_UP: tuple[ToppedUp, ...] = (
     ToppedUp(_repaired, CONDITION_UNASKED, TWO_VERSIONS),
     ToppedUp(_read_later, CONDITION_UNASKED, TWO_VERSIONS),
@@ -532,9 +582,10 @@ TOPPED_UP: tuple[ToppedUp, ...] = (
     ToppedUp(
         _refitted_to_700,
         FOCAL_LENGTH_PACK,
-        replace(TWO_VERSIONS, versions=4),
+        FOUR_VERSIONS,
         may_run_out=True,
     ),
+    ToppedUp(_serial_taken_later, SERIAL_PACK, TWO_VERSIONS),
 )
 TOPPED_UP_SEEDS = range(10)
 

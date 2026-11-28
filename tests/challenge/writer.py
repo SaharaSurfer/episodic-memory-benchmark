@@ -43,13 +43,16 @@ from tests.packs.base.samplers import (
     with_step_sampler,
 )
 from tests.packs.base.values import (
+    EAST,
     LOW,
     NORTH,
     PINHOLE,
+    SERIALS,
     SMALL,
     SOUTH,
     FocalLength,
     MountCode,
+    Serial,
 )
 
 PACK = load(SYNTHETIC_PACK)
@@ -58,16 +61,23 @@ PACK = load(SYNTHETIC_PACK)
 def condition_unasked(pack: Pack = SYNTHETIC_PACK) -> LoadedPack:
     """The pack, loaded, with no question asking a telescope's condition."""
 
+    return load(_unasked(pack, CONDITION))
+
+
+def _unasked(pack: Pack, *relations: str) -> Pack:
+    """The pack with no question asking these relations of a telescope."""
+
     types = []
     for block in pack.types:
         if block.name == TELESCOPE:
-            unasked = replace(block.relations[CONDITION], askable=False)
-            block = replace(
-                block, relations={**block.relations, CONDITION: unasked}
-            )
+            unasked = {
+                relation: replace(block.relations[relation], askable=False)
+                for relation in relations
+            }
+            block = replace(block, relations={**block.relations, **unasked})
         types.append(block)
 
-    return load(replace(pack, types=tuple(types)))
+    return replace(pack, types=tuple(types))
 
 
 # Logs written with `PACK` hold under it too. A telescope's magnification is
@@ -103,6 +113,42 @@ def _with_focal_length() -> Pack:
 # synthetic pack holds three at most. Write it with `focal_length_writer`.
 FOCAL_LENGTH_PACK = load(_with_focal_length())
 
+SERIAL = "serial"
+RENUMBER_TELESCOPE = "RENUMBER_TELESCOPE"
+
+# The astronomer has a telescope engraved with a new serial number.
+RENUMBER = Intent(
+    "renumber_telescope",
+    roles={SCOPE: Existing(TELESCOPE)},
+    steps=(
+        MutateStep(
+            RENUMBER_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name
+        ),
+    ),
+)
+
+
+def _with_serial() -> Pack:
+    """The synthetic pack whose telescope also holds an asked serial."""
+
+    every_serial = Choice(SERIALS)
+    first = drawing_a_telescope_relation(
+        SERIAL,
+        Rel(Serial, askable=True, extended_by=RENUMBER_TELESCOPE),
+        every_serial,
+    )
+    stepped = with_step_sampler(TELESCOPE, SERIAL, every_serial, pack=first)
+
+    return _unasked(
+        with_intents(RENUMBER, base=stepped), MAGNIFICATION, CONDITION
+    )
+
+
+# A telescope's serial is a scoped identifier, one of five, and the only
+# asked pair a top-up can write. Write it with `Writer(SERIAL_PACK)`, naming
+# each install's serial.
+SERIAL_PACK = load(_with_serial())
+
 
 class Writer:
     """A base log of the synthetic pack written by hand, every value named.
@@ -136,9 +182,15 @@ class Writer:
         mount: MountCode = NORTH,
         magnification: ValueClass = LOW,
         step: IntentStep | None = None,
+        serial: Serial | None = None,
     ) -> NodeId:
-        """Install a telescope with a small mirror; return its id."""
+        """Install a telescope with a small mirror; return its id.
 
+        Under `SERIAL_PACK`, name its serial.
+        """
+
+        relations = self._pack.entity_types[TELESCOPE].relations
+        assert serial is None or SERIAL in relations, "no serial in the pack"
         action = self._pack.action_types[INSTALL_TELESCOPE]
         assert isinstance(action, InitAction)
         writes = {
@@ -147,6 +199,7 @@ class Writer:
             MIRROR_SIZE: SMALL,
             MAGNIFICATION: magnification,
             **self._installs_with,
+            **({} if serial is None else {SERIAL: serial}),
         }
         command = InitCommand(
             session, ASTRONOMER.name, INSTALL_TELESCOPE, writes=writes
@@ -202,6 +255,18 @@ class Writer:
             REFIT_TELESCOPE,
             referent=scope,
             value=focal_length,
+        )
+        self._commit(command)
+
+    def renumber(self, scope: NodeId, session: int, serial: Serial) -> None:
+        """Set the telescope's serial, under `SERIAL_PACK`."""
+
+        command = MutateCommand(
+            session,
+            ASTRONOMER.name,
+            RENUMBER_TELESCOPE,
+            referent=scope,
+            value=serial,
         )
         self._commit(command)
 
@@ -290,6 +355,36 @@ def focal_length_backbone(*refits: int) -> tuple[Log, NodeId]:
         writer.read(other, session)
 
     return writer.log, scope
+
+
+def serial_backbone(
+    renumbers: tuple[Serial, ...], later: tuple[Serial, ...]
+) -> Log:
+    """A telescope at S1 renumbered a session apart, then more installed.
+
+    The later telescopes, one per serial, are installed together in the next
+    session and read in each of four after it, so only the first's serial is
+    left for a top-up.
+    """
+
+    mounts = (SOUTH, EAST)
+    assert len(later) <= len(mounts), "a mount code is taken"
+
+    writer = Writer(SERIAL_PACK)
+    scope = writer.install(1, NORTH, serial=SERIALS[0])
+    for session, serial in enumerate(renumbers, start=2):
+        writer.renumber(scope, session, serial)
+
+    installed = 2 + len(renumbers)
+    others = [
+        writer.install(installed, mount, serial=serial)
+        for mount, serial in zip(mounts[: len(later)], later, strict=True)
+    ]
+    for session in range(installed + 1, installed + 5):
+        for other in others:
+            writer.read(other, session)
+
+    return writer.log
 
 
 def one_version_backbone() -> tuple[Log, NodeId]:

@@ -25,6 +25,7 @@ TWO_VERSIONS = ChallengeSpec(
     versions=2, mode=Mode.LATEST, lures=0, status=Status.ANSWERABLE, hops=0
 )
 THREE_VERSIONS = replace(TWO_VERSIONS, versions=3)
+FOUR_VERSIONS = replace(TWO_VERSIONS, versions=4)
 
 # Task seeds a placement rule is checked over.
 SEEDS = 30
