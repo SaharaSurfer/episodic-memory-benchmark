@@ -1,6 +1,7 @@
 from pathlib import Path
 
-# The committed config with only its cheapest level, so a run takes a second.
+# The committed config with only its cheapest num_sessions level, so a run
+# takes a second.
 SMALL = """\
 pack = "finance"
 
@@ -10,6 +11,12 @@ mix = [1, 2, 1]
 
 [grid]
 num_sessions = [8]
+versions = [1, 2, 4]
+mode = ["latest", "dated"]
+lures = [0, 1, 2]
+status = ["answerable", "conflicting", "absent"]
+hops = [0, 1]
+m = 3
 """
 
 

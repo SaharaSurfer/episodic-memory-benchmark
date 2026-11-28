@@ -1,11 +1,14 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import (
     BadConfig,
     Band,
     BenchmarkConfig,
+    Cell,
     Grid,
     Tiers,
     load_config,
@@ -20,16 +23,52 @@ def _document(
     pack: str = '"finance"',
     edges: str = "[2, 5, 9]",
     mix: str = "[1, 3]",
-    num_sessions: str = "[4, 8]",
+    num_sessions: str | None = "[4, 8]",
+    **axes: str | None,
 ) -> str:
+    # A grid field given as None is left out of the text.
+    grid = {"num_sessions": num_sessions, **AXES, **axes}
     return (
         f"pack = {pack}\n"
         f"[tiers]\nedges = {edges}\nmix = {mix}\n"
-        f"[grid]\nnum_sessions = {num_sessions}\n"
+        "[grid]\n"
+        + "".join(
+            f"{field} = {value}\n"
+            for field, value in grid.items()
+            if value is not None
+        )
     )
 
 
+# The grid's fields beside num_sessions, as GOOD states them.
+AXES = {
+    "versions": "[1, 4]",
+    "mode": '["latest", "dated"]',
+    "lures": "[0, 2]",
+    "status": '["answerable", "absent"]',
+    "hops": "[1]",
+    "m": "3",
+}
 GOOD = _document()
+GOOD_GRID = Grid(
+    num_sessions=(4, 8),
+    versions=(1, 4),
+    mode=(Mode.LATEST, Mode.DATED),
+    lures=(0, 2),
+    status=(Status.ANSWERABLE, Status.ABSENT),
+    hops=(1,),
+    m=3,
+)
+
+# Three levels of num_sessions, and the levels the grid is designed with.
+FULL = _document(
+    num_sessions="[4, 8, 12]",
+    versions="[1, 2, 4]",
+    mode='["latest", "dated"]',
+    lures="[0, 1, 2]",
+    status='["answerable", "conflicting", "absent"]',
+    hops="[0, 1]",
+)
 
 
 def _refusal(text: str) -> str:
@@ -55,7 +94,50 @@ def test_a_text_gives_its_config() -> None:
     assert parse_config(GOOD) == BenchmarkConfig(
         pack="finance",
         tiers=Tiers(edges=(2, 5, 9), mix=(1, 3)),
-        grid=Grid(num_sessions=(4, 8)),
+        grid=GOOD_GRID,
+    )
+
+
+def test_every_level_of_every_axis_gives_324_cells() -> None:
+    assert len(parse_config(FULL).grid.cells()) == 324
+
+
+def test_cells_come_in_the_order_the_axes_and_their_levels_are_listed() -> None:
+    grid = parse_config(
+        _document(
+            num_sessions="[8, 4]",
+            versions="[4]",
+            mode='["dated", "latest"]',
+            lures="[2, 0]",
+            status='["absent"]',
+            hops="[1, 0]",
+        )
+    ).grid
+
+    # Every int field holds values the others don't, so a swap shows.
+    def cell(num_sessions: int, mode: Mode, lures: int, hops: int) -> Cell:
+        spec = ChallengeSpec(
+            versions=4, mode=mode, lures=lures, status=Status.ABSENT, hops=hops
+        )
+        return Cell(num_sessions=num_sessions, spec=spec)
+
+    assert grid.cells() == (
+        cell(8, Mode.DATED, 2, 1),
+        cell(8, Mode.DATED, 2, 0),
+        cell(8, Mode.DATED, 0, 1),
+        cell(8, Mode.DATED, 0, 0),
+        cell(8, Mode.LATEST, 2, 1),
+        cell(8, Mode.LATEST, 2, 0),
+        cell(8, Mode.LATEST, 0, 1),
+        cell(8, Mode.LATEST, 0, 0),
+        cell(4, Mode.DATED, 2, 1),
+        cell(4, Mode.DATED, 2, 0),
+        cell(4, Mode.DATED, 0, 1),
+        cell(4, Mode.DATED, 0, 0),
+        cell(4, Mode.LATEST, 2, 1),
+        cell(4, Mode.LATEST, 2, 0),
+        cell(4, Mode.LATEST, 0, 1),
+        cell(4, Mode.LATEST, 0, 0),
     )
 
 
@@ -64,10 +146,17 @@ def test_a_config_built_directly_is_checked_too() -> None:
         BenchmarkConfig(
             pack="lamps",
             tiers=Tiers(edges=(2, 5, 9), mix=(1, 3)),
-            grid=Grid(num_sessions=(6,)),
+            grid=replace(GOOD_GRID, num_sessions=(6,)),
         )
 
     assert refused.value.field == "grid.num_sessions"
+
+
+def test_a_grid_built_directly_is_checked_too() -> None:
+    with pytest.raises(BadConfig) as refused:
+        replace(GOOD_GRID, hops=(1, 1))
+
+    assert refused.value.field == "grid.hops"
 
 
 # The tiers check their own rules, as generation takes them without a config.
@@ -142,17 +231,86 @@ def test_levels_not_distinct_positive_multiples_of_the_mix_are_refused(
 
 
 @pytest.mark.parametrize(
+    ("field", "levels", "problem"),
+    [
+        ("versions", "[1, 3]", "unknown level 3"),
+        ("versions", "[0]", "unknown level 0"),
+        ("mode", '["latest", "sideways"]', "unknown level 'sideways'"),
+        ("lures", "[-1]", "unknown level -1"),
+        ("status", '["Answerable"]', "unknown level 'Answerable'"),
+        ("hops", "[0, 2]", "unknown level 2"),
+    ],
+    ids=[
+        "versions_between",
+        "versions_zero",
+        "mode",
+        "lures_negative",
+        "status_capitalised",
+        "hops_two",
+    ],
+)
+def test_an_unknown_level_is_refused(
+    field: str, levels: str, problem: str
+) -> None:
+    assert _refusal(_document(**{field: levels})) == f"grid.{field}: {problem}"
+
+
+@pytest.mark.parametrize(
+    "field", ["versions", "mode", "lures", "status", "hops"]
+)
+def test_an_axis_with_no_level_is_refused(field: str) -> None:
+    assert _refusal(_document(**{field: "[]"})) == (
+        f"grid.{field}: needs one or more levels"
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "levels"),
+    [
+        ("versions", "[1, 4, 1]"),
+        ("mode", '["dated", "dated"]'),
+        ("lures", "[2, 2]"),
+        ("status", '["absent", "answerable", "absent"]'),
+        ("hops", "[0, 0]"),
+    ],
+)
+def test_a_level_given_twice_is_refused(field: str, levels: str) -> None:
+    assert _refusal(_document(**{field: levels})) == (
+        f"grid.{field}: a level is repeated"
+    )
+
+
+def test_m_below_one_is_refused() -> None:
+    assert _refusal(_document(m="0")) == (
+        "grid.m: needs 1 or more tasks per cell"
+    )
+
+
+def test_one_task_per_cell_is_enough() -> None:
+    assert parse_config(_document(m="1")).grid.m == 1
+
+
+@pytest.mark.parametrize(
     ("text", "field"),
     [
         (GOOD.replace('pack = "finance"\n', ""), "pack"),
         (GOOD.replace("edges = [2, 5, 9]\n", ""), "tiers.edges"),
         (GOOD.replace("mix = [1, 3]\n", ""), "tiers.mix"),
-        (GOOD.replace("num_sessions = [4, 8]\n", ""), "grid.num_sessions"),
+        (_document(num_sessions=None), "grid.num_sessions"),
+        (_document(versions=None), "grid.versions"),
+        (_document(mode=None), "grid.mode"),
+        (_document(lures=None), "grid.lures"),
+        (_document(status=None), "grid.status"),
+        (_document(hops=None), "grid.hops"),
+        (_document(m=None), "grid.m"),
         (GOOD.split("[grid]")[0], "grid"),
-        ('pack = "finance"\n[grid]\nnum_sessions = [4]\n', "tiers"),
+        (
+            GOOD.replace("[tiers]\nedges = [2, 5, 9]\nmix = [1, 3]\n", ""),
+            "tiers",
+        ),
         # Every field is read before the tiers check their rules.
         (
-            _document(edges="[2, 9, 5]").replace("num_sessions = [4, 8]\n", ""),
+            _document(edges="[2, 9, 5]", num_sessions=None),
             "grid.num_sessions",
         ),
     ],
@@ -161,6 +319,12 @@ def test_levels_not_distinct_positive_multiples_of_the_mix_are_refused(
         "edges",
         "mix",
         "num_sessions",
+        "versions",
+        "mode",
+        "lures",
+        "status",
+        "hops",
+        "m",
         "grid",
         "tiers",
         "num_sessions_beside_bad_tiers",
@@ -178,7 +342,18 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         (_document(edges="[2.0, 5, 9]"), "tiers.edges"),
         (_document(mix="[true, 3]"), "tiers.mix"),
         (_document(num_sessions='["4"]'), "grid.num_sessions"),
-        ('pack = "finance"\ntiers = 3\n[grid]\nnum_sessions = [4]\n', "tiers"),
+        (_document(versions="[true]"), "grid.versions"),
+        (_document(mode="[1]"), "grid.mode"),
+        (_document(status='"absent"'), "grid.status"),
+        (_document(m="[3]"), "grid.m"),
+        (_document(m="3.0"), "grid.m"),
+        (_document(m="true"), "grid.m"),
+        (
+            GOOD.replace(
+                "[tiers]\nedges = [2, 5, 9]\nmix = [1, 3]\n", "tiers = 3\n"
+            ),
+            "tiers",
+        ),
         ("grid = []\n" + GOOD.split("[grid]")[0], "grid"),
     ],
     ids=[
@@ -187,6 +362,12 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         "edge_a_float",
         "share_a_bool",
         "level_text",
+        "versions_level_a_bool",
+        "mode_level_a_number",
+        "status_not_a_list",
+        "m_a_list",
+        "m_a_float",
+        "m_a_bool",
         "tiers_not_a_table",
         "grid_not_a_table",
     ],

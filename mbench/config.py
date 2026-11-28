@@ -1,10 +1,18 @@
 import tomllib
-from collections.abc import Mapping, Set
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass
-from itertools import pairwise
+from enum import StrEnum
+from itertools import pairwise, product
 from pathlib import Path
 from typing import Any
 
+from mbench.challenge.spec import (
+    KNOWN_HOPS,
+    KNOWN_VERSIONS,
+    ChallengeSpec,
+    Mode,
+    Status,
+)
 from mbench.packs.lookup import UnknownPack, check_pack_name
 
 
@@ -66,10 +74,87 @@ class Tiers:
 
 
 @dataclass(frozen=True)
+class Cell:
+    """One combination of the grid's axis levels."""
+
+    num_sessions: int
+    spec: ChallengeSpec
+
+
+@dataclass(frozen=True)
 class Grid:
-    """The levels of each axis a batch of scenarios is enumerated over."""
+    """The levels of each axis tasks are enumerated over, and tasks per cell."""
 
     num_sessions: tuple[int, ...]
+    versions: tuple[int, ...]
+    mode: tuple[Mode, ...]
+    lures: tuple[int, ...]
+    status: tuple[Status, ...]
+    hops: tuple[int, ...]
+    # The multiplier: how many tasks each cell gets in a run.
+    m: int
+
+    def __post_init__(self) -> None:
+        """Refuse an axis no cell could be enumerated from, and m below 1."""
+
+        for name, levels in self._axes().items():
+            field = f"grid.{name}"
+            if not levels:
+                raise BadConfig(field, "needs one or more levels")
+            if len(set(levels)) != len(levels):
+                raise BadConfig(field, "a level is repeated")
+
+        # num_sessions is checked against the tiers by the config, and the
+        # enumerations' levels are known by their type.
+        _known_levels(
+            "grid.versions", self.versions, KNOWN_VERSIONS.__contains__
+        )
+        _known_levels("grid.lures", self.lures, lambda level: level >= 0)
+        _known_levels("grid.hops", self.hops, KNOWN_HOPS.__contains__)
+
+        if self.m < 1:
+            raise BadConfig("grid.m", "needs 1 or more tasks per cell")
+
+    def cells(self) -> tuple[Cell, ...]:
+        """Every combination of levels once: axes and levels in listed order."""
+
+        rows = product(
+            self.num_sessions,
+            self.versions,
+            self.mode,
+            self.lures,
+            self.status,
+            self.hops,
+        )
+
+        return tuple(
+            Cell(
+                num_sessions, ChallengeSpec(versions, mode, lures, status, hops)
+            )
+            for num_sessions, versions, mode, lures, status, hops in rows
+        )
+
+    def _axes(self) -> dict[str, Sequence[object]]:
+        """Each axis's levels by its field name."""
+
+        return {
+            "num_sessions": self.num_sessions,
+            "versions": self.versions,
+            "mode": self.mode,
+            "lures": self.lures,
+            "status": self.status,
+            "hops": self.hops,
+        }
+
+
+def _known_levels(
+    field: str, levels: Sequence[int], known: Callable[[int], bool]
+) -> None:
+    """Refuse the first level the test says no cell can be built at."""
+
+    for level in levels:
+        if not known(level):
+            raise BadConfig(field, f"unknown level {level}")
 
 
 @dataclass(frozen=True)
@@ -84,11 +169,6 @@ class BenchmarkConfig:
         """Refuse numbers no scenario could be generated from."""
 
         levels = self.grid.num_sessions
-        if not levels:
-            raise BadConfig("grid.num_sessions", "needs one or more levels")
-        if len(set(levels)) != len(levels):
-            raise BadConfig("grid.num_sessions", "a level is repeated")
-
         if not all(self.tiers.splits(level) for level in levels):
             shares = sum(self.tiers.mix)
             raise BadConfig(
@@ -110,18 +190,36 @@ def parse_config(text: str) -> BenchmarkConfig:
     _only_known(document, "", {"pack", "tiers", "grid"})
 
     tiers = _table(document, "tiers", {"edges", "mix"})
-    grid = _table(document, "grid", {"num_sessions"})
+    grid = _table(
+        document,
+        "grid",
+        {"num_sessions", "versions", "mode", "lures", "status", "hops", "m"},
+    )
 
     pack = _pack_name(document, "pack")
     edges = _integers(tiers, "tiers.edges")
     mix = _integers(tiers, "tiers.mix")
     num_sessions = _integers(grid, "grid.num_sessions")
+    versions = _integers(grid, "grid.versions")
+    mode = _members(grid, "grid.mode", Mode)
+    lures = _integers(grid, "grid.lures")
+    status = _members(grid, "grid.status", Status)
+    hops = _integers(grid, "grid.hops")
+    m = _integer(grid, "grid.m")
 
-    # Every field is read and typed before Tiers checks its own rules.
+    # Every field is read and typed before Tiers and Grid check their rules.
     return BenchmarkConfig(
         pack=pack,
         tiers=Tiers(edges=edges, mix=mix),
-        grid=Grid(num_sessions=num_sessions),
+        grid=Grid(
+            num_sessions=num_sessions,
+            versions=versions,
+            mode=mode,
+            lures=lures,
+            status=status,
+            hops=hops,
+            m=m,
+        ),
     )
 
 
@@ -187,10 +285,45 @@ def _integers(table: Mapping[str, Any], field: str) -> tuple[int, ...]:
 
     value = _value(table, field)
 
-    # TOML's true and false read as Python bools, which are ints too.
-    if not isinstance(value, list) or not all(
-        isinstance(item, int) and not isinstance(item, bool) for item in value
-    ):
+    if not isinstance(value, list) or not all(map(_is_integer, value)):
         raise BadConfig(field, "must be a list of integers")
 
     return tuple(value)
+
+
+def _integer(table: Mapping[str, Any], field: str) -> int:
+    """A field holding one integer."""
+
+    value = _value(table, field)
+    if not _is_integer(value):
+        raise BadConfig(field, "must be an integer")
+
+    return int(value)
+
+
+def _is_integer(value: object) -> bool:
+    """Whether a TOML value is an integer."""
+
+    # TOML's true and false read as Python bools, which are ints too.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _members[E: StrEnum](
+    table: Mapping[str, Any], field: str, enumeration: type[E]
+) -> tuple[E, ...]:
+    """A field holding a list of an enumeration's values, by their names."""
+
+    value = _value(table, field)
+    if not isinstance(value, list) or not all(
+        isinstance(v, str) for v in value
+    ):
+        raise BadConfig(field, "must be a list of strings")
+
+    members: list[E] = []
+    for name in value:
+        try:
+            members.append(enumeration(name))
+        except ValueError:
+            raise BadConfig(field, f"unknown level {name!r}") from None
+
+    return tuple(members)

@@ -13,3 +13,17 @@ mix = [1, 2, 1]
 # Every level must be a positive multiple of the mix's sum, so each tier gets
 # a whole number of sessions.
 num_sessions = [8, 20, 32]
+# Value nodes on the held pair before the question. Only 1, 2 and 4 are
+# known: the dated position is first at 1, first or last at 2, and first,
+# middle or last at 4.
+versions = [1, 2, 4]
+# latest asks with no time; dated names the session of one version.
+mode = ["latest", "dated"]
+# Lookalikes of the named entity whose path ends on another value.
+lures = [0, 1, 2]
+# answerable, conflicting or absent: one value, a set of two, or none.
+status = ["answerable", "conflicting", "absent"]
+# Structural links from the named entity to the one holding the value: 0 or 1.
+hops = [0, 1]
+# Tasks per cell in a run.
+m = 3
