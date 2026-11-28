@@ -10,11 +10,15 @@ from mbench.challenge._merge import SlotKind as SlotKind
 from mbench.challenge._merge import SlotPoint as SlotPoint
 from mbench.challenge._partial_log import Placed
 from mbench.challenge._placement import place_top_up
-from mbench.challenge._recorder import Built, Recorder
+from mbench.challenge._recorder import Built
 from mbench.challenge._recorder import ConstructionReport as ConstructionReport
+from mbench.challenge._recorder import Recorder as Recorder
 from mbench.challenge._recorder import Stratum as Stratum
-from mbench.challenge._targets import Candidate, candidates, kept
+from mbench.challenge._targets import Candidate as Candidate
 from mbench.challenge._targets import FilterReason as FilterReason
+from mbench.challenge._targets import HeldPair as HeldPair
+from mbench.challenge._targets import candidates as candidates
+from mbench.challenge._targets import kept as kept
 from mbench.challenge.draw import (
     EvidencePosition,
     position_of,
@@ -105,7 +109,7 @@ def construct_challenge(
     recorder = Recorder()
 
     g_base = fold_trace(base.records, pack)
-    drawable = kept(candidates(base, g_base, pack), pack, spec, recorder)
+    drawable = kept(candidates(base, g_base, pack), spec, recorder)
     for target in drawable:
         if _needs_no_injection(target, spec):
             recorder.needs_no_injection()
@@ -114,7 +118,7 @@ def construct_challenge(
     sessions = max(base.sessions, default=0)
     order = stratified_order(
         drawable,
-        lambda target: (target.type, target.relation),
+        lambda target: (target.holder.type, target.holder.relation),
         lambda target: _drawn_position(target, g_base, sessions),
         fork_stream(task_seed, "target"),
     )
@@ -167,8 +171,9 @@ def _injected(
     if _needs_no_injection(target, spec):
         return Placed((), merge(base, ()))
 
-    # One top-up at most is built so far.
-    if len(target.chain) + 1 != spec.versions:
+    # One top-up at most is built so far: a limit of the builder, not of the
+    # candidate, so the filter doesn't refuse for it.
+    if len(target.holder.chain) + 1 != spec.versions:
         return None
 
     return place_top_up(base, pack, target, task_seed, recorder)
@@ -178,7 +183,7 @@ def _needs_no_injection(target: Candidate, spec: ChallengeSpec) -> bool:
     """Whether the backbone already gave the pair the cell's versions."""
 
     # Lures and status are not built yet, so versions are all a cell needs.
-    return len(target.chain) == spec.versions
+    return len(target.holder.chain) == spec.versions
 
 
 def _drawn_position(
@@ -188,7 +193,9 @@ def _drawn_position(
 
     # Top-ups can move gold later, so this only approximates the third
     # the challenge ends up in, which the report carries.
-    return position_of(g_base.occurred_in(target.chain[-1].id), sessions)
+    latest = target.holder.chain[-1]
+
+    return position_of(g_base.occurred_in(latest.id), sessions)
 
 
 def _refuse_unbuilt(spec: ChallengeSpec) -> None:
@@ -207,15 +214,15 @@ def _refuse_unbuilt(spec: ChallengeSpec) -> None:
 
 
 def _selector(target: Candidate, graph: Graph, pack: LoadedPack) -> Selector:
-    """The target's anchor, read off the graph, and the relation asked."""
+    """The named entity's anchor, read off the graph, and the relation asked."""
 
     # An anchor part is never extended, so its one value node is its value.
     values = {
-        part: graph.update_chain((target.entity, part))[-1].value
-        for part in pack.entity_types[target.type].anchor
+        part: graph.update_chain((target.named, part))[-1].value
+        for part in pack.entity_types[target.named_type].anchor
     }
 
-    return Selector(Anchor(target.type, values), target.relation)
+    return Selector(Anchor(target.named_type, values), target.holder.relation)
 
 
 def _gold(target: Candidate, g_noisy: Graph) -> ValueNode:
@@ -223,7 +230,7 @@ def _gold(target: Candidate, g_noisy: Graph) -> ValueNode:
 
     # Read off G_noisy, not the candidate's backbone chain, which injected
     # writes on the pair would leave behind.
-    (gold,) = g_noisy.latest((target.entity, target.relation))
+    (gold,) = g_noisy.latest((target.holder.entity, target.holder.relation))
 
     return gold
 

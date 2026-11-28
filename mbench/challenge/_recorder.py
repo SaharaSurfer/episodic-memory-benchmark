@@ -131,8 +131,8 @@ def _stratum(built: Built) -> Stratum:
     gold_session = built.g_noisy.occurred_in(built.gold.id)
 
     return Stratum(
-        built.target.type,
-        built.target.relation,
+        built.target.holder.type,
+        built.target.holder.relation,
         position_of(gold_session, sessions),
     )
 

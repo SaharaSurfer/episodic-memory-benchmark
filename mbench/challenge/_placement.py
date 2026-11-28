@@ -33,31 +33,29 @@ def place_top_up(
     # The one transition built so far: a MUTATE on the asked pair.
     assert step.transition is Transition.EXTEND
 
-    if not _written_by_some_mutate(pack, target):
-        return None
-
+    holder = target.holder
     slot = Slot(step.slot, 0)
     streams = _Streams(task_seed, slot, pack)
     # `Fresh`: no earlier version on the pair.
-    avoid = {target.relation: frozenset(node.value for node in target.chain)}
+    avoid = {holder.relation: frozenset(node.value for node in holder.chain)}
     partial = PartialMergedLog(base, pack, task_seed)
     last = partial.after_last_write(target)
 
     for point in _points(base, pack, last, streams.sampler):
         # A top-up is a dry run of one step, so each point opens its own.
         run = partial.dry_run()
-        entry = run.registry_at(point).entry(target.entity)
+        entry = run.registry_at(point).entry(holder.entity)
         if entry is None:
             continue
-        current = true_value(entry, target.relation)
+        current = true_value(entry, holder.relation)
         if current is None:
             continue
 
         # A fill holds only where it was drawn, so each point draws anew.
-        value = streams.factory.next_value(entry, target.relation, avoid)
+        value = streams.factory.next_value(entry, holder.relation, avoid)
         if isinstance(value, FillRefusal):
             continue
-        action = pack.action_for(target.type, target.relation, (current, value))
+        action = pack.action_for(holder.type, holder.relation, (current, value))
         if action is None:
             continue
         mirrored = _mirrored(pack, action, run.instance, streams.mirror)
@@ -69,7 +67,7 @@ def place_top_up(
             point.session,
             initiator,
             action.name,
-            referent=target.entity,
+            referent=holder.entity,
             # A status action writes the status it fixes, naming none.
             value=None if action.fixes is not None else value,
             source=source,
@@ -102,6 +100,9 @@ def _points(
 ) -> Iterator[SlotPoint]:
     """The slot points from the last write's on, in a seeded order."""
 
+    # From the last write's own session on, though the core refuses a
+    # second write there and the filter counts only later sessions: kept as
+    # it is so seeded placements don't move.
     after_write = [
         session for session in base.sessions if session >= last.session
     ]
@@ -118,17 +119,6 @@ def _points(
         ]
         stream.shuffle(points)
         yield from points
-
-
-def _written_by_some_mutate(pack: LoadedPack, target: Candidate) -> bool:
-    """Whether any MUTATE of the pack writes the target's pair."""
-
-    return any(
-        isinstance(action, MutateAction)
-        and action.referent_type == target.type
-        and action.relation == target.relation
-        for action in pack.action_types.values()
-    )
 
 
 def _mirrored(

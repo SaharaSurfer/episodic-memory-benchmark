@@ -4,6 +4,7 @@ from enum import StrEnum, auto
 from typing import NamedTuple
 
 from mbench.core.records.log import AcceptedCommand, Log
+from mbench.core.step_groups import record_seqs
 
 
 @dataclass(frozen=True, order=True)
@@ -113,18 +114,18 @@ class _Keyed(NamedTuple):
 def _keyed(base: Log, injections: Sequence[Injection]) -> Iterator[_Keyed]:
     """Every base command, then every injection, each with its sort key."""
 
-    # Per session, the base records counted so far.
-    counted: dict[int, int] = {}
+    # Per session, the seq the next base record would take.
+    following: dict[int, int] = {}
+    placed = zip(base.accepted, record_seqs(base), strict=True)
 
-    for order, accepted in enumerate(base.accepted):
+    for order, (accepted, seqs) in enumerate(placed):
         # A command with no record sorts where its next record would be.
-        session = (
-            accepted.records[0].session
-            if accepted.records
-            else accepted.command.session
-        )
-        seq = counted.get(session, 0)
-        counted[session] = seq + len(accepted.records)
+        if seqs is None:
+            session = accepted.command.session
+            seq = following.get(session, 0)
+        else:
+            session, seq = seqs.session, seqs.first
+            following[session] = seqs.last + 1
 
         yield _Keyed(_Key(session, seq, _BASE, order), accepted, Origin())
 

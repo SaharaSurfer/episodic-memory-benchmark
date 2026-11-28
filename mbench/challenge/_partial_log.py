@@ -10,7 +10,7 @@ from mbench.challenge._merge import (
     merge,
     merged_before,
 )
-from mbench.challenge._targets import Candidate
+from mbench.challenge._targets import Candidate, written_pairs
 from mbench.core.folds.registry import Registry, fold_world
 from mbench.core.legality.predicate import Refusal, decide
 from mbench.core.legality.replay import IllegalPosition, replay
@@ -22,7 +22,6 @@ from mbench.core.records.log import (
     InitEvent,
     IntentStep,
     Log,
-    MutateEvent,
 )
 from mbench.core.records.seeds import fork_seed
 from mbench.packs.spec import LoadedPack
@@ -71,12 +70,14 @@ class PartialMergedLog:
     def after_last_write(self, target: Candidate) -> SlotPoint:
         """The slot point just after the last command writing the pair."""
 
-        last = _last_base_write(self._base, target)
+        holder = target.holder
+        pair = (holder.entity, holder.relation)
+        last = holder.last_write
 
         # A new injection at an injection's point goes after it, so that
         # point is the one just after its write.
         for injection in self._kept:
-            if _writes(injection.accepted, target):
+            if pair in written_pairs(injection.accepted):
                 last = max(last, injection.point)
 
         return last
@@ -213,38 +214,6 @@ class DryRun:
                 f"{point} is before the previous step's, "
                 f"{self._injections[-1].point}"
             )
-
-
-def _last_base_write(base: Log, target: Candidate) -> SlotPoint:
-    """The point just after the base command last writing the pair."""
-
-    last: SlotPoint | None = None
-    # Per session, the base records counted so far.
-    counted: dict[int, int] = {}
-
-    for accepted in base.accepted:
-        if not accepted.records:
-            continue
-        session = accepted.records[0].session
-        counted[session] = counted.get(session, 0) + len(accepted.records)
-        if _writes(accepted, target):
-            last = SlotPoint(session, counted[session] - 1)
-
-    # A candidate's pair holds a value, so some base command wrote it.
-    assert last is not None, f"nothing in the base writes {target}"
-    return last
-
-
-def _writes(accepted: AcceptedCommand, target: Candidate) -> bool:
-    """Whether the command's event writes the target's pair."""
-
-    for record in accepted.records:
-        match record:
-            case InitEvent(new_id=entity) | MutateEvent(referent=entity):
-                if entity == target.entity and target.relation in record.writes:
-                    return True
-
-    return False
 
 
 def _highest_instance(base: Log) -> int:

@@ -1,13 +1,15 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum, auto
 from typing import TYPE_CHECKING
 
+from mbench.challenge._merge import SlotPoint
 from mbench.challenge.spec import ChallengeSpec
-from mbench.core.folds.graph import Graph, ValueNode
+from mbench.core.folds.graph import Graph, Pair, ValueNode
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import InitEvent, Log
-from mbench.packs.spec import LoadedPack
+from mbench.core.records.log import AcceptedCommand, InitEvent, Log, MutateEvent
+from mbench.core.step_groups import record_seqs
+from mbench.packs.spec import LoadedPack, MutateAction
 
 # Imported for types alone: the recorder reads this module's reasons.
 if TYPE_CHECKING:
@@ -20,19 +22,40 @@ class FilterReason(StrEnum):
     NOT_ASKABLE = auto()
     NOT_NAMEABLE = auto()
     TOO_MANY_VERSIONS = auto()
+    NO_ROOM_FOR_VERSIONS = auto()
     GOLD_REPEATS_VERSION = auto()
 
 
 @dataclass(frozen=True)
-class Candidate:
-    """A possible target at hops 0: the named entity, its pair's relation."""
+class HeldPair:
+    """The pair a candidate asks about, and what the backbone did to it."""
 
-    # The named entity, which at hops 0 also holds the value.
+    # The entity holding the value.
     entity: NodeId
     type: str
     relation: str
     # The backbone's value nodes on the pair, oldest first.
     chain: tuple[ValueNode, ...]
+    # The slot point just after the base command last writing the pair.
+    last_write: SlotPoint
+    # The base's sessions after the last write's, in order.
+    sessions_after: tuple[int, ...]
+    # Whether some MUTATE of the pack writes the pair.
+    writable: bool
+    # Whether a question may ask the relation.
+    askable: bool
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """A possible target: the entity a question names, and the pair held."""
+
+    named: NodeId
+    named_type: str
+    # Whether a question may name an entity of the type.
+    nameable: bool
+    # At hops 0, held by the named entity itself.
+    holder: HeldPair
 
 
 def candidates(
@@ -41,6 +64,7 @@ def candidates(
     """Every pair holding a value in G_base, by creation, then relation."""
 
     listed: list[Candidate] = []
+    last_writes = _last_writes(base)
 
     # The log's order is fixed before any draw, unlike the ids it allocated.
     for record in base.records:
@@ -48,19 +72,42 @@ def candidates(
             continue
 
         entity_type = pack.action_types[record.action_type].referent_type
-        for relation in pack.entity_types[entity_type].relations:
+        declared = pack.entity_types[entity_type]
+        for relation in declared.relations:
             chain = g_base.update_chain((record.new_id, relation))
-            if chain:
-                listed.append(
-                    Candidate(record.new_id, entity_type, relation, chain)
-                )
+            if not chain:
+                continue
+
+            last = last_writes[record.new_id, relation]
+            holder = HeldPair(
+                record.new_id,
+                entity_type,
+                relation,
+                chain,
+                last,
+                tuple(sorted(s for s in base.sessions if s > last.session)),
+                _writable(pack, entity_type, relation),
+                relation in declared.askable,
+            )
+            listed.append(
+                Candidate(record.new_id, entity_type, declared.nameable, holder)
+            )
 
     return tuple(listed)
 
 
+def written_pairs(accepted: AcceptedCommand) -> Iterator[Pair]:
+    """Every pair the command's events write."""
+
+    for record in accepted.records:
+        match record:
+            case InitEvent(new_id=entity) | MutateEvent(referent=entity):
+                for relation in record.writes:
+                    yield entity, relation
+
+
 def kept(
     listed: Sequence[Candidate],
-    pack: LoadedPack,
     spec: ChallengeSpec,
     recorder: "Recorder",
 ) -> tuple[Candidate, ...]:
@@ -69,7 +116,7 @@ def kept(
     passed: list[Candidate] = []
 
     for candidate in listed:
-        reason = _first_refusal(candidate, pack, spec)
+        reason = _first_refusal(candidate, spec)
         recorder.judged(reason)
         if reason is None:
             passed.append(candidate)
@@ -77,71 +124,113 @@ def kept(
     return tuple(passed)
 
 
+def _last_writes(base: Log) -> Mapping[Pair, SlotPoint]:
+    """Per pair the base writes, the point just after its last write."""
+
+    last: dict[Pair, SlotPoint] = {}
+
+    for accepted, seqs in zip(base.accepted, record_seqs(base), strict=True):
+        if seqs is None:
+            continue
+        for pair in written_pairs(accepted):
+            last[pair] = SlotPoint(seqs.session, seqs.last)
+
+    return last
+
+
+def _writable(pack: LoadedPack, entity_type: str, relation: str) -> bool:
+    """Whether any MUTATE of the pack writes the relation of the type."""
+
+    return any(
+        isinstance(action, MutateAction)
+        and action.referent_type == entity_type
+        and action.relation == relation
+        for action in pack.action_types.values()
+    )
+
+
 def _first_refusal(
-    candidate: Candidate, pack: LoadedPack, spec: ChallengeSpec
+    candidate: Candidate, spec: ChallengeSpec
 ) -> FilterReason | None:
     """The candidate's first failing filter row, or None if it is kept."""
 
     for row in _ROWS:
-        reason = row(candidate, pack, spec)
+        reason = row(candidate, spec)
         if reason is not None:
             return reason
 
     return None
 
 
-def _askable(
-    candidate: Candidate, pack: LoadedPack, spec: ChallengeSpec
-) -> FilterReason | None:
+def _askable(candidate: Candidate, spec: ChallengeSpec) -> FilterReason | None:
     """Refuse a relation no question may ask."""
 
-    askable = pack.entity_types[candidate.type].askable
-
-    return None if candidate.relation in askable else FilterReason.NOT_ASKABLE
+    return None if candidate.holder.askable else FilterReason.NOT_ASKABLE
 
 
-def _nameable(
-    candidate: Candidate, pack: LoadedPack, spec: ChallengeSpec
-) -> FilterReason | None:
+def _nameable(candidate: Candidate, spec: ChallengeSpec) -> FilterReason | None:
     """Refuse a named entity of a type no question may name."""
 
-    nameable = pack.entity_types[candidate.type].nameable
-
-    return None if nameable else FilterReason.NOT_NAMEABLE
+    return None if candidate.nameable else FilterReason.NOT_NAMEABLE
 
 
 def _versions_fit(
-    candidate: Candidate, pack: LoadedPack, spec: ChallengeSpec
+    candidate: Candidate, spec: ChallengeSpec
 ) -> FilterReason | None:
     """Refuse a pair the backbone already gave more values than the cell."""
 
     # Injection only adds values, so the cell can't be reached from above.
-    if len(candidate.chain) > spec.versions:
+    if len(candidate.holder.chain) > spec.versions:
         return FilterReason.TOO_MANY_VERSIONS
 
     return None
 
 
+def _room_for_versions(
+    candidate: Candidate, spec: ChallengeSpec
+) -> FilterReason | None:
+    """Refuse a short pair top-ups can't fill; the holder's liveness waits."""
+
+    holder = candidate.holder
+    missing = spec.versions - len(holder.chain)
+    # A pair meeting the cell needs no write, so nothing has to write it.
+    if missing <= 0:
+        return None
+
+    # The core refuses a second write on a pair in one session, so each
+    # missing version needs a session of its own after the last write.
+    # Whether the holder is still live to take them is read off the
+    # registry, which no row reads yet.
+    if not holder.writable or len(holder.sessions_after) < missing:
+        return FilterReason.NO_ROOM_FOR_VERSIONS
+
+    return None
+
+
 def _gold_fresh(
-    candidate: Candidate, pack: LoadedPack, spec: ChallengeSpec
+    candidate: Candidate, spec: ChallengeSpec
 ) -> FilterReason | None:
     """Refuse a backbone gold value that an older version also held."""
 
     # Short of the cell, gold is a top-up, which differs from every earlier
     # version by its recipe.
-    if len(candidate.chain) < spec.versions:
+    if len(candidate.holder.chain) < spec.versions:
         return None
 
-    *older, gold = candidate.chain
+    *older, gold = candidate.holder.chain
     if gold.value in {node.value for node in older}:
         return FilterReason.GOLD_REPEATS_VERSION
 
     return None
 
 
-type _Row = Callable[
-    [Candidate, LoadedPack, ChallengeSpec], FilterReason | None
-]
+type _Row = Callable[[Candidate, ChallengeSpec], FilterReason | None]
 
 # In the order a candidate is judged: its reason is the first row it fails.
-_ROWS: tuple[_Row, ...] = (_askable, _nameable, _versions_fit, _gold_fresh)
+_ROWS: tuple[_Row, ...] = (
+    _askable,
+    _nameable,
+    _versions_fit,
+    _room_for_versions,
+    _gold_fresh,
+)

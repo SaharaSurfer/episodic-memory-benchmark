@@ -19,6 +19,16 @@ class StepGroup:
     known_by: tuple[str, int] | None
 
 
+@dataclass(frozen=True)
+class RecordSeqs:
+    """Where a command's records sit: their session, first and last seq."""
+
+    session: int
+    # Sequence numbers count a session's records from 0, in log order.
+    first: int
+    last: int
+
+
 class _GroupKey(NamedTuple):
     """Which run of which step group an intent's command is part of."""
 
@@ -28,34 +38,49 @@ class _GroupKey(NamedTuple):
     known_by: tuple[str, int]
 
 
+def record_seqs(log: Log) -> tuple[RecordSeqs | None, ...]:
+    """Per accepted command, in order, where its records sit; None if none."""
+
+    seqs: list[RecordSeqs | None] = []
+    # Per session, the records counted so far.
+    counted: Counter[int] = Counter()
+
+    for accepted in log.accepted:
+        if not accepted.records:
+            seqs.append(None)
+            continue
+
+        session = accepted.records[0].session
+        first = counted[session]
+        counted[session] += len(accepted.records)
+        seqs.append(RecordSeqs(session, first, counted[session] - 1))
+
+    return tuple(seqs)
+
+
 def step_groups(log: Log, pack: LoadedPack) -> tuple[StepGroup, ...]:
     """The log's step groups in order, each one run of its commands."""
 
     groups: list[StepGroup] = []
     previous: _GroupKey | None = None
-    # Per session, the records counted so far.
-    counted: Counter[int] = Counter()
 
-    for accepted in log.accepted:
+    for accepted, seqs in zip(log.accepted, record_seqs(log), strict=True):
         # A command with no record leaves no place to insert around, but
         # still ends the group before it.
-        if not accepted.records:
+        if seqs is None:
             previous = None
             continue
 
-        session = accepted.records[0].session
-        counted[session] += len(accepted.records)
-        last = counted[session] - 1
-        key = _group_key(accepted, session, pack)
+        key = _group_key(accepted, seqs.session, pack)
 
         # Consecutive commands of one intent instance in one step group
         # merge, whatever their step numbers; a command with no intent step
         # never merges.
         if key is not None and key == previous:
-            groups[-1] = StepGroup(session, last, key.known_by)
+            groups[-1] = StepGroup(seqs.session, seqs.last, key.known_by)
         else:
             known_by = None if key is None else key.known_by
-            groups.append(StepGroup(session, last, known_by))
+            groups.append(StepGroup(seqs.session, seqs.last, known_by))
         previous = key
 
     return tuple(groups)

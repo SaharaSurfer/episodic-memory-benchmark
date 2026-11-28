@@ -22,6 +22,7 @@ from tests.packs.base.pack import (
     OBSERVATORY,
     REFOCUS_TELESCOPE,
     REPAIR_TELESCOPE,
+    RETIRE_TELESCOPE,
     RETURN_TELESCOPE,
     TELESCOPE,
 )
@@ -144,6 +145,19 @@ class Writer:
             session,
             ASTRONOMER.name,
             REPAIR_TELESCOPE,
+            referent=scope,
+        )
+        self._commit(command, step)
+
+    def retire(
+        self, scope: NodeId, session: int, step: IntentStep | None = None
+    ) -> None:
+        """Retire the telescope, which no move brings back."""
+
+        command = MutateCommand(
+            session,
+            ASTRONOMER.name,
+            RETIRE_TELESCOPE,
             referent=scope,
         )
         self._commit(command, step)

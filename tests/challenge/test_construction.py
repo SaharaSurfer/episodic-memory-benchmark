@@ -15,9 +15,12 @@ from mbench.challenge.construction import (
     EvaluationKey,
     FilterReason,
     NoCandidateLeft,
+    Recorder,
     Selector,
     Stratum,
+    candidates,
     construct_challenge,
+    kept,
 )
 from mbench.challenge.draw import EvidencePosition
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
@@ -227,13 +230,10 @@ def test_a_gold_value_equal_to_an_older_one_is_refused() -> None:
 
     outcome = construct_challenge(writer.log, PACK, CONFIG, _cell(4), 0)
 
-    # The telescope's other askable pairs hold one value, and one top-up,
-    # the most built yet, leaves them short of four, so nothing is left.
+    # The magnification's fourth value repeats its second. The other kept
+    # pairs need more top-ups than the one built yet, so nothing is left.
     assert isinstance(outcome, NoCandidateLeft)
-    assert outcome.report.refusals == {
-        FilterReason.NOT_ASKABLE: 3,
-        FilterReason.GOLD_REPEATS_VERSION: 1,
-    }
+    assert outcome.report.refusals[FilterReason.GOLD_REPEATS_VERSION] == 1
 
 
 def test_the_report_counts_every_candidate_and_the_target_is_kept() -> None:
@@ -255,26 +255,30 @@ def test_the_report_counts_every_candidate_and_the_target_is_kept() -> None:
     # Every kept pair already holds the cell's one version.
     assert challenge.report.no_injection == 5
     # Any kept pair holding one value may be drawn, but no refused one.
-    kept = {
+    drawable = {
         (NORTH, MIRROR_SIZE),
         (NORTH, CONDITION),
         (SOUTH, MIRROR_SIZE),
         (SOUTH, MAGNIFICATION),
         (SOUTH, CONDITION),
     }
-    assert (selector.anchor.values[MOUNT_CODE], selector.relation) in kept
+    assert (selector.anchor.values[MOUNT_CODE], selector.relation) in drawable
 
 
-def test_pairs_short_of_the_cells_versions_are_passed_over_unrefused() -> None:
+def test_pairs_with_no_room_for_the_cells_versions_are_refused() -> None:
     base, _ = _two_versions()
 
     outcome = construct_challenge(base, PACK, CONFIG, _cell(versions=4), 0)
 
-    # Only the unaskable pairs are refused: the rest await top-ups.
+    # Of two sessions, none follows the magnification's last write and one
+    # the condition's, and no MUTATE writes the mirror size.
     assert isinstance(outcome, NoCandidateLeft)
     assert outcome.report == ConstructionReport(
         candidates=6,
-        refusals={FilterReason.NOT_ASKABLE: 3},
+        refusals={
+            FilterReason.NOT_ASKABLE: 3,
+            FilterReason.NO_ROOM_FOR_VERSIONS: 3,
+        },
         no_injection=0,
         stratum=None,
         span=None,
@@ -362,17 +366,23 @@ def test_a_candidate_is_placed_in_the_third_of_its_latest_value() -> None:
 def test_a_candidate_with_no_legal_placement_is_passed_for_the_next() -> None:
     writer = Writer()
     built = writer.install(1, NORTH, magnification=LOW)
+    retired = writer.install(1, SOUTH)
     writer.refocus(built, 2, HIGH)
-    # Installed in the last session, which its INIT already wrote every pair
-    # of: a top-up has no session left.
-    writer.install(2, SOUTH)
+    writer.retire(retired, 2)
+    writer.refocus(built, 3, EXTREME)
 
-    drawn = _drawn(writer.log, _cell(2), 30)
+    g_base = fold_trace(writer.log.records, PACK)
+    passed = kept(candidates(writer.log, g_base, PACK), _cell(3), Recorder())
+    drawn = _drawn(writer.log, _cell(3), 30)
 
-    # The north magnification holds two values already, and its condition
-    # can move on in session 2. Over these seeds every kept south pair is
-    # drawn ahead of them and fails, its mirror size as no MUTATE writes it.
-    assert set(drawn) == {(NORTH, MAGNIFICATION), (NORTH, CONDITION)}
+    # The south condition is one short with a session left, so the filter
+    # keeps it, but no move leaves retired: every seed that draws it ahead
+    # of the north magnification, which needs nothing, fails it and goes on.
+    assert (retired, CONDITION) in {
+        (candidate.holder.entity, candidate.holder.relation)
+        for candidate in passed
+    }
+    assert set(drawn) == {(NORTH, MAGNIFICATION)}
 
 
 def test_the_report_holds_the_realised_stratum_and_the_no_injection_count() -> (

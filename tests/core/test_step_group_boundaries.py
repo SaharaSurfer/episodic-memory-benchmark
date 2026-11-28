@@ -11,7 +11,7 @@ from mbench.core.records.log import (
     Log,
     SessionRow,
 )
-from mbench.core.step_groups import boundaries
+from mbench.core.step_groups import RecordSeqs, boundaries, record_seqs
 from mbench.packs.declared import DROP, InitStep, Intent, MutateStep
 from tests.packs.base.behaviour import (
     CAMERA_ROLE,
@@ -173,3 +173,19 @@ def test_generated_step_groups_each_have_a_boundary_after_them() -> None:
     assert boundaries(base_log, PACK) == {
         1: (-1, sizes[0] + sizes[1] - 1, sum(sizes) - 1)
     }
+
+
+def test_each_command_has_the_seqs_of_its_first_and_last_record() -> None:
+    log = _log([_accepted(1, 3), _accepted(2, 1), _accepted(1, 2)], sessions=2)
+
+    assert record_seqs(log) == (
+        RecordSeqs(1, 0, 2),
+        RecordSeqs(2, 0, 0),
+        RecordSeqs(1, 3, 4),
+    )
+
+
+def test_a_command_with_no_record_has_no_seqs() -> None:
+    log = _log([_accepted(1, 1), _accepted(1, 0), _accepted(1, 1)])
+
+    assert record_seqs(log) == (RecordSeqs(1, 0, 0), None, RecordSeqs(1, 1, 1))
