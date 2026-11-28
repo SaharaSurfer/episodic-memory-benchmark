@@ -9,7 +9,8 @@ from mbench.challenge._merge import Origin as Origin
 from mbench.challenge._merge import Slot as Slot
 from mbench.challenge._merge import SlotKind as SlotKind
 from mbench.challenge._merge import SlotPoint as SlotPoint
-from mbench.challenge._placement import Placed, place_top_up
+from mbench.challenge._partial_log import Placed
+from mbench.challenge._placement import place_top_up
 from mbench.challenge._targets import Candidate, candidates, first_refusal
 from mbench.challenge._targets import FilterReason as FilterReason
 from mbench.challenge.draw import (
