@@ -5,15 +5,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from mbench.core.dates import DateConstraint, dating, feasible
-
-
-def chain(num_sessions: int) -> list[DateConstraint]:
-    """A gap of at least one day between each pair of consecutive sessions."""
-
-    return [
-        DateConstraint(earlier=session, later=session + 1, lower=1)
-        for session in range(1, num_sessions)
-    ]
+from tests.core.datings import chain, meets
 
 
 def test_no_constraints_are_feasible() -> None:
@@ -143,16 +135,6 @@ def small_constraints(draw: st.DrawFn) -> tuple[int, list[DateConstraint]]:
         )
 
     return num_sessions, constraints
-
-
-def meets(dates: tuple[int, ...], constraint: DateConstraint) -> bool:
-    """Whether dates, session 1's first, meet the constraint's bounds."""
-
-    gap = dates[constraint.later - 1] - dates[constraint.earlier - 1]
-
-    return constraint.lower <= gap and (
-        constraint.upper is None or gap <= constraint.upper
-    )
 
 
 @given(small_constraints())

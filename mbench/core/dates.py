@@ -40,11 +40,7 @@ def dating(
     first: one that meets most of the bounds already makes the search short.
     """
 
-    edges = [
-        edge
-        for constraint in constraints
-        for edge in _edges(num_sessions, constraint)
-    ]
+    edges = _all_edges(num_sessions, constraints)
 
     # Bellman-Ford from a virtual source with an edge to every session, which
     # the starting distances stand for: zero each, or the dating given. The
@@ -70,6 +66,18 @@ def dating(
     return None
 
 
+def _all_edges(
+    num_sessions: int, constraints: Iterable[DateConstraint]
+) -> list[_Edge]:
+    """Every constraint's edges in the distance graph."""
+
+    return [
+        edge
+        for constraint in constraints
+        for edge in _edges(num_sessions, constraint)
+    ]
+
+
 def _edges(num_sessions: int, constraint: DateConstraint) -> list[_Edge]:
     """One constraint's edges, raising if its sessions are out of order."""
 
@@ -86,6 +94,81 @@ def _edges(num_sessions: int, constraint: DateConstraint) -> list[_Edge]:
         edges.append((earlier, later, constraint.upper))
 
     return edges
+
+
+@dataclass(frozen=True)
+class DateBounds:
+    """The dates a session can still take: from earliest, to latest if any."""
+
+    earliest: int
+    latest: int | None
+
+
+def next_bounds(
+    num_sessions: int,
+    constraints: Iterable[DateConstraint],
+    fixed: Sequence[int],
+) -> DateBounds | None:
+    """The bounds of the session after those `fixed` dates; None if none."""
+
+    session = len(fixed) + 1
+    if not 2 <= session <= num_sessions:
+        raise ValueError(
+            f"{len(fixed)} fixed dates leave no session after them to bound "
+            f"among sessions 1 to {num_sessions}"
+        )
+
+    # Each fixed date pins its session's gap from session 1, and the sessions
+    # keep their order, so the next one is never before the last fixed one.
+    # A log's constraints already hold a gap of a day between sessions, so
+    # for them the order adds nothing and None is exactly `feasible` failing.
+    first = fixed[0]
+    pinned = [
+        *constraints,
+        *(
+            DateConstraint(earlier, earlier + 1, lower=0)
+            for earlier in range(1, num_sessions)
+        ),
+        *(
+            DateConstraint(1, later, lower=date - first, upper=date - first)
+            for later, date in enumerate(fixed[1:], start=2)
+        ),
+    ]
+    if not feasible(num_sessions, pinned):
+        return None
+
+    # An edge (start, end, weight) says end - start <= weight. So the
+    # shortest path from session 1 is how far after it a session can be, and
+    # the shortest path back to it how far before. With no negative cycle,
+    # any date between the two extends to a dating of every later session.
+    edges = _all_edges(num_sessions, pinned)
+    ahead = _shortest_paths(num_sessions, edges)
+    back = _shortest_paths(
+        num_sessions, [(end, start, weight) for start, end, weight in edges]
+    )
+
+    # The order edges always lead back to session 1.
+    latest = ahead.get(session)
+    return DateBounds(
+        earliest=first - back[session],
+        latest=None if latest is None else first + latest,
+    )
+
+
+def _shortest_paths(num_sessions: int, edges: list[_Edge]) -> dict[int, int]:
+    """Each session's shortest path from session 1, if it has one."""
+
+    # Bellman-Ford; the caller has ruled out a negative cycle, so a session's
+    # shortest path crosses at most num_sessions - 1 edges.
+    distance = {1: 0}
+    for _ in range(num_sessions - 1):
+        for start, end, weight in edges:
+            if start in distance and (
+                end not in distance or distance[start] + weight < distance[end]
+            ):
+                distance[end] = distance[start] + weight
+
+    return distance
 
 
 class _Offset(NamedTuple):
