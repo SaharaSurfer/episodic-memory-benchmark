@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 from hypothesis import event, given, settings
 
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
-from mbench.config import Tiers, parse_config
+from mbench.config import Cell, Tiers, parse_config
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import (
     Level,
@@ -16,11 +16,12 @@ from mbench.packs.spec import LoadedPack
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import GenerationReport
 from mbench.startup import Benchmark
-from mbench.task import TaskParameters
+from mbench.task import TaskParameters, task_parameters
 from mbench.task_builder import (
     RedrawReason,
     Task,
     UnfilledTask,
+    build_batch,
     build_task,
     generate_backbone,
 )
@@ -240,3 +241,34 @@ def test_real_generation_builds_a_task_on_a_redrawn_backbone() -> None:
     )
 
     assert any(isinstance(task, Task) and len(task.draws) > 1 for task in tasks)
+
+
+ONE_VERSION_CELL = Cell(8, replace(TWO_VERSIONS, versions=1))
+TWO_VERSIONS_CELL = Cell(8, TWO_VERSIONS)
+
+
+def test_a_batch_builds_each_cells_tasks_in_order() -> None:
+    generation = ScriptedGeneration([_one_candidate()])
+
+    tasks, _ = build_batch(
+        BENCHMARK, [TWO_VERSIONS_CELL, ONE_VERSION_CELL], 2, 7, generation
+    )
+
+    assert [task.parameters for task in tasks] == [
+        task_parameters(7, cell, index)
+        for cell in (TWO_VERSIONS_CELL, ONE_VERSION_CELL)
+        for index in range(2)
+    ]
+
+
+def test_an_unfilled_task_does_not_stop_the_batch() -> None:
+    # The first task's every draw has no candidate; the next tasks build.
+    generation = ScriptedGeneration(
+        [_no_candidate()] * CAP + [_one_candidate()]
+    )
+
+    tasks, log = build_batch(BENCHMARK, [TWO_VERSIONS_CELL], 3, 7, generation)
+
+    assert [type(task) for task in tasks] == [UnfilledTask, Task, Task]
+    assert len(log.records) == CAP - 1
+    assert {record.task for record in log.records} == {tasks[0].parameters}

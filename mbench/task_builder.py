@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum, auto
 
@@ -7,7 +7,7 @@ from mbench.challenge.construction import (
     ConstructionReport,
     construct_challenge,
 )
-from mbench.config import Tiers
+from mbench.config import Cell, Tiers
 from mbench.core.records.log import Log
 from mbench.core.records.seeds import fork_seed
 from mbench.core.regeneration_log import (
@@ -23,7 +23,7 @@ from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import GenerationReport
 from mbench.startup import Benchmark
-from mbench.task import TaskParameters
+from mbench.task import TaskParameters, task_parameters
 
 # Scenario generation as the task builder calls it: a key, never a cell.
 type ScenarioGeneration = Callable[
@@ -105,6 +105,30 @@ def build_task(
             return Task(parameters, base_log, outcome, tuple(draws))
 
     return UnfilledTask(parameters, tuple(draws))
+
+
+def build_batch(
+    benchmark: Benchmark,
+    cells: Iterable[Cell],
+    tasks_per_cell: int,
+    seed: int,
+    generation: ScenarioGeneration = generate_backbone,
+) -> tuple[tuple[Task | UnfilledTask, ...], RegenerationLog[TaskParameters]]:
+    """Each cell's tasks, cell by cell, and the batch's regeneration log."""
+
+    regeneration_log = RegenerationLog[TaskParameters]()
+    tasks = tuple(
+        build_task(
+            benchmark,
+            task_parameters(seed, cell, index),
+            regeneration_log,
+            generation,
+        )
+        for cell in cells
+        for index in range(tasks_per_cell)
+    )
+
+    return tasks, regeneration_log
 
 
 def _backbone_key(parameters: TaskParameters, draw: int) -> ScenarioKey:

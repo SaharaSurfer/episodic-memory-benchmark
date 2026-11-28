@@ -1,6 +1,11 @@
+from dataclasses import replace
+
+import pytest
+
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
+from mbench.config import Cell
 from mbench.scenario.key import ScenarioKey
-from mbench.task import TaskParameters
+from mbench.task import TaskParameters, task_parameters
 
 
 def _spec() -> ChallengeSpec:
@@ -28,3 +33,33 @@ def test_challenge_specs_with_equal_fields_are_one_value() -> None:
 
 def test_task_parameters_with_equal_fields_are_one_value() -> None:
     assert len({_parameters(), _parameters()}) == 1
+
+
+CELL = Cell(num_sessions=8, spec=_spec())
+OTHER_CELL = Cell(num_sessions=8, spec=replace(_spec(), lures=1))
+
+
+def test_a_tasks_parameters_hold_its_cell() -> None:
+    parameters = task_parameters(0, CELL, 0)
+
+    assert parameters.cell == CELL
+
+
+def test_equal_seed_cell_and_index_give_equal_parameters() -> None:
+    assert task_parameters(5, CELL, 2) == task_parameters(5, CELL, 2)
+
+
+# Each task starts on a history of its own, so no two tasks, in one cell or
+# two, share a backbone.
+@pytest.mark.parametrize(
+    "other",
+    [(6, CELL, 2), (5, OTHER_CELL, 2), (5, CELL, 3)],
+    ids=["seed", "cell", "index"],
+)
+def test_the_task_seed_and_first_backbone_follow_the_seed_cell_and_index(
+    other: tuple[int, Cell, int],
+) -> None:
+    parameters, others = task_parameters(5, CELL, 2), task_parameters(*other)
+
+    assert parameters.task_seed != others.task_seed
+    assert parameters.key != others.key

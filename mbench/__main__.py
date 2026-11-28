@@ -1,23 +1,43 @@
 import sys
-from argparse import ArgumentParser, ArgumentTypeError
-from collections.abc import Sequence
+from argparse import ArgumentParser, ArgumentTypeError, Namespace
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
-from mbench.config import BenchmarkConfig, Tiers
+from mbench import challenge_report
+from mbench.challenge.spec import ChallengeSpec
+from mbench.config import BenchmarkConfig, Cell, Grid, Tiers
 from mbench.packs.spec import LoadedPack
 from mbench.scenario.catalogue import Scenario, catalogue, render
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
-from mbench.startup import COMMITTED_CONFIG, BenchmarkLoadError, load_benchmark
+from mbench.startup import (
+    COMMITTED_CONFIG,
+    Benchmark,
+    BenchmarkLoadError,
+    load_benchmark,
+)
+from mbench.task_builder import build_batch
 
 DEFAULT_SEEDS = 10
+DEFAULT_TASKS = 1
+DEFAULT_SEED = 0
+
+CATALOGUE = "catalogue"
+CHALLENGE = "challenge"
+# The axes a cell option names, in the order a cell is written.
+AXES = ("num_sessions", "versions", "mode", "lures", "status", "hops")
+
+
+class CellError(ValueError):
+    """A cell option naming no cell of the config's grid."""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Print the catalogue report of a batch of backbones; the exit status."""
+    """Run the subcommand the arguments name; the exit status."""
 
-    options = _parser().parse_args(argv)
+    options = _parser().parse_args(_with_subcommand(argv))
     config_path: Path = options.config
 
     try:
@@ -25,14 +45,120 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BenchmarkLoadError as error:
         return _fail(str(error))
 
+    if options.subcommand == CHALLENGE:
+        return _challenge(benchmark, options)
+
+    return _catalogue(benchmark, options)
+
+
+def _with_subcommand(argv: Sequence[str] | None) -> list[str]:
+    """The arguments, led by the catalogue subcommand when none is named."""
+
+    args = list(sys.argv[1:] if argv is None else argv)
+
+    # The command took no subcommand before the challenge one, so its
+    # invocations still run.
+    if args[:1] in ([CATALOGUE], [CHALLENGE], ["-h"], ["--help"]):
+        return args
+
+    return [CATALOGUE, *args]
+
+
+def _catalogue(benchmark: Benchmark, options: Namespace) -> int:
+    """Print the catalogue report of a batch of backbones; the exit status."""
+
     config, pack = benchmark.config, benchmark.pack
     seeds = range(options.seeds)
     batch = [_scenario(key, pack, config.tiers) for key in _keys(config, seeds)]
 
-    print(_heading(config, seeds))
+    print(_catalogue_heading(config, seeds))
     print(render(catalogue(batch, pack)), end="")
 
     return 0
+
+
+def _challenge(benchmark: Benchmark, options: Namespace) -> int:
+    """Print the challenge report of a batch of tasks; the exit status."""
+
+    try:
+        cells = _cells(options.cell, benchmark.config.grid)
+    except CellError as error:
+        return _fail(str(error))
+
+    try:
+        tasks, regeneration_log = build_batch(
+            benchmark, cells, options.tasks, options.seed
+        )
+    except NotImplementedError as error:
+        # A cell construction can't build yet names its axis.
+        return _fail(f"challenge construction: {error}")
+
+    batch = [
+        (task.parameters, [draw.construction for draw in task.draws])
+        for task in tasks
+    ]
+    report = challenge_report.challenge_report(batch, regeneration_log)
+
+    print(
+        f"Pack {benchmark.config.pack!r}, seed {options.seed},"
+        f" {options.tasks} tasks per cell\n"
+    )
+    print(challenge_report.render(report), end="")
+
+    return 0
+
+
+def _cells(
+    options: Sequence[Mapping[str, str]] | None, grid: Grid
+) -> list[Cell]:
+    """The cells the options name, or the grid's first cell for none."""
+
+    first = grid.cells()[0]
+    if not options:
+        return [first]
+
+    cells = [_cell(levels, grid, first) for levels in options]
+
+    # A cell named twice would merge its tasks into one block.
+    for index, cell in enumerate(cells):
+        if cell in cells[:index]:
+            raise CellError(f"a cell is named twice: {options[index]}")
+
+    return cells
+
+
+def _cell(levels: Mapping[str, str], grid: Grid, first: Cell) -> Cell:
+    """The grid's cell with the named levels, the rest the first cell's."""
+
+    named: dict[str, Any] = {}
+    for axis in AXES:
+        known = getattr(grid, axis)
+        if axis not in levels:
+            named[axis] = _level_of(first, axis)
+            continue
+
+        # Each level is matched by how it is written, enumerations included.
+        matching = [level for level in known if str(level) == levels[axis]]
+        if not matching:
+            written = ", ".join(str(level) for level in known)
+            raise CellError(
+                f"{axis} = {levels[axis]} is not a level of the grid"
+                f" ({written})"
+            )
+        named[axis] = matching[0]
+
+    num_sessions = named.pop("num_sessions")
+
+    return Cell(num_sessions, ChallengeSpec(**named))
+
+
+def _level_of(cell: Cell, axis: str) -> object:
+    """A cell's level on the axis."""
+
+    if axis == "num_sessions":
+        return cell.num_sessions
+
+    return getattr(cell.spec, axis)
 
 
 def _keys(config: BenchmarkConfig, seeds: range) -> list[ScenarioKey]:
@@ -53,8 +179,8 @@ def _scenario(key: ScenarioKey, pack: LoadedPack, tiers: Tiers) -> Scenario:
     return key, base_log, report
 
 
-def _heading(config: BenchmarkConfig, seeds: range) -> str:
-    """The line saying which batch the report below measures."""
+def _catalogue_heading(config: BenchmarkConfig, seeds: range) -> str:
+    """The line saying which batch the catalogue report below measures."""
 
     levels = ", ".join(str(level) for level in config.grid.num_sessions)
 
@@ -65,21 +191,70 @@ def _heading(config: BenchmarkConfig, seeds: range) -> str:
 
 
 def _parser() -> ArgumentParser:
-    """The command's options."""
+    """The command's subcommands and their options."""
 
     parser = ArgumentParser(
         prog="python -m mbench",
         description=(
-            "Generate one backbone per (seed, num_sessions level) of the"
-            " benchmark config and print the catalogue report. Writes nothing."
+            "Measure the benchmark config's pack. Writes nothing. With no"
+            f" subcommand, runs {CATALOGUE}."
         ),
     )
-    parser.add_argument(
+    subcommands = parser.add_subparsers(dest="subcommand", required=True)
+
+    catalogue_parser = subcommands.add_parser(
+        CATALOGUE,
+        description=(
+            "Generate one backbone per (seed, num_sessions level) of the"
+            " benchmark config and print the catalogue report."
+        ),
+    )
+    catalogue_parser.add_argument(
         "--seeds",
         type=_positive,
         default=DEFAULT_SEEDS,
         help=f"how many seeds, from 0 (default {DEFAULT_SEEDS})",
     )
+    _config_option(catalogue_parser)
+
+    challenge_parser = subcommands.add_parser(
+        CHALLENGE,
+        description=(
+            "Build a batch of tasks for the chosen cells and print the"
+            " challenge report."
+        ),
+    )
+    challenge_parser.add_argument(
+        "--cell",
+        type=_assignments,
+        action="append",
+        metavar="AXIS=LEVEL[,AXIS=LEVEL...]",
+        help=(
+            "a cell to build, repeatable; an axis not named takes the grid's"
+            f" first level (axes: {', '.join(AXES)}; default: the grid's"
+            " first cell)"
+        ),
+    )
+    challenge_parser.add_argument(
+        "--tasks",
+        type=_positive,
+        default=DEFAULT_TASKS,
+        help=f"tasks per cell (default {DEFAULT_TASKS})",
+    )
+    challenge_parser.add_argument(
+        "--seed",
+        type=_whole,
+        default=DEFAULT_SEED,
+        help=f"the seed the task seeds fork from (default {DEFAULT_SEED})",
+    )
+    _config_option(challenge_parser)
+
+    return parser
+
+
+def _config_option(parser: ArgumentParser) -> None:
+    """Add the option naming the benchmark config."""
+
     parser.add_argument(
         "--config",
         type=Path,
@@ -87,22 +262,59 @@ def _parser() -> ArgumentParser:
         help="the benchmark config (default: the committed benchmark.toml)",
     )
 
-    return parser
+
+def _assignments(text: str) -> dict[str, str]:
+    """The axis levels a cell option names, read from the option."""
+
+    levels: dict[str, str] = {}
+
+    for part in text.split(","):
+        axis, equals, level = part.partition("=")
+        axis, level = axis.strip(), level.strip()
+        if not equals or not level:
+            raise ArgumentTypeError(f"needs AXIS=LEVEL: {part!r}")
+        if axis not in AXES:
+            raise ArgumentTypeError(
+                f"no axis {axis!r}; the axes are {', '.join(AXES)}"
+            )
+        if axis in levels:
+            raise ArgumentTypeError(f"{axis} is named twice: {text!r}")
+        levels[axis] = level
+
+    return levels
 
 
 def _positive(text: str) -> int:
     """A whole number of one or more, read from an option."""
 
-    try:
-        number = int(text)
-    except ValueError:
-        # Not a number reads as none, so both mistakes get the one message.
-        number = 0
+    number = _number(text)
 
     if number < 1:
         raise ArgumentTypeError(f"needs a whole number of 1 or more: {text!r}")
 
     return number
+
+
+def _whole(text: str) -> int:
+    """A whole number of zero or more, read from an option."""
+
+    number = _number(text)
+
+    if number < 0:
+        raise ArgumentTypeError(f"needs a whole number of 0 or more: {text!r}")
+
+    return number
+
+
+def _number(text: str) -> int:
+    """The whole number written, or -1 for anything else."""
+
+    try:
+        return int(text)
+    except ValueError:
+        # Not a number reads as below every bound, so both mistakes get the
+        # one message.
+        return -1
 
 
 def _fail(message: str) -> int:
