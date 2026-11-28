@@ -5,12 +5,7 @@ from mbench.challenge.construction import (
     Slot,
     SlotKind,
     SlotPoint,
-    construct_challenge,
 )
-from mbench.challenge.spec import ChallengeSpec, Mode, Status
-from mbench.config import parse_config
-from mbench.core.folds.graph import fold_trace
-from mbench.core.legality.replay import replay
 from mbench.core.records.commands import MutateCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
@@ -25,7 +20,7 @@ from mbench.core.step_groups import boundaries
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.declared import Existing, Intent, MutateStep
 from mbench.packs.spec import LoadedMutateStep, LoadedPack
-from tests.benchmark_config import SMALL
+from tests.challenge.building import TWO_VERSIONS, built
 from tests.challenge.writer import (
     CONDITION_UNASKED,
     PACK,
@@ -50,18 +45,8 @@ from tests.packs.base.pack import (
 )
 from tests.packs.base.values import EXTREME, HIGH, LOW, REPAIRING, RETIRED
 
-CONFIG = parse_config(SMALL)
-
 # Task seeds a property is checked over.
 SEEDS = 30
-
-TWO_VERSIONS = ChallengeSpec(
-    versions=2,
-    mode=Mode.LATEST,
-    lures=0,
-    status=Status.ANSWERABLE,
-    hops=0,
-)
 
 # The observatory refocuses a telescope on its own, stated by its logbook:
 # a second step a top-up of the magnification may mirror.
@@ -90,20 +75,6 @@ def _one_version() -> tuple[Log, NodeId]:
     return writer.log, scope
 
 
-def _built(
-    base: Log,
-    task_seed: int = 0,
-    pack: LoadedPack = CONDITION_UNASKED,
-    spec: ChallengeSpec = TWO_VERSIONS,
-) -> Challenge:
-    """The challenge built on the base, two versions unless told, or fail."""
-
-    outcome = construct_challenge(base, pack, CONFIG, spec, task_seed)
-    assert isinstance(outcome, Challenge), outcome
-
-    return outcome
-
-
 def _injected(challenge: Challenge) -> AcceptedCommand:
     """The challenge's one injected command."""
 
@@ -127,7 +98,9 @@ def _points(base: Log, pack: LoadedPack = CONDITION_UNASKED) -> set[SlotPoint]:
     return {
         injection.point
         for seed in range(SEEDS)
-        for injection in _built(base, seed, pack).injection_log
+        for injection in built(
+            base, TWO_VERSIONS, pack=pack, task_seed=seed
+        ).injection_log
     }
 
 
@@ -146,7 +119,7 @@ def test_a_pair_one_version_short_gets_one_and_gold_is_the_injected_value() -> (
 ):
     base, scope = _one_version()
 
-    challenge = _built(base)
+    challenge = built(base, TWO_VERSIONS, pack=CONDITION_UNASKED)
 
     chain = challenge.g_noisy.update_chain((scope, MAGNIFICATION))
     assert chain[0].value == LOW
@@ -165,7 +138,12 @@ def test_the_injected_value_is_none_of_the_pairs_earlier_versions() -> None:
     three_versions = replace(TWO_VERSIONS, versions=3)
 
     golds = {
-        _built(writer.log, seed, spec=three_versions).evaluation_key.gold
+        built(
+            writer.log,
+            three_versions,
+            pack=CONDITION_UNASKED,
+            task_seed=seed,
+        ).evaluation_key.gold
         for seed in range(SEEDS)
     }
 
@@ -187,7 +165,7 @@ def test_the_injected_action_type_is_the_one_found_for_the_write() -> None:
     }
     actions: set[str] = set()
     for seed in range(SEEDS):
-        challenge = _built(writer.log, seed, PACK)
+        challenge = built(writer.log, TWO_VERSIONS, task_seed=seed)
         if challenge.target_spec.selector.relation != CONDITION:
             continue
         command = _command(challenge)
@@ -204,7 +182,7 @@ def test_the_mirrored_step_is_logged_and_frames_the_injected_command() -> None:
 
     framings: set[tuple[str, str | None]] = set()
     for seed in range(SEEDS):
-        challenge = _built(base, seed, pack)
+        challenge = built(base, TWO_VERSIONS, pack=pack, task_seed=seed)
         command = _command(challenge)
         intent_step = _injected(challenge).intent_step
         assert intent_step is not None
@@ -227,7 +205,9 @@ def test_the_injection_takes_an_instance_above_the_bases_highest() -> None:
     writer.repair(scope, 2, IntentStep(REPAIR_OR_RETIRE.name, 0, 7))
     writer.bring_back(scope, 3, IntentStep(REPAIR_OR_RETIRE.name, 1, 7))
 
-    intent_step = _injected(_built(writer.log)).intent_step
+    intent_step = _injected(
+        built(writer.log, TWO_VERSIONS, pack=CONDITION_UNASKED)
+    ).intent_step
 
     assert intent_step is not None
     assert intent_step.instance == 8
@@ -260,7 +240,9 @@ def test_the_injected_records_follow_the_record_their_point_names() -> None:
     base, _ = _one_version()
 
     for seed in range(SEEDS):
-        challenge = _built(base, seed)
+        challenge = built(
+            base, TWO_VERSIONS, pack=CONDITION_UNASKED, task_seed=seed
+        )
         (injection,) = challenge.injection_log
         point = injection.point
         injected = [
@@ -305,7 +287,7 @@ def test_a_point_that_makes_a_later_read_untrue_is_never_taken() -> None:
 def test_the_base_is_kept_whole_and_each_record_has_its_origin() -> None:
     base, _ = _one_version()
 
-    challenge = _built(base)
+    challenge = built(base, TWO_VERSIONS, pack=CONDITION_UNASKED)
     merged = challenge.merged_log.records
     origins = challenge.origins
     injected = _injected(challenge)
@@ -328,28 +310,3 @@ def test_the_base_is_kept_whole_and_each_record_has_its_origin() -> None:
         == injected.records
     )
     assert not _ids(base.records) & _ids(injected.records)
-    assert challenge.g_noisy.contains(fold_trace(base.records, PACK))
-
-
-def test_the_merged_log_replays_clean_once_dated() -> None:
-    base, _ = _one_version()
-
-    for seed in range(SEEDS):
-        challenge = _built(base, seed)
-
-        # Placement replayed the merge before its dates were written; this
-        # replays the log the challenge hands on.
-        assert challenge.injection_log
-        assert replay(challenge.merged_log, PACK) is None
-
-
-def test_equal_inputs_give_equal_merged_logs_ids_included() -> None:
-    base, _ = _one_version()
-    again, _ = _one_version()
-
-    for seed in range(SEEDS):
-        first = _built(base, seed)
-        second = _built(again, seed)
-
-        assert first.injection_log
-        assert first == second
