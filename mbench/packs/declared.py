@@ -43,7 +43,7 @@ class Rel:
     """A relation of a type: its class, and the one MUTATE extending it."""
 
     cls: type[ValueClass]
-    # Read by questions, not by the core.
+    # Read by challenge construction and questions, not by the core.
     askable: bool = False
     # The name of the relation's only MUTATE, none for a chain of one value.
     extended_by: str | None = None

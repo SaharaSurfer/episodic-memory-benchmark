@@ -38,17 +38,26 @@ class EntityType:
     # Whether a question may name an entity of the type, apart from anchoring
     # it: a type may be anchored so a hop can mention it, yet never named.
     nameable: bool = False
+    # The relations whose value a question may ask.
+    askable: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
-        """Hold the tables read-only, and refuse an anchor it cannot check."""
+        """Hold the tables read-only, refuse names it lacks or can't check."""
 
         freeze_fields(self)
         object.__setattr__(self, "terminal", frozenset(self.terminal))
+        object.__setattr__(self, "askable", frozenset(self.askable))
 
         strays = set(self.anchor) - self.relations.keys()
         if strays:
             raise ValueError(
                 f"{self.name} anchors on relations it lacks: {sorted(strays)}"
+            )
+
+        lacking = self.askable - self.relations.keys()
+        if lacking:
+            raise ValueError(
+                f"{self.name} asks relations it lacks: {sorted(lacking)}"
             )
 
         # A named entity's anchor must tell lookalikes from one entity, which

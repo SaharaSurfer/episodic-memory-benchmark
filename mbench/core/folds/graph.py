@@ -136,6 +136,11 @@ class Graph:
             if self._occurred_in[node] == last
         )
 
+    def occurred_in(self, node: NodeId) -> int:
+        """The session the entity or value node entered the trace in."""
+
+        return self._occurred_in[node]
+
     def mentions(self, node: NodeId) -> frozenset[int]:
         """The later sessions that re-said the value node."""
 

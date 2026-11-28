@@ -1,5 +1,7 @@
 import warnings
 
+import pytest
+
 from mbench.core.folds.registry import Registry
 from mbench.core.legality.predicate import Refusal, decide
 from mbench.core.records.commands import InitCommand
@@ -107,7 +109,19 @@ def test_a_block_loads_as_its_entity_type() -> None:
         terminal=frozenset({RETIRED}),
         anchor=(MOUNT_CODE,),
         nameable=True,
+        askable=frozenset({MIRROR_SIZE, MAGNIFICATION, CONDITION}),
     )
+
+
+def test_an_askable_name_that_is_not_a_relation_of_the_type_is_refused() -> (
+    None
+):
+    with pytest.raises(ValueError, match="'x'"):
+        EntityType(
+            "BROKEN",
+            relations={CONDITION: Condition},
+            askable=frozenset({"x"}),
+        )
 
 
 # Only the INIT samplers have more than one entry, so only they show order.

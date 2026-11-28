@@ -54,6 +54,7 @@ def test_a_blocks_links_load_with_their_target_types() -> None:
         relations={MODEL: CameraModel, OPTICS: LensKind},
         links={MOUNTED_ON: frozenset({TELESCOPE})},
         anchor=(MODEL,),
+        askable=frozenset({OPTICS}),
     )
 
 

@@ -93,6 +93,9 @@ def _entity_type(block: TypeBlock, resolved: ResolvedPack) -> EntityType:
         links=block.links,
         anchor=block.anchor,
         nameable=block.nameable,
+        askable=frozenset(
+            name for name, rel in block.relations.items() if rel.askable
+        ),
     )
 
 

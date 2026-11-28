@@ -18,11 +18,13 @@ from mbench.packs.spec import (
 )
 from tests.dependency_rule import (
     ForbiddenImport,
+    Parameter,
     WrittenName,
     concrete_pack_imports,
     declared_names,
     declared_only_names,
     pack_names_written,
+    parameters_of_type,
     viewer_imports,
 )
 from tests.packs.base.pack import BASE_PACK, MIRROR_SIZES
@@ -223,6 +225,40 @@ def test_a_module_merely_named_like_the_viewer_is_not_reported(
     root = _package(tmp_path, "import tools.graph_viewers\n")
 
     assert viewer_imports(root) == []
+
+
+def test_no_function_of_challenge_construction_takes_a_scenario_key() -> None:
+    assert parameters_of_type(PACKAGE_ROOT, "challenge", "ScenarioKey") == []
+
+
+@pytest.mark.parametrize(
+    "signature",
+    [
+        "def build(key: ScenarioKey) -> None: ...",
+        "def build(key: 'ScenarioKey') -> None: ...",
+        "def build(*, key: scenario.key.ScenarioKey | None) -> None: ...",
+        "class Builder:\n    def build(self, key: ScenarioKey) -> None: ...",
+    ],
+    ids=["plain", "quoted", "dotted_keyword_only", "a_method"],
+)
+def test_a_parameter_typed_as_a_scenario_key_is_reported(
+    tmp_path: Path, signature: str
+) -> None:
+    root = _package(tmp_path, "")
+    _write(root, "challenge/build.py", signature + "\n")
+
+    assert parameters_of_type(root, "challenge", "ScenarioKey") == [
+        Parameter("mbench.challenge.build", "build", "key")
+    ]
+
+
+def test_a_scenario_key_outside_the_subpackage_is_not_reported(
+    tmp_path: Path,
+) -> None:
+    root = _package(tmp_path, "def build(key: ScenarioKey) -> None: ...\n")
+    _write(root, "challenge/build.py", "def build(seed: int) -> None: ...\n")
+
+    assert parameters_of_type(root, "challenge", "ScenarioKey") == []
 
 
 def test_every_kind_of_name_a_pack_declares_is_listed() -> None:

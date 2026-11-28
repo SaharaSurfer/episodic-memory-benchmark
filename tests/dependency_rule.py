@@ -114,6 +114,47 @@ def viewer_imports(package_root: Path) -> list[ForbiddenImport]:
     return forbidden
 
 
+class Parameter(NamedTuple):
+    module: str
+    function: str
+    parameter: str
+
+
+def parameters_of_type(
+    package_root: Path, subpackage: str, type_name: str
+) -> list[Parameter]:
+    """Function parameters in the subpackage whose annotation names the type."""
+
+    package = package_root.name
+    found: list[Parameter] = []
+
+    for path in sorted((package_root / subpackage).rglob("*.py")):
+        module, _ = _module_and_package(package, path.relative_to(package_root))
+        functions = (
+            node
+            for node in ast.walk(ast.parse(path.read_text()))
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        )
+
+        for function in functions:
+            arguments = function.args
+            parameters = [
+                *arguments.posonlyargs,
+                *arguments.args,
+                *arguments.kwonlyargs,
+                *filter(None, [arguments.vararg, arguments.kwarg]),
+            ]
+            # Read as text, so a quoted or dotted annotation counts too.
+            found.extend(
+                Parameter(module, function.name, argument.arg)
+                for argument in parameters
+                if argument.annotation is not None
+                and type_name in WORD.findall(ast.unparse(argument.annotation))
+            )
+
+    return found
+
+
 def _is_concrete_pack(package_root: Path, name: str) -> bool:
     """Whether `packs.<name>` is a subpackage that is not pack machinery."""
 
