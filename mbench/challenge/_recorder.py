@@ -5,6 +5,7 @@ from enum import Enum
 
 from mbench.challenge._dates import span
 from mbench.challenge._merge import Injection, SlotKind
+from mbench.challenge._refusals import PlacementRefusal
 from mbench.challenge._targets import Candidate, FilterReason
 from mbench.challenge.draw import EvidencePosition, position_of
 from mbench.core.folds.graph import Graph, ValueNode
@@ -48,6 +49,11 @@ class ConstructionReport:
     # In the order they happened; the task builder writes each to the
     # regeneration log with the task.
     retries: tuple[Retry, ...] = ()
+    # Every refused placement of an injected step, over every candidate
+    # placed, counted by reason.
+    placement_refusals: Mapping[PlacementRefusal, int] = field(
+        default_factory=dict
+    )
 
     def __post_init__(self) -> None:
         """Hold the counts read-only."""
@@ -79,6 +85,7 @@ class Recorder:
         self._judged: Counter[FilterReason | None] = Counter()
         self._no_injection = 0
         self._retries: list[Retry] = []
+        self._placement_refusals: Counter[PlacementRefusal] = Counter()
 
     def judged(self, reason: FilterReason | None) -> None:
         """A candidate the filter judged: refused for the reason, or kept."""
@@ -89,6 +96,11 @@ class Recorder:
         """A kept candidate that meets the cell with nothing injected."""
 
         self._no_injection += 1
+
+    def placement_refused(self, reason: PlacementRefusal) -> None:
+        """A placement of an injected step refused, for the reason."""
+
+        self._placement_refusals[reason] += 1
 
     def retried(
         self,
@@ -130,6 +142,7 @@ class Recorder:
             used_slots={} if built is None else _used_slots(built),
             unfinished_arcs=() if built is None else built.unfinished_arcs,
             retries=tuple(self._retries),
+            placement_refusals=Counter(self._placement_refusals),
         )
 
 

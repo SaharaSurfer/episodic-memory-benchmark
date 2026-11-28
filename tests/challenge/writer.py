@@ -290,3 +290,14 @@ def focal_length_backbone(*refits: int) -> tuple[Log, NodeId]:
         writer.read(other, session)
 
     return writer.log, scope
+
+
+def one_version_backbone() -> tuple[Log, NodeId]:
+    """A telescope set to low in session 1, then given a camera, repaired."""
+
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.attach(scope, 2)
+    writer.repair(scope, 3)
+
+    return writer.log, scope

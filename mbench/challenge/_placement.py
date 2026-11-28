@@ -2,14 +2,17 @@ import random
 from collections.abc import Iterator
 
 from mbench.challenge._merge import Slot, SlotPoint
+from mbench.challenge._mirrored import made_in, window_admits
 from mbench.challenge._partial_log import PartialMergedLog, Placed, Refused
 from mbench.challenge._recipes import TOP_UP, Transition
 from mbench.challenge._recorder import Recorder
-from mbench.challenge._targets import Candidate
+from mbench.challenge._refusals import PlacementRefusal
+from mbench.challenge._targets import Candidate, HeldPair
 from mbench.core.folds.registry import true_value
 from mbench.core.records.commands import MutateCommand
 from mbench.core.records.log import IntentStep, Log
 from mbench.core.records.seeds import fork_seed, fork_stream
+from mbench.core.regeneration_log import Level, Outcome
 from mbench.core.step_groups import boundaries
 from mbench.core.values.factory import Factory, FillRefusal
 from mbench.core.values.protocol import ValueClass
@@ -44,7 +47,14 @@ def place_top_ups(
     for index in range(count):
         slot = Slot(step.slot, index)
         value = _place_top_up(
-            partial, base, pack, target, frozenset(earlier), slot, task_seed
+            partial,
+            base,
+            pack,
+            target,
+            frozenset(earlier),
+            slot,
+            task_seed,
+            recorder,
         )
         if value is None:
             return None
@@ -61,6 +71,7 @@ def _place_top_up(
     earlier: frozenset[ValueClass],
     slot: Slot,
     task_seed: int,
+    recorder: Recorder,
 ) -> ValueClass | None:
     """One more version kept on the partial log: its value; None if none."""
 
@@ -68,8 +79,10 @@ def _place_top_up(
     streams = _Streams(task_seed, slot, pack)
     avoid = {holder.relation: earlier}
     last = partial.after_last_write(target)
+    made = made_in(base, holder.entity)
+    refused: list[PlacementRefusal] = []
 
-    for point in _points(base, pack, last, streams.sampler):
+    for point in _points(base, pack, holder, last, streams.sampler):
         # A top-up is a dry run of one step, so each point opens its own.
         run = partial.dry_run()
         entry = run.registry_at(point).entry(holder.entity)
@@ -86,7 +99,10 @@ def _place_top_up(
         action = pack.action_for(holder.type, holder.relation, (current, value))
         if action is None:
             continue
-        mirrored = _mirrored(pack, action, run.instance, streams.mirror)
+        # A point no step using the action may land at is not offered.
+        mirrored = _mirror(
+            pack, action, run.instance, made, point.session, streams.mirror
+        )
         if mirrored is None:
             continue
         intent_step, initiator, source = mirrored
@@ -100,15 +116,41 @@ def _place_top_up(
             value=None if action.fixes is not None else value,
             source=source,
         )
-        # A retry is told to the recorder; none is yet, so a refused point
-        # is passed over unlogged.
-        if isinstance(run.step(point, slot, command, intent_step), Refused):
+        outcome = run.step(point, slot, command, intent_step)
+        if isinstance(outcome, Refused):
+            recorder.placement_refused(outcome.reason)
+            refused.append(outcome.reason)
             continue
 
         partial.keep(run)
+        _retried(recorder, refused, placed=True)
         return value
 
+    # The step is bound to the target's pair, so with no point left the
+    # candidate fails. Each try is either refused or kept, so a slot with no
+    # refusal reached no check.
+    if not refused:
+        recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
+    _retried(recorder, refused, placed=False)
+
     return None
+
+
+def _retried(
+    recorder: Recorder, refused: list[PlacementRefusal], placed: bool
+) -> None:
+    """Each refused try as a retry in another session or position."""
+
+    for index, reason in enumerate(refused):
+        # A retry succeeds if the try after it is kept: only the last can.
+        succeeded = placed and index == len(refused) - 1
+        recorder.retried(
+            Level.SESSION,
+            reason,
+            Outcome.SUCCEEDED if succeeded else Outcome.FAILED,
+            # Another point moves the injection, which the challenge holds.
+            changes_content=True,
+        )
 
 
 class _Streams:
@@ -124,41 +166,41 @@ class _Streams:
 
 
 def _points(
-    base: Log, pack: LoadedPack, last: SlotPoint, stream: random.Random
+    base: Log,
+    pack: LoadedPack,
+    holder: HeldPair,
+    last: SlotPoint,
+    stream: random.Random,
 ) -> Iterator[SlotPoint]:
-    """The slot points from the last write's on, in a seeded order."""
+    """The slot points the sampler offers after the last write, shuffled."""
 
-    # From the last write's own session on, though the core refuses a
-    # second write there and the filter counts only later sessions: kept as
-    # it is so seeded placements don't move.
-    after_write = [
-        session for session in base.sessions if session >= last.session
+    # A pair takes one write a session, and only a live entity is written.
+    sessions = [
+        session for session in holder.live_sessions if session > last.session
     ]
-    stream.shuffle(after_write)
+    stream.shuffle(sessions)
     groups = boundaries(base, pack)
 
     # Sessions in shuffled order; within one, its boundaries in shuffled
     # order, so the first legal one is drawn uniformly among the legal.
-    for session in after_write:
-        points = [
-            SlotPoint(session, after)
-            for after in groups[session]
-            if SlotPoint(session, after) >= last
-        ]
+    for session in sessions:
+        points = [SlotPoint(session, after) for after in groups[session]]
         stream.shuffle(points)
         yield from points
 
 
-def _mirrored(
+def _mirror(
     pack: LoadedPack,
     action: MutateAction,
     instance: int,
+    made: int,
+    session: int,
     stream: random.Random,
 ) -> tuple[IntentStep, str, str | None] | None:
-    """An intent step using the action, drawn: its step, initiator, source."""
+    """A step using the action that may land in the session, drawn."""
 
     steps = [
-        (IntentStep(intent.name, number, instance), step)
+        (intent_step, step)
         for intent in pack.intents.values()
         for number, top in enumerate(intent.steps)
         # A `one_of` is one step, whatever alternative ran.
@@ -170,6 +212,12 @@ def _mirrored(
         # A MUTATE has no links, so its ActionType is its whole shape.
         if isinstance(step, LoadedMutateStep)
         and step.action_type == action.name
+        and window_admits(
+            pack,
+            intent_step := IntentStep(intent.name, number, instance),
+            made,
+            session,
+        )
     ]
     if not steps:
         return None

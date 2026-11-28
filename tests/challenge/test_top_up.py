@@ -24,6 +24,8 @@ from mbench.core.values.protocol import ValueClass
 from mbench.packs.declared import Existing, Intent, MutateStep
 from mbench.packs.spec import LoadedMutateStep, LoadedPack
 from tests.challenge.building import (
+    SEEDS,
+    THREE_VERSIONS,
     TWO_VERSIONS,
     built,
     built_unless_placement_ran_out,
@@ -35,6 +37,7 @@ from tests.challenge.writer import (
     Writer,
     condition_unasked,
     focal_length_backbone,
+    one_version_backbone,
 )
 from tests.packs.base.behaviour import (
     LOGBOOK,
@@ -66,9 +69,6 @@ from tests.packs.base.values import (
     FocalLength,
 )
 
-# Task seeds a property is checked over.
-SEEDS = 30
-
 # The observatory refocuses a telescope on its own, stated by its logbook:
 # a second step a top-up of the magnification may mirror.
 OBSERVATORY_REFOCUS = Intent(
@@ -86,7 +86,6 @@ OBSERVATORY_REFOCUS = Intent(
 
 
 FOUR_VERSIONS = replace(TWO_VERSIONS, versions=4)
-THREE_VERSIONS = replace(TWO_VERSIONS, versions=3)
 
 
 def _millimetres(*lengths: int) -> list[FocalLength]:
@@ -127,17 +126,6 @@ def _topped_up_pair(challenge: Challenge) -> tuple[NodeId, str]:
     (pair,) = pairs
 
     return pair
-
-
-def _one_version() -> tuple[Log, NodeId]:
-    """A telescope set to low in session 1, then given a camera, repaired."""
-
-    writer = Writer()
-    scope = writer.install(1, magnification=LOW)
-    writer.attach(scope, 2)
-    writer.repair(scope, 3)
-
-    return writer.log, scope
 
 
 def _injected(challenge: Challenge) -> AcceptedCommand:
@@ -182,7 +170,7 @@ def _ids(records: tuple[object, ...]) -> set[NodeId]:
 def test_a_pair_one_version_short_gets_one_and_gold_is_the_injected_value() -> (
     None
 ):
-    base, scope = _one_version()
+    base, scope = one_version_backbone()
 
     challenge = built(base, TWO_VERSIONS, pack=CONDITION_UNASKED)
 
@@ -242,7 +230,7 @@ def test_the_injected_action_type_is_the_one_found_for_the_write() -> None:
 
 def test_the_mirrored_step_is_logged_and_frames_the_injected_command() -> None:
     pack = condition_unasked(with_intents(OBSERVATORY_REFOCUS))
-    base, _ = _one_version()
+    base, _ = one_version_backbone()
 
     framings: set[tuple[str, str | None]] = set()
     for seed in range(SEEDS):
@@ -301,7 +289,7 @@ def test_the_injection_sits_at_a_step_group_boundary() -> None:
 
 
 def test_a_point_in_the_session_that_wrote_the_pair_is_never_taken() -> None:
-    base, _ = _one_version()
+    base, _ = one_version_backbone()
 
     points = _points(base)
 
@@ -322,7 +310,7 @@ def test_a_point_that_makes_a_later_read_untrue_is_never_taken() -> None:
 
 
 def test_the_base_is_kept_whole_and_each_record_has_its_origin() -> None:
-    base, _ = _one_version()
+    base, _ = one_version_backbone()
 
     challenge = built(base, TWO_VERSIONS, pack=CONDITION_UNASKED)
     merged = challenge.merged_log.records
@@ -385,7 +373,7 @@ def test_each_injected_value_differs_from_the_earlier_top_ups() -> None:
 
 
 def test_each_top_up_is_placed_after_the_one_before_it() -> None:
-    base, _ = _one_version()
+    base, _ = one_version_backbone()
 
     sessions = []
     for seed in range(SEEDS):

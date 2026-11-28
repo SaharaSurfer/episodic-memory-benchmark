@@ -1,9 +1,21 @@
 import datetime
 import random
+from collections.abc import Sequence
 from dataclasses import replace
 
+from mbench.challenge import _mirrored
+from mbench.challenge._merge import Injection
 from mbench.config import DateRange
-from mbench.core.dates import DateBounds, feasible, log_constraints, next_bounds
+from mbench.core.dates import (
+    DateBounds,
+    DateConstraint,
+    PlannedStep,
+    feasible,
+    log_constraints,
+    next_bounds,
+    planned_constraints,
+)
+from mbench.core.records.commands import MutateCommand
 from mbench.core.records.log import Log, SessionRow
 from mbench.packs.spec import IdleRange, LoadedPack
 
@@ -16,10 +28,54 @@ class UndatableLog(RuntimeError):
     """
 
 
+def merged_constraints(
+    log: Log, injections: Sequence[Injection], pack: LoadedPack
+) -> list[DateConstraint]:
+    """Every bound the merged log's sessions must meet, its injections' too."""
+
+    # The log's own bounds find no step before an injection in its instance,
+    # so the ETA of a step it mirrors from later in an intent is added here.
+    planned = []
+    for injection in injections:
+        accepted = injection.accepted
+        mirrored = accepted.intent_step
+        eta = None if mirrored is None else _mirrored.eta(pack, mirrored)
+        if eta is None:
+            continue
+        # Only a MUTATE is injected yet, and it acts on its referent.
+        assert isinstance(accepted.command, MutateCommand)
+        referent = accepted.command.referent
+        planned.append(
+            PlannedStep(
+                eta,
+                _mirrored.made_in(log, referent),
+                injection.point.session,
+                referent,
+            )
+        )
+
+    return [*log_constraints(log, pack), *planned_constraints(log, planned)]
+
+
+def datable(
+    log: Log, injections: Sequence[Injection], pack: LoadedPack
+) -> bool:
+    """Whether the merged log's sessions can be dated to meet its bounds."""
+
+    # Sessions are numbered from 1, so the highest is the log's length.
+    sessions = max(log.sessions, default=0)
+
+    return feasible(sessions, merged_constraints(log, injections, pack))
+
+
 def dated(
-    log: Log, pack: LoadedPack, first_dates: DateRange, stream: random.Random
+    log: Log,
+    injections: Sequence[Injection],
+    pack: LoadedPack,
+    first_dates: DateRange,
+    stream: random.Random,
 ) -> Log:
-    """The log with a date on every session, each gap near the idle range."""
+    """The merged log with every session dated, each gap near the idle range."""
 
     # Sessions are numbered from 1, so the highest is the log's length.
     sessions = max(log.sessions, default=0)
@@ -30,7 +86,7 @@ def dated(
     if idle is None:
         raise ValueError("a pack with no idle range can't date its logs")
 
-    constraints = log_constraints(log, pack)
+    constraints = merged_constraints(log, injections, pack)
     if not feasible(sessions, constraints):
         raise UndatableLog(f"no dating of {sessions} sessions meets the log")
 

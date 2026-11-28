@@ -1,7 +1,7 @@
 import copy
 from dataclasses import dataclass, replace
-from enum import StrEnum, auto
 
+from mbench.challenge._dates import datable
 from mbench.challenge._merge import (
     Injection,
     Merged,
@@ -10,6 +10,7 @@ from mbench.challenge._merge import (
     merge,
     merged_before,
 )
+from mbench.challenge._refusals import PlacementRefusal
 from mbench.challenge._targets import Candidate, written_pairs
 from mbench.core.folds.registry import Registry, fold_world
 from mbench.core.legality.predicate import Refusal, decide
@@ -35,21 +36,21 @@ class Placed:
     merged: Merged
 
 
-class Check(StrEnum):
-    """A check a step of a dry run can be refused by, in the order run."""
-
-    # The core's predicate, on the registry at the step's slot point.
-    PREDICATE = auto()
-    # The core's replay of the whole merged log, the step in place.
-    DOWNSTREAM_REPLAY = auto()
-
-
 @dataclass(frozen=True)
 class Refused:
-    """Why a step was refused: the check, and the core's own detail."""
+    """Why a step was refused: the check's reason, and the core's detail."""
 
-    check: Check
-    detail: Refusal | IllegalPosition
+    reason: PlacementRefusal
+    # None for the dates, whose test says only that no dating is left.
+    detail: Refusal | IllegalPosition | None = None
+
+
+# The predicate's refusals with a reason of their own; any other is counted
+# as the predicate's.
+_PREDICATE_REASONS = {
+    Refusal.ANCHOR_SAME_ZONE: PlacementRefusal.ANCHOR_SAME_ZONE,
+    Refusal.IDENTIFIER_TAKEN: PlacementRefusal.IDENTIFIER_TAKEN,
+}
 
 
 class PartialMergedLog:
@@ -133,10 +134,22 @@ class PartialMergedLog:
 
         return decide(command, registry, self._pack, allocator)
 
-    def _replay(self, run: tuple[Injection, ...]) -> IllegalPosition | None:
-        """The first illegal position of the merged log with the run in it."""
+    def _check_merged(self, run: tuple[Injection, ...]) -> Refused | None:
+        """The merged log with the run in it, checked downstream and dated."""
 
-        return replay(merge(self._base, self._kept + run).log, self._pack)
+        injections = self._kept + run
+        log = merge(self._base, injections).log
+
+        # The predicate at the point passed; this re-checks every command
+        # after it, base and injected, and what each one stored.
+        illegal = replay(log, self._pack)
+        if illegal is not None:
+            return Refused(PlacementRefusal.DOWNSTREAM_REPLAY, illegal)
+
+        if not datable(log, injections, self._pack):
+            return Refused(PlacementRefusal.DATE_INFEASIBLE)
+
+        return None
 
 
 class DryRun:
@@ -181,7 +194,7 @@ class DryRun:
         command: Command,
         intent_step: IntentStep | None,
     ) -> Injection | Refused:
-        """The command checked at the point, in place and downstream."""
+        """The command checked at the point, downstream, and for its dates."""
 
         registry = self.registry_at(point)
 
@@ -189,16 +202,17 @@ class DryRun:
         allocator = copy.copy(self._allocator)
         outcome = self._partial._decide(command, registry, allocator)
         if isinstance(outcome, Refusal):
-            return Refused(Check.PREDICATE, outcome)
+            return Refused(
+                _PREDICATE_REASONS.get(outcome, PlacementRefusal.PREDICATE),
+                outcome,
+            )
 
         injection = Injection(
             point, slot, replace(outcome, intent_step=intent_step)
         )
-        # The predicate at the point passed; this re-checks every command
-        # after it, base and injected, and what each one stored.
-        illegal = self._partial._replay(self._injections + (injection,))
-        if illegal is not None:
-            return Refused(Check.DOWNSTREAM_REPLAY, illegal)
+        refused = self._partial._check_merged(self._injections + (injection,))
+        if refused is not None:
+            return refused
 
         self._injections += (injection,)
         self._allocator = allocator

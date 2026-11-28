@@ -14,6 +14,7 @@ from mbench.challenge._recorder import Built
 from mbench.challenge._recorder import ConstructionReport as ConstructionReport
 from mbench.challenge._recorder import Recorder as Recorder
 from mbench.challenge._recorder import Stratum as Stratum
+from mbench.challenge._refusals import PlacementRefusal as PlacementRefusal
 from mbench.challenge._targets import Candidate as Candidate
 from mbench.challenge._targets import FilterReason as FilterReason
 from mbench.challenge._targets import HeldPair as HeldPair
@@ -141,6 +142,7 @@ def construct_challenge(
         # merged log.
         dated_log = dated(
             merged.log,
+            injections,
             pack,
             config.challenge.first_date,
             fork_stream(task_seed, "dates"),

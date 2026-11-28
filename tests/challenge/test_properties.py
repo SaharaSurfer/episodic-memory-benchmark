@@ -17,14 +17,21 @@ from mbench.challenge.construction import (
 )
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import Cell
-from mbench.core.dates import log_constraints
+from mbench.core.dates import (
+    DateConstraint,
+    PlannedStep,
+    log_constraints,
+    planned_constraints,
+)
 from mbench.core.folds.graph import Pair, fold_trace
 from mbench.core.legality.replay import replay
-from mbench.core.records.log import IntentStep, Log, Record
+from mbench.core.records.commands import MutateCommand
+from mbench.core.records.ids import NodeId
+from mbench.core.records.log import InitEvent, IntentStep, Log, Record
 from mbench.core.step_groups import boundaries
 from mbench.packs.finance import PACK as FINANCE_PACK
 from mbench.packs.loader import load
-from mbench.packs.spec import LoadedPack
+from mbench.packs.spec import LoadedIntentStep, LoadedPack
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
@@ -212,6 +219,62 @@ def the_injections_at_a_point_follow_its_base_records_in_placement_order(
     assert found == expected
 
 
+def _made_in(log: Log) -> Mapping[NodeId, int]:
+    """Per entity the log made, the session of its INIT."""
+
+    return {
+        record.new_id: record.session
+        for record in log.records
+        if isinstance(record, InitEvent)
+    }
+
+
+def _mirrored_later_steps(
+    case: Case,
+) -> Iterator[tuple[int, MutateCommand, LoadedIntentStep]]:
+    """Per injection mirroring a later step: its session, command and step."""
+
+    for injection in case.challenge.injection_log:
+        mirrored = injection.accepted.intent_step
+        command = injection.accepted.command
+        assert isinstance(command, MutateCommand)
+        if mirrored is not None and mirrored.step > 0:
+            step = case.pack.intents[mirrored.intent].steps[mirrored.step]
+            yield injection.point.session, command, step
+
+
+def _injected_etas(case: Case) -> list[DateConstraint]:
+    """The ETAs the injections mirror, each from its entity's INIT."""
+
+    log = case.challenge.merged_log
+    made = _made_in(log)
+
+    return planned_constraints(
+        log,
+        [
+            PlannedStep(
+                step.eta, made[command.referent], session, command.referent
+            )
+            for session, command, step in _mirrored_later_steps(case)
+            if step.eta is not None
+        ],
+    )
+
+
+def every_injection_lands_in_its_mirrored_steps_window(case: Case) -> None:
+    made = _made_in(case.challenge.merged_log)
+
+    for session, command, step in _mirrored_later_steps(case):
+        start = made[command.referent]
+        # A later step with no window runs in the session of the one before.
+        window = step.window
+        if window is None:
+            assert session == start
+        else:
+            assert start + window.min_sessions <= session
+            assert session <= start + window.max_sessions
+
+
 def the_dates_meet_every_constraint(case: Case) -> None:
     log = case.challenge.merged_log
     dates = _dates(log)
@@ -224,7 +287,10 @@ def the_dates_meet_every_constraint(case: Case) -> None:
     assert all(earlier < later for earlier, later in pairwise(days))
     assert all(
         meets(days, constraint)
-        for constraint in log_constraints(log, case.pack)
+        for constraint in [
+            *log_constraints(log, case.pack),
+            *_injected_etas(case),
+        ]
     )
 
 
@@ -252,6 +318,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_pair_holds_exactly_the_cells_versions,
     every_injected_record_sits_at_a_step_group_boundary,
     the_injections_at_a_point_follow_its_base_records_in_placement_order,
+    every_injection_lands_in_its_mirrored_steps_window,
     the_dates_meet_every_constraint,
     the_target_spec_holds_no_field_of_the_evaluation_key,
 )
