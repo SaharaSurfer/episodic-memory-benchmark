@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from mbench.challenge._merge import Slot, SlotPoint
 from mbench.challenge._partial_log import PartialMergedLog, Placed, Refused
 from mbench.challenge._recipes import TOP_UP, Transition
+from mbench.challenge._recorder import Recorder
 from mbench.challenge._targets import Candidate
 from mbench.core.folds.registry import true_value
 from mbench.core.records.commands import MutateCommand
@@ -20,7 +21,11 @@ from mbench.packs.spec import (
 
 
 def place_top_up(
-    base: Log, pack: LoadedPack, target: Candidate, task_seed: int
+    base: Log,
+    pack: LoadedPack,
+    target: Candidate,
+    task_seed: int,
+    recorder: Recorder,
 ) -> Placed | None:
     """One more version on the target's pair, placed legally; None if none."""
 
@@ -69,6 +74,8 @@ def place_top_up(
             value=None if action.fixes is not None else value,
             source=source,
         )
+        # A retry is told to the recorder; none is yet, so a refused point
+        # is passed over unlogged.
         if isinstance(run.step(point, slot, command, intent_step), Refused):
             continue
 

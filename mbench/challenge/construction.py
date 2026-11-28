@@ -1,9 +1,8 @@
-from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 from mbench.challenge._dates import UndatableLog as UndatableLog
-from mbench.challenge._dates import dated, span
+from mbench.challenge._dates import dated
 from mbench.challenge._merge import Injection, merge
 from mbench.challenge._merge import Origin as Origin
 from mbench.challenge._merge import Slot as Slot
@@ -11,7 +10,10 @@ from mbench.challenge._merge import SlotKind as SlotKind
 from mbench.challenge._merge import SlotPoint as SlotPoint
 from mbench.challenge._partial_log import Placed
 from mbench.challenge._placement import place_top_up
-from mbench.challenge._targets import Candidate, candidates, first_refusal
+from mbench.challenge._recorder import Built, Recorder
+from mbench.challenge._recorder import ConstructionReport as ConstructionReport
+from mbench.challenge._recorder import Stratum as Stratum
+from mbench.challenge._targets import Candidate, candidates, kept
 from mbench.challenge._targets import FilterReason as FilterReason
 from mbench.challenge.draw import (
     EvidencePosition,
@@ -22,7 +24,7 @@ from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig
 from mbench.core.folds.graph import Graph, ValueNode, fold_trace
 from mbench.core.records.frozen import freeze_fields
-from mbench.core.records.log import IntentStep, Log
+from mbench.core.records.log import Log
 from mbench.core.records.seeds import fork_stream
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack
@@ -66,39 +68,6 @@ class EvaluationKey:
 
 
 @dataclass(frozen=True)
-class Stratum:
-    """What the draw balances a task over: its type's relation and third."""
-
-    type: str
-    relation: str
-    position: EvidencePosition
-
-
-@dataclass(frozen=True)
-class ConstructionReport:
-    """What one call logs, whether or not it built a challenge."""
-
-    # Every candidate listed on G_base, kept or refused.
-    candidates: int
-    refusals: Mapping[FilterReason, int]
-    # The kept candidates that already meet the cell with nothing injected.
-    no_injection: int
-    # The built challenge's, read off G_noisy; None if nothing was built.
-    stratum: Stratum | None
-    # The days from the first session's date to the last's; None if nothing
-    # was built.
-    span: int | None
-    # Per injected command, in placement order, the intent step it mirrored,
-    # numbered as the injection's own instance.
-    mirrored: tuple[IntentStep, ...] = ()
-
-    def __post_init__(self) -> None:
-        """Hold the refusal counts read-only."""
-
-        freeze_fields(self)
-
-
-@dataclass(frozen=True)
 class Challenge:
     """A target on a backbone, the history it is asked about, and its key."""
 
@@ -132,23 +101,19 @@ def construct_challenge(
 
     _refuse_unbuilt(spec)
 
+    # Told what happens as it happens, and read once, below.
+    recorder = Recorder()
+
     g_base = fold_trace(base.records, pack)
-    listed = candidates(base, g_base, pack)
-    reasons = {
-        candidate: first_refusal(candidate, pack, spec) for candidate in listed
-    }
-    kept = [
-        candidate for candidate, reason in reasons.items() if reason is None
-    ]
-    refusals = Counter(
-        reason for reason in reasons.values() if reason is not None
-    )
-    no_injection = sum(_needs_no_injection(target, spec) for target in kept)
+    drawable = kept(candidates(base, g_base, pack), pack, spec, recorder)
+    for target in drawable:
+        if _needs_no_injection(target, spec):
+            recorder.needs_no_injection()
 
     # Sessions are numbered from 1, so the highest is the scenario's length.
     sessions = max(base.sessions, default=0)
     order = stratified_order(
-        kept,
+        drawable,
         lambda target: (target.type, target.relation),
         lambda target: _drawn_position(target, g_base, sessions),
         fork_stream(task_seed, "target"),
@@ -157,18 +122,13 @@ def construct_challenge(
     for target in order:
         # A candidate that can't take the cell's versions fails, and the
         # draw goes on.
-        placed = _injected(base, pack, target, spec, task_seed)
+        placed = _injected(base, pack, target, spec, task_seed, recorder)
         if placed is None:
             continue
         injections, merged = placed.injections, placed.merged
 
         g_noisy = fold_trace(merged.log.records, pack)
         gold = _gold(target, g_noisy)
-        stratum = Stratum(
-            target.type,
-            target.relation,
-            position_of(g_noisy.occurred_in(gold.id), sessions),
-        )
 
         # Base and injected records are dated by one rule, once, on the
         # merged log.
@@ -186,29 +146,12 @@ def construct_challenge(
             merged_log=dated_log,
             origins=merged.origins,
             g_noisy=g_noisy,
-            report=ConstructionReport(
-                candidates=len(listed),
-                refusals=refusals,
-                no_injection=no_injection,
-                stratum=stratum,
-                span=span(dated_log),
-                mirrored=tuple(
-                    injection.accepted.intent_step
-                    for injection in injections
-                    if injection.accepted.intent_step is not None
-                ),
+            report=recorder.freeze(
+                Built(target, gold, injections, g_noisy, dated_log)
             ),
         )
 
-    return NoCandidateLeft(
-        ConstructionReport(
-            candidates=len(listed),
-            refusals=refusals,
-            no_injection=no_injection,
-            stratum=None,
-            span=None,
-        )
-    )
+    return NoCandidateLeft(recorder.freeze(None))
 
 
 def _injected(
@@ -217,6 +160,7 @@ def _injected(
     target: Candidate,
     spec: ChallengeSpec,
     task_seed: int,
+    recorder: Recorder,
 ) -> Placed | None:
     """What the target takes to reach the cell's versions; None if it can't."""
 
@@ -227,7 +171,7 @@ def _injected(
     if len(target.chain) + 1 != spec.versions:
         return None
 
-    return place_top_up(base, pack, target, task_seed)
+    return place_top_up(base, pack, target, task_seed, recorder)
 
 
 def _needs_no_injection(target: Candidate, spec: ChallengeSpec) -> bool:

@@ -1,15 +1,23 @@
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from enum import StrEnum, auto
 
 from hypothesis import event, given, settings
 
+from mbench.challenge.construction import (
+    Challenge,
+    NoCandidateLeft,
+    construct_challenge,
+)
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
-from mbench.config import Cell, Tiers, parse_config
+from mbench.config import BenchmarkConfig, Cell, Tiers, parse_config
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import (
     Level,
     Outcome,
     RegenerationLog,
+    RegenerationRecord,
+    Retry,
     Stage,
 )
 from mbench.packs.spec import LoadedPack
@@ -289,3 +297,62 @@ def test_an_unfilled_task_does_not_stop_the_batch() -> None:
     assert [type(task) for task in tasks] == [UnfilledTask, Task, Task]
     assert len(log.records) == CAP - 1
     assert {record.task for record in log.records} == {tasks[0].parameters}
+
+
+class ScriptedReason(StrEnum):
+    """Reasons construction does not give yet, one per scripted retry."""
+
+    FIRST = auto()
+    SECOND = auto()
+    THIRD = auto()
+
+
+def _retry(reason: ScriptedReason) -> Retry:
+    return Retry(
+        stage=Stage.CHALLENGE_CONSTRUCTION,
+        level=Level.SESSION,
+        reason=reason,
+        outcome=Outcome.FAILED,
+        changes_content=False,
+    )
+
+
+@dataclass
+class RetryingConstruction:
+    """Real construction, each call's report given the next scripted retries."""
+
+    retries: Sequence[tuple[Retry, ...]]
+    calls: int = 0
+
+    def __call__(
+        self,
+        base: Log,
+        pack: LoadedPack,
+        config: BenchmarkConfig,
+        spec: ChallengeSpec,
+        task_seed: int,
+    ) -> Challenge | NoCandidateLeft:
+        """The real outcome, its report holding this call's retries."""
+
+        outcome = construct_challenge(base, pack, config, spec, task_seed)
+        report = replace(outcome.report, retries=self.retries[self.calls])
+        self.calls += 1
+
+        return replace(outcome, report=report)
+
+
+def test_a_draws_retries_are_written_with_the_task_before_its_redraw() -> None:
+    generation = ScriptedGeneration([_no_candidate(), _one_candidate()])
+    first_draw = (_retry(ScriptedReason.FIRST), _retry(ScriptedReason.SECOND))
+    second_draw = (_retry(ScriptedReason.THIRD),)
+    construction = RetryingConstruction([first_draw, second_draw])
+    log = RegenerationLog[TaskParameters]()
+
+    build_task(BENCHMARK, PARAMETERS, log, generation, construction)
+
+    *written, redraw = log.records
+    assert written == [
+        RegenerationRecord.of(PARAMETERS, retry)
+        for retry in first_draw + second_draw
+    ]
+    assert redraw.stage is Stage.TASK_BUILDER

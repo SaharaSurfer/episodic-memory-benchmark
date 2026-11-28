@@ -1,12 +1,17 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum, auto
+from typing import TYPE_CHECKING
 
 from mbench.challenge.spec import ChallengeSpec
 from mbench.core.folds.graph import Graph, ValueNode
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import InitEvent, Log
 from mbench.packs.spec import LoadedPack
+
+# Imported for types alone: the recorder reads this module's reasons.
+if TYPE_CHECKING:
+    from mbench.challenge._recorder import Recorder
 
 
 class FilterReason(StrEnum):
@@ -53,7 +58,26 @@ def candidates(
     return tuple(listed)
 
 
-def first_refusal(
+def kept(
+    listed: Sequence[Candidate],
+    pack: LoadedPack,
+    spec: ChallengeSpec,
+    recorder: "Recorder",
+) -> tuple[Candidate, ...]:
+    """The candidates the filter keeps, in order, each judgement recorded."""
+
+    passed: list[Candidate] = []
+
+    for candidate in listed:
+        reason = _first_refusal(candidate, pack, spec)
+        recorder.judged(reason)
+        if reason is None:
+            passed.append(candidate)
+
+    return tuple(passed)
+
+
+def _first_refusal(
     candidate: Candidate, pack: LoadedPack, spec: ChallengeSpec
 ) -> FilterReason | None:
     """The candidate's first failing filter row, or None if it is kept."""

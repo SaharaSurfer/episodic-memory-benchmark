@@ -5,9 +5,11 @@ from enum import StrEnum, auto
 from mbench.challenge.construction import (
     Challenge,
     ConstructionReport,
+    NoCandidateLeft,
     construct_challenge,
 )
-from mbench.config import Cell, Tiers
+from mbench.challenge.spec import ChallengeSpec
+from mbench.config import BenchmarkConfig, Cell, Tiers
 from mbench.core.records.log import Log
 from mbench.core.records.seeds import fork_seed
 from mbench.core.regeneration_log import (
@@ -28,6 +30,13 @@ from mbench.task import TaskParameters, task_parameters
 # Scenario generation as the task builder calls it: a key, never a cell.
 type ScenarioGeneration = Callable[
     [ScenarioKey, LoadedPack, Tiers], tuple[Log, GenerationReport]
+]
+
+# Challenge construction as the task builder calls it: the cell's spec and
+# the task seed, never the key.
+type ChallengeConstruction = Callable[
+    [Log, LoadedPack, BenchmarkConfig, ChallengeSpec, int],
+    Challenge | NoCandidateLeft,
 ]
 
 
@@ -81,6 +90,7 @@ def build_task(
     parameters: TaskParameters,
     regeneration_log: RegenerationLog[TaskParameters],
     generation: ScenarioGeneration = generate_backbone,
+    construction: ChallengeConstruction = construct_challenge,
 ) -> Task | UnfilledTask:
     """The task the parameters decide, or unfilled once the cap is reached."""
 
@@ -92,12 +102,16 @@ def build_task(
         # seed reach challenge construction, so neither sees the other's half.
         key = _backbone_key(parameters, draw)
         base_log, report = generation(key, pack, config.tiers)
-        outcome = construct_challenge(
+        outcome = construction(
             base_log, pack, config, parameters.spec, parameters.task_seed
         )
         built = isinstance(outcome, Challenge)
         draws.append(BackboneDraw(report, outcome.report))
 
+        # The draw's construction retries happened before it was judged,
+        # so they come before its backbone record.
+        for retry in outcome.report.retries:
+            regeneration_log.add(RegenerationRecord.of(parameters, retry))
         if draw > 0:
             regeneration_log.add(_redraw_record(parameters, built))
 
@@ -113,6 +127,7 @@ def build_batch(
     tasks_per_cell: int,
     seed: int,
     generation: ScenarioGeneration = generate_backbone,
+    construction: ChallengeConstruction = construct_challenge,
 ) -> tuple[tuple[Task | UnfilledTask, ...], RegenerationLog[TaskParameters]]:
     """Each cell's tasks, cell by cell, and the batch's regeneration log."""
 
@@ -123,6 +138,7 @@ def build_batch(
             task_parameters(seed, cell, index),
             regeneration_log,
             generation,
+            construction,
         )
         for cell in cells
         for index in range(tasks_per_cell)

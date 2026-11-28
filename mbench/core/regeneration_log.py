@@ -33,10 +33,9 @@ class Outcome(StrEnum):
 
 
 @dataclass(frozen=True)
-class RegenerationRecord[Task]:
-    """One retry or rebuild: where it happened, why, and what it gave."""
+class Retry:
+    """One retry or rebuild as the stage saw it, before it names a task."""
 
-    task: Task
     stage: Stage
     level: Level
     # Each stage owns its reasons, so the core takes any enumeration's member.
@@ -46,6 +45,32 @@ class RegenerationRecord[Task]:
     # backbone), false when it changes only wording: only the true ones can
     # bias which tasks the dataset keeps.
     changes_content: bool
+
+
+@dataclass(frozen=True)
+class RegenerationRecord[Task]:
+    """One retry or rebuild: where it happened, why, and what it gave."""
+
+    task: Task
+    stage: Stage
+    level: Level
+    # As a Retry's fields.
+    reason: Enum
+    outcome: Outcome
+    changes_content: bool
+
+    @classmethod
+    def of(cls, task: Task, retry: Retry) -> "RegenerationRecord[Task]":
+        """The record of a retry, stamped with the task it happened in."""
+
+        return cls(
+            task=task,
+            stage=retry.stage,
+            level=retry.level,
+            reason=retry.reason,
+            outcome=retry.outcome,
+            changes_content=retry.changes_content,
+        )
 
 
 class RegenerationLog[Task]:
