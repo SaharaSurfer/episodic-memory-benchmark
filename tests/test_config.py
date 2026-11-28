@@ -32,6 +32,9 @@ def _document(
     num_sessions: str | None = "[4, 8]",
     first_date: str | None = FIRST_DATE,
     backbone_draws: str | None = "5",
+    update_slots: str | None = "8",
+    init_slots: str | None = "6",
+    double_disclosure_slots: str | None = "2",
     **axes: str | None,
 ) -> str:
     # A field given as None is left out of the text.
@@ -41,6 +44,9 @@ def _document(
         for field, value in (
             ("first_date", first_date),
             ("backbone_draws", backbone_draws),
+            ("update_slots", update_slots),
+            ("init_slots", init_slots),
+            ("double_disclosure_slots", double_disclosure_slots),
         )
         if value is not None
     )
@@ -79,6 +85,9 @@ GOOD_GRID = Grid(
 GOOD_CHALLENGE = ChallengeNumbers(
     first_date=DateRange(datetime.date(2025, 3, 1), datetime.date(2025, 3, 31)),
     backbone_draws=5,
+    update_slots=8,
+    init_slots=6,
+    double_disclosure_slots=2,
 )
 
 # Three levels of num_sessions, and the levels the grid is designed with.
@@ -328,10 +337,20 @@ def test_one_task_per_cell_is_enough() -> None:
         (_document(m=None), "grid.m"),
         (_document(first_date=None), "challenge.first_date"),
         (_document(backbone_draws=None), "challenge.backbone_draws"),
+        (_document(update_slots=None), "challenge.update_slots"),
+        (_document(init_slots=None), "challenge.init_slots"),
         (
-            _document(first_date=None, backbone_draws=None).replace(
-                "[challenge]\n", ""
-            ),
+            _document(double_disclosure_slots=None),
+            "challenge.double_disclosure_slots",
+        ),
+        (
+            _document(
+                first_date=None,
+                backbone_draws=None,
+                update_slots=None,
+                init_slots=None,
+                double_disclosure_slots=None,
+            ).replace("[challenge]\n", ""),
             "challenge",
         ),
         (GOOD.split("[grid]")[0], "grid"),
@@ -358,6 +377,9 @@ def test_one_task_per_cell_is_enough() -> None:
         "m",
         "first_date",
         "backbone_draws",
+        "update_slots",
+        "init_slots",
+        "double_disclosure_slots",
         "challenge",
         "grid",
         "tiers",
@@ -390,6 +412,7 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
             "challenge.first_date",
         ),
         (_document(backbone_draws="5.0"), "challenge.backbone_draws"),
+        (_document(update_slots="[8]"), "challenge.update_slots"),
         (
             GOOD.replace(
                 "[tiers]\nedges = [2, 5, 9]\nmix = [1, 3]\n", "tiers = 3\n"
@@ -415,6 +438,7 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         "first_date_numbers",
         "first_date_a_time",
         "backbone_draws_a_float",
+        "update_slots_a_list",
         "tiers_not_a_table",
         "grid_not_a_table",
     ],
@@ -473,3 +497,77 @@ def test_a_cap_of_one_backbone_draw_loads() -> None:
     config = parse_config(_document(backbone_draws="1"))
 
     assert config.challenge.backbone_draws == 1
+
+
+def test_the_slot_counts_load_per_kind() -> None:
+    config = parse_config(
+        _document(update_slots="9", init_slots="7", double_disclosure_slots="3")
+    )
+
+    assert (
+        config.challenge.update_slots,
+        config.challenge.init_slots,
+        config.challenge.double_disclosure_slots,
+    ) == (9, 7, 3)
+
+
+# GOOD's grid at its hardest is versions 4, lures 2 and hops 1. Updates:
+# three to reach four versions from one, plus one per lure. INITs: per lure,
+# one for the lure and one for its holder. A double disclosure only for a
+# conflicting status, which GOOD leaves out.
+CONFLICTING_TOO = '["answerable", "conflicting"]'
+
+
+@pytest.mark.parametrize(
+    ("text", "field", "least"),
+    [
+        (_document(update_slots="5"), "update_slots", 5),
+        (_document(init_slots="4"), "init_slots", 4),
+        (_document(double_disclosure_slots="0"), "double_disclosure_slots", 0),
+        (
+            _document(double_disclosure_slots="1", status=CONFLICTING_TOO),
+            "double_disclosure_slots",
+            1,
+        ),
+    ],
+    ids=[
+        "update",
+        "init",
+        "double_disclosure",
+        "double_disclosure_conflicting",
+    ],
+)
+def test_the_least_slot_counts_the_grids_cells_need_load(
+    text: str, field: str, least: int
+) -> None:
+    config = parse_config(text)
+
+    assert getattr(config.challenge, field) == least
+
+
+@pytest.mark.parametrize(
+    ("text", "field", "least"),
+    [
+        (_document(update_slots="4"), "update_slots", 5),
+        (_document(init_slots="3"), "init_slots", 4),
+        (
+            _document(double_disclosure_slots="0", status=CONFLICTING_TOO),
+            "double_disclosure_slots",
+            1,
+        ),
+    ],
+    ids=["update", "init", "double_disclosure"],
+)
+def test_slot_counts_below_what_a_cell_needs_are_refused(
+    text: str, field: str, least: int
+) -> None:
+    assert _refusal(text) == (
+        f"challenge.{field}: the grid's cells need {least} or more slots"
+    )
+
+
+def test_a_negative_slot_count_is_refused() -> None:
+    with pytest.raises(BadConfig) as refused:
+        replace(GOOD_CHALLENGE, init_slots=-1)
+
+    assert str(refused.value) == "challenge.init_slots: needs 0 or more slots"

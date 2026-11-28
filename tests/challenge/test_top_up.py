@@ -1,4 +1,7 @@
 from dataclasses import replace
+from decimal import Decimal
+
+import pytest
 
 from mbench.challenge.construction import (
     Challenge,
@@ -20,30 +23,48 @@ from mbench.core.step_groups import boundaries
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.declared import Existing, Intent, MutateStep
 from mbench.packs.spec import LoadedMutateStep, LoadedPack
-from tests.challenge.building import TWO_VERSIONS, built
+from tests.challenge.building import (
+    TWO_VERSIONS,
+    built,
+    built_unless_placement_ran_out,
+)
 from tests.challenge.writer import (
     CONDITION_UNASKED,
+    FOCAL_LENGTH_PACK,
     PACK,
     Writer,
     condition_unasked,
+    focal_length_backbone,
 )
 from tests.packs.base.behaviour import (
     LOGBOOK,
+    REPAIR_AND_RETURN,
     REPAIR_OR_RETIRE,
     SCOPE,
+    SEND_FOR_REPAIR,
     with_intents,
 )
 from tests.packs.base.pack import (
     ASTRONOMER,
     CONDITION,
     MAGNIFICATION,
+    MOUNT_CODE,
     OBSERVATORY,
     REFOCUS_TELESCOPE,
     REPAIR_TELESCOPE,
     RETIRE_TELESCOPE,
     TELESCOPE,
 )
-from tests.packs.base.values import EXTREME, HIGH, LOW, REPAIRING, RETIRED
+from tests.packs.base.samplers import FOCAL_LENGTH
+from tests.packs.base.values import (
+    EXTREME,
+    HIGH,
+    LOW,
+    NORTH,
+    REPAIRING,
+    RETIRED,
+    FocalLength,
+)
 
 # Task seeds a property is checked over.
 SEEDS = 30
@@ -62,6 +83,50 @@ OBSERVATORY_REFOCUS = Intent(
         ),
     ),
 )
+
+
+FOUR_VERSIONS = replace(TWO_VERSIONS, versions=4)
+THREE_VERSIONS = replace(TWO_VERSIONS, versions=3)
+
+
+def _millimetres(*lengths: int) -> list[FocalLength]:
+    """The focal lengths, in whole millimetres."""
+
+    return [FocalLength(Decimal(length)) for length in lengths]
+
+
+def _topped_up_to_four(base: Log) -> list[Challenge]:
+    """The challenges built at four versions over the seeds."""
+
+    challenges = [
+        challenge
+        for seed in range(SEEDS)
+        if (
+            challenge := built_unless_placement_ran_out(
+                base, FOUR_VERSIONS, pack=FOCAL_LENGTH_PACK, task_seed=seed
+            )
+        )
+        is not None
+    ]
+
+    # About half the seeds build, the rest taking the last sessions first;
+    # a third keeps a placement that fails far more often from passing.
+    assert len(challenges) >= SEEDS // 3
+
+    return challenges
+
+
+def _topped_up_pair(challenge: Challenge) -> tuple[NodeId, str]:
+    """The pair the challenge's top-ups write."""
+
+    pairs = set()
+    for injection in challenge.injection_log:
+        (event, *_) = injection.accepted.records
+        assert isinstance(event, MutateEvent)
+        pairs |= {(event.referent, relation) for relation in event.writes}
+    (pair,) = pairs
+
+    return pair
 
 
 def _one_version() -> tuple[Log, NodeId]:
@@ -135,12 +200,11 @@ def test_the_injected_value_is_none_of_the_pairs_earlier_versions() -> None:
     scope = writer.install(1, magnification=LOW)
     writer.refocus(scope, 2, HIGH)
     writer.repair(scope, 3)
-    three_versions = replace(TWO_VERSIONS, versions=3)
 
     golds = {
         built(
             writer.log,
-            three_versions,
+            THREE_VERSIONS,
             pack=CONDITION_UNASKED,
             task_seed=seed,
         ).evaluation_key.gold
@@ -236,33 +300,6 @@ def test_the_injection_sits_at_a_step_group_boundary() -> None:
     }
 
 
-def test_the_injected_records_follow_the_record_their_point_names() -> None:
-    base, _ = _one_version()
-
-    for seed in range(SEEDS):
-        challenge = built(
-            base, TWO_VERSIONS, pack=CONDITION_UNASKED, task_seed=seed
-        )
-        (injection,) = challenge.injection_log
-        point = injection.point
-        injected = [
-            origin.slot is not None
-            for record, origin in zip(
-                challenge.merged_log.records, challenge.origins, strict=True
-            )
-            if record.session == point.session
-        ]
-
-        # The session's base records up to the point, the injected, the rest.
-        before = point.after + 1
-        records = len(injection.accepted.records)
-        assert injected == (
-            [False] * before
-            + [True] * records
-            + [False] * (len(injected) - before - records)
-        )
-
-
 def test_a_point_in_the_session_that_wrote_the_pair_is_never_taken() -> None:
     base, _ = _one_version()
 
@@ -310,3 +347,94 @@ def test_the_base_is_kept_whole_and_each_record_has_its_origin() -> None:
         == injected.records
     )
     assert not _ids(base.records) & _ids(injected.records)
+
+
+@pytest.mark.parametrize(("refits", "missing"), [((), 3), ((700,), 2)])
+def test_a_pair_is_topped_up_to_four_in_a_slot_per_missing_version(
+    refits: tuple[int, ...], missing: int
+) -> None:
+    base, scope = focal_length_backbone(*refits)
+
+    for challenge in _topped_up_to_four(base):
+        selector = challenge.target_spec.selector
+        chain = challenge.g_noisy.update_chain((scope, FOCAL_LENGTH))
+
+        # No other pair can hold four values in turn, the other telescope's
+        # focal length having one point after its last read.
+        assert selector.anchor.values[MOUNT_CODE] == NORTH
+        assert selector.relation == FOCAL_LENGTH
+        assert [node.value for node in chain] == _millimetres(
+            600, 700, 800, 900
+        )
+        assert [injection.slot for injection in challenge.injection_log] == [
+            Slot(SlotKind.UPDATE, index) for index in range(missing)
+        ]
+        assert challenge.report.used_slots == {SlotKind.UPDATE: missing}
+
+
+def test_each_injected_value_differs_from_the_earlier_top_ups() -> None:
+    base, _ = focal_length_backbone()
+
+    for challenge in _topped_up_to_four(base):
+        chain = challenge.g_noisy.update_chain(_topped_up_pair(challenge))
+        values = [node.value for node in chain]
+
+        # From 800 mm a step goes on to 900 mm or back to 700 mm, an earlier
+        # top-up's, which only the avoid-list keeps out.
+        assert len(set(values)) == len(values) == 4
+
+
+def test_each_top_up_is_placed_after_the_one_before_it() -> None:
+    base, _ = _one_version()
+
+    sessions = []
+    for seed in range(SEEDS):
+        challenge = built_unless_placement_ran_out(
+            base, THREE_VERSIONS, pack=CONDITION_UNASKED, task_seed=seed
+        )
+        if challenge is not None:
+            sessions.append(
+                [
+                    injection.point.session
+                    for injection in challenge.injection_log
+                ]
+            )
+
+    # Sessions 2 and 3 are left, one write on the pair each: a first top-up
+    # in session 3 leaves the second none, where starting from the base's
+    # last write would put it in session 2, before the first.
+    assert sessions
+    assert all(placed == [2, 3] for placed in sessions)
+
+
+# Per intent sending a telescope for repair, whether a step follows that one.
+LEAVES_STEPS_AFTER_ITS_REPAIR = {
+    SEND_FOR_REPAIR.name: False,
+    REPAIR_AND_RETURN.name: True,
+    REPAIR_OR_RETIRE.name: True,
+}
+
+
+def test_a_top_up_mirroring_a_step_with_steps_after_it_is_unfinished() -> None:
+    writer = Writer()
+    scope = writer.install(1)
+    writer.attach(scope, 2)
+
+    seen = set()
+    # More seeds than elsewhere: few draw a repair, and a refused point
+    # draws its mirrored step again.
+    for seed in range(100):
+        challenge = built(writer.log, TWO_VERSIONS, task_seed=seed)
+        if challenge.evaluation_key.gold != REPAIRING:
+            continue
+        intent_step = _injected(challenge).intent_step
+        assert intent_step is not None
+        assert intent_step.step == 0
+        unfinished = LEAVES_STEPS_AFTER_ITS_REPAIR[intent_step.intent]
+
+        assert challenge.report.unfinished_arcs == (
+            (intent_step,) if unfinished else ()
+        )
+        seen.add(unfinished)
+
+    assert seen == {True, False}

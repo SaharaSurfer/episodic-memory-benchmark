@@ -36,3 +36,11 @@ first_date = [2020-01-01, 2024-12-31]
 # The most backbones drawn for one task: when none has a candidate left
 # for the cell, the task is reported unfilled.
 backbone_draws = 5
+# The injection slots every task gets, whatever its cell, per kind: what
+# the hardest cell needs plus the decoys every cell keeps. An update is a
+# MUTATE and its disclosure, 5 + 3; an INIT carries its disclosures, 4 + 2;
+# a double disclosure is a MUTATE stated by two sources, 1 + 1. Each must
+# hold what the grid's hardest cell needs, or the config is refused.
+update_slots = 8
+init_slots = 6
+double_disclosure_slots = 2

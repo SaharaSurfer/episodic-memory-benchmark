@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum, auto
@@ -5,7 +6,9 @@ from typing import TYPE_CHECKING
 
 from mbench.challenge._merge import SlotPoint
 from mbench.challenge.spec import ChallengeSpec
+from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import Graph, Pair, ValueNode
+from mbench.core.folds.registry import Liveness, Registry, fold_world, liveness
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent, Log, MutateEvent
 from mbench.core.step_groups import record_seqs
@@ -38,8 +41,9 @@ class HeldPair:
     chain: tuple[ValueNode, ...]
     # The slot point just after the base command last writing the pair.
     last_write: SlotPoint
-    # The base's sessions after the last write's, in order.
-    sessions_after: tuple[int, ...]
+    # The base's sessions after the last write's that the entity starts
+    # live, in order: the ones a top-up may take.
+    live_sessions: tuple[int, ...]
     # Whether some MUTATE of the pack writes the pair.
     writable: bool
     # Whether a question may ask the relation.
@@ -65,6 +69,7 @@ def candidates(
 
     listed: list[Candidate] = []
     last_writes = _last_writes(base)
+    starts_live = _starts_live(base, pack)
 
     # The log's order is fixed before any draw, unlike the ids it allocated.
     for record in base.records:
@@ -85,7 +90,11 @@ def candidates(
                 relation,
                 chain,
                 last,
-                tuple(sorted(s for s in base.sessions if s > last.session)),
+                tuple(
+                    session
+                    for session in starts_live[record.new_id]
+                    if session > last.session
+                ),
                 _writable(pack, entity_type, relation),
                 relation in declared.askable,
             )
@@ -109,6 +118,7 @@ def written_pairs(accepted: AcceptedCommand) -> Iterator[Pair]:
 def kept(
     listed: Sequence[Candidate],
     spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
     recorder: "Recorder",
 ) -> tuple[Candidate, ...]:
     """The candidates the filter keeps, in order, each judgement recorded."""
@@ -116,7 +126,7 @@ def kept(
     passed: list[Candidate] = []
 
     for candidate in listed:
-        reason = _first_refusal(candidate, spec)
+        reason = _first_refusal(candidate, spec, numbers)
         recorder.judged(reason)
         if reason is None:
             passed.append(candidate)
@@ -138,6 +148,28 @@ def _last_writes(base: Log) -> Mapping[Pair, SlotPoint]:
     return last
 
 
+def _starts_live(base: Log, pack: LoadedPack) -> Mapping[NodeId, list[int]]:
+    """Per entity of the base, the sessions it is live at the start of."""
+
+    live: dict[NodeId, list[int]] = defaultdict(list)
+    registry = Registry()
+    records = iter(base.records)
+    pending = next(records, None)
+
+    # The base's records run in session order, so each session's registry
+    # at its start is the one after every record of the sessions before.
+    for session in sorted(base.sessions):
+        while pending is not None and pending.session < session:
+            registry = fold_world((pending,), pack, registry)
+            pending = next(records, None)
+
+        for entry in registry.entries():
+            if liveness(entry, pack) is Liveness.LIVE:
+                live[entry.id].append(session)
+
+    return live
+
+
 def _writable(pack: LoadedPack, entity_type: str, relation: str) -> bool:
     """Whether any MUTATE of the pack writes the relation of the type."""
 
@@ -150,32 +182,36 @@ def _writable(pack: LoadedPack, entity_type: str, relation: str) -> bool:
 
 
 def _first_refusal(
-    candidate: Candidate, spec: ChallengeSpec
+    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
 ) -> FilterReason | None:
     """The candidate's first failing filter row, or None if it is kept."""
 
     for row in _ROWS:
-        reason = row(candidate, spec)
+        reason = row(candidate, spec, numbers)
         if reason is not None:
             return reason
 
     return None
 
 
-def _askable(candidate: Candidate, spec: ChallengeSpec) -> FilterReason | None:
+def _askable(
+    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+) -> FilterReason | None:
     """Refuse a relation no question may ask."""
 
     return None if candidate.holder.askable else FilterReason.NOT_ASKABLE
 
 
-def _nameable(candidate: Candidate, spec: ChallengeSpec) -> FilterReason | None:
+def _nameable(
+    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+) -> FilterReason | None:
     """Refuse a named entity of a type no question may name."""
 
     return None if candidate.nameable else FilterReason.NOT_NAMEABLE
 
 
 def _versions_fit(
-    candidate: Candidate, spec: ChallengeSpec
+    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
 ) -> FilterReason | None:
     """Refuse a pair the backbone already gave more values than the cell."""
 
@@ -187,9 +223,9 @@ def _versions_fit(
 
 
 def _room_for_versions(
-    candidate: Candidate, spec: ChallengeSpec
+    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
 ) -> FilterReason | None:
-    """Refuse a short pair top-ups can't fill; the holder's liveness waits."""
+    """Refuse a short pair the top-ups the budget holds can't fill."""
 
     holder = candidate.holder
     missing = spec.versions - len(holder.chain)
@@ -197,18 +233,22 @@ def _room_for_versions(
     if missing <= 0:
         return None
 
-    # The core refuses a second write on a pair in one session, so each
-    # missing version needs a session of its own after the last write.
-    # Whether the holder is still live to take them is read off the
-    # registry, which no row reads yet.
-    if not holder.writable or len(holder.sessions_after) < missing:
+    # Each missing version is a top-up filling an update slot. The core
+    # refuses a second write on a pair in one session, and any write on a
+    # terminal entity, so each also needs a session of its own after the
+    # last write that the holder starts live. A once relation takes none.
+    if (
+        not holder.writable
+        or missing > numbers.update_slots
+        or len(holder.live_sessions) < missing
+    ):
         return FilterReason.NO_ROOM_FOR_VERSIONS
 
     return None
 
 
 def _gold_fresh(
-    candidate: Candidate, spec: ChallengeSpec
+    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
 ) -> FilterReason | None:
     """Refuse a backbone gold value that an older version also held."""
 
@@ -224,7 +264,9 @@ def _gold_fresh(
     return None
 
 
-type _Row = Callable[[Candidate, ChallengeSpec], FilterReason | None]
+type _Row = Callable[
+    [Candidate, ChallengeSpec, ChallengeNumbers], FilterReason | None
+]
 
 # In the order a candidate is judged: its reason is the first row it fails.
 _ROWS: tuple[_Row, ...] = (

@@ -9,7 +9,7 @@ from mbench.challenge._merge import Slot as Slot
 from mbench.challenge._merge import SlotKind as SlotKind
 from mbench.challenge._merge import SlotPoint as SlotPoint
 from mbench.challenge._partial_log import Placed
-from mbench.challenge._placement import place_top_up
+from mbench.challenge._placement import place_top_ups
 from mbench.challenge._recorder import Built
 from mbench.challenge._recorder import ConstructionReport as ConstructionReport
 from mbench.challenge._recorder import Recorder as Recorder
@@ -27,8 +27,9 @@ from mbench.challenge.draw import (
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig
 from mbench.core.folds.graph import Graph, ValueNode, fold_trace
+from mbench.core.records.commands import MutateCommand
 from mbench.core.records.frozen import freeze_fields
-from mbench.core.records.log import Log
+from mbench.core.records.log import IntentStep, Log
 from mbench.core.records.seeds import fork_stream
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack
@@ -109,7 +110,9 @@ def construct_challenge(
     recorder = Recorder()
 
     g_base = fold_trace(base.records, pack)
-    drawable = kept(candidates(base, g_base, pack), spec, recorder)
+    drawable = kept(
+        candidates(base, g_base, pack), spec, config.challenge, recorder
+    )
     for target in drawable:
         if _needs_no_injection(target, spec):
             recorder.needs_no_injection()
@@ -151,7 +154,14 @@ def construct_challenge(
             origins=merged.origins,
             g_noisy=g_noisy,
             report=recorder.freeze(
-                Built(target, gold, injections, g_noisy, dated_log)
+                Built(
+                    target,
+                    gold,
+                    injections,
+                    _unfinished_arcs(injections, pack),
+                    g_noisy,
+                    dated_log,
+                )
             ),
         )
 
@@ -171,12 +181,27 @@ def _injected(
     if _needs_no_injection(target, spec):
         return Placed((), merge(base, ()))
 
-    # One top-up at most is built so far: a limit of the builder, not of the
-    # candidate, so the filter doesn't refuse for it.
-    if len(target.holder.chain) + 1 != spec.versions:
-        return None
+    # The filter kept only a pair short of the cell with the slots and the
+    # sessions its top-ups need.
+    missing = spec.versions - len(target.holder.chain)
 
-    return place_top_up(base, pack, target, task_seed, recorder)
+    return place_top_ups(base, pack, target, missing, task_seed, recorder)
+
+
+def _unfinished_arcs(
+    injections: tuple[Injection, ...], pack: LoadedPack
+) -> tuple[IntentStep, ...]:
+    """The mirrored steps of injected MUTATEs that leave their arc undone."""
+
+    # A MUTATE recipe carries no forced tail, which would write the pair
+    # again, so an arc with steps after the one mirrored stays unfinished.
+    return tuple(
+        step
+        for injection in injections
+        if isinstance(injection.accepted.command, MutateCommand)
+        and (step := injection.accepted.intent_step) is not None
+        and step.step < len(pack.intents[step.intent].steps) - 1
+    )
 
 
 def _needs_no_injection(target: Candidate, spec: ChallengeSpec) -> bool:

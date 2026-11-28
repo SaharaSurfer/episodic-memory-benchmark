@@ -1,14 +1,22 @@
+from collections.abc import Mapping
 from dataclasses import replace
+from decimal import Decimal
 
 from mbench.core.log_builder import LogBuilder
 from mbench.core.records.commands import InitCommand, MutateCommand, ReadCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.declared import Pack
+from mbench.core.values.samplers import Choice
+from mbench.packs.declared import Existing, Intent, MutateStep, Pack, Rel
 from mbench.packs.loader import load
 from mbench.packs.spec import InitAction, LoadedPack
-from tests.packs.base.behaviour import LOGBOOK, SYNTHETIC_PACK
+from tests.packs.base.behaviour import (
+    LOGBOOK,
+    SCOPE,
+    SYNTHETIC_PACK,
+    with_intents,
+)
 from tests.packs.base.pack import (
     ASTRONOMER,
     ATTACH_CAMERA,
@@ -26,11 +34,21 @@ from tests.packs.base.pack import (
     RETURN_TELESCOPE,
     TELESCOPE,
 )
+from tests.packs.base.samplers import (
+    FOCAL_LENGTH,
+    FOCAL_LENGTHS,
+    REFIT_TELESCOPE,
+    REFOCUS,
+    drawing_a_telescope_relation,
+    with_step_sampler,
+)
 from tests.packs.base.values import (
     LOW,
     NORTH,
     PINHOLE,
     SMALL,
+    SOUTH,
+    FocalLength,
     MountCode,
 )
 
@@ -57,6 +75,34 @@ def condition_unasked(pack: Pack = SYNTHETIC_PACK) -> LoadedPack:
 # MUTATE, so a cell met with no injection has no other way to be built.
 CONDITION_UNASKED = condition_unasked()
 
+# The astronomer refits a telescope to another focal length.
+REFIT = Intent(
+    "refit_telescope",
+    roles={SCOPE: Existing(TELESCOPE)},
+    steps=(
+        MutateStep(REFIT_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name),
+    ),
+)
+
+
+def _with_focal_length() -> Pack:
+    """The synthetic pack whose telescope also holds an asked focal length."""
+
+    first = drawing_a_telescope_relation(
+        FOCAL_LENGTH,
+        Rel(FocalLength, askable=True, extended_by=REFIT_TELESCOPE),
+        Choice((FOCAL_LENGTHS.at(0),)),
+    )
+    stepped = with_step_sampler(TELESCOPE, FOCAL_LENGTH, REFOCUS, pack=first)
+
+    return with_intents(REFIT, base=stepped)
+
+
+# A focal length starts at 600 mm and steps by 100 mm up to 900 mm: four
+# values a pair can hold in turn, where every other asked relation of the
+# synthetic pack holds three at most. Write it with `focal_length_writer`.
+FOCAL_LENGTH_PACK = load(_with_focal_length())
+
 
 class Writer:
     """A base log of the synthetic pack written by hand, every value named.
@@ -65,10 +111,18 @@ class Writer:
     scenario generation ran.
     """
 
-    def __init__(self) -> None:
-        """Start an empty log."""
+    def __init__(
+        self,
+        pack: LoadedPack = PACK,
+        # The values every install writes of the relations a pack beyond the
+        # synthetic one adds.
+        installs_with: Mapping[str, ValueClass] | None = None,
+    ) -> None:
+        """Start an empty log of the pack, the synthetic one by default."""
 
-        self._builder = LogBuilder(PACK, id_seed=0)
+        self._pack = pack
+        self._installs_with = dict(installs_with or {})
+        self._builder = LogBuilder(pack, id_seed=0)
 
     @property
     def log(self) -> Log:
@@ -85,13 +139,14 @@ class Writer:
     ) -> NodeId:
         """Install a telescope with a small mirror; return its id."""
 
-        action = PACK.action_types[INSTALL_TELESCOPE]
+        action = self._pack.action_types[INSTALL_TELESCOPE]
         assert isinstance(action, InitAction)
         writes = {
             **action.fixes,
             MOUNT_CODE: mount,
             MIRROR_SIZE: SMALL,
             MAGNIFICATION: magnification,
+            **self._installs_with,
         }
         command = InitCommand(
             session, ASTRONOMER.name, INSTALL_TELESCOPE, writes=writes
@@ -135,6 +190,20 @@ class Writer:
             value=magnification,
         )
         self._commit(command, step)
+
+    def refit(
+        self, scope: NodeId, session: int, focal_length: ValueClass
+    ) -> None:
+        """Set the telescope's focal length, under `FOCAL_LENGTH_PACK`."""
+
+        command = MutateCommand(
+            session,
+            ASTRONOMER.name,
+            REFIT_TELESCOPE,
+            referent=scope,
+            value=focal_length,
+        )
+        self._commit(command)
 
     def repair(
         self, scope: NodeId, session: int, step: IntentStep | None = None
@@ -195,3 +264,29 @@ class Writer:
         self._builder.commit(run)
 
         return outcome
+
+
+def focal_length_writer() -> Writer:
+    """A writer of `FOCAL_LENGTH_PACK`, installing each telescope at 600 mm."""
+
+    return Writer(
+        FOCAL_LENGTH_PACK, installs_with={FOCAL_LENGTH: FOCAL_LENGTHS.at(0)}
+    )
+
+
+def focal_length_backbone(*refits: int) -> tuple[Log, NodeId]:
+    """A telescope at 600 mm refitted a session apart, then six sessions."""
+
+    writer = focal_length_writer()
+    scope = writer.install(1)
+    other = writer.install(1, SOUTH)
+    for session, length in enumerate(refits, start=2):
+        writer.refit(scope, session, FocalLength(Decimal(length)))
+
+    # Each later session reads the other telescope, not this one, so no READ
+    # pins where a top-up of this one may go, and the other's focal length
+    # could take a top-up only after the last of them.
+    for session in range(2 + len(refits), 8 + len(refits)):
+        writer.read(other, session)
+
+    return writer.log, scope

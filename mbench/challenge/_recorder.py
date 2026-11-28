@@ -1,10 +1,10 @@
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 from mbench.challenge._dates import span
-from mbench.challenge._merge import Injection
+from mbench.challenge._merge import Injection, SlotKind
 from mbench.challenge._targets import Candidate, FilterReason
 from mbench.challenge.draw import EvidencePosition, position_of
 from mbench.core.folds.graph import Graph, ValueNode
@@ -39,12 +39,18 @@ class ConstructionReport:
     # Per injected command, in placement order, the intent step it mirrored,
     # numbered as the injection's own instance.
     mirrored: tuple[IntentStep, ...] = ()
+    # Per kind, the slots the built challenge's injections fill; empty if
+    # nothing was built.
+    used_slots: Mapping[SlotKind, int] = field(default_factory=dict)
+    # The mirrored steps, in placement order, of the injected MUTATEs that
+    # leave the arc they mirror unfinished.
+    unfinished_arcs: tuple[IntentStep, ...] = ()
     # In the order they happened; the task builder writes each to the
     # regeneration log with the task.
     retries: tuple[Retry, ...] = ()
 
     def __post_init__(self) -> None:
-        """Hold the refusal counts read-only."""
+        """Hold the counts read-only."""
 
         freeze_fields(self)
 
@@ -57,6 +63,8 @@ class Built:
     gold: ValueNode
     # In placement order.
     injections: tuple[Injection, ...]
+    # The mirrored steps of the injected MUTATEs that leave their arc undone.
+    unfinished_arcs: tuple[IntentStep, ...]
     g_noisy: Graph
     dated_log: Log
 
@@ -119,6 +127,8 @@ class Recorder:
             stratum=None if built is None else _stratum(built),
             span=None if built is None else span(built.dated_log),
             mirrored=() if built is None else _mirrored(built),
+            used_slots={} if built is None else _used_slots(built),
+            unfinished_arcs=() if built is None else built.unfinished_arcs,
             retries=tuple(self._retries),
         )
 
@@ -135,6 +145,12 @@ def _stratum(built: Built) -> Stratum:
         built.target.holder.relation,
         position_of(gold_session, sessions),
     )
+
+
+def _used_slots(built: Built) -> Mapping[SlotKind, int]:
+    """Per kind, how many slots the injections fill."""
+
+    return Counter(injection.slot.kind for injection in built.injections)
 
 
 def _mirrored(built: Built) -> tuple[IntentStep, ...]:

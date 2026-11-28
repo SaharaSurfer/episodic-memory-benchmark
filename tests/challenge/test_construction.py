@@ -3,6 +3,7 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 from mbench.challenge.construction import (
@@ -26,7 +27,13 @@ from mbench.core.records.log import Log
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack
 from tests.challenge.building import CONFIG, ONE_VERSION, TWO_VERSIONS, built
-from tests.challenge.writer import CONDITION_UNASKED, PACK, Writer
+from tests.challenge.writer import (
+    CONDITION_UNASKED,
+    FOCAL_LENGTH_PACK,
+    PACK,
+    Writer,
+    focal_length_writer,
+)
 from tests.packs.base.pack import (
     CONDITION,
     MAGNIFICATION,
@@ -34,6 +41,7 @@ from tests.packs.base.pack import (
     MOUNT_CODE,
     TELESCOPE,
 )
+from tests.packs.base.samplers import FOCAL_LENGTH
 from tests.packs.base.values import (
     EAST,
     EXTREME,
@@ -41,6 +49,7 @@ from tests.packs.base.values import (
     LOW,
     NORTH,
     SOUTH,
+    FocalLength,
 )
 
 # Task seeds drawn per hash seed, and the hash seeds compared.
@@ -86,6 +95,23 @@ def _drawn(
     """How often each (mount code, relation) is drawn over the task seeds."""
 
     return Counter(_drawn_pair(base, spec, seed, pack) for seed in range(seeds))
+
+
+def _judged_by_pair(
+    base: Log, spec: ChallengeSpec, pack: LoadedPack = PACK
+) -> dict[tuple[NodeId, str], FilterReason | None]:
+    """Per pair listed on the base, the filter's reason; None if kept."""
+
+    judged: dict[tuple[NodeId, str], FilterReason | None] = {}
+    for candidate in candidates(base, fold_trace(base.records, pack), pack):
+        recorder = Recorder()
+        passed = kept([candidate], spec, CONFIG.challenge, recorder)
+        holder = candidate.holder
+        judged[holder.entity, holder.relation] = (
+            None if passed else next(iter(recorder.freeze(None).refusals))
+        )
+
+    return judged
 
 
 def _three_telescopes() -> Log:
@@ -291,7 +317,7 @@ def test_a_candidate_is_placed_in_the_third_of_its_latest_value() -> None:
     assert 170 <= drawn[EAST, MAGNIFICATION] <= 230
 
 
-def test_a_candidate_with_no_legal_placement_is_passed_for_the_next() -> None:
+def test_a_pair_whose_holder_is_retired_is_refused_at_the_filter() -> None:
     writer = Writer()
     standing = writer.install(1, NORTH, magnification=LOW)
     retired = writer.install(1, SOUTH)
@@ -299,22 +325,37 @@ def test_a_candidate_with_no_legal_placement_is_passed_for_the_next() -> None:
     writer.retire(retired, 2)
     writer.refocus(standing, 3, EXTREME)
 
-    g_base = fold_trace(writer.log.records, PACK)
-    passed = kept(
-        candidates(writer.log, g_base, PACK),
-        replace(ONE_VERSION, versions=3),
-        Recorder(),
-    )
-    drawn = _drawn(writer.log, replace(ONE_VERSION, versions=3), 30)
+    judged = _judged_by_pair(writer.log, replace(ONE_VERSION, versions=3))
 
-    # The south condition is one short with a session left, so the filter
-    # keeps it, but no move leaves retired: every seed that draws it ahead
-    # of the north magnification, which needs nothing, fails it and goes on.
-    assert (retired, CONDITION) in {
-        (candidate.holder.entity, candidate.holder.relation)
-        for candidate in passed
-    }
-    assert set(drawn) == {(NORTH, MAGNIFICATION)}
+    # The south condition is one short with a session left, but no write
+    # follows a retirement; the south magnification is two short with one
+    # session it starts live.
+    assert judged[retired, CONDITION] is FilterReason.NO_ROOM_FOR_VERSIONS
+    assert judged[retired, MAGNIFICATION] is FilterReason.NO_ROOM_FOR_VERSIONS
+
+
+def test_a_candidate_with_no_legal_placement_is_passed_for_the_next() -> None:
+    writer = focal_length_writer()
+    full = writer.install(1, NORTH)
+    stuck = writer.install(1, SOUTH)
+    # The north one steps up to 900 mm; the south one up and back down.
+    for session, north, south in ((2, 700, 700), (3, 800, 600)):
+        writer.refit(full, session, FocalLength(Decimal(north)))
+        writer.refit(stuck, session, FocalLength(Decimal(south)))
+    writer.refit(full, 4, FocalLength(Decimal(900)))
+    # A later session the south focal length could take a top-up in.
+    writer.read(stuck, 5)
+
+    four = replace(ONE_VERSION, versions=4)
+    judged = _judged_by_pair(writer.log, four, FOCAL_LENGTH_PACK)
+    drawn = _drawn(writer.log, four, 30, FOCAL_LENGTH_PACK)
+
+    # The south focal length is one short with sessions left, so the filter
+    # keeps it, but its one step from 600 mm is back to 700 mm, which it
+    # held: every seed that draws it ahead of the north focal length, which
+    # needs nothing, fails it and goes on.
+    assert judged[stuck, FOCAL_LENGTH] is None
+    assert set(drawn) == {(NORTH, FOCAL_LENGTH)}
 
 
 def test_the_report_holds_the_realised_stratum_and_the_no_injection_count() -> (

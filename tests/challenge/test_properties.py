@@ -1,7 +1,7 @@
 import datetime
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import asdict, dataclass, fields, is_dataclass
+from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from functools import cache
 from itertools import pairwise
 
@@ -12,6 +12,7 @@ from hypothesis import strategies as st
 from mbench.challenge.construction import (
     Challenge,
     NoCandidateLeft,
+    SlotPoint,
     construct_challenge,
 )
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
@@ -19,7 +20,7 @@ from mbench.config import Cell
 from mbench.core.dates import log_constraints
 from mbench.core.folds.graph import Pair, fold_trace
 from mbench.core.legality.replay import replay
-from mbench.core.records.log import IntentStep, Log
+from mbench.core.records.log import IntentStep, Log, Record
 from mbench.core.step_groups import boundaries
 from mbench.packs.finance import PACK as FINANCE_PACK
 from mbench.packs.loader import load
@@ -27,8 +28,19 @@ from mbench.packs.spec import LoadedPack
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
-from tests.challenge.building import CONFIG, ONE_VERSION, TWO_VERSIONS
-from tests.challenge.writer import CONDITION_UNASKED, PACK, Writer
+from tests.challenge.building import (
+    CONFIG,
+    ONE_VERSION,
+    TWO_VERSIONS,
+    assert_placement_ran_out,
+)
+from tests.challenge.writer import (
+    CONDITION_UNASKED,
+    FOCAL_LENGTH_PACK,
+    PACK,
+    Writer,
+    focal_length_backbone,
+)
 from tests.core.datings import meets
 from tests.packs.base.behaviour import REPAIR_OR_RETIRE
 from tests.scenario.scripted import SEEDS, UNIFORM_TIERS
@@ -44,8 +56,8 @@ NOT_BUILT: Mapping[str, tuple[object, ...]] = {
 }
 
 # Swept cells the finance batch can't build yet, each matched by the values
-# it holds, as `{"hops": 1, "lures": 1}`. Empty: four versions, thought out
-# of one top-up's reach, are already on each finance backbone's pairs.
+# it holds, as `{"hops": 1, "lures": 1}`. Empty: four versions are reached
+# by top-ups as well as found on the backbone.
 NOT_YET_BUILDABLE: tuple[Mapping[str, object], ...] = ()
 
 
@@ -176,6 +188,30 @@ def every_injected_record_sits_at_a_step_group_boundary(case: Case) -> None:
         previous_injected = True
 
 
+def the_injections_at_a_point_follow_its_base_records_in_placement_order(
+    case: Case,
+) -> None:
+    challenge = case.challenge
+    expected: dict[SlotPoint, list[Record]] = defaultdict(list)
+    for injection in challenge.injection_log:
+        expected[injection.point] += injection.accepted.records
+
+    # Per session, the base records seen so far: an injected record found
+    # after `after + 1` of them sits at the point (session, after).
+    seen: Counter[int] = Counter()
+    found: dict[SlotPoint, list[Record]] = defaultdict(list)
+    for record, origin in zip(
+        challenge.merged_log.records, challenge.origins, strict=True
+    ):
+        if origin.slot is None:
+            seen[record.session] += 1
+        else:
+            point = SlotPoint(record.session, seen[record.session] - 1)
+            found[point].append(record)
+
+    assert found == expected
+
+
 def the_dates_meet_every_constraint(case: Case) -> None:
     log = case.challenge.merged_log
     dates = _dates(log)
@@ -215,6 +251,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_base_graph_is_contained_in_g_noisy,
     the_pair_holds_exactly_the_cells_versions,
     every_injected_record_sits_at_a_step_group_boundary,
+    the_injections_at_a_point_follow_its_base_records_in_placement_order,
     the_dates_meet_every_constraint,
     the_target_spec_holds_no_field_of_the_evaluation_key,
 )
@@ -372,31 +409,71 @@ def _in_step_groups() -> Log:
     return writer.log
 
 
-# Backbones whose one asked pair is a version short of two, so every build
-# tops it up: generated ones seldom do, and a rule of the injection holds
-# on nothing without one. Each puts a point off limits a sweep must keep.
-TOPPED_UP: tuple[Callable[[], Log], ...] = (
-    _repaired,
-    _read_later,
-    _in_step_groups,
+def _refitted_to_700() -> Log:
+    """A telescope refitted to 700 mm, with six later sessions to top it up."""
+
+    base, _ = focal_length_backbone(700)
+
+    return base
+
+
+@dataclass(frozen=True)
+class ToppedUp:
+    """A hand-written backbone every build of the cell tops up."""
+
+    backbone: Callable[[], Log]
+    pack: LoadedPack
+    spec: ChallengeSpec
+    # Top-ups placed one by one may leave the last no session, so a build of
+    # more than one may fail at placement; one top-up always finds a point.
+    may_run_out: bool = False
+
+
+# Backbones whose asked pairs are short of the cell, so every build tops one
+# up: generated ones seldom do, and a rule of the injection holds on nothing
+# without one. Each of the first three puts a point off limits a sweep must
+# keep; the last takes two top-ups, up to four versions.
+TOPPED_UP: tuple[ToppedUp, ...] = (
+    ToppedUp(_repaired, CONDITION_UNASKED, TWO_VERSIONS),
+    ToppedUp(_read_later, CONDITION_UNASKED, TWO_VERSIONS),
+    ToppedUp(_in_step_groups, CONDITION_UNASKED, TWO_VERSIONS),
+    ToppedUp(
+        _refitted_to_700,
+        FOCAL_LENGTH_PACK,
+        replace(TWO_VERSIONS, versions=4),
+        may_run_out=True,
+    ),
 )
 TOPPED_UP_SEEDS = range(10)
 
 
-@pytest.mark.parametrize("backbone", TOPPED_UP, ids=lambda f: f.__name__)
+@pytest.mark.parametrize(
+    "topped_up", TOPPED_UP, ids=lambda case: case.backbone.__name__
+)
 def test_every_property_holds_on_hand_written_backbones_topped_up(
-    backbone: Callable[[], Log],
+    topped_up: ToppedUp,
 ) -> None:
-    base = backbone()
+    base = topped_up.backbone()
+    built = 0
 
     for task_seed in TOPPED_UP_SEEDS:
         outcome = _built_twice(
-            base, backbone(), CONDITION_UNASKED, TWO_VERSIONS, task_seed
+            base,
+            topped_up.backbone(),
+            topped_up.pack,
+            topped_up.spec,
+            task_seed,
         )
+        if topped_up.may_run_out and isinstance(outcome, NoCandidateLeft):
+            assert_placement_ran_out(outcome)
+            continue
         assert isinstance(outcome, Challenge), outcome
         assert outcome.injection_log
+        built += 1
 
-        _check(base, CONDITION_UNASKED, TWO_VERSIONS, outcome)
+        _check(base, topped_up.pack, topped_up.spec, outcome)
+
+    assert built
 
 
 @pytest.mark.parametrize(

@@ -1,4 +1,5 @@
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 from mbench.challenge.construction import (
     Candidate,
@@ -9,9 +10,11 @@ from mbench.challenge.construction import (
     kept,
 )
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
+from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import ValueNode
 from mbench.core.records.ids import NodeId
 from mbench.core.values.protocol import ValueClass
+from tests.challenge.building import CONFIG
 from tests.packs.base.pack import MAGNIFICATION, TELESCOPE
 from tests.packs.base.values import HIGH, LOW
 
@@ -50,7 +53,7 @@ def _candidate(
         MAGNIFICATION,
         chain,
         last_write=SlotPoint(1, 0),
-        sessions_after=tuple(range(2, 2 + later_sessions)),
+        live_sessions=tuple(range(2, 2 + later_sessions)),
         writable=writable,
         askable=askable,
     )
@@ -59,20 +62,26 @@ def _candidate(
 
 
 def _judged(
-    listed: Sequence[Candidate], spec: ChallengeSpec
+    listed: Sequence[Candidate],
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers = CONFIG.challenge,
 ) -> tuple[tuple[Candidate, ...], Mapping[FilterReason, int]]:
     """The candidates the filter keeps, and its refusals by reason."""
 
     recorder = Recorder()
-    passed = kept(listed, spec, recorder)
+    passed = kept(listed, spec, numbers, recorder)
 
     return passed, recorder.freeze(None).refusals
 
 
-def _refusal(candidate: Candidate, spec: ChallengeSpec) -> FilterReason | None:
+def _refusal(
+    candidate: Candidate,
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers = CONFIG.challenge,
+) -> FilterReason | None:
     """The one candidate's reason, or None if the filter keeps it."""
 
-    passed, refusals = _judged([candidate], spec)
+    passed, refusals = _judged([candidate], spec, numbers)
     if passed:
         return None
     (reason,) = refusals
@@ -129,6 +138,26 @@ def test_a_short_pair_with_a_later_session_per_missing_version_is_kept() -> (
     candidate = _candidate(LOW, later_sessions=3)
 
     assert _refusal(candidate, _cell(4)) is None
+
+
+def test_a_short_pair_missing_more_versions_than_update_slots_has_no_room() -> (
+    None
+):
+    candidate = _candidate(LOW, later_sessions=5)
+    two_slots = replace(CONFIG.challenge, update_slots=2)
+
+    assert _refusal(candidate, _cell(4), two_slots) is (
+        FilterReason.NO_ROOM_FOR_VERSIONS
+    )
+
+
+def test_a_short_pair_missing_as_many_versions_as_update_slots_is_kept() -> (
+    None
+):
+    candidate = _candidate(LOW, later_sessions=5)
+    three_slots = replace(CONFIG.challenge, update_slots=3)
+
+    assert _refusal(candidate, _cell(4), three_slots) is None
 
 
 def test_a_pair_meeting_the_cell_is_kept_with_nothing_to_write_it() -> None:

@@ -1,4 +1,8 @@
-from mbench.challenge.construction import Challenge, construct_challenge
+from mbench.challenge.construction import (
+    Challenge,
+    NoCandidateLeft,
+    construct_challenge,
+)
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, parse_config
 from mbench.core.records.log import Log
@@ -31,5 +35,34 @@ def built(
 
     outcome = construct_challenge(base, pack, config, spec, task_seed)
     assert isinstance(outcome, Challenge), outcome
+
+    return outcome
+
+
+def assert_placement_ran_out(outcome: NoCandidateLeft) -> None:
+    """Fail unless the filter kept a candidate whose placement then failed."""
+
+    report = outcome.report
+
+    # A kept candidate that builds nothing found no point for a step.
+    assert report.candidates > sum(report.refusals.values()), report
+
+
+def built_unless_placement_ran_out(
+    base: Log,
+    spec: ChallengeSpec,
+    *,
+    pack: LoadedPack = PACK,
+    task_seed: int = 0,
+) -> Challenge | None:
+    """The challenge built; None if every kept candidate found no point."""
+
+    outcome = construct_challenge(base, pack, CONFIG, spec, task_seed)
+
+    # Top-ups placed one by one may take the last sessions first, which
+    # fails the target: restarts don't rescue it yet.
+    if isinstance(outcome, NoCandidateLeft):
+        assert_placement_ran_out(outcome)
+        return None
 
     return outcome

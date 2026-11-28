@@ -86,8 +86,24 @@ def test_a_candidate_carries_the_base_sessions_after_its_last_write() -> None:
 
     listed = _listed(writer)
 
-    assert listed[scope, MAGNIFICATION].holder.sessions_after == (3, 4)
-    assert listed[scope, CONDITION].holder.sessions_after == (2, 3, 4)
+    assert listed[scope, MAGNIFICATION].holder.live_sessions == (3, 4)
+    assert listed[scope, CONDITION].holder.live_sessions == (2, 3, 4)
+
+
+def test_a_candidate_counts_only_the_sessions_its_holder_starts_live() -> None:
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.attach(scope, 2)
+    # Retired partway through session 3, so it starts the session live.
+    writer.retire(scope, 3)
+    # Another telescope only runs the log on to sessions 4 and 5, which the
+    # retired one doesn't start live.
+    writer.refocus(writer.install(4, SOUTH), 5, HIGH)
+
+    listed = _listed(writer)
+
+    assert listed[scope, MAGNIFICATION].holder.live_sessions == (2, 3)
+    assert listed[scope, CONDITION].holder.live_sessions == ()
 
 
 def test_a_candidate_knows_whether_a_mutate_can_write_its_pair() -> None:

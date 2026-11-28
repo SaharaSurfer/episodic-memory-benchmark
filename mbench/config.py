@@ -181,12 +181,31 @@ class ChallengeNumbers:
     # The most backbones the task builder draws for one task before it
     # reports the task unfilled.
     backbone_draws: int
+    # The budget every task gets, per kind of slot, whatever its cell: an
+    # update (a MUTATE and its disclosure), an INIT (with its disclosures),
+    # and a double disclosure (a MUTATE disclosed by two sources).
+    update_slots: int
+    init_slots: int
+    double_disclosure_slots: int
 
     def __post_init__(self) -> None:
-        """Refuse a cap that would draw no backbone."""
+        """Refuse a cap that would draw no backbone, and a negative budget."""
 
         if self.backbone_draws < 1:
             raise BadConfig("challenge.backbone_draws", "needs 1 or more draws")
+
+        for field, slots in self.slots().items():
+            if slots < 0:
+                raise BadConfig(field, "needs 0 or more slots")
+
+    def slots(self) -> dict[str, int]:
+        """Each kind's slot count by its dotted field name."""
+
+        return {
+            "challenge.update_slots": self.update_slots,
+            "challenge.init_slots": self.init_slots,
+            "challenge.double_disclosure_slots": self.double_disclosure_slots,
+        }
 
 
 @dataclass(frozen=True)
@@ -209,6 +228,30 @@ class BenchmarkConfig:
                 f"every level must be a positive multiple of {shares}",
             )
 
+        needed = [_slots_needed(cell.spec) for cell in self.grid.cells()]
+        for field, slots in self.challenge.slots().items():
+            least = max(need[field] for need in needed)
+            if slots < least:
+                raise BadConfig(
+                    field, f"the grid's cells need {least} or more slots"
+                )
+
+
+def _slots_needed(spec: ChallengeSpec) -> dict[str, int]:
+    """The most slots of each kind the cell may use, by the count's field."""
+
+    # The backbone gives the pair one version at least, and each lure may
+    # take an update on its end pair; a lure is an INIT, and so is the
+    # holder at the end of each hop of its path. A conflict is one double
+    # disclosure. Forced tails are left out: they hang on the binding drawn.
+    return {
+        "challenge.update_slots": spec.versions - 1 + spec.lures,
+        "challenge.init_slots": spec.lures * (1 + spec.hops),
+        "challenge.double_disclosure_slots": int(
+            spec.status is Status.CONFLICTING
+        ),
+    }
+
 
 def load_config(path: Path) -> BenchmarkConfig:
     """The benchmark config in the TOML file at the path."""
@@ -228,7 +271,17 @@ def parse_config(text: str) -> BenchmarkConfig:
         "grid",
         {"num_sessions", "versions", "mode", "lures", "status", "hops", "m"},
     )
-    challenge = _table(document, "challenge", {"first_date", "backbone_draws"})
+    challenge = _table(
+        document,
+        "challenge",
+        {
+            "first_date",
+            "backbone_draws",
+            "update_slots",
+            "init_slots",
+            "double_disclosure_slots",
+        },
+    )
 
     pack = _pack_name(document, "pack")
     edges = _integers(tiers, "tiers.edges")
@@ -242,6 +295,11 @@ def parse_config(text: str) -> BenchmarkConfig:
     m = _integer(grid, "grid.m")
     first_date = _dates(challenge, "challenge.first_date")
     backbone_draws = _integer(challenge, "challenge.backbone_draws")
+    update_slots = _integer(challenge, "challenge.update_slots")
+    init_slots = _integer(challenge, "challenge.init_slots")
+    double_disclosure_slots = _integer(
+        challenge, "challenge.double_disclosure_slots"
+    )
 
     # Every field is read and typed before Tiers and Grid check their rules.
     return BenchmarkConfig(
@@ -257,7 +315,11 @@ def parse_config(text: str) -> BenchmarkConfig:
             m=m,
         ),
         challenge=ChallengeNumbers(
-            first_date=DateRange(*first_date), backbone_draws=backbone_draws
+            first_date=DateRange(*first_date),
+            backbone_draws=backbone_draws,
+            update_slots=update_slots,
+            init_slots=init_slots,
+            double_disclosure_slots=double_disclosure_slots,
         ),
     )
 

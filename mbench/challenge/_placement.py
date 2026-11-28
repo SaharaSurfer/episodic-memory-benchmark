@@ -12,6 +12,7 @@ from mbench.core.records.log import IntentStep, Log
 from mbench.core.records.seeds import fork_seed, fork_stream
 from mbench.core.step_groups import boundaries
 from mbench.core.values.factory import Factory, FillRefusal
+from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import (
     LoadedMutateStep,
     LoadedOneOf,
@@ -20,25 +21,52 @@ from mbench.packs.spec import (
 )
 
 
-def place_top_up(
+def place_top_ups(
     base: Log,
     pack: LoadedPack,
     target: Candidate,
+    count: int,
     task_seed: int,
     recorder: Recorder,
 ) -> Placed | None:
-    """One more version on the target's pair, placed legally; None if none."""
+    """That many more versions on the target's pair; None if one won't go."""
 
     (step,) = TOP_UP.steps
     # The one transition built so far: a MUTATE on the asked pair.
     assert step.transition is Transition.EXTEND
 
-    holder = target.holder
-    slot = Slot(step.slot, 0)
-    streams = _Streams(task_seed, slot, pack)
-    # `Fresh`: no earlier version on the pair.
-    avoid = {holder.relation: frozenset(node.value for node in holder.chain)}
+    # `Fresh`: no earlier version on the pair, the injected ones included.
+    earlier = {node.value for node in target.holder.chain}
     partial = PartialMergedLog(base, pack, task_seed)
+
+    # In placement order, each in a slot of its own; no step is undone, so
+    # one that finds no point fails the target.
+    for index in range(count):
+        slot = Slot(step.slot, index)
+        value = _place_top_up(
+            partial, base, pack, target, frozenset(earlier), slot, task_seed
+        )
+        if value is None:
+            return None
+        earlier.add(value)
+
+    return partial.placed()
+
+
+def _place_top_up(
+    partial: PartialMergedLog,
+    base: Log,
+    pack: LoadedPack,
+    target: Candidate,
+    earlier: frozenset[ValueClass],
+    slot: Slot,
+    task_seed: int,
+) -> ValueClass | None:
+    """One more version kept on the partial log: its value; None if none."""
+
+    holder = target.holder
+    streams = _Streams(task_seed, slot, pack)
+    avoid = {holder.relation: earlier}
     last = partial.after_last_write(target)
 
     for point in _points(base, pack, last, streams.sampler):
@@ -78,7 +106,7 @@ def place_top_up(
             continue
 
         partial.keep(run)
-        return partial.placed()
+        return value
 
     return None
 
