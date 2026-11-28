@@ -19,6 +19,7 @@ from mbench.packs.resolved import ResolvedIntent, ResolvedPack
 from mbench.packs.spec import (
     EntityType,
     Eta,
+    IdleRange,
     LiveCapRange,
     LoadedAlt,
     LoadedDisclosureStep,
@@ -68,6 +69,9 @@ def load(pack: Pack) -> LoadedPack:
             for entity_type, bounds in pack.live_caps.items()
             if bounds is not None
         },
+        idle_range=None
+        if pack.idle_range is None
+        else IdleRange(*pack.idle_range),
         pools=pack.values.pools,
         init_samplers=pack.values.init_samplers,
         step_samplers=pack.values.step_samplers,

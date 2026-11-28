@@ -2,6 +2,8 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from mbench.challenge._dates import UndatableLog as UndatableLog
+from mbench.challenge._dates import dated, span
 from mbench.challenge._targets import Candidate, candidates, first_refusal
 from mbench.challenge._targets import FilterReason as FilterReason
 from mbench.challenge.draw import (
@@ -76,6 +78,9 @@ class ConstructionReport:
     no_injection: int
     # The built challenge's, read off G_noisy; None if nothing was built.
     stratum: Stratum | None
+    # The days from the first session's date to the last's; None if nothing
+    # was built.
+    span: int | None
 
     def __post_init__(self) -> None:
         """Hold the refusal counts read-only."""
@@ -90,7 +95,7 @@ class Challenge:
     target_spec: TargetSpec
     evaluation_key: EvaluationKey
     injection_log: tuple[AcceptedCommand, ...]
-    # The only order anything after the merge reads.
+    # The only order anything after the merge reads, every session dated.
     merged_log: Log
     g_noisy: Graph
     report: ConstructionReport
@@ -149,17 +154,27 @@ def construct_challenge(
             position_of(g_base.occurred_in(gold.id), sessions),
         )
 
+        # Base and injected records are dated by one rule, once, on the
+        # merged log, which with nothing injected is the base's records.
+        merged = dated(
+            base,
+            pack,
+            config.challenge.first_date,
+            fork_stream(task_seed, "dates"),
+        )
+
         return Challenge(
             target_spec=TargetSpec(_selector(target, g_base, pack)),
             evaluation_key=_evaluation_key(gold, g_base),
             injection_log=(),
-            merged_log=base,
+            merged_log=merged,
             g_noisy=g_base,
             report=ConstructionReport(
                 candidates=len(listed),
                 refusals=refusals,
                 no_injection=no_injection,
                 stratum=stratum,
+                span=span(merged),
             ),
         )
 
@@ -169,6 +184,7 @@ def construct_challenge(
             refusals=refusals,
             no_injection=no_injection,
             stratum=None,
+            span=None,
         )
     )
 

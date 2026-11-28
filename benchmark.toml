@@ -27,3 +27,9 @@ status = ["answerable", "conflicting", "absent"]
 hops = [0, 1]
 # Tasks per cell in a run.
 m = 3
+
+[challenge]
+# The dates a challenge's first session is drawn among, both included; every
+# later date follows from the gaps. Several years, since every date is
+# written with its year; a scenario may run past a year.
+first_date = [2020-01-01, 2024-12-31]

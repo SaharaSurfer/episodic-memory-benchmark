@@ -232,7 +232,9 @@ def test_undeclared_names_stop_the_load_before_the_numbered_checks() -> None:
         SYNTHETIC_PACK, wording=replace(SYNTHETIC_PACK.wording, verbs={})
     )
     dangling = replace(SEND_FOR_REPAIR, roles={SCOPE: Existing(COMET)})
-    pack = replace(unworded, behaviour=Behaviour(intents=(dangling,)))
+    pack = replace(
+        unworded, behaviour=Behaviour(intents=(dangling,), idle_range=(1, 1))
+    )
 
     assert load_error(unworded).checks == {Check.WORDING_COMPLETE}
     assert load_error(pack).checks == {Check.UNDECLARED_NAME}

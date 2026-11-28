@@ -339,6 +339,18 @@ def live_cap_failures(resolved: ResolvedPack) -> Iterator[Failure]:
             yield Failure(Check.LIVE_CAP_RANGE_WELL_FORMED, (entity_type,))
 
 
+def idle_range_failures(resolved: ResolvedPack) -> Iterator[Failure]:
+    """The idle range, if it is empty or holds no gap of a day or more."""
+
+    bounds = resolved.pack.idle_range
+    if bounds is None:
+        return
+
+    lo, hi = bounds
+    if not 1 <= lo <= hi:
+        yield Failure(Check.IDLE_RANGE_WELL_FORMED, ("idle_range",))
+
+
 def unused_action_type_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each ActionType no intent's event step names, in a behaviour pack."""
 

@@ -562,6 +562,10 @@ class Intent:
 # between, both included.
 type LiveCapBounds = tuple[int, int]
 
+# The fewest and most days preferred between a session and the next, both
+# included.
+type IdleRangeBounds = tuple[int, int]
+
 
 @dataclass(frozen=True)
 class Behaviour:
@@ -572,6 +576,9 @@ class Behaviour:
     # out both mean no cap; None says so in writing, for a type any cap
     # would block the world at.
     live_caps: Mapping[str, LiveCapBounds | None] = field(default_factory=dict)
+    _: KW_ONLY
+    # Only a preference: the dates' bounds come first.
+    idle_range: IdleRangeBounds
 
     def __post_init__(self) -> None:
         """Hold the live-cap ranges read-only."""
@@ -603,3 +610,9 @@ class Pack:
         """The pack's live-cap ranges, none if it has no behaviour block."""
 
         return {} if self.behaviour is None else self.behaviour.live_caps
+
+    @property
+    def idle_range(self) -> IdleRangeBounds | None:
+        """The pack's preferred gap between sessions, none with no behaviour."""
+
+        return None if self.behaviour is None else self.behaviour.idle_range

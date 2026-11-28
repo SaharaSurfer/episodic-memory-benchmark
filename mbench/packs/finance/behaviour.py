@@ -563,4 +563,6 @@ BEHAVIOUR = Behaviour(
         ASK_ABOUT,
     ),
     live_caps=LIVE_CAPS,
+    # A client is in touch every day or two at most weeks apart.
+    idle_range=(1, 14),
 )

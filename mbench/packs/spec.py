@@ -513,6 +513,15 @@ class LiveCapRange:
     hi: int
 
 
+@dataclass(frozen=True)
+class IdleRange:
+    """The fewest and most days the pack prefers between two sessions."""
+
+    # Both included, and 1 <= lo <= hi.
+    lo: int
+    hi: int
+
+
 type _Reads = Mapping[str, frozenset[str]]
 
 
@@ -536,6 +545,8 @@ class LoadedPack:
     # Per type with a live cap, the range it is drawn from; a type absent
     # has no cap.
     live_caps: Mapping[str, LiveCapRange] = field(default_factory=dict)
+    # None for a pack with no behaviour block, whose logs are not dated.
+    idle_range: IdleRange | None = None
     pools: Mapping[str, Pool[Any]] = field(default_factory=dict)
     # First values per (INIT, relation). An INIT's run in this order, so one
     # may read the relations declared before it.

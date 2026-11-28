@@ -141,6 +141,10 @@ class Check(Enum):
         "a live cap's range has `1 <= lo <= hi`, so every cap drawn is a"
         " number of entities and lets at least one of its type live"
     )
+    IDLE_RANGE_WELL_FORMED = (
+        "the idle range has `1 <= lo <= hi`, so it holds a gap a session can"
+        " take, every session being at least a day after the one before"
+    )
     STEP_FITS_ACTION_TYPE = (
         "every event step fits its ActionType: an `InitStep` names an INIT"
         " and a `MutateStep` a MUTATE; the referent is a role of the"

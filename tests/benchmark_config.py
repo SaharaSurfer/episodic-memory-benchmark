@@ -17,6 +17,9 @@ lures = [0, 1, 2]
 status = ["answerable", "conflicting", "absent"]
 hops = [0, 1]
 m = 3
+
+[challenge]
+first_date = [2020-01-01, 2024-12-31]
 """
 
 

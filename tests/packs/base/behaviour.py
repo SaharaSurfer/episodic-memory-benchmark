@@ -9,6 +9,7 @@ from mbench.packs.declared import (
     Created,
     DisclosureStep,
     Existing,
+    IdleRangeBounds,
     InitStep,
     Intent,
     LiveCapBounds,
@@ -204,6 +205,8 @@ BEHAVIOUR = Behaviour(
     ),
     # A camera is left uncapped, to load as a type with no cap.
     live_caps={TELESCOPE: (1, 3), CAMERA: None},
+    # Above a day, so a gap the date bounds squeeze to one shows.
+    idle_range=(2, 6),
 )
 
 SYNTHETIC_PACK = replace(BASE_PACK, behaviour=BEHAVIOUR)
@@ -240,6 +243,14 @@ def with_live_cap(
     live_caps = {**base.behaviour.live_caps, entity_type: bounds}
 
     return replace(base, behaviour=replace(base.behaviour, live_caps=live_caps))
+
+
+def with_idle_range(bounds: IdleRangeBounds) -> Pack:
+    """The synthetic pack with this idle range."""
+
+    return replace(
+        SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, idle_range=bounds)
+    )
 
 
 def one_camera(base: Pack) -> Pack:

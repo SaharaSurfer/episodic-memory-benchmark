@@ -4,7 +4,7 @@ from mbench.packs.finance.world import (
     PAYMENT_CARD,
     SERVICE_CASE,
 )
-from mbench.packs.spec import Framing, LiveCapRange, LoadedPack
+from mbench.packs.spec import Framing, IdleRange, LiveCapRange, LoadedPack
 from tests.packs.finance.helpers import BANK, CLIENT, CUSTOMER, LETTER, OPERATOR
 
 # The twenty-two errands, and `ask_about`.
@@ -136,3 +136,9 @@ def test_the_live_caps_are_the_declared_ranges(loaded: LoadedPack) -> None:
         PAYMENT_CARD: LiveCapRange(2, 5),
         SERVICE_CASE: LiveCapRange(1, 3),
     }
+
+
+def test_sessions_are_preferred_one_to_fourteen_days_apart(
+    loaded: LoadedPack,
+) -> None:
+    assert loaded.idle_range == IdleRange(1, 14)

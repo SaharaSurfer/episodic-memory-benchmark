@@ -1,3 +1,4 @@
+import datetime
 import tomllib
 from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass
@@ -158,12 +159,35 @@ def _known_levels(
 
 
 @dataclass(frozen=True)
+class DateRange:
+    """The calendar dates from earliest to latest, both included."""
+
+    earliest: datetime.date
+    latest: datetime.date
+
+    def __post_init__(self) -> None:
+        """Refuse a range holding no date."""
+
+        if self.latest < self.earliest:
+            raise BadConfig("challenge.first_date", "ends before it starts")
+
+
+@dataclass(frozen=True)
+class ChallengeNumbers:
+    """The numbers challenge construction reads."""
+
+    # The dates a challenge's first session is drawn among.
+    first_date: DateRange
+
+
+@dataclass(frozen=True)
 class BenchmarkConfig:
-    """The pack, tiers and grid a batch of scenarios is generated from."""
+    """The pack, tiers, grid and challenge numbers a batch is built from."""
 
     pack: str
     tiers: Tiers
     grid: Grid
+    challenge: ChallengeNumbers
 
     def __post_init__(self) -> None:
         """Refuse numbers no scenario could be generated from."""
@@ -187,7 +211,7 @@ def parse_config(text: str) -> BenchmarkConfig:
     """The benchmark config a TOML text states, checked."""
 
     document = tomllib.loads(text)
-    _only_known(document, "", {"pack", "tiers", "grid"})
+    _only_known(document, "", {"pack", "tiers", "grid", "challenge"})
 
     tiers = _table(document, "tiers", {"edges", "mix"})
     grid = _table(
@@ -195,6 +219,7 @@ def parse_config(text: str) -> BenchmarkConfig:
         "grid",
         {"num_sessions", "versions", "mode", "lures", "status", "hops", "m"},
     )
+    challenge = _table(document, "challenge", {"first_date"})
 
     pack = _pack_name(document, "pack")
     edges = _integers(tiers, "tiers.edges")
@@ -206,6 +231,7 @@ def parse_config(text: str) -> BenchmarkConfig:
     status = _members(grid, "grid.status", Status)
     hops = _integers(grid, "grid.hops")
     m = _integer(grid, "grid.m")
+    first_date = _dates(challenge, "challenge.first_date")
 
     # Every field is read and typed before Tiers and Grid check their rules.
     return BenchmarkConfig(
@@ -220,6 +246,7 @@ def parse_config(text: str) -> BenchmarkConfig:
             hops=hops,
             m=m,
         ),
+        challenge=ChallengeNumbers(first_date=DateRange(*first_date)),
     )
 
 
@@ -299,6 +326,33 @@ def _integer(table: Mapping[str, Any], field: str) -> int:
         raise BadConfig(field, "must be an integer")
 
     return int(value)
+
+
+def _dates(
+    table: Mapping[str, Any], field: str
+) -> tuple[datetime.date, datetime.date]:
+    """A field holding two calendar dates."""
+
+    value = _value(table, field)
+
+    if (
+        not isinstance(value, list)
+        or len(value) != 2
+        or not all(map(_is_date, value))
+    ):
+        raise BadConfig(field, "must be a list of two dates")
+
+    earliest, latest = value
+    return earliest, latest
+
+
+def _is_date(value: object) -> bool:
+    """Whether a TOML value is a date with no time of day."""
+
+    # TOML's date-times read as Python datetimes, which are dates too.
+    return isinstance(value, datetime.date) and not isinstance(
+        value, datetime.datetime
+    )
 
 
 def _is_integer(value: object) -> bool:

@@ -1,3 +1,4 @@
+import datetime
 from dataclasses import replace
 from pathlib import Path
 
@@ -9,6 +10,8 @@ from mbench.config import (
     Band,
     BenchmarkConfig,
     Cell,
+    ChallengeNumbers,
+    DateRange,
     Grid,
     Tiers,
     load_config,
@@ -19,18 +22,24 @@ from mbench.packs.lookup import UnknownPack
 COMMITTED = Path(__file__).resolve().parent.parent / "benchmark.toml"
 
 
+FIRST_DATE = "[2025-03-01, 2025-03-31]"
+
+
 def _document(
     pack: str = '"finance"',
     edges: str = "[2, 5, 9]",
     mix: str = "[1, 3]",
     num_sessions: str | None = "[4, 8]",
+    first_date: str | None = FIRST_DATE,
     **axes: str | None,
 ) -> str:
-    # A grid field given as None is left out of the text.
+    # A field given as None is left out of the text.
     grid = {"num_sessions": num_sessions, **AXES, **axes}
+    challenge = "" if first_date is None else f"first_date = {first_date}\n"
     return (
         f"pack = {pack}\n"
         f"[tiers]\nedges = {edges}\nmix = {mix}\n"
+        f"[challenge]\n{challenge}"
         "[grid]\n"
         + "".join(
             f"{field} = {value}\n"
@@ -58,6 +67,9 @@ GOOD_GRID = Grid(
     status=(Status.ANSWERABLE, Status.ABSENT),
     hops=(1,),
     m=3,
+)
+GOOD_CHALLENGE = ChallengeNumbers(
+    first_date=DateRange(datetime.date(2025, 3, 1), datetime.date(2025, 3, 31))
 )
 
 # Three levels of num_sessions, and the levels the grid is designed with.
@@ -95,6 +107,7 @@ def test_a_text_gives_its_config() -> None:
         pack="finance",
         tiers=Tiers(edges=(2, 5, 9), mix=(1, 3)),
         grid=GOOD_GRID,
+        challenge=GOOD_CHALLENGE,
     )
 
 
@@ -147,6 +160,7 @@ def test_a_config_built_directly_is_checked_too() -> None:
             pack="lamps",
             tiers=Tiers(edges=(2, 5, 9), mix=(1, 3)),
             grid=replace(GOOD_GRID, num_sessions=(6,)),
+            challenge=GOOD_CHALLENGE,
         )
 
     assert refused.value.field == "grid.num_sessions"
@@ -303,6 +317,11 @@ def test_one_task_per_cell_is_enough() -> None:
         (_document(status=None), "grid.status"),
         (_document(hops=None), "grid.hops"),
         (_document(m=None), "grid.m"),
+        (_document(first_date=None), "challenge.first_date"),
+        (
+            GOOD.replace(f"[challenge]\nfirst_date = {FIRST_DATE}\n", ""),
+            "challenge",
+        ),
         (GOOD.split("[grid]")[0], "grid"),
         (
             GOOD.replace("[tiers]\nedges = [2, 5, 9]\nmix = [1, 3]\n", ""),
@@ -325,6 +344,8 @@ def test_one_task_per_cell_is_enough() -> None:
         "status",
         "hops",
         "m",
+        "first_date",
+        "challenge",
         "grid",
         "tiers",
         "num_sessions_beside_bad_tiers",
@@ -348,6 +369,13 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         (_document(m="[3]"), "grid.m"),
         (_document(m="3.0"), "grid.m"),
         (_document(m="true"), "grid.m"),
+        (_document(first_date="2025-03-01"), "challenge.first_date"),
+        (_document(first_date="[2025-03-01]"), "challenge.first_date"),
+        (_document(first_date="[1, 31]"), "challenge.first_date"),
+        (
+            _document(first_date="[2025-03-01T09:00:00, 2025-03-31]"),
+            "challenge.first_date",
+        ),
         (
             GOOD.replace(
                 "[tiers]\nedges = [2, 5, 9]\nmix = [1, 3]\n", "tiers = 3\n"
@@ -368,6 +396,10 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         "m_a_list",
         "m_a_float",
         "m_a_bool",
+        "first_date_not_a_list",
+        "first_date_one_date",
+        "first_date_numbers",
+        "first_date_a_time",
         "tiers_not_a_table",
         "grid_not_a_table",
     ],
@@ -382,8 +414,12 @@ def test_a_mistyped_field_is_refused(text: str, field: str) -> None:
         ("seed = 3\n" + GOOD, "seed"),
         (GOOD.replace("mix = [1, 3]\n", "mix = [1, 3]\nm = 3\n"), "tiers.m"),
         (GOOD + "recall = [1, 2]\n", "grid.recall"),
+        (
+            GOOD.replace("[challenge]\n", "[challenge]\nseed = 3\n"),
+            "challenge.seed",
+        ),
     ],
-    ids=["top_level", "in_tiers", "in_grid"],
+    ids=["top_level", "in_tiers", "in_grid", "in_challenge"],
 )
 def test_an_unknown_field_is_refused(text: str, field: str) -> None:
     assert _refusal(text) == f"{field}: unknown field"
@@ -396,3 +432,16 @@ def test_a_pack_no_concrete_pack_has_is_refused() -> None:
 
     assert refused.value.field == "pack"
     assert isinstance(refused.value.__cause__, UnknownPack)
+
+
+def test_a_first_date_range_ending_before_it_starts_is_refused() -> None:
+    assert _refusal(_document(first_date="[2025-03-02, 2025-03-01]")) == (
+        "challenge.first_date: ends before it starts"
+    )
+
+
+def test_a_first_date_range_of_one_day_loads() -> None:
+    day = datetime.date(2025, 3, 1)
+    config = parse_config(_document(first_date="[2025-03-01, 2025-03-01]"))
+
+    assert config.challenge.first_date == DateRange(day, day)
