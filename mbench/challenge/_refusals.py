@@ -6,6 +6,9 @@ class PlacementRefusal(StrEnum):
 
     # The sampler had no session meeting the step's declared constraints.
     NO_LEGAL_SESSION = auto()
+    # A backbone READ of the pair would fall between the step and the pair's
+    # next write, so what it disclosed would no longer be current.
+    READ_WINDOW = auto()
     # The core's predicate, on the registry at the step's slot point.
     PREDICATE = auto()
     # The predicate's anchor uniqueness: an anchor in another's zone.

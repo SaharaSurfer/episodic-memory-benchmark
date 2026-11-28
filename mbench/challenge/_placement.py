@@ -107,6 +107,15 @@ def _place_top_up(
             continue
         intent_step, initiator, source = mirrored
 
+        # The READ window, read off the base after the step's own
+        # constraints. A top-up follows the pair's last write, so no write
+        # comes between it and a later READ of the pair, whose value it
+        # would replace.
+        if any(point < read for read in holder.reads):
+            recorder.placement_refused(PlacementRefusal.READ_WINDOW)
+            refused.append(PlacementRefusal.READ_WINDOW)
+            continue
+
         command = MutateCommand(
             point.session,
             initiator,

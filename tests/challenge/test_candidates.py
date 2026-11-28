@@ -114,3 +114,28 @@ def test_a_candidate_knows_whether_a_mutate_can_write_its_pair() -> None:
 
     assert listed[scope, MAGNIFICATION].holder.writable
     assert not listed[scope, MIRROR_SIZE].holder.writable
+
+
+def test_a_candidate_carries_its_pairs_reads_and_the_windows_they_close() -> (
+    None
+):
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.read(scope, 1)
+    writer.refocus(scope, 2, HIGH)
+    writer.read(scope, 3)
+    writer.read(scope, 4)
+
+    listed = _listed(writer)
+    magnification = listed[scope, MAGNIFICATION].holder
+    mirror_size = listed[scope, MIRROR_SIZE].holder
+
+    # An install makes seven records and a READ six, its disclosures, so
+    # session 1's READ takes seqs 7 to 12 and each later one 0 to 5.
+    reads = (SlotPoint(1, 12), SlotPoint(3, 5), SlotPoint(4, 5))
+    assert magnification.reads == reads
+    # The install's value is read once, the refocus's twice.
+    assert magnification.read_windows == 2
+    # Nothing writes the mirror size after the install, so its three READs
+    # all close the one window after it.
+    assert (mirror_size.reads, mirror_size.read_windows) == (reads, 1)

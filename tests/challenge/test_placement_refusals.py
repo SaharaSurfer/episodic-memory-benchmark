@@ -6,17 +6,17 @@ from mbench.challenge.construction import (
     PlacementRefusal,
     construct_challenge,
 )
-from mbench.core.records.log import IntentStep, Log
+from mbench.core.records.log import IntentStep
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
 from mbench.core.step_groups import boundaries
 from mbench.packs.declared import FORCE, Intent, MutateStep
-from mbench.packs.spec import LoadedPack
 from tests.challenge.building import (
     CONFIG,
     SEEDS,
     THREE_VERSIONS,
     TWO_VERSIONS,
-    built,
+    top_up_points,
+    two_versions_over_seeds,
 )
 from tests.challenge.writer import (
     CONDITION_UNASKED,
@@ -32,6 +32,7 @@ from tests.packs.base.behaviour import (
     with_intents,
 )
 from tests.packs.base.pack import ASTRONOMER, REPAIR_TELESCOPE
+from tests.packs.base.values import HIGH, LOW
 
 # A telescope is sent for repair exactly two sessions and two days after it
 # is installed, so the session between is a day after the install.
@@ -63,15 +64,6 @@ LATE_REFOCUS = replace(
 )
 
 
-def _builds(base: Log, pack: LoadedPack = CONDITION_UNASKED) -> list[Challenge]:
-    """The challenges built at two versions over the seeds."""
-
-    return [
-        built(base, TWO_VERSIONS, pack=pack, task_seed=seed)
-        for seed in range(SEEDS)
-    ]
-
-
 def _three_versions_on_one() -> list[Challenge | NoCandidateLeft]:
     """The outcomes of topping the one-version backbone up to three."""
 
@@ -88,11 +80,7 @@ def _three_versions_on_one() -> list[Challenge | NoCandidateLeft]:
 def _sessions(challenges: list[Challenge]) -> set[int]:
     """The sessions the challenges' top-ups took."""
 
-    return {
-        injection.point.session
-        for challenge in challenges
-        for injection in challenge.injection_log
-    }
+    return {point.session for point in top_up_points(challenges)}
 
 
 def _reasons(challenges: list[Challenge]) -> set[PlacementRefusal]:
@@ -114,7 +102,7 @@ def test_a_top_up_lands_only_in_its_mirrored_steps_window() -> None:
     writer.repair(scope, 4)
     writer.bring_back(scope, 5)
 
-    challenges = _builds(writer.log)
+    challenges = two_versions_over_seeds(writer.log)
 
     # Only a step refocusing a new telescope a session or two after its
     # install refocuses one, so sessions 4 and 5 are never taken.
@@ -163,7 +151,7 @@ def test_a_point_the_predicate_refuses_is_logged_by_its_reason() -> None:
     # Live at the start of session 3, retired after its one step group.
     writer.retire(scope, 3)
 
-    challenges = _builds(writer.log)
+    challenges = two_versions_over_seeds(writer.log)
 
     assert _reasons(challenges) == {PlacementRefusal.PREDICATE}
 
@@ -172,13 +160,17 @@ def test_a_point_the_downstream_replay_refuses_is_one_session_level_retry() -> (
     None
 ):
     writer = Writer()
-    scope = writer.install(1)
-    writer.attach(scope, 2)
-    # Says the magnification is low: true only before the top-up.
-    writer.read(scope, 3)
+    scope = writer.install(1, magnification=LOW)
+    # Three values of its magnification leave the telescope's condition the
+    # one pair a two-version cell may top up.
+    writer.refocus(scope, 2, HIGH)
+    writer.refocus(scope, 3, LOW)
+    # A camera goes only on a telescope in use: a move of its condition
+    # before this makes the attach illegal.
+    writer.attach(scope, 4)
 
     retried = 0
-    for challenge in _builds(writer.log):
+    for challenge in two_versions_over_seeds(writer.log, PACK):
         report = challenge.report
         assert set(report.placement_refusals) <= {
             PlacementRefusal.DOWNSTREAM_REPLAY
@@ -212,7 +204,7 @@ def test_a_point_leaving_no_dating_is_logged_and_never_taken() -> None:
     writer.attach(scope, 2)
     writer.repair(scope, 3, IntentStep(arc, 1, 1))
 
-    challenges = _builds(writer.log, pack)
+    challenges = two_versions_over_seeds(writer.log, pack)
 
     # The base's repair pins session 3 to two days after the install, so
     # session 2 is a day after it: too soon for the refocus a top-up
@@ -226,7 +218,8 @@ def test_a_retry_with_no_session_left_fails_and_so_does_the_candidate() -> None:
     scope = writer.install(1)
     writer.attach(scope, 2)
     writer.repair(scope, 3)
-    # Says the magnification is low, after the window's last session.
+    # Says the magnification is low, after the window's last session, so
+    # it pushes the top-up out of the window.
     writer.read(scope, 4)
 
     outcome = construct_challenge(
@@ -238,7 +231,7 @@ def test_a_retry_with_no_session_left_fails_and_so_does_the_candidate() -> None:
     points = len(groups[2]) + len(groups[3])
     assert isinstance(outcome, NoCandidateLeft)
     assert outcome.report.placement_refusals == {
-        PlacementRefusal.DOWNSTREAM_REPLAY: points
+        PlacementRefusal.READ_WINDOW: points
     }
     assert (
         outcome.report.retries
@@ -246,7 +239,7 @@ def test_a_retry_with_no_session_left_fails_and_so_does_the_candidate() -> None:
             Retry(
                 Stage.CHALLENGE_CONSTRUCTION,
                 Level.SESSION,
-                PlacementRefusal.DOWNSTREAM_REPLAY,
+                PlacementRefusal.READ_WINDOW,
                 Outcome.FAILED,
                 changes_content=True,
             ),
@@ -259,7 +252,7 @@ def test_the_final_dates_meet_the_eta_a_top_up_mirrors() -> None:
     pack = condition_unasked(with_intents(LATE_REFOCUS))
     base, _ = one_version_backbone()
 
-    for challenge in _builds(base, pack):
+    for challenge in two_versions_over_seeds(base, pack):
         (injection,) = challenge.injection_log
         sessions = challenge.merged_log.sessions
         installed, refocused = (

@@ -12,6 +12,7 @@ from mbench.challenge._partial_log import Placed
 from mbench.challenge._placement import place_top_ups
 from mbench.challenge._recorder import Built
 from mbench.challenge._recorder import ConstructionReport as ConstructionReport
+from mbench.challenge._recorder import ReadWindows as ReadWindows
 from mbench.challenge._recorder import Recorder as Recorder
 from mbench.challenge._recorder import Stratum as Stratum
 from mbench.challenge._refusals import PlacementRefusal as PlacementRefusal
@@ -128,6 +129,8 @@ def construct_challenge(
     )
 
     for target in order:
+        recorder.tried(target)
+
         # A candidate that can't take the cell's versions fails, and the
         # draw goes on.
         placed = _injected(base, pack, target, spec, task_seed, recorder)

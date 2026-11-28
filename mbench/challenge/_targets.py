@@ -1,16 +1,23 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum, auto
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from mbench.challenge._merge import SlotPoint
 from mbench.challenge.spec import ChallengeSpec
 from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import Graph, Pair, ValueNode
 from mbench.core.folds.registry import Liveness, Registry, fold_world, liveness
+from mbench.core.records.commands import ReadCommand
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import AcceptedCommand, InitEvent, Log, MutateEvent
+from mbench.core.records.log import (
+    AcceptedCommand,
+    Disclosure,
+    InitEvent,
+    Log,
+    MutateEvent,
+)
 from mbench.core.step_groups import record_seqs
 from mbench.packs.spec import LoadedPack, MutateAction
 
@@ -48,6 +55,12 @@ class HeldPair:
     writable: bool
     # Whether a question may ask the relation.
     askable: bool
+    # The slot point just after each base READ disclosing the pair, in order.
+    reads: tuple[SlotPoint, ...]
+    # The READ windows: the stretches from a write of the pair to the last
+    # READ of it before the next write, where a write would make that READ
+    # untrue. One per write a READ follows.
+    read_windows: int
 
 
 @dataclass(frozen=True)
@@ -70,6 +83,7 @@ def candidates(
     listed: list[Candidate] = []
     last_writes = _last_writes(base)
     starts_live = _starts_live(base, pack)
+    reads = _reads(base)
 
     # The log's order is fixed before any draw, unlike the ids it allocated.
     for record in base.records:
@@ -84,6 +98,7 @@ def candidates(
                 continue
 
             last = last_writes[record.new_id, relation]
+            read = reads.get((record.new_id, relation), _PairReads((), 0))
             holder = HeldPair(
                 record.new_id,
                 entity_type,
@@ -97,6 +112,8 @@ def candidates(
                 ),
                 _writable(pack, entity_type, relation),
                 relation in declared.askable,
+                read.points,
+                read.windows,
             )
             listed.append(
                 Candidate(record.new_id, entity_type, declared.nameable, holder)
@@ -146,6 +163,43 @@ def _last_writes(base: Log) -> Mapping[Pair, SlotPoint]:
             last[pair] = SlotPoint(seqs.session, seqs.last)
 
     return last
+
+
+class _PairReads(NamedTuple):
+    """The base READs of one pair: the point after each, and their windows."""
+
+    points: tuple[SlotPoint, ...]
+    windows: int
+
+
+def _reads(base: Log) -> Mapping[Pair, _PairReads]:
+    """Per pair a base READ discloses, its READs and their windows."""
+
+    points: dict[Pair, list[SlotPoint]] = defaultdict(list)
+    windows: Counter[Pair] = Counter()
+    # The pairs read since their last write: a later READ of one is in the
+    # window the first opened.
+    read_since_write: set[Pair] = set()
+
+    for accepted, seqs in zip(base.accepted, record_seqs(base), strict=True):
+        if seqs is None:
+            continue
+        read_since_write.difference_update(written_pairs(accepted))
+        if not isinstance(accepted.command, ReadCommand):
+            continue
+
+        for record in accepted.records:
+            if not isinstance(record, Disclosure):
+                continue
+            pair = (record.entity, record.relation)
+            points[pair].append(SlotPoint(seqs.session, seqs.last))
+            if pair not in read_since_write:
+                windows[pair] += 1
+                read_since_write.add(pair)
+
+    return {
+        pair: _PairReads(tuple(points[pair]), windows[pair]) for pair in points
+    }
 
 
 def _starts_live(base: Log, pack: LoadedPack) -> Mapping[NodeId, list[int]]:

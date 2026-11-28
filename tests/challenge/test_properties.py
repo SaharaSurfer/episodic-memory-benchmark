@@ -24,10 +24,18 @@ from mbench.core.dates import (
     planned_constraints,
 )
 from mbench.core.folds.graph import Pair, fold_trace
+from mbench.core.folds.registry import Registry, fold_world
+from mbench.core.legality.predicate import refuse_untrue_disclosure
 from mbench.core.legality.replay import replay
-from mbench.core.records.commands import MutateCommand
+from mbench.core.records.commands import MutateCommand, ReadCommand
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import InitEvent, IntentStep, Log, Record
+from mbench.core.records.log import (
+    Disclosure,
+    InitEvent,
+    IntentStep,
+    Log,
+    Record,
+)
 from mbench.core.step_groups import boundaries
 from mbench.packs.finance import PACK as FINANCE_PACK
 from mbench.packs.loader import load
@@ -294,6 +302,22 @@ def the_dates_meet_every_constraint(case: Case) -> None:
     )
 
 
+def every_read_discloses_its_pairs_current_value(case: Case) -> None:
+    registry = Registry()
+
+    for accepted in case.challenge.merged_log.accepted:
+        if isinstance(accepted.command, ReadCommand):
+            for record in accepted.records:
+                assert isinstance(record, Disclosure)
+                # The core's own test of a disclosure: either side of a
+                # conflict is current.
+                assert refuse_untrue_disclosure(record, registry) is None, (
+                    record
+                )
+
+        registry = fold_world(accepted.records, case.pack, registry)
+
+
 def the_target_spec_holds_no_field_of_the_evaluation_key(case: Case) -> None:
     key = case.challenge.evaluation_key
     spec = case.challenge.target_spec
@@ -320,6 +344,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_injections_at_a_point_follow_its_base_records_in_placement_order,
     every_injection_lands_in_its_mirrored_steps_window,
     the_dates_meet_every_constraint,
+    every_read_discloses_its_pairs_current_value,
     the_target_spec_holds_no_field_of_the_evaluation_key,
 )
 

@@ -3,6 +3,7 @@ from dataclasses import replace
 from mbench.challenge.construction import (
     Challenge,
     NoCandidateLeft,
+    SlotPoint,
     construct_challenge,
 )
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
@@ -10,7 +11,7 @@ from mbench.config import BenchmarkConfig, parse_config
 from mbench.core.records.log import Log
 from mbench.packs.spec import LoadedPack
 from tests.benchmark_config import SMALL
-from tests.challenge.writer import PACK
+from tests.challenge.writer import CONDITION_UNASKED, PACK
 
 CONFIG = parse_config(SMALL)
 
@@ -43,6 +44,27 @@ def built(
     assert isinstance(outcome, Challenge), outcome
 
     return outcome
+
+
+def two_versions_over_seeds(
+    base: Log, pack: LoadedPack = CONDITION_UNASKED
+) -> list[Challenge]:
+    """The challenges built at two versions on the base log, one per seed."""
+
+    return [
+        built(base, TWO_VERSIONS, pack=pack, task_seed=seed)
+        for seed in range(SEEDS)
+    ]
+
+
+def top_up_points(challenges: list[Challenge]) -> set[SlotPoint]:
+    """Every point the challenges' top-ups took."""
+
+    return {
+        injection.point
+        for challenge in challenges
+        for injection in challenge.injection_log
+    }
 
 
 def assert_placement_ran_out(outcome: NoCandidateLeft) -> None:

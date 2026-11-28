@@ -56,6 +56,8 @@ def _candidate(
         live_sessions=tuple(range(2, 2 + later_sessions)),
         writable=writable,
         askable=askable,
+        reads=(),
+        read_windows=0,
     )
 
     return Candidate(SCOPE, TELESCOPE, nameable, holder)

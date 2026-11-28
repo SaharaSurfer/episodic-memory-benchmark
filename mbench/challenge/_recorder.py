@@ -2,15 +2,17 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import NamedTuple
 
 from mbench.challenge._dates import span
 from mbench.challenge._merge import Injection, SlotKind
 from mbench.challenge._refusals import PlacementRefusal
-from mbench.challenge._targets import Candidate, FilterReason
+from mbench.challenge._targets import Candidate, FilterReason, written_pairs
 from mbench.challenge.draw import EvidencePosition, position_of
-from mbench.core.folds.graph import Graph, ValueNode
+from mbench.core.folds.graph import Graph, Pair, ValueNode
+from mbench.core.records.commands import ReadCommand
 from mbench.core.records.frozen import freeze_fields
-from mbench.core.records.log import IntentStep, Log
+from mbench.core.records.log import Disclosure, IntentStep, Log
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
 
 
@@ -21,6 +23,15 @@ class Stratum:
     type: str
     relation: str
     position: EvidencePosition
+
+
+@dataclass(frozen=True)
+class ReadWindows:
+    """A candidate's pair, its backbone READs, and their READ windows."""
+
+    pair: Pair
+    reads: int
+    windows: int
 
 
 @dataclass(frozen=True)
@@ -54,6 +65,12 @@ class ConstructionReport:
     placement_refusals: Mapping[PlacementRefusal, int] = field(
         default_factory=dict
     )
+    # Per candidate the draw tried, in its order.
+    read_windows: tuple[ReadWindows, ...] = ()
+    # Per injected write that follows a backbone READ of its pair in the
+    # same session, in merged-log order, the commands between the two; empty
+    # if nothing was built.
+    read_gaps: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         """Hold the counts read-only."""
@@ -86,11 +103,24 @@ class Recorder:
         self._no_injection = 0
         self._retries: list[Retry] = []
         self._placement_refusals: Counter[PlacementRefusal] = Counter()
+        self._read_windows: list[ReadWindows] = []
 
     def judged(self, reason: FilterReason | None) -> None:
         """A candidate the filter judged: refused for the reason, or kept."""
 
         self._judged[reason] += 1
+
+    def tried(self, candidate: Candidate) -> None:
+        """A candidate the draw tried to build on, in its order."""
+
+        holder = candidate.holder
+        self._read_windows.append(
+            ReadWindows(
+                (holder.entity, holder.relation),
+                len(holder.reads),
+                holder.read_windows,
+            )
+        )
 
     def needs_no_injection(self) -> None:
         """A kept candidate that meets the cell with nothing injected."""
@@ -143,6 +173,8 @@ class Recorder:
             unfinished_arcs=() if built is None else built.unfinished_arcs,
             retries=tuple(self._retries),
             placement_refusals=Counter(self._placement_refusals),
+            read_windows=tuple(self._read_windows),
+            read_gaps=() if built is None else _read_gaps(built),
         )
 
 
@@ -174,3 +206,40 @@ def _mirrored(built: Built) -> tuple[IntentStep, ...]:
         for injection in built.injections
         if injection.accepted.intent_step is not None
     )
+
+
+class _LogPosition(NamedTuple):
+    """A command's session, and its index among the merged log's commands."""
+
+    session: int
+    position: int
+
+
+def _read_gaps(built: Built) -> tuple[int, ...]:
+    """Per injected write after a same-session READ of its pair, the gap."""
+
+    # Compared by identity: the merged log holds the injections' own.
+    injected = {id(injection.accepted) for injection in built.injections}
+    # Per pair, where its latest READ is. A pair takes one write a session,
+    # so none comes between a READ and a write of it in the same session.
+    last_read: dict[Pair, _LogPosition] = {}
+    gaps: list[int] = []
+
+    for position, accepted in enumerate(built.dated_log.accepted):
+        session = accepted.command.session
+        for pair in written_pairs(accepted):
+            read = last_read.get(pair)
+            if (
+                id(accepted) in injected
+                and read is not None
+                and read.session == session
+            ):
+                gaps.append(position - read.position - 1)
+
+        if isinstance(accepted.command, ReadCommand):
+            for record in accepted.records:
+                if isinstance(record, Disclosure):
+                    pair = (record.entity, record.relation)
+                    last_read[pair] = _LogPosition(session, position)
+
+    return tuple(gaps)
