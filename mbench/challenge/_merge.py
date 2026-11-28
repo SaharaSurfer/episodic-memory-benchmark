@@ -1,0 +1,135 @@
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from enum import StrEnum, auto
+from typing import NamedTuple
+
+from mbench.core.records.log import AcceptedCommand, Log
+
+
+@dataclass(frozen=True, order=True)
+class SlotPoint:
+    """Where an injected command goes: in a session, after a base record."""
+
+    session: int
+    # -1 for the session's start, else the sequence number in the session of
+    # the last record of the base step group it follows.
+    after: int
+
+
+class SlotKind(StrEnum):
+    """The kind of budget slot an injected command fills."""
+
+    # One MUTATE and its default disclosure.
+    UPDATE = auto()
+
+
+@dataclass(frozen=True)
+class Slot:
+    """One budget slot: its kind, and its place among the slots of the kind."""
+
+    kind: SlotKind
+    index: int
+
+
+@dataclass(frozen=True)
+class Injection:
+    """An injected command, the slot it fills, and where it goes."""
+
+    point: SlotPoint
+    slot: Slot
+    accepted: AcceptedCommand
+
+
+@dataclass(frozen=True)
+class Origin:
+    """Where a merged record comes from: the base, or an injection's slot."""
+
+    # None for a base record.
+    slot: Slot | None = None
+
+
+@dataclass(frozen=True)
+class Merged:
+    """The merged log, and the origin of each of its records."""
+
+    log: Log
+    # One per record of the log, in its order.
+    origins: tuple[Origin, ...]
+
+
+def merge(base: Log, injections: Sequence[Injection]) -> Merged:
+    """The base log with the injections at their slot points, in order."""
+
+    ordered = sorted(_keyed(base, injections), key=lambda keyed: keyed.key)
+
+    accepted = tuple(keyed.accepted for keyed in ordered)
+    origins = tuple(
+        keyed.origin for keyed in ordered for _ in keyed.accepted.records
+    )
+
+    # Every injected record goes into a session the base already has.
+    return Merged(Log(accepted, base.sessions), origins)
+
+
+def merged_before(
+    base: Log, injections: Sequence[Injection], point: SlotPoint
+) -> tuple[AcceptedCommand, ...]:
+    """The merged commands a new injection at the point would follow."""
+
+    # A new injection goes after every earlier one at its point.
+    new = _Key(point.session, point.after, _INJECTED, len(injections))
+
+    return tuple(
+        keyed.accepted
+        for keyed in sorted(_keyed(base, injections), key=lambda k: k.key)
+        if keyed.key < new
+    )
+
+
+# Base records sort before injected ones at the same point.
+_BASE = 0
+_INJECTED = 1
+
+
+class _Key(NamedTuple):
+    """Where a command sorts: by session, then by its place in the base."""
+
+    session: int
+    # A base command's first sequence number, or an injection's `after`.
+    after_or_seq: int
+    origin: int
+    # Base order for a base command, placement order for an injection.
+    order: int
+
+
+class _Keyed(NamedTuple):
+    """A command of the merge, with its sort key and its origin."""
+
+    key: _Key
+    accepted: AcceptedCommand
+    origin: Origin
+
+
+def _keyed(base: Log, injections: Sequence[Injection]) -> Iterator[_Keyed]:
+    """Every base command, then every injection, each with its sort key."""
+
+    # Per session, the base records counted so far.
+    counted: dict[int, int] = {}
+
+    for order, accepted in enumerate(base.accepted):
+        # A command with no record sorts where its next record would be.
+        session = (
+            accepted.records[0].session
+            if accepted.records
+            else accepted.command.session
+        )
+        seq = counted.get(session, 0)
+        counted[session] = seq + len(accepted.records)
+
+        yield _Keyed(_Key(session, seq, _BASE, order), accepted, Origin())
+
+    for order, injection in enumerate(injections):
+        point = injection.point
+        key = _Key(point.session, point.after, _INJECTED, order)
+
+        yield _Keyed(key, injection.accepted, Origin(injection.slot))

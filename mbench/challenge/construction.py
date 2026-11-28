@@ -4,6 +4,12 @@ from dataclasses import dataclass
 
 from mbench.challenge._dates import UndatableLog as UndatableLog
 from mbench.challenge._dates import dated, span
+from mbench.challenge._merge import Injection, merge
+from mbench.challenge._merge import Origin as Origin
+from mbench.challenge._merge import Slot as Slot
+from mbench.challenge._merge import SlotKind as SlotKind
+from mbench.challenge._merge import SlotPoint as SlotPoint
+from mbench.challenge._placement import Placed, place_top_up
 from mbench.challenge._targets import Candidate, candidates, first_refusal
 from mbench.challenge._targets import FilterReason as FilterReason
 from mbench.challenge.draw import (
@@ -15,7 +21,7 @@ from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig
 from mbench.core.folds.graph import Graph, ValueNode, fold_trace
 from mbench.core.records.frozen import freeze_fields
-from mbench.core.records.log import AcceptedCommand, Log
+from mbench.core.records.log import IntentStep, Log
 from mbench.core.records.seeds import fork_stream
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack
@@ -81,6 +87,9 @@ class ConstructionReport:
     # The days from the first session's date to the last's; None if nothing
     # was built.
     span: int | None
+    # Per injected command, in placement order, the intent step it mirrored,
+    # numbered as the injection's own instance.
+    mirrored: tuple[IntentStep, ...] = ()
 
     def __post_init__(self) -> None:
         """Hold the refusal counts read-only."""
@@ -94,9 +103,12 @@ class Challenge:
 
     target_spec: TargetSpec
     evaluation_key: EvaluationKey
-    injection_log: tuple[AcceptedCommand, ...]
+    # In placement order.
+    injection_log: tuple[Injection, ...]
     # The only order anything after the merge reads, every session dated.
     merged_log: Log
+    # One per record of the merged log, in its order.
+    origins: tuple[Origin, ...]
     g_noisy: Graph
     report: ConstructionReport
 
@@ -142,39 +154,48 @@ def construct_challenge(
     )
 
     for target in order:
-        # Nothing is injected yet, so a kept candidate short of the cell's
-        # versions can't be built: it fails, and the draw goes on.
-        if not _needs_no_injection(target, spec):
+        # A candidate that can't take the cell's versions fails, and the
+        # draw goes on.
+        placed = _injected(base, pack, target, spec, task_seed)
+        if placed is None:
             continue
+        injections, merged = placed.injections, placed.merged
 
-        gold = _gold(target, g_base)
+        g_noisy = fold_trace(merged.log.records, pack)
+        gold = _gold(target, g_noisy)
         stratum = Stratum(
             target.type,
             target.relation,
-            position_of(g_base.occurred_in(gold.id), sessions),
+            position_of(g_noisy.occurred_in(gold.id), sessions),
         )
 
         # Base and injected records are dated by one rule, once, on the
-        # merged log, which with nothing injected is the base's records.
-        merged = dated(
-            base,
+        # merged log.
+        dated_log = dated(
+            merged.log,
             pack,
             config.challenge.first_date,
             fork_stream(task_seed, "dates"),
         )
 
         return Challenge(
-            target_spec=TargetSpec(_selector(target, g_base, pack)),
-            evaluation_key=_evaluation_key(gold, g_base),
-            injection_log=(),
-            merged_log=merged,
-            g_noisy=g_base,
+            target_spec=TargetSpec(_selector(target, g_noisy, pack)),
+            evaluation_key=_evaluation_key(gold, g_noisy),
+            injection_log=injections,
+            merged_log=dated_log,
+            origins=merged.origins,
+            g_noisy=g_noisy,
             report=ConstructionReport(
                 candidates=len(listed),
                 refusals=refusals,
                 no_injection=no_injection,
                 stratum=stratum,
-                span=span(merged),
+                span=span(dated_log),
+                mirrored=tuple(
+                    injection.accepted.intent_step
+                    for injection in injections
+                    if injection.accepted.intent_step is not None
+                ),
             ),
         )
 
@@ -187,6 +208,25 @@ def construct_challenge(
             span=None,
         )
     )
+
+
+def _injected(
+    base: Log,
+    pack: LoadedPack,
+    target: Candidate,
+    spec: ChallengeSpec,
+    task_seed: int,
+) -> Placed | None:
+    """What the target takes to reach the cell's versions; None if it can't."""
+
+    if _needs_no_injection(target, spec):
+        return Placed((), merge(base, ()))
+
+    # One top-up at most is built so far.
+    if len(target.chain) + 1 != spec.versions:
+        return None
+
+    return place_top_up(base, pack, target, task_seed)
 
 
 def _needs_no_injection(target: Candidate, spec: ChallengeSpec) -> bool:
@@ -221,12 +261,12 @@ def _refuse_unbuilt(spec: ChallengeSpec) -> None:
             raise NotImplementedError(f"{axis} = {value} is not built yet")
 
 
-def _selector(target: Candidate, g_base: Graph, pack: LoadedPack) -> Selector:
+def _selector(target: Candidate, graph: Graph, pack: LoadedPack) -> Selector:
     """The target's anchor, read off the graph, and the relation asked."""
 
     # An anchor part is never extended, so its one value node is its value.
     values = {
-        part: g_base.update_chain((target.entity, part))[-1].value
+        part: graph.update_chain((target.entity, part))[-1].value
         for part in pack.entity_types[target.type].anchor
     }
 

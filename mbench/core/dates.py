@@ -302,12 +302,13 @@ class LogBounds:
         # A new mapping, so the bounds this one was copied from keep theirs.
         self._ran_in[started] = {**steps, intent_step.step: session}
 
+        # The first step run in its instance has nothing to count from, so
+        # its ETA binds nothing: a step may be run alone under its intent's
+        # name though the intent puts steps before it.
         intent = self._pack.intents[intent_step.intent]
         eta = intent.steps[intent_step.step].eta
-        if eta is None or (eta.lo is None and eta.hi is None):
+        if eta is None or (eta.lo is None and eta.hi is None) or not before:
             return
-        if not before:
-            raise ValueError(f"{intent_step} has an ETA but no step before it")
 
         offset = (
             _read_offset(accepted.command, eta.lo, self._offsets, intent_step)

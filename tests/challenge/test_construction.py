@@ -27,8 +27,9 @@ from mbench.core.legality.replay import replay
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
 from mbench.core.values.protocol import ValueClass
+from mbench.packs.spec import LoadedPack
 from tests.benchmark_config import SMALL
-from tests.challenge.writer import PACK, Writer
+from tests.challenge.writer import CONDITION_UNASKED, PACK, Writer
 from tests.packs.base.pack import (
     CONDITION,
     MAGNIFICATION,
@@ -86,31 +87,36 @@ def _two_versions() -> tuple[Log, NodeId]:
     return writer.log, scope
 
 
-def _built(base: Log, spec: ChallengeSpec, task_seed: int = 0) -> Challenge:
+def _built(
+    base: Log,
+    spec: ChallengeSpec,
+    task_seed: int = 0,
+    pack: LoadedPack = PACK,
+) -> Challenge:
     """The challenge built on the base log, failing if none is."""
 
-    outcome = construct_challenge(base, PACK, CONFIG, spec, task_seed)
+    outcome = construct_challenge(base, pack, CONFIG, spec, task_seed)
     assert isinstance(outcome, Challenge), outcome
 
     return outcome
 
 
 def _drawn_pair(
-    base: Log, spec: ChallengeSpec, task_seed: int
+    base: Log, spec: ChallengeSpec, task_seed: int, pack: LoadedPack = PACK
 ) -> tuple[ValueClass, str]:
     """The (mount code, relation) of the target the task seed draws."""
 
-    selector = _built(base, spec, task_seed).target_spec.selector
+    selector = _built(base, spec, task_seed, pack).target_spec.selector
 
     return selector.anchor.values[MOUNT_CODE], selector.relation
 
 
 def _drawn(
-    base: Log, spec: ChallengeSpec, seeds: int
+    base: Log, spec: ChallengeSpec, seeds: int, pack: LoadedPack = PACK
 ) -> Counter[tuple[ValueClass, str]]:
     """How often each (mount code, relation) is drawn over the task seeds."""
 
-    return Counter(_drawn_pair(base, spec, seed) for seed in range(seeds))
+    return Counter(_drawn_pair(base, spec, seed, pack) for seed in range(seeds))
 
 
 def _three_telescopes() -> Log:
@@ -143,7 +149,7 @@ def _reachable(value: object) -> Iterator[object]:
 def test_a_pair_of_two_versions_gives_its_latest_value_and_session() -> None:
     base, _ = _two_versions()
 
-    challenge = _built(base, _cell(versions=2))
+    challenge = _built(base, _cell(versions=2), pack=CONDITION_UNASKED)
 
     assert challenge.target_spec.selector == Selector(
         Anchor(TELESCOPE, {MOUNT_CODE: NORTH}), MAGNIFICATION
@@ -157,7 +163,7 @@ def test_a_later_mention_of_the_gold_value_is_evidence_too() -> None:
     writer.refocus(scope, 2, HIGH)
     writer.read(scope, 4)
 
-    challenge = _built(writer.log, _cell(versions=2))
+    challenge = _built(writer.log, _cell(versions=2), pack=CONDITION_UNASKED)
 
     assert challenge.evaluation_key.evidence == (2, 4)
 
@@ -169,7 +175,7 @@ def test_a_mention_of_an_older_value_is_not_evidence() -> None:
     writer.read(scope, 2)
     writer.refocus(scope, 3, HIGH)
 
-    challenge = _built(writer.log, _cell(versions=2))
+    challenge = _built(writer.log, _cell(versions=2), pack=CONDITION_UNASKED)
 
     assert challenge.evaluation_key.evidence == (3,)
 
@@ -177,7 +183,7 @@ def test_a_mention_of_an_older_value_is_not_evidence() -> None:
 def test_nothing_the_target_spec_holds_is_the_gold_value() -> None:
     base, _ = _two_versions()
 
-    challenge = _built(base, _cell(versions=2))
+    challenge = _built(base, _cell(versions=2), pack=CONDITION_UNASKED)
     gold = challenge.evaluation_key.gold
 
     # The walk finds gold where it is held, so its absence below means it.
@@ -188,7 +194,7 @@ def test_nothing_the_target_spec_holds_is_the_gold_value() -> None:
 def test_with_no_injection_the_merged_log_is_the_base_and_its_fold() -> None:
     base, _ = _two_versions()
 
-    challenge = _built(base, _cell(versions=2))
+    challenge = _built(base, _cell(versions=2), pack=CONDITION_UNASKED)
 
     assert challenge.injection_log == ()
     # The base with dates written on its sessions, and nothing else changed.
@@ -221,8 +227,8 @@ def test_a_gold_value_equal_to_an_older_one_is_refused() -> None:
 
     outcome = construct_challenge(writer.log, PACK, CONFIG, _cell(4), 0)
 
-    # The telescope's other askable pairs hold one value, short of four, and
-    # top-ups are not built yet, so nothing is left.
+    # The telescope's other askable pairs hold one value, and one top-up,
+    # the most built yet, leaves them short of four, so nothing is left.
     assert isinstance(outcome, NoCandidateLeft)
     assert outcome.report.refusals == {
         FilterReason.NOT_ASKABLE: 3,
@@ -343,7 +349,7 @@ def test_a_candidate_is_placed_in_the_third_of_its_latest_value() -> None:
 
     # Only the magnifications hold two values. Of nine sessions, two are
     # last set in the first third and the east one in the last.
-    drawn = _drawn(writer.log, _cell(2), 400)
+    drawn = _drawn(writer.log, _cell(2), 400, CONDITION_UNASKED)
 
     # Placed by the first value, all three would share the first third,
     # and the east one would get a task in three, as uniform over them does.
@@ -353,18 +359,20 @@ def test_a_candidate_is_placed_in_the_third_of_its_latest_value() -> None:
     assert 170 <= drawn[EAST, MAGNIFICATION] <= 230
 
 
-def test_a_failed_candidate_is_passed_for_the_one_that_builds() -> None:
+def test_a_candidate_with_no_legal_placement_is_passed_for_the_next() -> None:
     writer = Writer()
-    target = writer.install(1, NORTH, magnification=LOW)
-    writer.install(1, SOUTH)
-    writer.install(2, EAST)
-    writer.refocus(target, 3, HIGH)
+    built = writer.install(1, NORTH, magnification=LOW)
+    writer.refocus(built, 2, HIGH)
+    # Installed in the last session, which its INIT already wrote every pair
+    # of: a top-up has no session left.
+    writer.install(2, SOUTH)
 
-    # Every kept pair but the north magnification holds one value, short of
-    # two, and fails until top-ups are built.
     drawn = _drawn(writer.log, _cell(2), 30)
 
-    assert set(drawn) == {(NORTH, MAGNIFICATION)}
+    # The north magnification holds two values already, and its condition
+    # can move on in session 2. Over these seeds every kept south pair is
+    # drawn ahead of them and fails, its mirror size as no MUTATE writes it.
+    assert set(drawn) == {(NORTH, MAGNIFICATION), (NORTH, CONDITION)}
 
 
 def test_the_report_holds_the_realised_stratum_and_the_no_injection_count() -> (
@@ -375,7 +383,7 @@ def test_the_report_holds_the_realised_stratum_and_the_no_injection_count() -> (
     writer.refocus(scope, 5, HIGH)
     writer.read(scope, 9)
 
-    report = _built(writer.log, _cell(2)).report
+    report = _built(writer.log, _cell(2), pack=CONDITION_UNASKED).report
 
     # Gold was written in session 5 of 9.
     assert report.stratum == Stratum(

@@ -227,20 +227,37 @@ def test_equal_task_parameters_give_equal_tasks(
     assert first == second
 
 
-def test_real_generation_builds_a_task_on_a_redrawn_backbone() -> None:
-    # Searched over seeds, so a change to generation that moves which seeds
-    # need a redraw does not break the test.
-    tasks = (
-        build_task(
-            UNIFORM_BENCHMARK,
-            TaskParameters(ScenarioKey(seed, 8), TWO_VERSIONS, task_seed=seed),
-            RegenerationLog[TaskParameters](),
-            generate_backbone,
+def test_a_task_is_built_on_a_real_backbone_once_the_first_fails() -> None:
+    parameters = TaskParameters(ScenarioKey(3, 8), TWO_VERSIONS, task_seed=3)
+
+    def first_cut_short(
+        key: ScenarioKey, pack: LoadedPack, tiers: Tiers
+    ) -> tuple[Log, GenerationReport]:
+        """Real generation, the first draw cut to its first session."""
+
+        base_log, report = generate_backbone(key, pack, tiers)
+        if key != parameters.key:
+            return base_log, report
+
+        # Each pair then holds one value, written in the only session, which
+        # takes one write per pair: no top-up fits, so no real backbone has
+        # to be searched for one that fails the cell.
+        first = tuple(
+            accepted
+            for accepted in base_log.accepted
+            if accepted.command.session == 1
         )
-        for seed in range(20)
+        return Log(first, {1: base_log.sessions[1]}), report
+
+    task = build_task(
+        UNIFORM_BENCHMARK,
+        parameters,
+        RegenerationLog[TaskParameters](),
+        first_cut_short,
     )
 
-    assert any(isinstance(task, Task) and len(task.draws) > 1 for task in tasks)
+    assert isinstance(task, Task)
+    assert len(task.draws) > 1
 
 
 ONE_VERSION_CELL = Cell(8, replace(TWO_VERSIONS, versions=1))

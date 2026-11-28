@@ -465,16 +465,16 @@ def test_the_constraints_of_a_log_go_to_the_feasibility_test(
     assert feasible(returned_in, log_constraints(log, pack)) is can_be_met
 
 
-def test_an_eta_step_with_no_step_before_it_is_a_caller_bug() -> None:
+def test_an_eta_step_first_in_its_instance_is_bound_by_nothing() -> None:
     writer = _Writer(SYNTHETIC)
     _, returned = _steps(REPAIR_AND_RETURN)
     scope = writer.install(1)
     writer.repair(scope, 2)
 
+    # Run alone under its intent's name, with no step before it to count from.
     writer.return_from_repair(scope, 3, returned)
 
-    with pytest.raises(ValueError, match="no step before it"):
-        log_constraints(writer.log, SYNTHETIC)
+    assert _constraints(writer.log, SYNTHETIC) == _gaps_and(3)
 
 
 def test_a_planned_step_bounds_the_gap_from_the_step_before_it() -> None:

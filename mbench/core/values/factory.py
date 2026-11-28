@@ -143,6 +143,22 @@ class Factory:
         # cannot be filled.
         raise TypeError(f"{type(command).__name__} cannot take {action.name}")
 
+    def next_value(
+        self, entry: Entry, relation: str, avoid: AvoidList | None = None
+    ) -> ValueClass | FillRefusal:
+        """A value the pair may step to from its current one, off the list."""
+
+        # For a write whose ActionType is found from the value it writes,
+        # so there is no command to fill yet.
+        stepper = self._stepper(entry, relation, avoid or {})
+        if stepper is None:
+            return FillRefusal.NO_CURRENT_VALUE
+
+        try:
+            return stepper.step()
+        except _Refused as refused:
+            return refused.refusal
+
     def _redrawn(
         self, fill_once: Callable[[], EventCommand], registry: Registry
     ) -> EventCommand | Refusal | FillRefusal:
