@@ -49,6 +49,15 @@ def test_a_started_intent_counts_its_dry_runs_offers_and_run() -> None:
     )
 
 
+def test_a_step_group_of_two_commands_runs_once() -> None:
+    generated = generate_in_band([INSTALL_WITH_CAMERA.name], PACK, (6, 30))
+
+    assert len(generated.base_log.accepted) == 2
+    assert generated.report.step_groups[(INSTALL_WITH_CAMERA.name, 0)] == (
+        GroupTally(tried=1, passed=1, offered=1, ran=1)
+    )
+
+
 def test_a_passing_group_too_long_for_the_band_is_never_offered() -> None:
     # Its 9 disclosures reach the band's upper edge in every session.
     report = generate_in_band(

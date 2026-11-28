@@ -6,6 +6,7 @@ from mbench.config import Band, Tiers
 from mbench.core.log_builder import LogBuilder
 from mbench.core.records.log import Log, SessionRow
 from mbench.core.records.seeds import fork_seed, fork_stream
+from mbench.core.step_groups import step_groups
 from mbench.packs.spec import LoadedPack
 from mbench.scenario.bindings import Binding, bindings
 from mbench.scenario.calendar import plan_calendar
@@ -63,7 +64,7 @@ def generate(
         arc_steps=commitments.arc_steps,
         skipped_steps=commitments.skipped_steps,
         blocked_one_ofs=generation.blocked_one_ofs,
-        step_groups=generation.step_groups(),
+        step_groups=generation.group_tallies(builder.log),
     )
 
     return builder.log, ChooserLog(tuple(generation.picks)), report
@@ -93,10 +94,8 @@ class _Generation:
         # Per (intent, step) of a `one_of`, its runs that left out a refused
         # alternative.
         self.blocked_one_ofs: Counter[tuple[str, int]] = Counter()
-        # Per (intent, step) of a step group's first step: those offered, and
-        # its runs.
+        # Per (intent, step) of a step group's first step, those offered.
         self._offered: Counter[tuple[str, int]] = Counter()
-        self._ran: Counter[tuple[str, int]] = Counter()
 
     def fill(self, ctx: SessionContext) -> SessionReport:
         """Run the forced steps, then pick until the band or nothing fits."""
@@ -129,12 +128,10 @@ class _Generation:
             if pick.instance is None:
                 intent = self._pack.intents[pick.intent]
                 self._commitments.start(intent, pick.binding, run, ctx.index)
-                self._commit(pick.intent, intent.first_step(0), run)
+                self._commit(pick.intent, run)
                 started.add((pick.intent, pick.binding))
             else:
-                # A due step names its own.
-                assert pick.step is not None
-                self._commit(pick.intent, pick.step, run)
+                self._commit(pick.intent, run)
                 self._commitments.advance(pick.instance, run, ctx.index)
             self.picks.append(Pick(ctx.index, len(legal), pick))
             said += pick.disclosures
@@ -161,7 +158,7 @@ class _Generation:
                 self._commitments.refused(commitment.instance, run, session)
                 continue
 
-            self._commit(commitment.intent.name, commitment.step, run)
+            self._commit(commitment.intent.name, run)
             self._commitments.advance(
                 commitment.instance, run, session, forced=True
             )
@@ -169,11 +166,10 @@ class _Generation:
 
         return said
 
-    def _commit(self, intent: str, step: int, run: GroupRun) -> None:
-        """Add the run of the step's group to the log, and to the report."""
+    def _commit(self, intent: str, run: GroupRun) -> None:
+        """Add the run of the intent's group to the log, and to the report."""
 
         self._builder.commit(run.run)
-        self._ran[(intent, step)] += 1
 
         for one_of in run.blocked:
             self.blocked_one_ofs[(intent, one_of)] += 1
@@ -232,18 +228,25 @@ class _Generation:
 
         return legal
 
-    def step_groups(self) -> dict[tuple[str, int], GroupTally]:
+    def group_tallies(self, base_log: Log) -> dict[tuple[str, int], GroupTally]:
         """Per step group tried, how its dry runs fared, in name order."""
 
         tried = self._dry_runs.tried
         passed = self._dry_runs.passed
+        # Read off the log, so a group is keyed the same way wherever the
+        # log's step groups are read.
+        ran = Counter(
+            group.known_by
+            for group in step_groups(base_log, self._pack)
+            if group.known_by is not None
+        )
 
         return {
             group: GroupTally(
                 tried=tried[group],
                 passed=passed.get(group, 0),
                 offered=self._offered[group],
-                ran=self._ran[group],
+                ran=ran[group],
             )
             for group in sorted(tried)
         }

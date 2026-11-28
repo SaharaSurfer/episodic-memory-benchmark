@@ -469,6 +469,15 @@ class LoadedIntent:
 
         return self.step_groups[group][0]
 
+    def group_of(self, step: int) -> int:
+        """The place among the step groups of the group holding the step."""
+
+        for group, numbers in enumerate(self.step_groups):
+            if step in numbers:
+                return group
+
+        raise ValueError(f"{self.name} has no step {step}")
+
     def forced_tail(self, group: int) -> tuple[int, ...]:
         """The `FORCE` step groups from the group on, up to the first `DROP`."""
 

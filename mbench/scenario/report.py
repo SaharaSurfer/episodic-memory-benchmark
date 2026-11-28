@@ -106,7 +106,8 @@ class GroupTally:
     # Passing runs that fit the session's band, so were on the legal list. A
     # forced run skips the band and the list, so it is never counted here.
     offered: int = 0
-    # Times the group was committed to the log, picked or forced.
+    # Times the group runs in the base log, picked or forced; a run that
+    # wrote no record leaves nothing there to count.
     ran: int = 0
 
 
