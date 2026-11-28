@@ -15,7 +15,6 @@ from mbench.challenge.construction import (
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import (
     BenchmarkConfig,
-    ChallengeNumbers,
     DateRange,
     parse_config,
 )
@@ -210,7 +209,10 @@ def test_the_base_log_keeps_its_undated_rows() -> None:
 
 def test_a_first_date_range_of_one_day_fixes_the_first_date() -> None:
     day = datetime.date(2025, 6, 1)
-    config = replace(CONFIG, challenge=ChallengeNumbers(DateRange(day, day)))
+    config = replace(
+        CONFIG,
+        challenge=replace(CONFIG.challenge, first_date=DateRange(day, day)),
+    )
 
     for seed in TASK_SEEDS:
         assert (

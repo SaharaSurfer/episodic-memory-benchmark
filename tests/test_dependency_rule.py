@@ -25,6 +25,7 @@ from tests.dependency_rule import (
     declared_only_names,
     pack_names_written,
     parameters_of_type,
+    subpackage_imports,
     viewer_imports,
 )
 from tests.packs.base.pack import BASE_PACK, MIRROR_SIZES
@@ -229,6 +230,59 @@ def test_a_module_merely_named_like_the_viewer_is_not_reported(
 
 def test_no_function_of_challenge_construction_takes_a_scenario_key() -> None:
     assert parameters_of_type(PACKAGE_ROOT, "challenge", "ScenarioKey") == []
+
+
+# A cell carries its ChallengeSpec, so either type would hand scenario
+# generation the question.
+@pytest.mark.parametrize("type_name", ["ChallengeSpec", "Cell"])
+def test_no_function_of_scenario_generation_takes_the_question(
+    type_name: str,
+) -> None:
+    assert parameters_of_type(PACKAGE_ROOT, "scenario", type_name) == []
+
+
+# Scenario generation can't name anything challenge construction defines,
+# so it can't read the question however the question reached it.
+def test_scenario_generation_imports_nothing_from_challenge_construction() -> (
+    None
+):
+    assert subpackage_imports(PACKAGE_ROOT, "scenario", "challenge") == []
+
+
+# TaskParameters is received whole by no phase; code outside the phases, such
+# as the task builder or a report on the regeneration log, may hold it.
+@pytest.mark.parametrize("phase", ["scenario", "challenge"])
+def test_no_phase_takes_task_parameters(phase: str) -> None:
+    assert parameters_of_type(PACKAGE_ROOT, phase, "TaskParameters") == []
+
+
+@pytest.mark.parametrize(
+    ("source", "imported"),
+    [
+        ("import mbench.challenge.spec\n", "mbench.challenge.spec"),
+        ("from mbench import challenge\n", "mbench.challenge"),
+        ("from ..challenge.spec import Mode\n", "mbench.challenge.spec.Mode"),
+    ],
+    ids=["absolute", "the_subpackage_from_mbench", "relative"],
+)
+def test_an_import_of_challenge_construction_from_scenario_is_reported(
+    tmp_path: Path, source: str, imported: str
+) -> None:
+    root = _package(tmp_path, "")
+    _write(root, "scenario/generate.py", source)
+
+    assert subpackage_imports(root, "scenario", "challenge") == [
+        ForbiddenImport("mbench.scenario.generate", imported)
+    ]
+
+
+def test_an_import_of_challenge_construction_elsewhere_is_not_reported(
+    tmp_path: Path,
+) -> None:
+    root = _package(tmp_path, "import mbench.challenge.spec\n")
+    _write(root, "scenario/generate.py", "import mbench.challenges\n")
+
+    assert subpackage_imports(root, "scenario", "challenge") == []
 
 
 @pytest.mark.parametrize(

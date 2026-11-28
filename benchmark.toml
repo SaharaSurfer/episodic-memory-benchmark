@@ -33,3 +33,6 @@ m = 3
 # later date follows from the gaps. Several years, since every date is
 # written with its year; a scenario may run past a year.
 first_date = [2020-01-01, 2024-12-31]
+# The most backbones drawn for one task: when none has a candidate left
+# for the cell, the task is reported unfilled.
+backbone_draws = 5

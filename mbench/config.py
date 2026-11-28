@@ -178,6 +178,15 @@ class ChallengeNumbers:
 
     # The dates a challenge's first session is drawn among.
     first_date: DateRange
+    # The most backbones the task builder draws for one task before it
+    # reports the task unfilled.
+    backbone_draws: int
+
+    def __post_init__(self) -> None:
+        """Refuse a cap that would draw no backbone."""
+
+        if self.backbone_draws < 1:
+            raise BadConfig("challenge.backbone_draws", "needs 1 or more draws")
 
 
 @dataclass(frozen=True)
@@ -219,7 +228,7 @@ def parse_config(text: str) -> BenchmarkConfig:
         "grid",
         {"num_sessions", "versions", "mode", "lures", "status", "hops", "m"},
     )
-    challenge = _table(document, "challenge", {"first_date"})
+    challenge = _table(document, "challenge", {"first_date", "backbone_draws"})
 
     pack = _pack_name(document, "pack")
     edges = _integers(tiers, "tiers.edges")
@@ -232,6 +241,7 @@ def parse_config(text: str) -> BenchmarkConfig:
     hops = _integers(grid, "grid.hops")
     m = _integer(grid, "grid.m")
     first_date = _dates(challenge, "challenge.first_date")
+    backbone_draws = _integer(challenge, "challenge.backbone_draws")
 
     # Every field is read and typed before Tiers and Grid check their rules.
     return BenchmarkConfig(
@@ -246,7 +256,9 @@ def parse_config(text: str) -> BenchmarkConfig:
             hops=hops,
             m=m,
         ),
-        challenge=ChallengeNumbers(first_date=DateRange(*first_date)),
+        challenge=ChallengeNumbers(
+            first_date=DateRange(*first_date), backbone_draws=backbone_draws
+        ),
     )
 
 

@@ -1,0 +1,242 @@
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+
+from hypothesis import event, given, settings
+
+from mbench.challenge.spec import ChallengeSpec, Mode, Status
+from mbench.config import Tiers, parse_config
+from mbench.core.records.log import Log
+from mbench.core.regeneration_log import (
+    Level,
+    Outcome,
+    RegenerationLog,
+    Stage,
+)
+from mbench.packs.spec import LoadedPack
+from mbench.scenario.key import ScenarioKey
+from mbench.scenario.report import GenerationReport
+from mbench.startup import Benchmark
+from mbench.task import TaskParameters
+from mbench.task_builder import (
+    RedrawReason,
+    Task,
+    UnfilledTask,
+    build_task,
+    generate_backbone,
+)
+from tests.benchmark_config import SMALL
+from tests.challenge.writer import PACK, Writer
+from tests.packs.base.values import HIGH, LOW
+from tests.scenario.scripted import SEEDS, UNIFORM_TIERS
+
+CONFIG = parse_config(SMALL)
+BENCHMARK = Benchmark(CONFIG, PACK)
+
+CAP = CONFIG.challenge.backbone_draws
+
+# Two versions on one pair: a backbone of one version per pair has no
+# candidate for it.
+TWO_VERSIONS = ChallengeSpec(
+    versions=2,
+    mode=Mode.LATEST,
+    lures=0,
+    status=Status.ANSWERABLE,
+    hops=0,
+)
+
+PARAMETERS = TaskParameters(
+    key=ScenarioKey(seed=3, num_sessions=8),
+    spec=TWO_VERSIONS,
+    task_seed=11,
+)
+
+
+def _no_candidate() -> Log:
+    """A telescope whose magnification was said once."""
+
+    writer = Writer()
+    writer.install(1, magnification=LOW)
+
+    return writer.log
+
+
+def _one_candidate() -> Log:
+    """A telescope whose magnification went from low to high in session 2."""
+
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.refocus(scope, 2, HIGH)
+
+    return writer.log
+
+
+@dataclass
+class ScriptedGeneration:
+    """Scenario generation that hands out base logs in order, one per call."""
+
+    base_logs: Sequence[Log]
+    # The key each call was given, in call order.
+    keys: list[ScenarioKey] = field(default_factory=list)
+
+    def __call__(
+        self, key: ScenarioKey, pack: LoadedPack, tiers: Tiers
+    ) -> tuple[Log, GenerationReport]:
+        """The next base log, with a report on the key it was given."""
+
+        index = len(self.keys)
+        self.keys.append(key)
+        report = GenerationReport(key, sessions=(), live_caps={})
+
+        return self.base_logs[min(index, len(self.base_logs) - 1)], report
+
+
+def _build(
+    generation: ScriptedGeneration,
+    parameters: TaskParameters = PARAMETERS,
+    benchmark: Benchmark = BENCHMARK,
+) -> tuple[Task | UnfilledTask, RegenerationLog[TaskParameters]]:
+    log = RegenerationLog[TaskParameters]()
+
+    return build_task(benchmark, parameters, log, generation), log
+
+
+def test_a_backbone_with_a_candidate_gives_a_task_on_its_first_draw() -> None:
+    generation = ScriptedGeneration([_one_candidate()])
+
+    task, log = _build(generation)
+
+    assert isinstance(task, Task)
+    assert task.parameters == PARAMETERS
+    assert task.base_log == _one_candidate()
+    assert len(task.draws) == 1
+    assert generation.keys == [PARAMETERS.key]
+    assert log.records == ()
+
+
+def test_no_candidate_left_draws_a_new_backbone_and_builds_on_it() -> None:
+    generation = ScriptedGeneration([_no_candidate(), _one_candidate()])
+
+    task, log = _build(generation)
+
+    assert isinstance(task, Task)
+    assert task.base_log == _one_candidate()
+    assert len(task.draws) == 2
+    assert task.draws[0].construction.stratum is None
+    assert task.draws[1].construction == task.challenge.report
+
+
+def test_a_redraw_writes_one_record_that_changes_content() -> None:
+    generation = ScriptedGeneration([_no_candidate(), _one_candidate()])
+
+    _, log = _build(generation)
+
+    (record,) = log.records
+    assert record.task == PARAMETERS
+    assert record.stage is Stage.TASK_BUILDER
+    assert record.level is Level.BACKBONE
+    assert record.reason is RedrawReason.NO_CANDIDATE_LEFT
+    assert record.outcome is Outcome.SUCCEEDED
+    assert record.changes_content
+
+
+def test_a_task_never_given_a_candidate_is_unfilled_at_the_cap() -> None:
+    generation = ScriptedGeneration([_no_candidate()])
+
+    task, log = _build(generation)
+
+    assert isinstance(task, UnfilledTask)
+    assert task.parameters == PARAMETERS
+    assert len(generation.keys) == CAP
+    assert len(task.draws) == CAP
+    assert all(draw.construction.stratum is None for draw in task.draws)
+    # The first draw is no retry; each one after it is, and fails.
+    assert len(log.records) == CAP - 1
+    assert all(record.outcome is Outcome.FAILED for record in log.records)
+    assert all(record.changes_content for record in log.records)
+
+
+def test_the_cap_is_the_configs() -> None:
+    challenge = replace(CONFIG.challenge, backbone_draws=2)
+    benchmark = replace(BENCHMARK, config=replace(CONFIG, challenge=challenge))
+    generation = ScriptedGeneration([_no_candidate()])
+
+    task, _ = _build(generation, benchmark=benchmark)
+
+    assert isinstance(task, UnfilledTask)
+    assert len(generation.keys) == 2
+
+
+def test_each_draw_keeps_its_own_generation_report() -> None:
+    generation = ScriptedGeneration([_no_candidate()])
+
+    task, _ = _build(generation)
+
+    # Every draw has a key of its own, so matching keys means matching reports.
+    assert [draw.generation.key for draw in task.draws] == generation.keys
+
+
+def test_a_redraw_keeps_the_sessions_and_takes_a_new_seed_each_time() -> None:
+    generation = ScriptedGeneration([_no_candidate()])
+
+    _build(generation)
+
+    keys = generation.keys
+    assert all(key.num_sessions == PARAMETERS.key.num_sessions for key in keys)
+    assert len(set(keys)) == CAP
+
+
+def test_redraw_seeds_follow_the_task_seed_not_the_scenario_seed() -> None:
+    other_key = replace(PARAMETERS, key=replace(PARAMETERS.key, seed=4))
+    other_task_seed = replace(PARAMETERS, task_seed=12)
+
+    redraws = {}
+    for parameters in (PARAMETERS, other_key, other_task_seed):
+        generation = ScriptedGeneration([_no_candidate()])
+        _build(generation, parameters)
+        redraws[parameters] = generation.keys[1:]
+
+    assert redraws[PARAMETERS] == redraws[other_key]
+    assert redraws[PARAMETERS] != redraws[other_task_seed]
+
+
+# Arcs of the synthetic behaviour over 8 sessions, split by the tiers.
+UNIFORM_BENCHMARK = Benchmark(replace(CONFIG, tiers=UNIFORM_TIERS), PACK)
+
+
+@given(seed=SEEDS, task_seed=SEEDS)
+@settings(max_examples=20, deadline=None)
+def test_equal_task_parameters_give_equal_tasks(
+    seed: int, task_seed: int
+) -> None:
+    # Two versions often need a redraw here, so redraw seeds are compared too.
+    parameters = TaskParameters(ScenarioKey(seed, 8), TWO_VERSIONS, task_seed)
+
+    first, second = (
+        build_task(
+            UNIFORM_BENCHMARK,
+            parameters,
+            RegenerationLog[TaskParameters](),
+            generate_backbone,
+        )
+        for _ in range(2)
+    )
+
+    # Shows in the statistics how often the redraw path ran.
+    event(f"backbone draws: {len(first.draws)}")
+    assert first == second
+
+
+def test_real_generation_builds_a_task_on_a_redrawn_backbone() -> None:
+    # Searched over seeds, so a change to generation that moves which seeds
+    # need a redraw does not break the test.
+    tasks = (
+        build_task(
+            UNIFORM_BENCHMARK,
+            TaskParameters(ScenarioKey(seed, 8), TWO_VERSIONS, task_seed=seed),
+            RegenerationLog[TaskParameters](),
+            generate_backbone,
+        )
+        for seed in range(20)
+    )
+
+    assert any(isinstance(task, Task) and len(task.draws) > 1 for task in tasks)

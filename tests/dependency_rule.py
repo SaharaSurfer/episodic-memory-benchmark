@@ -114,6 +114,29 @@ def viewer_imports(package_root: Path) -> list[ForbiddenImport]:
     return forbidden
 
 
+def subpackage_imports(
+    package_root: Path, subpackage: str, imported_subpackage: str
+) -> list[ForbiddenImport]:
+    """Imports, from modules in one subpackage, of another or its modules."""
+
+    package = package_root.name
+    target = f"{package}.{imported_subpackage}"
+    found: list[ForbiddenImport] = []
+
+    for path in sorted((package_root / subpackage).rglob("*.py")):
+        relative = path.relative_to(package_root)
+        importer, importer_package = _module_and_package(package, relative)
+        tree = ast.parse(path.read_text())
+
+        found.extend(
+            ForbiddenImport(importer, imported)
+            for imported in _imported_modules(tree, importer_package)
+            if imported == target or imported.startswith(f"{target}.")
+        )
+
+    return found
+
+
 class Parameter(NamedTuple):
     module: str
     function: str

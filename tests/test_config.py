@@ -31,11 +31,19 @@ def _document(
     mix: str = "[1, 3]",
     num_sessions: str | None = "[4, 8]",
     first_date: str | None = FIRST_DATE,
+    backbone_draws: str | None = "5",
     **axes: str | None,
 ) -> str:
     # A field given as None is left out of the text.
     grid = {"num_sessions": num_sessions, **AXES, **axes}
-    challenge = "" if first_date is None else f"first_date = {first_date}\n"
+    challenge = "".join(
+        f"{field} = {value}\n"
+        for field, value in (
+            ("first_date", first_date),
+            ("backbone_draws", backbone_draws),
+        )
+        if value is not None
+    )
     return (
         f"pack = {pack}\n"
         f"[tiers]\nedges = {edges}\nmix = {mix}\n"
@@ -69,7 +77,8 @@ GOOD_GRID = Grid(
     m=3,
 )
 GOOD_CHALLENGE = ChallengeNumbers(
-    first_date=DateRange(datetime.date(2025, 3, 1), datetime.date(2025, 3, 31))
+    first_date=DateRange(datetime.date(2025, 3, 1), datetime.date(2025, 3, 31)),
+    backbone_draws=5,
 )
 
 # Three levels of num_sessions, and the levels the grid is designed with.
@@ -318,8 +327,11 @@ def test_one_task_per_cell_is_enough() -> None:
         (_document(hops=None), "grid.hops"),
         (_document(m=None), "grid.m"),
         (_document(first_date=None), "challenge.first_date"),
+        (_document(backbone_draws=None), "challenge.backbone_draws"),
         (
-            GOOD.replace(f"[challenge]\nfirst_date = {FIRST_DATE}\n", ""),
+            _document(first_date=None, backbone_draws=None).replace(
+                "[challenge]\n", ""
+            ),
             "challenge",
         ),
         (GOOD.split("[grid]")[0], "grid"),
@@ -345,6 +357,7 @@ def test_one_task_per_cell_is_enough() -> None:
         "hops",
         "m",
         "first_date",
+        "backbone_draws",
         "challenge",
         "grid",
         "tiers",
@@ -376,6 +389,7 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
             _document(first_date="[2025-03-01T09:00:00, 2025-03-31]"),
             "challenge.first_date",
         ),
+        (_document(backbone_draws="5.0"), "challenge.backbone_draws"),
         (
             GOOD.replace(
                 "[tiers]\nedges = [2, 5, 9]\nmix = [1, 3]\n", "tiers = 3\n"
@@ -400,6 +414,7 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         "first_date_one_date",
         "first_date_numbers",
         "first_date_a_time",
+        "backbone_draws_a_float",
         "tiers_not_a_table",
         "grid_not_a_table",
     ],
@@ -445,3 +460,16 @@ def test_a_first_date_range_of_one_day_loads() -> None:
     config = parse_config(_document(first_date="[2025-03-01, 2025-03-01]"))
 
     assert config.challenge.first_date == DateRange(day, day)
+
+
+@pytest.mark.parametrize("draws", ["0", "-1"])
+def test_a_backbone_cap_below_one_is_refused(draws: str) -> None:
+    assert _refusal(_document(backbone_draws=draws)) == (
+        "challenge.backbone_draws: needs 1 or more draws"
+    )
+
+
+def test_a_cap_of_one_backbone_draw_loads() -> None:
+    config = parse_config(_document(backbone_draws="1"))
+
+    assert config.challenge.backbone_draws == 1
