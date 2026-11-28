@@ -1,5 +1,10 @@
+import os
+import subprocess
+import sys
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import fields, is_dataclass, replace
+from pathlib import Path
 
 import pytest
 
@@ -11,8 +16,10 @@ from mbench.challenge.construction import (
     FilterReason,
     NoCandidateLeft,
     Selector,
+    Stratum,
     construct_challenge,
 )
+from mbench.challenge.draw import EvidencePosition
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import parse_config
 from mbench.core.folds.graph import fold_trace
@@ -38,9 +45,11 @@ from tests.packs.base.pack import (
     MOUNTED_ON,
     OBSERVATORY,
     REFOCUS_TELESCOPE,
+    REPAIR_TELESCOPE,
     TELESCOPE,
 )
 from tests.packs.base.values import (
+    EAST,
     EXTREME,
     HIGH,
     LOW,
@@ -55,6 +64,22 @@ from tests.packs.base.values import (
 
 PACK = load(SYNTHETIC_PACK)
 CONFIG = parse_config(SMALL)
+
+# Task seeds drawn per determinism check, and the hash seeds compared.
+DETERMINISM_SEEDS = 20
+HASH_SEEDS = ("1", "2")
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# Prints each task seed's drawn pair, one a line, for a fresh process to run.
+DRAW_AND_PRINT = f"""
+from tests.challenge.test_construction import (
+    _cell, _drawn_pair, _three_telescopes,
+)
+base = _three_telescopes()
+for seed in range({DETERMINISM_SEEDS}):
+    print(_drawn_pair(base, _cell(1), seed))
+"""
 
 
 def _cell(versions: int) -> ChallengeSpec:
@@ -126,6 +151,15 @@ class _Writer:
         )
         self._commit(command)
 
+    def repair(self, scope: NodeId, session: int) -> None:
+        command = MutateCommand(
+            session,
+            ASTRONOMER.name,
+            REPAIR_TELESCOPE,
+            referent=scope,
+        )
+        self._commit(command)
+
     def read(self, scope: NodeId, session: int) -> None:
         self._commit(
             ReadCommand(session, OBSERVATORY.name, LOGBOOK, entity=scope)
@@ -152,13 +186,41 @@ def _two_versions() -> tuple[Log, NodeId]:
     return writer.log, scope
 
 
-def _built(base: Log, spec: ChallengeSpec) -> Challenge:
+def _built(base: Log, spec: ChallengeSpec, task_seed: int = 0) -> Challenge:
     """The challenge built on the base log, failing if none is."""
 
-    outcome = construct_challenge(base, PACK, CONFIG, spec, 0)
+    outcome = construct_challenge(base, PACK, CONFIG, spec, task_seed)
     assert isinstance(outcome, Challenge), outcome
 
     return outcome
+
+
+def _drawn_pair(
+    base: Log, spec: ChallengeSpec, task_seed: int
+) -> tuple[ValueClass, str]:
+    """The (mount code, relation) of the target the task seed draws."""
+
+    selector = _built(base, spec, task_seed).target_spec.selector
+
+    return selector.anchor.values[MOUNT_CODE], selector.relation
+
+
+def _drawn(
+    base: Log, spec: ChallengeSpec, seeds: int
+) -> Counter[tuple[ValueClass, str]]:
+    """How often each (mount code, relation) is drawn over the task seeds."""
+
+    return Counter(_drawn_pair(base, spec, seed) for seed in range(seeds))
+
+
+def _three_telescopes() -> Log:
+    """Three telescopes installed in session 1: nine pairs of one value."""
+
+    writer = _Writer()
+    for mount in (NORTH, SOUTH, EAST):
+        writer.install(1, mount)
+
+    return writer.log
 
 
 def _reachable(value: object) -> Iterator[object]:
@@ -278,13 +340,13 @@ def test_the_report_counts_every_candidate_and_the_target_is_kept() -> None:
 
     # Six relations on each telescope, every one holding a value: three are
     # unaskable, and the first's magnification holds two values.
-    assert challenge.report == ConstructionReport(
-        candidates=12,
-        refusals={
-            FilterReason.NOT_ASKABLE: 6,
-            FilterReason.TOO_MANY_VERSIONS: 1,
-        },
-    )
+    assert challenge.report.candidates == 12
+    assert challenge.report.refusals == {
+        FilterReason.NOT_ASKABLE: 6,
+        FilterReason.TOO_MANY_VERSIONS: 1,
+    }
+    # Every kept pair already holds the cell's one version.
+    assert challenge.report.no_injection == 5
     # Any kept pair holding one value may be drawn, but no refused one.
     kept = {
         (NORTH, MIRROR_SIZE),
@@ -304,18 +366,120 @@ def test_pairs_short_of_the_cells_versions_are_passed_over_unrefused() -> None:
     # Only the unaskable pairs are refused: the rest await top-ups.
     assert isinstance(outcome, NoCandidateLeft)
     assert outcome.report == ConstructionReport(
-        candidates=6, refusals={FilterReason.NOT_ASKABLE: 3}
+        candidates=6,
+        refusals={FilterReason.NOT_ASKABLE: 3},
+        no_injection=0,
+        stratum=None,
     )
 
 
 def test_equal_inputs_give_equal_challenges() -> None:
-    base, _ = _two_versions()
-    again, _ = _two_versions()
+    base = _three_telescopes()
+    again = _three_telescopes()
 
-    first = construct_challenge(base, PACK, CONFIG, _cell(2), task_seed=7)
-    second = construct_challenge(again, PACK, CONFIG, _cell(2), task_seed=7)
+    # Nine pairs could each be built, so the draw has a choice to repeat.
+    for seed in range(DETERMINISM_SEEDS):
+        first = construct_challenge(base, PACK, CONFIG, _cell(1), seed)
+        second = construct_challenge(again, PACK, CONFIG, _cell(1), seed)
 
+        assert first == second
+
+
+def _drawn_in_a_fresh_process(hash_seed: str) -> str:
+    """Each task seed's drawn pair, one a line, under the hash seed given."""
+
+    env = {**os.environ, "PYTHONHASHSEED": hash_seed, "PYTHONPATH": str(ROOT)}
+    done = subprocess.run(
+        [sys.executable, "-c", DRAW_AND_PRINT],
+        env=env,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+
+    return done.stdout
+
+
+def test_the_draw_does_not_depend_on_the_hash_seed() -> None:
+    # One process hashes strings one way throughout, so set order can only
+    # differ between processes.
+    first, second = map(_drawn_in_a_fresh_process, HASH_SEEDS)
+
+    # Nine pairs, so a draw that read set order would differ somewhere.
+    assert len(set(first.splitlines())) > 1
     assert first == second
+
+
+def test_a_relation_with_one_candidate_gets_half_the_tasks() -> None:
+    writer = _Writer()
+    scopes = [writer.install(1, mount) for mount in (NORTH, SOUTH, EAST)]
+    for scope in scopes:
+        writer.repair(scope, 2)
+    for scope in scopes[1:]:
+        writer.refocus(scope, 2, HIGH)
+
+    drawn = _drawn(writer.log, _cell(1), 300)
+
+    # Kept: three mirror sizes and the north magnification; every condition
+    # and the other magnifications hold two values. Uniform over candidates
+    # would give the magnification one task in four.
+    rare = (NORTH, MAGNIFICATION)
+    assert set(drawn) == {
+        rare,
+        *((mount, MIRROR_SIZE) for mount in (NORTH, SOUTH, EAST)),
+    }
+    assert 120 <= drawn[rare] <= 180
+
+
+def test_a_candidate_is_placed_in_the_third_of_its_latest_value() -> None:
+    writer = _Writer()
+    scopes = [writer.install(1, mount) for mount in (NORTH, SOUTH, EAST)]
+    writer.refocus(scopes[0], 2, HIGH)
+    writer.refocus(scopes[1], 2, HIGH)
+    writer.refocus(scopes[2], 9, HIGH)
+
+    # Only the magnifications hold two values. Of nine sessions, two are
+    # last set in the first third and the east one in the last.
+    drawn = _drawn(writer.log, _cell(2), 400)
+
+    # Placed by the first value, all three would share the first third,
+    # and the east one would get a task in three, as uniform over them does.
+    assert set(drawn) == {
+        (mount, MAGNIFICATION) for mount in (NORTH, SOUTH, EAST)
+    }
+    assert 170 <= drawn[EAST, MAGNIFICATION] <= 230
+
+
+def test_a_failed_candidate_is_passed_for_the_one_that_builds() -> None:
+    writer = _Writer()
+    target = writer.install(1, NORTH, magnification=LOW)
+    writer.install(1, SOUTH)
+    writer.install(2, EAST)
+    writer.refocus(target, 3, HIGH)
+
+    # Every kept pair but the north magnification holds one value, short of
+    # two, and fails until top-ups are built.
+    drawn = _drawn(writer.log, _cell(2), 30)
+
+    assert set(drawn) == {(NORTH, MAGNIFICATION)}
+
+
+def test_the_report_holds_the_realised_stratum_and_the_no_injection_count() -> (
+    None
+):
+    writer = _Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.refocus(scope, 5, HIGH)
+    writer.read(scope, 9)
+
+    report = _built(writer.log, _cell(2)).report
+
+    # Gold was written in session 5 of 9.
+    assert report.stratum == Stratum(
+        TELESCOPE, MAGNIFICATION, EvidencePosition.MIDDLE
+    )
+    assert report.no_injection == 1
 
 
 @pytest.mark.parametrize(

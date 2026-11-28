@@ -4,11 +4,17 @@ from dataclasses import dataclass
 
 from mbench.challenge._targets import Candidate, candidates, first_refusal
 from mbench.challenge._targets import FilterReason as FilterReason
+from mbench.challenge.draw import (
+    EvidencePosition,
+    position_of,
+    stratified_order,
+)
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig
-from mbench.core.folds.graph import Graph, fold_trace
+from mbench.core.folds.graph import Graph, ValueNode, fold_trace
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.log import AcceptedCommand, Log
+from mbench.core.records.seeds import fork_stream
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack
 
@@ -51,15 +57,28 @@ class EvaluationKey:
 
 
 @dataclass(frozen=True)
+class Stratum:
+    """What the draw balances a task over: its type's relation and third."""
+
+    type: str
+    relation: str
+    position: EvidencePosition
+
+
+@dataclass(frozen=True)
 class ConstructionReport:
     """What one call logs, whether or not it built a challenge."""
 
     # Every candidate listed on G_base, kept or refused.
     candidates: int
     refusals: Mapping[FilterReason, int]
+    # The kept candidates that already meet the cell with nothing injected.
+    no_injection: int
+    # The built challenge's, read off G_noisy; None if nothing was built.
+    stratum: Stratum | None
 
     def __post_init__(self) -> None:
-        """Hold the counts read-only."""
+        """Hold the refusal counts read-only."""
 
         freeze_fields(self)
 
@@ -100,35 +119,75 @@ def construct_challenge(
     reasons = {
         candidate: first_refusal(candidate, pack, spec) for candidate in listed
     }
-    report = ConstructionReport(
-        candidates=len(listed),
-        refusals=Counter(
-            reason for reason in reasons.values() if reason is not None
-        ),
+    kept = [
+        candidate for candidate, reason in reasons.items() if reason is None
+    ]
+    refusals = Counter(
+        reason for reason in reasons.values() if reason is not None
+    )
+    no_injection = sum(_needs_no_injection(target, spec) for target in kept)
+
+    # Sessions are numbered from 1, so the highest is the scenario's length.
+    sessions = max(base.sessions, default=0)
+    order = stratified_order(
+        kept,
+        lambda target: (target.type, target.relation),
+        lambda target: _drawn_position(target, g_base, sessions),
+        fork_stream(task_seed, "target"),
     )
 
-    # Nothing is injected yet, so a kept candidate short of the cell's
-    # versions can't be built and is passed over. Candidates are taken in
-    # their listed order, so neither the config nor the task seed is read.
-    target = next(
-        (
-            candidate
-            for candidate, reason in reasons.items()
-            if reason is None and len(candidate.chain) == spec.versions
-        ),
-        None,
-    )
-    if target is None:
-        return NoCandidateLeft(report)
+    for target in order:
+        # Nothing is injected yet, so a kept candidate short of the cell's
+        # versions can't be built: it fails, and the draw goes on.
+        if not _needs_no_injection(target, spec):
+            continue
 
-    return Challenge(
-        target_spec=TargetSpec(_selector(target, g_base, pack)),
-        evaluation_key=_evaluation_key(target, g_base),
-        injection_log=(),
-        merged_log=base,
-        g_noisy=g_base,
-        report=report,
+        gold = _gold(target, g_base)
+        stratum = Stratum(
+            target.type,
+            target.relation,
+            position_of(g_base.occurred_in(gold.id), sessions),
+        )
+
+        return Challenge(
+            target_spec=TargetSpec(_selector(target, g_base, pack)),
+            evaluation_key=_evaluation_key(gold, g_base),
+            injection_log=(),
+            merged_log=base,
+            g_noisy=g_base,
+            report=ConstructionReport(
+                candidates=len(listed),
+                refusals=refusals,
+                no_injection=no_injection,
+                stratum=stratum,
+            ),
+        )
+
+    return NoCandidateLeft(
+        ConstructionReport(
+            candidates=len(listed),
+            refusals=refusals,
+            no_injection=no_injection,
+            stratum=None,
+        )
     )
+
+
+def _needs_no_injection(target: Candidate, spec: ChallengeSpec) -> bool:
+    """Whether the backbone already gave the pair the cell's versions."""
+
+    # Lures and status are not built yet, so versions are all a cell needs.
+    return len(target.chain) == spec.versions
+
+
+def _drawn_position(
+    target: Candidate, g_base: Graph, sessions: int
+) -> EvidencePosition:
+    """The third of the session of the pair's latest backbone value."""
+
+    # Top-ups can move gold later, so this only approximates the third
+    # the challenge ends up in, which the report carries.
+    return position_of(g_base.occurred_in(target.chain[-1].id), sessions)
 
 
 def _refuse_unbuilt(spec: ChallengeSpec) -> None:
@@ -158,12 +217,19 @@ def _selector(target: Candidate, g_base: Graph, pack: LoadedPack) -> Selector:
     return Selector(Anchor(target.type, values), target.relation)
 
 
-def _evaluation_key(target: Candidate, g_noisy: Graph) -> EvaluationKey:
-    """Gold, the pair's latest value, and the sessions it appears in."""
+def _gold(target: Candidate, g_noisy: Graph) -> ValueNode:
+    """The pair's latest value node, which the question asks for."""
 
     # Read off G_noisy, not the candidate's backbone chain, which injected
     # writes on the pair would leave behind.
     (gold,) = g_noisy.latest((target.entity, target.relation))
+
+    return gold
+
+
+def _evaluation_key(gold: ValueNode, g_noisy: Graph) -> EvaluationKey:
+    """Gold's value, and the sessions it appears in."""
+
     sessions = {g_noisy.occurred_in(gold.id), *g_noisy.mentions(gold.id)}
 
     return EvaluationKey(gold.value, tuple(sorted(sessions)))
