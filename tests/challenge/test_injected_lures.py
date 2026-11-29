@@ -1,5 +1,4 @@
 from dataclasses import replace
-from enum import Enum
 
 import pytest
 
@@ -9,6 +8,7 @@ from mbench.challenge.construction import (
     LookalikeOrigin,
     NearEditFailure,
     NoCandidateLeft,
+    RecipeName,
     SlotKind,
     construct_challenge,
 )
@@ -16,7 +16,7 @@ from mbench.core.folds.graph import Graph
 from mbench.core.records.commands import InitCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import InitEvent, IntentStep
-from mbench.core.regeneration_log import Level, Outcome, Retry
+from mbench.core.regeneration_log import Outcome
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedInitStep, LoadedPack
 from tests.challenge.building import (
@@ -29,6 +29,7 @@ from tests.challenge.building import (
     TWO_VERSIONS,
     backbone_lookalike,
     built,
+    failed_edits,
     init_slots,
     near_edits,
 )
@@ -97,16 +98,6 @@ def _injected(challenge: Challenge) -> set[NodeId]:
     }
 
 
-def _binding_retries(outcome: Challenge | NoCandidateLeft) -> list[Retry]:
-    """The construction's binding-level retries, in order."""
-
-    return [
-        retry
-        for retry in outcome.report.retries
-        if retry.level is Level.BINDING
-    ]
-
-
 def test_two_lures_are_injected_where_the_backbone_made_none() -> None:
     base, scope = no_lookalike_backbone(UNTAILED_LOOKALIKE_PACK)
 
@@ -126,7 +117,13 @@ def test_two_lures_are_injected_where_the_backbone_made_none() -> None:
         # A1's two near edits, one per lure.
         assert {mounts[lure] for lure in lures} == {A2, B1}
         assert set(challenge.evaluation_key.lookalikes) == {
-            Lookalike(lure, LookalikeOrigin.INJECTED, lure=True, end=lure)
+            Lookalike(
+                lure,
+                LookalikeOrigin.INJECTED,
+                lure=True,
+                end=lure,
+                recipe=RecipeName.LURE,
+            )
             for lure in lures
         }
         assert challenge.report.lookalikes == (
@@ -163,7 +160,11 @@ def test_a_backbone_lure_and_an_injected_one_meet_two_lures() -> None:
         assert set(challenge.evaluation_key.lookalikes) == {
             backbone_lookalike(twin, lure=True),
             Lookalike(
-                injected, LookalikeOrigin.INJECTED, lure=True, end=injected
+                injected,
+                LookalikeOrigin.INJECTED,
+                lure=True,
+                end=injected,
+                recipe=RecipeName.LURE,
             ),
         }
         assert not _magnifications(challenge.g_noisy, injected) & (
@@ -239,18 +240,6 @@ def test_a_lure_takes_no_value_the_pair_holds_after_its_top_up() -> None:
         assert _magnifications(graph, lure).isdisjoint(held)
 
 
-def _failed_edits(
-    outcome: Challenge | NoCandidateLeft,
-) -> list[tuple[Enum, Outcome]]:
-    """Each binding-level retry's reason and outcome, in order."""
-
-    retries = _binding_retries(outcome)
-    # Another edit changes the injection, which the challenge holds.
-    assert all(retry.changes_content for retry in retries)
-
-    return [(retry.reason, retry.outcome) for retry in retries]
-
-
 def test_a_near_edit_landing_on_a_telescope_is_replaced() -> None:
     base, _ = crowded(WIDE_A2, WIDE_B1)
     replaced = set()
@@ -266,7 +255,7 @@ def test_a_near_edit_landing_on_a_telescope_is_replaced() -> None:
 
         (lure,) = _injected(challenge)
         assert _mounts(challenge.g_noisy)[lure] == WIDE_C1
-        failed = _failed_edits(challenge)
+        failed = failed_edits(challenge)
         # Each edit onto a telescope is retried by the next, and C1 placed.
         assert failed == [(NearEditFailure.SAME_ZONE, Outcome.FAILED)] * (
             len(failed) - 1
@@ -293,7 +282,7 @@ def test_an_edit_onto_a_held_identifier_is_no_try() -> None:
 
         (lure,) = _injected(challenge)
         assert _mounts(challenge.g_noisy)[lure] == SCOPED_C1
-        assert _failed_edits(challenge) == []
+        assert failed_edits(challenge) == []
 
 
 @pytest.mark.parametrize("edits", [3, 2])
@@ -308,7 +297,7 @@ def test_a_lure_fails_its_target_after_the_configs_near_edits(
 
     assert isinstance(outcome, NoCandidateLeft)
     assert (
-        _failed_edits(outcome)
+        failed_edits(outcome)
         == [(NearEditFailure.SAME_ZONE, Outcome.FAILED)] * edits
     )
 
@@ -327,7 +316,7 @@ def test_an_edit_the_init_fixes_back_to_the_anchor_is_not_near() -> None:
     assert isinstance(outcome, NoCandidateLeft)
     # A1 has two near edits, each tried once.
     assert (
-        _failed_edits(outcome)
+        failed_edits(outcome)
         == [(NearEditFailure.NOT_NEAR, Outcome.FAILED)] * 2
     )
 
@@ -343,7 +332,7 @@ def test_an_edit_no_point_takes_is_replaced_until_the_last() -> None:
     assert isinstance(outcome, NoCandidateLeft)
     # A1 has two near edits, each tried once.
     assert (
-        _failed_edits(outcome)
+        failed_edits(outcome)
         == [(NearEditFailure.UNPLACED, Outcome.FAILED)] * 2
     )
 
@@ -363,7 +352,7 @@ def test_a_type_no_lure_can_mirror_is_passed_over(pack: LoadedPack) -> None:
 
     # Passed over before any edit is tried.
     assert isinstance(outcome, NoCandidateLeft)
-    assert _failed_edits(outcome) == []
+    assert failed_edits(outcome) == []
     # With no lure to make, the same backbone builds.
     built(base, ONE_VERSION, pack=pack)
 
@@ -376,6 +365,6 @@ def test_a_cell_asking_more_lures_than_init_slots_builds_none() -> None:
     )
 
     assert isinstance(outcome, NoCandidateLeft)
-    assert _failed_edits(outcome) == []
+    assert failed_edits(outcome) == []
     # One slot short: the two lures fit in two.
     built(base, TWO_LURES, pack=UNTAILED_LOOKALIKE_PACK, config=init_slots(2))

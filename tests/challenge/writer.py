@@ -21,12 +21,19 @@ from mbench.packs.declared import (
     MutateStep,
     Pack,
     Rel,
+    Sampled,
     TypeBlock,
     live,
     one_of,
 )
 from mbench.packs.loader import load
-from mbench.packs.spec import InitAction, LoadedPack, Source, SourceKind
+from mbench.packs.spec import (
+    Copy,
+    InitAction,
+    LoadedPack,
+    Source,
+    SourceKind,
+)
 from tests.packs.base.behaviour import (
     CAMERA_ROLE,
     INSTALL,
@@ -79,19 +86,28 @@ from tests.packs.base.values import (
     NAMED_REFLEX,
     NORTH,
     OBSERVING,
+    P1,
+    P2,
     PINHOLE,
+    R1,
     REFRACTOR,
     RETIRED,
     SERIALS,
     SMALL,
     SOUTH,
+    THIRD_PINHOLE,
+    THIRD_RANGEFINDER,
+    THIRD_REFLEX,
+    Z9,
+    CameraModel,
     FarMountCode,
     FocalLength,
     MountCode,
-    NamedCameraModel,
+    NearCameraModel,
     NearMountCode,
     ScopedWideMountCode,
     Serial,
+    ThirdCameraModel,
     WideMountCode,
 )
 
@@ -271,14 +287,18 @@ def _camera_changed(
     )
 
 
-def _cameras_named(pack: Pack) -> Pack:
+def _cameras_named(
+    pack: Pack,
+    models: tuple[CameraModel, ...] = (NAMED_PINHOLE, NAMED_REFLEX),
+) -> Pack:
     """The pack whose cameras a question names, asking none of their own.
 
-    So a question at hops 1 names a camera and asks of its telescope.
+    So a question at hops 1 names a camera and asks of its telescope. Its
+    cameras take one of the models, all of one zoned class.
     """
 
     def named(block: TypeBlock) -> TypeBlock:
-        model = replace(block.relations[MODEL], cls=NamedCameraModel)
+        model = replace(block.relations[MODEL], cls=type(models[0]))
         optics = replace(block.relations[OPTICS], askable=False)
 
         return replace(
@@ -290,7 +310,7 @@ def _cameras_named(pack: Pack) -> Pack:
     return with_init_sampler(
         ATTACH_CAMERA,
         MODEL,
-        Choice((NAMED_PINHOLE, NAMED_REFLEX)),
+        Choice(models),
         _camera_changed(pack, named),
     )
 
@@ -325,6 +345,64 @@ NAMED_CAMERA_CONDITION_ASKED = load(
 # As `NAMED_CAMERA_PACK`, asking only a telescope's magnification.
 NAMED_CAMERA_MAGNIFICATION_ASKED = load(
     asking_only(_cameras_named(SYNTHETIC_PACK), MAGNIFICATION)
+)
+
+
+# The model a telescope is fitted for, which a camera mounted on it copies.
+FITTED_MODEL = "fittedModel"
+
+
+def _camera_models_copied(pack: Pack) -> Pack:
+    """The pack whose cameras copy their model, their anchor, from the scope."""
+
+    models = pack.values.init_samplers[ATTACH_CAMERA, MODEL]
+
+    def fitted(block: TypeBlock) -> TypeBlock:
+        (install,) = block.inits
+        provenance = {**install.provenance, FITTED_MODEL: Sampled()}
+        rel = Rel(NearCameraModel)
+
+        return replace(
+            block,
+            relations={**block.relations, FITTED_MODEL: rel},
+            inits=(replace(install, provenance=provenance),),
+        )
+
+    def copied(block: TypeBlock) -> TypeBlock:
+        (attach,) = block.inits
+        model = Copy(MOUNTED_ON, FITTED_MODEL)
+        provenance = {**attach.provenance, MODEL: model}
+
+        return replace(block, inits=(replace(attach, provenance=provenance),))
+
+    # Drawn for the telescope now, and never for the camera.
+    init_samplers = {
+        **{
+            key: sampler
+            for key, sampler in pack.values.init_samplers.items()
+            if key != (ATTACH_CAMERA, MODEL)
+        },
+        (INSTALL_TELESCOPE, FITTED_MODEL): models,
+    }
+
+    return replace(
+        _camera_changed(_telescope_changed(pack, fitted), copied),
+        values=replace(pack.values, init_samplers=init_samplers),
+    )
+
+
+# As `NAMED_CAMERA_MAGNIFICATION_ASKED`, its cameras named by models with
+# lookalikes, so a lure of a named camera is a new one on a new telescope.
+# Write it naming each camera's model.
+_NEAR_NAMED_CAMERAS = asking_only(
+    _cameras_named(SYNTHETIC_PACK, (P1, P2, R1, Z9)), MAGNIFICATION
+)
+NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED = load(_NEAR_NAMED_CAMERAS)
+# As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but each camera copies its
+# model from its telescope, so no new camera's is an edit of another's.
+# Write it installing each telescope fitted for its camera's model.
+COPIED_MODEL_MAGNIFICATION_ASKED = load(
+    _camera_models_copied(_NEAR_NAMED_CAMERAS)
 )
 
 
@@ -517,7 +595,8 @@ class Writer:
         scope: NodeId,
         session: int,
         step: IntentStep | None = None,
-        model: ValueClass = PINHOLE,
+        # None for a pack whose cameras copy the model from the telescope.
+        model: ValueClass | None = PINHOLE,
         # The role filter the command names for the telescope, if any.
         scope_filter: str | None = None,
     ) -> NodeId:
@@ -527,7 +606,7 @@ class Writer:
             session,
             ASTRONOMER.name,
             ATTACH_CAMERA,
-            writes={MODEL: model},
+            writes={} if model is None else {MODEL: model},
             links={MOUNTED_ON: scope},
             filters={} if scope_filter is None else {MOUNTED_ON: scope_filter},
         )
@@ -864,6 +943,42 @@ UNTAILED_LOOKALIKE_PACK = load(
 # A telescope is installed only with a camera, whose arc forces it: no INIT
 # of a telescope forces nothing after.
 INSTALLED_WITH_A_CAMERA = _installed_only_by(INSTALL_AND_ATTACH)
+
+
+def _third_camera_model(pack: Pack) -> Pack:
+    """The pack whose cameras take one of three models."""
+
+    def widened(block: TypeBlock) -> TypeBlock:
+        model = replace(block.relations[MODEL], cls=ThirdCameraModel)
+
+        return replace(block, relations={**block.relations, MODEL: model})
+
+    return with_init_sampler(
+        ATTACH_CAMERA,
+        MODEL,
+        Choice((THIRD_PINHOLE, THIRD_REFLEX, THIRD_RANGEFINDER)),
+        _camera_changed(pack, widened),
+    )
+
+
+# As `LOOKALIKE_CAMERA_MODEL_ASKED`, with a third camera model, so that the
+# cameras of two lures and the named telescope's may all differ. Write it
+# naming each camera's model.
+THIRD_MODEL_CAMERA_MODEL_ASKED = load(
+    _third_camera_model(_camera_models_asked(_near_mounts(SYNTHETIC_PACK)))
+)
+# As `LOOKALIKE_CAMERA_MODEL_ASKED`, with the wider mount codes, so that
+# telescopes can crowd an anchor's every edit.
+WIDE_LOOKALIKE_CAMERA_MODEL_ASKED = load(
+    _camera_models_asked(_near_mounts(SYNTHETIC_PACK, WideMountCode))
+)
+# As `LOOKALIKE_CAMERA_MODEL_ASKED`, but no install forces a camera, so no
+# arc makes a telescope and then a camera on it.
+UNTAILED_CAMERA_MODEL_ASKED = load(
+    _camera_models_asked(
+        _without_intents(_near_mounts(SYNTHETIC_PACK), INSTALL_AND_ATTACH.name)
+    )
+)
 
 
 # A telescope's install forces, a few sessions on, one of three ends: its

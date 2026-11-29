@@ -19,6 +19,7 @@ from mbench.challenge._merge import merge
 from mbench.challenge._partial_log import Placed
 from mbench.challenge._paths import Hop as Hop
 from mbench.challenge._placement import place_injections
+from mbench.challenge._recipes import RecipeName as RecipeName
 from mbench.challenge._recorder import Built
 from mbench.challenge._recorder import ConstructionReport as ConstructionReport
 from mbench.challenge._recorder import ReadWindows as ReadWindows
@@ -49,7 +50,7 @@ from mbench.core.folds.graph import Graph, ValueNode, fold_trace
 from mbench.core.records.commands import MutateCommand
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import IntentStep, Log
+from mbench.core.records.log import InitEvent, IntentStep, Log
 from mbench.core.records.seeds import fork_stream
 from mbench.core.regeneration_log import Level, Outcome
 from mbench.core.values.protocol import ValueClass
@@ -166,9 +167,6 @@ def construct_challenge(
     )
 
     for target in order:
-        # No recipe yet injects a lure that has a holder of its own.
-        if target.path and len(target.lures) < spec.lures:
-            continue
         recorder.tried(target)
 
         # A candidate that can't take the cell's versions fails, and the
@@ -182,7 +180,9 @@ def construct_challenge(
 
         g_noisy = fold_trace(merged.log.records, pack)
         gold = _gold(target, g_noisy, spec, asked)
-        lookalikes = noisy_lookalikes(target, merged.log, g_noisy, pack)
+        lookalikes = noisy_lookalikes(
+            target, merged.log, g_noisy, pack, _made(injections)
+        )
 
         # Under absent, the history stays the answerable one's, and only
         # the question is re-bound, if some edit of its anchor is legal.
@@ -302,6 +302,17 @@ def _injected(
     recorder.target_given_up(TargetFailure.NO_RESTART_LEFT)
 
     return None
+
+
+def _made(injections: tuple[Injection, ...]) -> frozenset[NodeId]:
+    """Every entity the injections made."""
+
+    return frozenset(
+        record.new_id
+        for injection in injections
+        for record in injection.accepted.records
+        if isinstance(record, InitEvent)
+    )
 
 
 def _unfinished_arcs(

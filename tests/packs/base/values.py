@@ -29,6 +29,17 @@ class _Word(PackValueClass):
         return self.payload
 
 
+def _one_character_apart(mine: str, theirs: str) -> Zone:
+    """Same for one code, near one character away, far otherwise."""
+
+    if mine == theirs:
+        return Zone.SAME
+
+    differing = sum(a != b for a, b in zip(mine, theirs, strict=True))
+
+    return Zone.NEAR if differing == 1 else Zone.FAR
+
+
 @dataclass(frozen=True)
 class MountCode(_Word, ZonedValueClass):
     """The code painted on a telescope's mount."""
@@ -57,15 +68,7 @@ class NearMountCode(MountCode):
     def zone(self, other: Self) -> Zone:
         """Same for one code, near one character away, far otherwise."""
 
-        if other == self:
-            return Zone.SAME
-
-        differing = sum(
-            mine != theirs
-            for mine, theirs in zip(self.payload, other.payload, strict=True)
-        )
-
-        return Zone.NEAR if differing == 1 else Zone.FAR
+        return _one_character_apart(self.payload, other.payload)
 
     def near(self) -> Iterator[Self]:
         """Every code one character away."""
@@ -195,6 +198,38 @@ class NamedCameraModel(CameraModel, ZonedValueClass):
 
 
 @dataclass(frozen=True)
+class NearCameraModel(CameraModel, ZonedValueClass):
+    """A camera model a question may name, its lookalikes one character off."""
+
+    tag: ClassVar[str] = "near_camera_model"
+    # P1 looks like P2 and R1, and Z9 like none of them.
+    MEMBERS: ClassVar[frozenset[str]] = frozenset({"P1", "P2", "R1", "Z9"})
+
+    def zone(self, other: Self) -> Zone:
+        """Same for one model, near one character away, far otherwise."""
+
+        return _one_character_apart(self.payload, other.payload)
+
+    def near(self) -> Iterator[Self]:
+        """Every model one character away."""
+
+        for member in sorted(self.MEMBERS):
+            model = type(self)(member)
+            if self.zone(model) is Zone.NEAR:
+                yield model
+
+
+@dataclass(frozen=True)
+class ThirdCameraModel(CameraModel):
+    """A camera model from a set of three, so three cameras may differ."""
+
+    tag: ClassVar[str] = "third_camera_model"
+    MEMBERS: ClassVar[frozenset[str]] = frozenset(
+        {"pinhole", "reflex", "rangefinder"}
+    )
+
+
+@dataclass(frozen=True)
 class Serial(_Word):
     """The serial number engraved on a telescope, none shared in a scenario."""
 
@@ -239,6 +274,15 @@ OBSERVING = Condition("observing")
 REPAIRING = Condition("repairing")
 RETIRED = Condition("retired")
 STORED = Condition("stored")
+# Which of these look alike: see NearCameraModel.
+P1 = NearCameraModel("P1")
+P2 = NearCameraModel("P2")
+R1 = NearCameraModel("R1")
+Z9 = NearCameraModel("Z9")
 PINHOLE = CameraModel("pinhole")
 REFLEX = CameraModel("reflex")
+# Of the three models: see ThirdCameraModel.
+THIRD_PINHOLE = ThirdCameraModel("pinhole")
+THIRD_REFLEX = ThirdCameraModel("reflex")
+THIRD_RANGEFINDER = ThirdCameraModel("rangefinder")
 SERIALS = tuple(Serial(member) for member in sorted(Serial.MEMBERS))

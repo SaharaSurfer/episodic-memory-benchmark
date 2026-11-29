@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from mbench.challenge._anchors import anchors, near_entities
 from mbench.challenge._merge import SlotPoint
 from mbench.challenge._paths import Hop, Paths
+from mbench.challenge._recipes import LURE, LURE_FRESH_HOLDER, RecipeName
 from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import Graph, Pair, ValueNode
@@ -115,6 +116,8 @@ class Lookalike:
     # The one entity its path, built like the named entity's, reaches: the
     # lookalike itself at hops 0; None where a hop forks or breaks.
     end: NodeId | None
+    # The recipe that injected it; None for a backbone one.
+    recipe: RecipeName | None = None
 
 
 @dataclass(frozen=True)
@@ -322,16 +325,19 @@ class _PairFacts:
 
 
 def noisy_lookalikes(
-    target: Candidate, merged: Log, g_noisy: Graph, pack: LoadedPack
+    target: Candidate,
+    merged: Log,
+    g_noisy: Graph,
+    pack: LoadedPack,
+    injected: frozenset[NodeId],
 ) -> tuple[Lookalike, ...]:
     """The named entity's lookalikes in G_noisy, with origins, by creation."""
 
+    # `injected` holds every entity an injection made.
     holder = target.holder
     near = near_entities(
         target.named, anchors(merged, g_noisy, pack)[target.named_type]
     )
-    # The base's lookalikes were all found on G_base, which G_noisy holds.
-    backbone = {lookalike.entity for lookalike in target.lookalikes}
     held = _values(g_noisy.update_chain((holder.entity, holder.relation)))
 
     lookalikes, _ = _lookalikes(
@@ -342,11 +348,7 @@ def noisy_lookalikes(
         held,
         g_noisy,
         Paths(g_noisy),
-        lambda entity: (
-            LookalikeOrigin.BACKBONE
-            if entity in backbone
-            else LookalikeOrigin.INJECTED
-        ),
+        injected,
     )
 
     return lookalikes
@@ -360,12 +362,11 @@ def _lookalikes(
     held: frozenset[ValueClass],
     graph: Graph,
     paths: Paths,
-    origin: Callable[[NodeId], LookalikeOrigin] = (
-        lambda _: LookalikeOrigin.BACKBONE
-    ),
+    injected: frozenset[NodeId] = frozenset(),
 ) -> tuple[tuple[Lookalike, ...], frozenset[ValueClass]]:
     """The near entities as lookalikes, and the lures' values."""
 
+    # `injected` holds every entity an injection made: none on G_base.
     lookalikes: list[Lookalike] = []
     lure_values: set[ValueClass] = set()
 
@@ -382,11 +383,34 @@ def _lookalikes(
         # An INIT may leave the relation unwritten, and a lookalike holding
         # nothing on it offers no wrong answer.
         lure = bool(values) and values.isdisjoint(held)
-        lookalikes.append(Lookalike(entity, origin(entity), lure, end))
+        made = entity in injected
+        lookalikes.append(
+            Lookalike(
+                entity,
+                LookalikeOrigin.INJECTED if made else LookalikeOrigin.BACKBONE,
+                lure,
+                end,
+                _recipe(path, end, injected) if made else None,
+            )
+        )
         if lure:
             lure_values.update(values)
 
     return tuple(lookalikes), frozenset(lure_values)
+
+
+def _recipe(
+    path: Sequence[Hop], end: NodeId | None, injected: frozenset[NodeId]
+) -> RecipeName | None:
+    """The recipe that injected a lookalike, read off where its path ends."""
+
+    if not path:
+        return LURE.name
+    # Made with its end, which no other recipe makes.
+    if end is not None and end in injected:
+        return LURE_FRESH_HOLDER.name
+
+    return None
 
 
 def _values(chain: Sequence[ValueNode]) -> frozenset[ValueClass]:

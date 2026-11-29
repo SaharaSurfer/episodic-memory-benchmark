@@ -4,6 +4,16 @@ from enum import StrEnum, auto
 from mbench.challenge._merge import SlotKind
 
 
+class RecipeName(StrEnum):
+    """Which recipe an injection follows, as the evaluation key records it."""
+
+    TOP_UP = auto()
+    CONFLICT = auto()
+    LURE = auto()
+    LURE_FRESH_HOLDER = auto()
+    LURE_UPDATE = auto()
+
+
 class Transition(StrEnum):
     """What a recipe step writes, whose ActionType the pack is asked for."""
 
@@ -45,32 +55,45 @@ class RecipeStep:
 class Recipe:
     """A shape of injection the grid needs, with no pack's names in it."""
 
-    name: str
+    name: RecipeName
     steps: tuple[RecipeStep, ...]
 
 
 # One more version on the asked pair.
 TOP_UP = Recipe(
-    "TOP_UP", (RecipeStep(Transition.EXTEND, Fresh(), SlotKind.UPDATE),)
+    RecipeName.TOP_UP,
+    (RecipeStep(Transition.EXTEND, Fresh(), SlotKind.UPDATE),),
 )
 
 # The asked pair given two values by two sources of equal authority, after
 # its last touch, which seals it.
 CONFLICT = Recipe(
-    "CONFLICT",
+    RecipeName.CONFLICT,
     (RecipeStep(Transition.CONTEST, Fresh(), SlotKind.DOUBLE_DISCLOSURE),),
 )
 
 # A lookalike of the named entity at hops 0, holding none of the held
 # pair's values on the asked relation.
 LURE = Recipe(
-    "LURE",
+    RecipeName.LURE,
     (RecipeStep(Transition.CREATE, Off(), SlotKind.INIT, anchor=Near()),),
+)
+
+# A new holder, then a lookalike of the named entity at hops 1 on it, so
+# that the lookalike's path ends at the holder, which holds none of the held
+# pair's values on the asked relation. Where the hop's link leaves the
+# holder, the lookalike is made first, and the holder on it.
+LURE_FRESH_HOLDER = Recipe(
+    RecipeName.LURE_FRESH_HOLDER,
+    (
+        RecipeStep(Transition.CREATE, Off(), SlotKind.INIT),
+        RecipeStep(Transition.CREATE, Off(), SlotKind.INIT, anchor=Near()),
+    ),
 )
 
 # One more version on an injected lure's end pair, drawn apart from the cell,
 # so that the named entity is not the only lookalike with a chain.
 LURE_UPDATE = Recipe(
-    "LURE_UPDATE",
+    RecipeName.LURE_UPDATE,
     (RecipeStep(Transition.EXTEND, Fresh(), SlotKind.UPDATE),),
 )

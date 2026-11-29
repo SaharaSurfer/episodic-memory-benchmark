@@ -1,4 +1,5 @@
 from dataclasses import replace
+from enum import Enum
 
 from mbench.challenge.construction import (
     Challenge,
@@ -172,6 +173,18 @@ def retries_at(
     return tuple(
         retry for retry in outcome.report.retries if retry.level is level
     )
+
+
+def failed_edits(
+    outcome: Challenge | NoCandidateLeft,
+) -> list[tuple[Enum, Outcome]]:
+    """Each binding-level retry's reason and outcome, in order."""
+
+    retries = retries_at(outcome, Level.BINDING)
+    # Another edit changes the injection, which the challenge holds.
+    assert all(retry.changes_content for retry in retries)
+
+    return [(retry.reason, retry.outcome) for retry in retries]
 
 
 def restarted(outcome: Outcome) -> Retry:

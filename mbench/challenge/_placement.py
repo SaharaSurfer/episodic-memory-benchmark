@@ -200,7 +200,7 @@ def _place_lure_and_update(
     # whole: an update with no point is no reason to keep its lure.
     for build in range(1 + numbers.lure_rebuilds):
         trial = partial.trial()
-        lure = place_lure(
+        end = place_lure(
             trial,
             base,
             pack,
@@ -212,12 +212,12 @@ def _place_lure_and_update(
             build,
         )
         # A lure out of near edits fails its target, rebuilt or not.
-        if lure is None:
+        if end is None:
             break
 
         failure = (
             _place_lure_update(
-                trial, base, pack, target, held, lure, task_seed, recorder
+                trial, base, pack, target, held, end, task_seed, recorder
             )
             if updated
             else None
@@ -241,11 +241,11 @@ def _place_lure_update(
     pack: LoadedPack,
     target: Candidate,
     held: frozenset[ValueClass],
-    lure: NodeId,
+    end: NodeId,
     task_seed: int,
     recorder: Recorder,
 ) -> LureUpdateFailure | None:
-    """The lure's update kept on the trial; why not, if it isn't."""
+    """The update of the lure's end pair kept on the trial; why not, if not."""
 
     (update,) = LURE_UPDATE.steps
     # The one transition an update makes: a MUTATE on the lure's end pair.
@@ -259,10 +259,10 @@ def _place_lure_update(
         trial,
         base,
         pack,
-        _lure_pair(trial, base, target, lure),
+        _lure_pair(trial, base, target, end),
         # `Fresh` and `Off`: no earlier version on the lure's pair, and none
         # the held pair holds, so the lure stays one.
-        held | _values(trial, pack, target, lure),
+        held | _values(trial, pack, target, end),
         trial.next_slot(update.slot),
         task_seed,
         recorder,
@@ -274,13 +274,13 @@ def _place_lure_update(
 
 
 def _lure_pair(
-    trial: PartialMergedLog, base: Log, target: Candidate, lure: NodeId
+    trial: PartialMergedLog, base: Log, target: Candidate, end: NodeId
 ) -> _Extended:
     """The lure's end pair, as an update after its last write moves it on."""
 
     placed = trial.placed()
-    pair = (lure, target.holder.relation)
-    # The lure's INIT writes the pair, so some injection does.
+    pair = (end, target.holder.relation)
+    # The end's INIT writes the pair, so some injection does.
     last = max(
         injection.point
         for injection in placed.injections
@@ -290,19 +290,19 @@ def _lure_pair(
     sessions = max(base.sessions, default=0)
 
     # The backbone never reads an injected entity, and legality refuses a
-    # session its lure is no longer live in.
+    # session its end is no longer live in. The end is of the held type.
     return _Extended(
-        lure,
-        target.named_type,
+        end,
+        target.holder.type,
         target.holder.relation,
         tuple(range(last.session + 1, sessions + 1)),
         (),
-        made_in(placed.merged.log, lure),
+        made_in(placed.merged.log, end),
     )
 
 
 def _values(
-    trial: PartialMergedLog, pack: LoadedPack, target: Candidate, lure: NodeId
+    trial: PartialMergedLog, pack: LoadedPack, target: Candidate, end: NodeId
 ) -> frozenset[ValueClass]:
     """Every value the lure's end pair holds on the trial so far."""
 
@@ -310,8 +310,7 @@ def _values(
     graph = fold_trace(log.records, pack)
 
     return frozenset(
-        node.value
-        for node in graph.update_chain((lure, target.holder.relation))
+        node.value for node in graph.update_chain((end, target.holder.relation))
     )
 
 

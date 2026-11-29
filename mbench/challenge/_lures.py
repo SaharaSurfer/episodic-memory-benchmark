@@ -18,7 +18,7 @@ from mbench.challenge._partial_log import (
     Refused,
     refused_by_predicate,
 )
-from mbench.challenge._recipes import LURE, Transition
+from mbench.challenge._recipes import LURE, LURE_FRESH_HOLDER, Transition
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import NearEditFailure, PlacementRefusal
 from mbench.challenge._tails import (
@@ -27,6 +27,7 @@ from mbench.challenge._tails import (
     Unplaced,
     carriable,
     place_tail,
+    tail_groups,
 )
 from mbench.challenge._targets import Candidate
 from mbench.challenge._tries import Streams, retried
@@ -40,10 +41,28 @@ from mbench.core.regeneration_log import Level
 from mbench.core.step_groups import boundaries
 from mbench.core.values.factory import FillRefusal
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.spec import InitAction, LoadedInitStep, LoadedPack
+from mbench.packs.declared import Direction
+from mbench.packs.spec import (
+    Copy,
+    InitAction,
+    LoadedInitStep,
+    LoadedIntent,
+    LoadedPack,
+)
 
-# An INIT step a lure may mirror: the step, numbered as instance 0.
-type _Mirrorable = tuple[IntentStep, LoadedInitStep]
+
+@dataclass(frozen=True)
+class _Arc:
+    """An arc a lure may mirror, and its steps making the lure and its end."""
+
+    # The first step, numbered as instance 0: a run numbers it as its own.
+    mirrored: IntentStep
+    step: LoadedInitStep
+    # The step making the lure: the first, or a step of its forced tail.
+    lure: LoadedInitStep
+    # The role of the lure's path's end, whose pair it holds: the lure's own
+    # at hops 0.
+    end: str
 
 
 def place_lure(
@@ -57,21 +76,22 @@ def place_lure(
     recorder: Recorder,
     build: int = 0,
 ) -> NodeId | None:
-    """One more lure of the named entity kept, its id; None if none goes."""
+    """One more lure kept: the end of its path; None if none goes."""
 
-    # The lure holds none of the held values on the asked relation.
+    # The lure's end holds none of the held values on the asked relation.
 
-    (create,) = LURE.steps
-    # The one transition a lure makes: an INIT of the named entity's type.
-    assert create.transition is Transition.CREATE
+    # Each step a lure's recipe makes is an INIT of its own.
+    recipe = LURE_FRESH_HOLDER if target.path else LURE
+    assert all(step.transition is Transition.CREATE for step in recipe.steps)
+    kind = recipe.steps[0].slot
 
-    mirrorable = _mirrorable(pack, target.named_type)
-    # A type whose every INIT links, or whose tail no lure can carry, takes
+    arcs = _mirrorable(pack, target)
+    # A type no arc makes a lure of, or whose tail no lure can carry, takes
     # no lure; nor does a budget with no INIT slot left.
-    if not mirrorable or partial.slots_left(create.slot) < 1:
+    if not arcs or partial.slots_left(kind) < 1:
         return None
 
-    slot = partial.next_slot(create.slot)
+    slot = partial.next_slot(kind)
     streams = Streams(task_seed, slot, pack, build)
     so_far = partial.placed().merged.log
     of_type = anchors(so_far, fold_trace(so_far.records, pack), pack)[
@@ -89,12 +109,16 @@ def place_lure(
     failed: list[NearEditFailure] = []
 
     for edit in islice(tried, most_edits):
-        mirrored, step = streams.mirror.choice(mirrorable)
-        action = pack.action_types[step.action_type]
+        arc = streams.mirror.choice(arcs)
+        action = pack.action_types[arc.lure.action_type]
         assert isinstance(action, InitAction)
-        # A value the INIT fixes is kept over the edit's.
+        # A value the INIT fixes is kept over the edit's. One it derives is
+        # chosen by the type of the lure's end, the held entity's, and so is
+        # the named entity's.
         anchor = {
-            part: action.fixes.get(part, value)
+            part: action.fixes.get(
+                part, named[part] if part in action.derives else value
+            )
             for part, value in edited(named, edit).items()
         }
 
@@ -105,21 +129,25 @@ def place_lure(
             failed.append(NearEditFailure.SAME_ZONE)
             continue
 
-        lure = _placed(
+        end = _placed(
             partial,
             base,
             pack,
             target,
             held,
-            anchor,
-            _Binding(mirrored, step, slot),
+            {
+                part: value
+                for part, value in anchor.items()
+                if part not in action.derives
+            },
+            _Binding(arc, slot),
             streams,
             recorder,
         )
-        if not isinstance(lure, NearEditFailure):
+        if not isinstance(end, NearEditFailure):
             retried(recorder, Level.BINDING, failed, placed=True)
-            return lure
-        failed.append(lure)
+            return end
+        failed.append(end)
 
     # No edit left to try, so the lure, and its target, fail.
     retried(recorder, Level.BINDING, failed, placed=False)
@@ -129,11 +157,9 @@ def place_lure(
 
 @dataclass(frozen=True)
 class _Binding:
-    """What a lure's INIT is bound to: the step it mirrors, and its slot."""
+    """What a lure's first INIT is bound to: its arc, and its slot."""
 
-    # Numbered as instance 0: a run numbers it as its own.
-    mirrored: IntentStep
-    step: LoadedInitStep
+    arc: _Arc
     slot: Slot
 
 
@@ -148,21 +174,28 @@ def _placed(
     streams: Streams,
     recorder: Recorder,
 ) -> NodeId | NearEditFailure:
-    """The lure with the anchor kept at the first point that takes it."""
+    """The lure's end, the lure given the anchor, kept at the first point."""
 
     relation = target.holder.relation
-    step = binding.step
+    arc = binding.arc
+    step = arc.step
+    # At hops 0 the first step makes the lure, which is its own end; at
+    # hops 1 it makes one of the two, and its tail the other.
+    makes_lure = arc.lure is step
+    makes_end = arc.end == step.creates
     groups = boundaries(base, pack)
     refused: list[PlacementRefusal] = []
 
     for point in _points(groups, streams.sampler):
         run = partial.dry_run()
         registry = run.registry_at(point)
+        entity_type = pack.action_types[step.action_type].referent_type
         avoid = held_later_per_relation(
-            run.after(point), registry, pack, target.named_type
+            run.after(point), registry, pack, entity_type
         )
         # `Off`: no value the held pair holds, so the lure stays one.
-        avoid[relation] = avoid[relation] | held
+        if makes_end:
+            avoid[relation] = avoid[relation] | held
 
         command = InitCommand(
             point.session,
@@ -171,7 +204,9 @@ def _placed(
             writes={},
             source=step.source,
         )
-        filled = streams.factory.fill(command, registry, avoid, given=anchor)
+        filled = streams.factory.fill(
+            command, registry, avoid, given=anchor if makes_lure else None
+        )
         if filled is FillRefusal.EXCLUSION_LIST_EMPTY:
             recorder.placement_refused(PlacementRefusal.EXCLUSION_LIST_EMPTY)
             refused.append(PlacementRefusal.EXCLUSION_LIST_EMPTY)
@@ -186,12 +221,13 @@ def _placed(
         assert isinstance(filled, InitCommand)
         # An INIT that fixes the relation, or leaves it unwritten, makes no
         # lure: its value is no other answer.
-        value = filled.writes.get(relation)
-        if value is None or value in held:
-            continue
+        if makes_end:
+            value = filled.writes.get(relation)
+            if value is None or value in held:
+                continue
 
         mirrored = IntentStep(
-            binding.mirrored.intent, binding.mirrored.step, run.instance
+            arc.mirrored.intent, arc.mirrored.step, run.instance
         )
         outcome = run.step(point, binding.slot, filled, mirrored)
         if isinstance(outcome, Refused):
@@ -202,15 +238,16 @@ def _placed(
         assert isinstance(event, InitEvent)
 
         # The recipe's steps are placed together: the INIT goes only with
-        # its forced tail.
+        # its forced tail, which at hops 1 makes the recipe's other entity.
         tailed = place_tail(
             run,
             pack,
             pack.intents[mirrored.intent],
             groups,
             (point, event.new_id),
-            Off(event.new_id, relation, held),
+            Off(arc.end, relation, held),
             streams.tail,
+            {} if makes_lure else {arc.lure.creates: anchor},
         )
         # A tail drawn with no slot left fails the binding at once: another
         # point would only draw again, toward the alternative that fits.
@@ -222,10 +259,15 @@ def _placed(
                 recorder.placement_refused(reason)
             refused.extend(tailed.refused)
             continue
+        # A tail whose window lies past the last session leaves the arc
+        # undone, and at hops 1 one of the lure and its end unmade.
+        end = tailed.roles.get(arc.end)
+        if end is None or arc.lure.creates not in tailed.roles:
+            continue
 
-        partial.keep(tailed)
+        partial.keep(tailed.run)
         retried(recorder, Level.SESSION, refused, placed=True)
-        return event.new_id
+        return end
 
     # Each try is either refused or kept, so an edit with no refusal reached
     # no check.
@@ -236,26 +278,101 @@ def _placed(
     return NearEditFailure.UNPLACED
 
 
-def _mirrorable(pack: LoadedPack, entity_type: str) -> list[_Mirrorable]:
-    """The INIT steps of the type a lure may mirror, in a fixed order."""
+def _mirrorable(pack: LoadedPack, target: Candidate) -> list[_Arc]:
+    """The arcs a lure of the target may mirror, in a fixed order."""
 
-    found: list[_Mirrorable] = []
+    # The lure and, at hops 1, its new end are bound to no other entity, so
+    # the arc's first step names no link. Nothing is injected with it but
+    # its forced tail, so the step is alone in its step group.
+    found: list[_Arc] = []
+    first_type = _first_type(target)
 
-    # A lure at hops 0 is bound to no other entity, so it mirrors a step
-    # naming no link. Nothing is injected with it but its forced tail, so the
-    # step starts its intent, alone in its step group.
     for intent in pack.intents.values():
         step = intent.steps[0]
-        if (
+        if not (
             isinstance(step, LoadedInitStep)
-            and pack.action_types[step.action_type].referent_type == entity_type
+            and pack.action_types[step.action_type].referent_type == first_type
             and not step.links
             and intent.step_groups[0] == (0,)
             and carriable(intent)
         ):
-            found.append((IntentStep(intent.name, 0, 0), step))
+            continue
+        mirrored = IntentStep(intent.name, 0, 0)
+        if not target.path:
+            found.append(_Arc(mirrored, step, step, step.creates))
+            continue
+        other = _other(pack, target, intent, step)
+        if other is None:
+            continue
+        # Forward, the lure's link leaves it for its end; backward, its
+        # end's link leaves the end for it.
+        (hop,) = target.path
+        arc = (
+            _Arc(mirrored, step, other, step.creates)
+            if hop.direction is Direction.FORWARD
+            else _Arc(mirrored, step, step, other.creates)
+        )
+        # An anchor part the lure copies from its new end would be no edit
+        # of the named entity's.
+        if not _copies_anchor(pack, target, arc.lure):
+            found.append(arc)
 
     return found
+
+
+def _first_type(target: Candidate) -> str:
+    """The type of the entity a lure's recipe makes first."""
+
+    # The entity the hop's link leaves is made on the other, so second.
+    if target.path:
+        (hop,) = target.path
+        if hop.direction is Direction.FORWARD:
+            return target.holder.type
+
+    return target.named_type
+
+
+def _other(
+    pack: LoadedPack,
+    target: Candidate,
+    intent: LoadedIntent,
+    first: LoadedInitStep,
+) -> LoadedInitStep | None:
+    """The forced tail's INIT making the lure's other entity, on the first."""
+
+    (hop,) = target.path
+    other_type = (
+        target.named_type
+        if hop.direction is Direction.FORWARD
+        else target.holder.type
+    )
+
+    # Linked to the first by the hop's link alone, so it needs no other
+    # binding; a `one_of` might not make it.
+    for group in tail_groups(intent):
+        for number in intent.step_groups[group]:
+            step = intent.steps[number]
+            if (
+                isinstance(step, LoadedInitStep)
+                and pack.action_types[step.action_type].referent_type
+                == other_type
+                and dict(step.links) == {hop.link: first.creates}
+            ):
+                return step
+
+    return None
+
+
+def _copies_anchor(
+    pack: LoadedPack, target: Candidate, step: LoadedInitStep
+) -> bool:
+    """Whether the INIT copies a part of the named type's anchor."""
+
+    action = pack.action_types[step.action_type]
+    assert isinstance(action, InitAction)
+    anchor = pack.entity_types[target.named_type].anchor
+
+    return any(isinstance(action.derives.get(part), Copy) for part in anchor)
 
 
 def _identifiers_held(

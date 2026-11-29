@@ -112,20 +112,6 @@ from tests.scenario.scripted import SEEDS, UNIFORM_TIERS
 SWEPT: tuple[Cell, ...] = tuple(CONFIG.grid.cells())
 
 
-def _unbuildable(spec: ChallengeSpec) -> bool:
-    """Whether the finance sweep and floor leave the cell out, for now."""
-
-    # A lure at hops 1 needs a holder of its own, which nothing injects
-    # until ticket 27, and the finance backbones make too few such lures.
-    return spec.hops == 1 and spec.lures > 0
-
-
-# The cells the finance batch builds on.
-BUILDABLE: tuple[Cell, ...] = tuple(
-    cell for cell in SWEPT if not _unbuildable(cell.spec)
-)
-
-
 # The test config's one level, which its tiers split.
 FINANCE_KEYS = (0, 1, 2)
 
@@ -1112,7 +1098,7 @@ def finance_batch(finance: LoadedPack) -> Callable[[int, Cell], Built]:
     return build_for
 
 
-@pytest.mark.parametrize("cell", BUILDABLE, ids=lambda cell: str(cell.spec))
+@pytest.mark.parametrize("cell", SWEPT, ids=lambda cell: str(cell.spec))
 @pytest.mark.parametrize("seed", FINANCE_KEYS)
 def test_every_property_holds_on_finance_backbones(
     finance: LoadedPack,
@@ -1127,7 +1113,7 @@ def test_every_property_holds_on_finance_backbones(
     _check(base, finance, cell.spec, outcome)
 
 
-@pytest.mark.parametrize("cell", BUILDABLE, ids=lambda cell: str(cell.spec))
+@pytest.mark.parametrize("cell", SWEPT, ids=lambda cell: str(cell.spec))
 def test_every_swept_cell_builds_at_least_once_on_finance(
     finance_batch: Callable[[int, Cell], Built], cell: Cell
 ) -> None:

@@ -8,6 +8,7 @@ from mbench.challenge.construction import (
     Lookalike,
     LookalikeOrigin,
     NoCandidateLeft,
+    RecipeName,
     candidates,
     construct_challenge,
 )
@@ -15,12 +16,13 @@ from mbench.challenge.spec import ChallengeSpec
 from mbench.core.folds.graph import fold_trace
 from mbench.core.records.commands import MutateCommand
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import Log
+from mbench.core.records.log import InitEvent, Log
 from mbench.packs.declared import Direction
 from mbench.packs.spec import LoadedPack
 from tests.challenge.building import (
     CONFIG,
     ONE_VERSION,
+    SEEDS,
     TWO_VERSIONS,
     built,
     judged,
@@ -32,6 +34,7 @@ from tests.challenge.writer import (
     NAMED_CAMERA_MAGNIFICATION_ASKED,
     NAMED_CAMERA_PACK,
     PACK,
+    THIRD_MODEL_CAMERA_MODEL_ASKED,
     Writer,
 )
 from tests.packs.base.behaviour import ATTACH, SCOPE
@@ -56,6 +59,9 @@ from tests.packs.base.values import (
     PINHOLE,
     REFLEX,
     REFRACTOR,
+    THIRD_PINHOLE,
+    THIRD_RANGEFINDER,
+    THIRD_REFLEX,
 )
 
 ONE_HOP = replace(ONE_VERSION, hops=1)
@@ -299,18 +305,41 @@ def test_a_hops_1_cell_whose_lures_the_backbone_made_builds() -> None:
     assert lookalike.origin is LookalikeOrigin.BACKBONE
 
 
-def test_a_hops_1_target_short_of_its_lures_is_passed_over() -> None:
-    # Until a lure with a holder of its own can be injected (ticket 27).
-    base, _, _, _ = _twin_cameras()
+def test_a_hops_1_target_short_of_its_lures_gets_one_injected() -> None:
+    pack = THIRD_MODEL_CAMERA_MODEL_ASKED
+    writer = Writer(pack)
+    scope = writer.install(1, A1)
+    writer.attach(scope, 2, model=THIRD_PINHOLE)
+    twin = writer.install(3, A2)
+    writer.attach(twin, 4, model=THIRD_REFLEX)
     two_lures = replace(ONE_HOP, lures=2)
 
-    outcome = construct_challenge(
-        base, LOOKALIKE_CAMERA_MODEL_ASKED, CONFIG, two_lures, 0
-    )
+    for task_seed in range(SEEDS):
+        challenge = built(writer.log, two_lures, pack=pack, task_seed=task_seed)
 
-    # Both camera models pass the filter, and neither is tried.
-    assert isinstance(outcome, NoCandidateLeft)
-    assert outcome.report.read_windows == ()
+        # The other telescope's camera is one lure; the second has a camera
+        # made with it. By origin: the key lists them by creation, and the
+        # injected one may be made first.
+        lookalikes = challenge.evaluation_key.lookalikes
+        assert len(lookalikes) == 2
+        by_origin = {lookalike.origin: lookalike for lookalike in lookalikes}
+        backbone = by_origin[LookalikeOrigin.BACKBONE]
+        injected = by_origin[LookalikeOrigin.INJECTED]
+        assert backbone.lure
+        assert backbone.recipe is None
+        assert injected.lure
+        assert injected.recipe is RecipeName.LURE_FRESH_HOLDER
+
+        # Each camera model is an anchor, so the lure's camera takes the
+        # third.
+        assert injected.end is not None
+        (camera,) = (
+            record
+            for injection in challenge.injection_log
+            for record in injection.accepted.records
+            if isinstance(record, InitEvent) and record.new_id == injected.end
+        )
+        assert camera.writes[MODEL] == THIRD_RANGEFINDER
 
 
 @pytest.mark.parametrize("spec", [ONE_VERSION, ONE_HOP], ids=str)

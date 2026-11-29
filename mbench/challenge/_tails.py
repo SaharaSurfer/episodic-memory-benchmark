@@ -48,11 +48,20 @@ class Unplaced:
 
 @dataclass(frozen=True)
 class Off:
-    """A pair the tail keeps off some values: the lure's asked relation."""
+    """A pair the tail keeps off some values: the lure's end pair."""
 
-    entity: NodeId
+    # The role of the entity holding the pair, made by the recipe.
+    role: str
     relation: str
     values: frozenset[ValueClass]
+
+
+@dataclass(frozen=True)
+class Tailed:
+    """A run with a forced tail placed, and the entity made for each role."""
+
+    run: DryRun
+    roles: Mapping[str, NodeId]
 
 
 def carriable(intent: LoadedIntent) -> bool:
@@ -100,11 +109,13 @@ def place_tail(
     made: tuple[SlotPoint, NodeId],
     off: Off,
     stream: random.Random,
-) -> DryRun | SlotsShort | Unplaced:
+    anchors: Mapping[str, Mapping[str, ValueClass]],
+) -> Tailed | SlotsShort | Unplaced:
     """The run with the forced tail of the INIT it holds placed after it."""
 
     # `groups` holds the base's boundaries per session; `made` the INIT's
-    # point and the entity it made, whose role the tail's steps use.
+    # point and the entity it made, whose role the tail's steps use;
+    # `anchors` the values given, per role, to the INIT making it.
     point, entity = made
     first = intent.steps[0]
     assert isinstance(first, LoadedInitStep)
@@ -130,7 +141,16 @@ def place_tail(
         for at in _points(groups, sessions, stream):
             # Each point on its own copy, so a refused one leaves nothing.
             outcome = _run_group(
-                _Tried(run.fork(), pack, intent, group, at, dict(roles), off),
+                _Tried(
+                    run.fork(),
+                    pack,
+                    intent,
+                    group,
+                    at,
+                    dict(roles),
+                    off,
+                    anchors,
+                ),
                 stream.getrandbits(64),
             )
             if isinstance(outcome, SlotsShort):
@@ -147,12 +167,12 @@ def place_tail(
             # A window wholly past the last session leaves the arc undone, as
             # the backbone leaves one pending; a step refused in range fails.
             if not sessions:
-                return run
+                return Tailed(run, roles)
             return Unplaced(tuple(refused))
         run, roles, at = placed
         previous = at.session
 
-    return run
+    return Tailed(run, roles)
 
 
 @dataclass(frozen=True)
@@ -167,6 +187,8 @@ class _Tried:
     # Per role, the entity the recipe made for it so far.
     roles: dict[str, NodeId]
     off: Off
+    # Per role, the values given to the INIT making it.
+    anchors: Mapping[str, Mapping[str, ValueClass]]
 
 
 def _run_group(
@@ -274,7 +296,9 @@ def _run_step(
     registry = run.registry_at(point)
     later = run.after(point)
 
+    off = tried.off
     command: InitCommand | MutateCommand
+    given: Mapping[str, ValueClass] = {}
     if isinstance(step, LoadedInitStep):
         command = InitCommand(
             point.session,
@@ -287,6 +311,11 @@ def _run_step(
         )
         entity_type = pack.action_types[step.action_type].referent_type
         avoid = held_later_per_relation(later, registry, pack, entity_type)
+        # The lure stays one: the end it makes takes none of the held pair's
+        # values.
+        if step.creates == off.role:
+            avoid[off.relation] = avoid[off.relation] | off.values
+        given = tried.anchors.get(step.creates, {})
         kind = SlotKind.INIT
     else:
         referent = roles[step.referent]
@@ -304,15 +333,12 @@ def _run_step(
                 later, registry, pack, action.referent_type, action.relation
             )
         }
-        # The lure stays one: it takes none of the held pair's values.
-        if (referent, action.relation) == (
-            tried.off.entity,
-            tried.off.relation,
-        ):
-            avoid[action.relation] |= tried.off.values
+        # The lure stays one: its end takes none of the held pair's values.
+        if (step.referent, action.relation) == (off.role, off.relation):
+            avoid[action.relation] |= off.values
         kind = SlotKind.UPDATE
 
-    filled = factory.fill(command, registry, avoid)
+    filled = factory.fill(command, registry, avoid, given=given)
     if filled is FillRefusal.EXCLUSION_LIST_EMPTY:
         return Refused(PlacementRefusal.EXCLUSION_LIST_EMPTY)
     if isinstance(filled, FillRefusal):
@@ -328,6 +354,12 @@ def _run_step(
     if isinstance(step, LoadedInitStep):
         (event, *_) = outcome.accepted.records
         assert isinstance(event, InitEvent)
+        # An end that the INIT fixes or copies onto a held value, or leaves
+        # unwritten, makes no lure: its value is no other answer.
+        if step.creates == off.role:
+            value = event.writes.get(off.relation)
+            if value is None or value in off.values:
+                return _Unfilled.UNFILLED
         roles[step.creates] = event.new_id
 
     return None
