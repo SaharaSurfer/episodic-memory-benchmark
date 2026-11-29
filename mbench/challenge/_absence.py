@@ -55,13 +55,15 @@ def absence(
     merged: Log,
     g_noisy: Graph,
     pack: LoadedPack,
+    counted: frozenset[NodeId],
     rng: random.Random,
 ) -> Absence | None:
-    """The target's named entity re-bound to a legal near edit; None if none."""
+    """The named entity re-bound to a legal near edit; None if none."""
+
+    # The counted lures are the ones the cell counts, backbone or injected.
 
     of_type = anchors(merged, g_noisy, pack)[target.named_type]
     named = of_type[target.named]
-    counted = {lure.entity for lure in target.lures}
 
     for edit in near_edits(named, rng):
         false_anchor = edited(named, edit)
@@ -80,7 +82,7 @@ def _legal(
     false_anchor: AnchorValues,
     of_type: Anchors,
     named: NodeId,
-    counted: set[NodeId],
+    counted: frozenset[NodeId],
 ) -> bool:
     """Whether the anchor names no entity and has no uncounted lookalike."""
 

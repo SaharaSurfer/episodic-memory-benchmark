@@ -11,6 +11,8 @@ class Transition(StrEnum):
     EXTEND = auto()
     # A MUTATE giving the bound pair two values at once, neither true.
     CONTEST = auto()
+    # An INIT making an entity of the named entity's type.
+    CREATE = auto()
 
 
 @dataclass(frozen=True)
@@ -19,12 +21,24 @@ class Fresh:
 
 
 @dataclass(frozen=True)
+class Off:
+    """The value differs from every value on the target's held pair."""
+
+
+@dataclass(frozen=True)
+class Near:
+    """The anchor made is a near edit of the target's named entity's."""
+
+
+@dataclass(frozen=True)
 class RecipeStep:
     """One injected command of a recipe: what it writes, and its slot."""
 
     transition: Transition
-    value: Fresh
+    value: Fresh | Off
     slot: SlotKind
+    # None for a step that makes no entity.
+    anchor: Near | None = None
 
 
 @dataclass(frozen=True)
@@ -45,4 +59,11 @@ TOP_UP = Recipe(
 CONFLICT = Recipe(
     "CONFLICT",
     (RecipeStep(Transition.CONTEST, Fresh(), SlotKind.DOUBLE_DISCLOSURE),),
+)
+
+# A lookalike of the named entity at hops 0, holding none of the held
+# pair's values on the asked relation.
+LURE = Recipe(
+    "LURE",
+    (RecipeStep(Transition.CREATE, Off(), SlotKind.INIT, anchor=Near()),),
 )

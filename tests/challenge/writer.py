@@ -21,6 +21,8 @@ from mbench.packs.declared import (
 from mbench.packs.loader import load
 from mbench.packs.spec import InitAction, LoadedPack, Source, SourceKind
 from tests.packs.base.behaviour import (
+    INSTALL,
+    INSTALL_AND_REFOCUS,
     LOGBOOK,
     RETIRE_LIVE,
     SCOPE,
@@ -72,6 +74,7 @@ from tests.packs.base.values import (
     FocalLength,
     MountCode,
     NearMountCode,
+    ScopedWideMountCode,
     Serial,
     WideMountCode,
 )
@@ -613,6 +616,75 @@ LOOKALIKE_MAGNIFICATION_ASKED = load(
 WIDE_LOOKALIKE_PACK = load(
     asking_only(_near_mounts(CONTESTABLE, WideMountCode), MAGNIFICATION)
 )
+# As `WIDE_LOOKALIKE_PACK`, but no two telescopes share a mount code.
+SCOPED_LOOKALIKE_PACK = load(
+    asking_only(_near_mounts(CONTESTABLE, ScopedWideMountCode), MAGNIFICATION)
+)
+
+
+def _installed_with(pack: Pack, relation: str, value: ValueClass) -> Pack:
+    """The pack whose install fixes the telescope's relation to the value."""
+
+    def fixing(block: TypeBlock) -> TypeBlock:
+        (install,) = block.inits
+        provenance = {**install.provenance, relation: Fixed(value)}
+
+        return replace(block, inits=(replace(install, provenance=provenance),))
+
+    # A fixed relation is drawn by no sampler.
+    values = pack.values
+    init_samplers = {
+        key: sampler
+        for key, sampler in values.init_samplers.items()
+        if key != (INSTALL_TELESCOPE, relation)
+    }
+    unsampled = replace(
+        pack, values=replace(values, init_samplers=init_samplers)
+    )
+
+    return _telescope_changed(unsampled, fixing)
+
+
+# As `LOOKALIKE_MAGNIFICATION_ASKED`, but every telescope is installed at
+# A1, so an INIT keeps no edit of A1.
+INSTALLED_AT_A1 = load(
+    asking_only(
+        _installed_with(_near_mounts(CONTESTABLE), MOUNT_CODE, A1),
+        MAGNIFICATION,
+    )
+)
+# As `LOOKALIKE_MAGNIFICATION_ASKED`, but every telescope is installed at
+# low, so no INIT makes a lure of a telescope at low.
+INSTALLED_AT_LOW = load(
+    asking_only(
+        _installed_with(_near_mounts(CONTESTABLE), MAGNIFICATION, LOW),
+        MAGNIFICATION,
+    )
+)
+
+
+def _without_intents(pack: Pack, *names: str) -> Pack:
+    """The pack with its intents of these names left out."""
+
+    behaviour = pack.behaviour
+    assert behaviour is not None, "the pack has no intents"
+    kept = tuple(
+        intent for intent in behaviour.intents if intent.name not in names
+    )
+
+    return replace(pack, behaviour=replace(behaviour, intents=kept))
+
+
+# As `LOOKALIKE_MAGNIFICATION_ASKED`, but a telescope is installed only with
+# a camera, whose arc forces it: no INIT of a telescope forces nothing after.
+INSTALLED_WITH_A_CAMERA = load(
+    asking_only(
+        _without_intents(
+            _near_mounts(CONTESTABLE), INSTALL.name, INSTALL_AND_REFOCUS.name
+        ),
+        MAGNIFICATION,
+    )
+)
 
 
 def twin_backbone(*, room: bool = False) -> tuple[Log, NodeId, NodeId]:
@@ -631,6 +703,25 @@ def twin_backbone(*, room: bool = False) -> tuple[Log, NodeId, NodeId]:
         writer.refocus(far, 4, HIGH)
 
     return writer.log, scope, twin
+
+
+def no_lookalike_backbone(
+    pack: LoadedPack = LOOKALIKE_MAGNIFICATION_ASKED,
+) -> tuple[Log, NodeId]:
+    """A telescope at A1, set to low, with no lookalike; then sessions.
+
+    Under `LOOKALIKE_MAGNIFICATION_ASKED` unless named. A far telescope at
+    C9, whose code has no near edit, is read in each later session, so no
+    top-up of it fits and no lure of it can be made.
+    """
+
+    writer = Writer(pack)
+    scope = writer.install(1, A1, magnification=LOW)
+    far = writer.install(1, C9, magnification=LOW)
+    for session in range(2, 5):
+        writer.read(far, session)
+
+    return writer.log, scope
 
 
 def magnification_backbone(

@@ -35,6 +35,7 @@ def _document(
     update_slots: str | None = "8",
     init_slots: str | None = "6",
     double_disclosure_slots: str | None = "2",
+    near_edits: str | None = "3",
     **axes: str | None,
 ) -> str:
     # A field given as None is left out of the text.
@@ -47,6 +48,7 @@ def _document(
             ("update_slots", update_slots),
             ("init_slots", init_slots),
             ("double_disclosure_slots", double_disclosure_slots),
+            ("near_edits", near_edits),
         )
         if value is not None
     )
@@ -88,6 +90,7 @@ GOOD_CHALLENGE = ChallengeNumbers(
     update_slots=8,
     init_slots=6,
     double_disclosure_slots=2,
+    near_edits=3,
 )
 
 # Three levels of num_sessions, and the levels the grid is designed with.
@@ -343,6 +346,7 @@ def test_one_task_per_cell_is_enough() -> None:
             _document(double_disclosure_slots=None),
             "challenge.double_disclosure_slots",
         ),
+        (_document(near_edits=None), "challenge.near_edits"),
         (
             _document(
                 first_date=None,
@@ -350,6 +354,7 @@ def test_one_task_per_cell_is_enough() -> None:
                 update_slots=None,
                 init_slots=None,
                 double_disclosure_slots=None,
+                near_edits=None,
             ).replace("[challenge]\n", ""),
             "challenge",
         ),
@@ -380,6 +385,7 @@ def test_one_task_per_cell_is_enough() -> None:
         "update_slots",
         "init_slots",
         "double_disclosure_slots",
+        "near_edits",
         "challenge",
         "grid",
         "tiers",
@@ -497,6 +503,19 @@ def test_a_cap_of_one_backbone_draw_loads() -> None:
     config = parse_config(_document(backbone_draws="1"))
 
     assert config.challenge.backbone_draws == 1
+
+
+@pytest.mark.parametrize("edits", ["0", "-1"])
+def test_fewer_than_one_near_edit_is_refused(edits: str) -> None:
+    assert _refusal(_document(near_edits=edits)) == (
+        "challenge.near_edits: needs 1 or more edits"
+    )
+
+
+def test_the_near_edits_a_lure_tries_load() -> None:
+    config = parse_config(_document(near_edits="1"))
+
+    assert config.challenge.near_edits == 1
 
 
 def test_the_slot_counts_load_per_kind() -> None:

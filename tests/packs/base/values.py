@@ -89,6 +89,14 @@ class WideMountCode(NearMountCode):
 
 
 @dataclass(frozen=True)
+class ScopedWideMountCode(WideMountCode):
+    """A wide mount code that no two telescopes of a scenario share."""
+
+    tag: ClassVar[str] = "scoped_wide_mount_code"
+    scope: ClassVar[UniquenessScope] = UniquenessScope.SCENARIO
+
+
+@dataclass(frozen=True)
 class LensKind(_Word):
     """How a telescope gathers light."""
 
@@ -185,6 +193,10 @@ WIDE_B2 = WideMountCode("B2")
 WIDE_C1 = WideMountCode("C1")
 WIDE_D8 = WideMountCode("D8")
 WIDE_D9 = WideMountCode("D9")
+SCOPED_A1 = ScopedWideMountCode("A1")
+SCOPED_A2 = ScopedWideMountCode("A2")
+SCOPED_B1 = ScopedWideMountCode("B1")
+SCOPED_C1 = ScopedWideMountCode("C1")
 REFRACTOR = LensKind("refractor")
 REFLECTOR = LensKind("reflector")
 SMALL = MirrorSize("small")

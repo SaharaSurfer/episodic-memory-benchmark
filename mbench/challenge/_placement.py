@@ -2,6 +2,7 @@ import random
 from collections.abc import Callable, Iterator
 
 from mbench.challenge._avoid import held_later
+from mbench.challenge._lures import place_lure
 from mbench.challenge._merge import Slot, SlotPoint
 from mbench.challenge._mirrored import made_in, window_admits
 from mbench.challenge._partial_log import (
@@ -10,11 +11,13 @@ from mbench.challenge._partial_log import (
     Refused,
     refused_by_predicate,
 )
-from mbench.challenge._recipes import CONFLICT, TOP_UP, Transition
+from mbench.challenge._recipes import CONFLICT, LURE, TOP_UP, Transition
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import PlacementRefusal
 from mbench.challenge._targets import Candidate, HeldPair
+from mbench.challenge._tries import Streams, retried
 from mbench.challenge.spec import ChallengeSpec, Status
+from mbench.config import ChallengeNumbers
 from mbench.core.folds.registry import true_value
 from mbench.core.legality.predicate import Refusal
 from mbench.core.records.commands import (
@@ -22,10 +25,9 @@ from mbench.core.records.commands import (
     MutateCommand,
 )
 from mbench.core.records.log import IntentStep, Log
-from mbench.core.records.seeds import fork_seed, fork_stream
-from mbench.core.regeneration_log import Level, Outcome
+from mbench.core.regeneration_log import Level
 from mbench.core.step_groups import boundaries
-from mbench.core.values.factory import ConflictDraft, Factory, FillRefusal
+from mbench.core.values.factory import ConflictDraft, FillRefusal
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import (
     LoadedMutateStep,
@@ -42,16 +44,19 @@ def place_injections(
     pack: LoadedPack,
     target: Candidate,
     spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
     task_seed: int,
     recorder: Recorder,
 ) -> Placed | None:
     """The cell's injections on the target, in order; None if one won't go."""
 
     partial = PartialMergedLog(base, pack, task_seed)
-    # `Fresh`: no earlier version on the pair, the injected ones included;
-    # and no value a lure's end pair holds, so each lure stays one.
-    earlier = {node.value for node in target.holder.chain}
-    earlier.update(target.lure_values)
+    # Every value the held pair holds, the injected ones included, which an
+    # injected lure's value is kept off.
+    held = {node.value for node in target.holder.chain}
+    # `Fresh`: no earlier version on the pair; and no value a lure's end
+    # pair holds, so each lure stays one.
+    earlier = held | target.lure_values
 
     # The filter kept only a pair short of the cell with the slots and the
     # sessions its top-ups need.
@@ -77,11 +82,12 @@ def place_injections(
         if value is None:
             return None
         earlier.add(value)
+        held.add(value)
 
     if spec.status is Status.CONFLICTING:
         (contest,) = CONFLICT.steps
         assert contest.transition is Transition.CONTEST
-        placed = _place_conflict(
+        contested = _place_conflict(
             partial,
             base,
             pack,
@@ -91,7 +97,30 @@ def place_injections(
             task_seed,
             recorder,
         )
-        if not placed:
+        if contested is None:
+            return None
+        held.update(contested)
+
+    # Then the lures the backbone didn't make, each an INIT in a slot of its
+    # own. The config holds every grid cell's INITs, so a cell beyond them
+    # is no grid's.
+    (create,) = LURE.steps
+    lures = range(spec.lures - len(target.lures))
+    if len(lures) > numbers.init_slots:
+        return None
+    for index in lures:
+        lure = place_lure(
+            partial,
+            base,
+            pack,
+            target,
+            frozenset(held),
+            Slot(create.slot, index),
+            numbers.near_edits,
+            task_seed,
+            recorder,
+        )
+        if lure is None:
             return None
 
     return partial.placed()
@@ -110,7 +139,7 @@ def _place_top_up(
     """One more version kept on the partial log: its value; None if none."""
 
     holder = target.holder
-    streams = _Streams(task_seed, slot, pack)
+    streams = Streams(task_seed, slot, pack)
     last = partial.after_last_write(target)
     made = made_in(base, holder.entity)
     refused: list[PlacementRefusal] = []
@@ -183,7 +212,7 @@ def _place_top_up(
             continue
 
         partial.keep(run)
-        _retried(recorder, refused, placed=True)
+        retried(recorder, Level.SESSION, refused, placed=True)
         return value
 
     # The step is bound to the target's pair, so with no point left the
@@ -191,7 +220,7 @@ def _place_top_up(
     # refusal reached no check.
     if not refused:
         recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
-    _retried(recorder, refused, placed=False)
+    retried(recorder, Level.SESSION, refused, placed=False)
 
     return None
 
@@ -205,11 +234,13 @@ def _place_conflict(
     slot: Slot,
     task_seed: int,
     recorder: Recorder,
-) -> bool:
-    """The conflict kept on the partial log after the pair's last touch."""
+) -> tuple[ValueClass, ValueClass] | None:
+    """The conflict kept after the pair's last touch, its two values."""
+
+    # None if it finds no point.
 
     holder = target.holder
-    streams = _Streams(task_seed, slot, pack)
+    streams = Streams(task_seed, slot, pack)
     # A later statement would resolve the conflict, so it follows every
     # write of the pair, injected ones included, and every READ of it; and
     # where it seals the entity, every base act on the entity.
@@ -224,8 +255,8 @@ def _place_conflict(
     # A pack with no two sources of equal authority states no conflict.
     if not sources:
         recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
-        _retried(recorder, refused, placed=False)
-        return False
+        retried(recorder, Level.SESSION, refused, placed=False)
+        return None
 
     for point in _points(base, pack, holder, touched, streams.sampler):
         run = partial.dry_run()
@@ -314,16 +345,16 @@ def _place_conflict(
             continue
 
         partial.keep(run)
-        _retried(recorder, refused, placed=True)
-        return True
+        retried(recorder, Level.SESSION, refused, placed=True)
+        return command.a, command.b
 
     # Bound to the target's pair, like a top-up, so with no point left the
     # candidate fails.
     if not refused:
         recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
-    _retried(recorder, refused, placed=False)
+    retried(recorder, Level.SESSION, refused, placed=False)
 
-    return False
+    return None
 
 
 def _moves_mirrored(
@@ -402,36 +433,6 @@ def _contestable_step(
         return step.action_type in writers and source not in owners
 
     return contestable
-
-
-def _retried(
-    recorder: Recorder, refused: list[PlacementRefusal], placed: bool
-) -> None:
-    """Each refused try as a retry in another session or position."""
-
-    for index, reason in enumerate(refused):
-        # A retry succeeds if the try after it is kept: only the last can.
-        succeeded = placed and index == len(refused) - 1
-        recorder.retried(
-            Level.SESSION,
-            reason,
-            Outcome.SUCCEEDED if succeeded else Outcome.FAILED,
-            # Another point moves the injection, which the challenge holds.
-            changes_content=True,
-        )
-
-
-class _Streams:
-    """The seeded streams one slot draws from, each of its own."""
-
-    def __init__(self, task_seed: int, slot: Slot, pack: LoadedPack) -> None:
-        """Fork the slot's streams from the task seed."""
-
-        labels = (slot.kind.value, slot.index)
-        self.sampler = fork_stream(task_seed, "sampler", *labels)
-        self.mirror = fork_stream(task_seed, "mirror", *labels)
-        self.sources = fork_stream(task_seed, "sources", *labels)
-        self.factory = Factory(fork_seed(task_seed, "factory", *labels), pack)
 
 
 def _points(

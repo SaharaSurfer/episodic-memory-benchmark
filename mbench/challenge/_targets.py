@@ -29,6 +29,7 @@ from mbench.core.records.log import (
     MutateEvent,
 )
 from mbench.core.step_groups import record_seqs
+from mbench.core.values.contested import Contested
 from mbench.core.values.factory import Factory, FillRefusal
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack, MutateAction
@@ -207,13 +208,44 @@ def candidates(
     return tuple(listed)
 
 
+def noisy_lookalikes(
+    target: Candidate, merged: Log, g_noisy: Graph, pack: LoadedPack
+) -> tuple[Lookalike, ...]:
+    """The named entity's lookalikes in G_noisy, with origins, by creation."""
+
+    holder = target.holder
+    near = near_entities(
+        target.named, anchors(merged, g_noisy, pack)[target.named_type]
+    )
+    # The base's lookalikes were all found on G_base, which G_noisy holds.
+    backbone = {lookalike.entity for lookalike in target.lookalikes}
+    held = _values(g_noisy.update_chain((holder.entity, holder.relation)))
+
+    lookalikes, _ = _lookalikes(
+        near,
+        holder.relation,
+        held,
+        g_noisy,
+        lambda entity: (
+            LookalikeOrigin.BACKBONE
+            if entity in backbone
+            else LookalikeOrigin.INJECTED
+        ),
+    )
+
+    return lookalikes
+
+
 def _lookalikes(
     near: Sequence[NodeId],
     relation: str,
     held: frozenset[ValueClass],
     graph: Graph,
+    origin: Callable[[NodeId], LookalikeOrigin] = (
+        lambda _: LookalikeOrigin.BACKBONE
+    ),
 ) -> tuple[tuple[Lookalike, ...], frozenset[ValueClass]]:
-    """The near entities as backbone lookalikes, and the lures' values."""
+    """The near entities as lookalikes, and the lures' values."""
 
     lookalikes: list[Lookalike] = []
     lure_values: set[ValueClass] = set()
@@ -225,7 +257,7 @@ def _lookalikes(
         # An INIT may leave the relation unwritten, and a lookalike holding
         # nothing on it offers no wrong answer.
         lure = bool(values) and values.isdisjoint(held)
-        lookalikes.append(Lookalike(entity, LookalikeOrigin.BACKBONE, lure))
+        lookalikes.append(Lookalike(entity, origin(entity), lure))
         if lure:
             lure_values.update(values)
 
@@ -233,10 +265,18 @@ def _lookalikes(
 
 
 def _values(chain: Sequence[ValueNode]) -> frozenset[ValueClass]:
-    """Every value the chain holds."""
+    """Every value the chain holds, either side of a conflict."""
 
-    # The backbone never writes a conflict, so no value is contested.
-    return frozenset(node.value for node in chain)
+    # The backbone never writes a conflict, but G_noisy may hold one.
+    return frozenset(
+        member
+        for node in chain
+        for member in (
+            node.value.members
+            if isinstance(node.value, Contested)
+            else (node.value,)
+        )
+    )
 
 
 def written_pairs(accepted: AcceptedCommand) -> Iterator[Pair]:

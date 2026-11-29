@@ -92,6 +92,8 @@ class Built:
     """The outputs of a built challenge that its report is read off."""
 
     target: Candidate
+    # The named entity's lookalikes in G_noisy, each with its origin.
+    lookalikes: tuple[Lookalike, ...]
     # One node, or a conflict's two, written in one session.
     gold: frozenset[ValueNode]
     # In placement order.
@@ -203,7 +205,7 @@ class Recorder:
             placement_refusals=Counter(self._placement_refusals),
             read_windows=tuple(self._read_windows),
             read_gaps=() if built is None else _read_gaps(built),
-            lookalikes=() if built is None else built.target.lookalikes,
+            lookalikes=() if built is None else built.lookalikes,
         )
 
     def _settled_retries(self, *, any_built: bool) -> tuple[Retry, ...]:

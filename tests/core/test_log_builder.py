@@ -1,4 +1,5 @@
 import copy
+from collections.abc import Mapping
 from dataclasses import replace
 
 import pytest
@@ -21,6 +22,7 @@ from mbench.core.values.factory import (
     Fillable,
     FillRefusal,
 )
+from mbench.core.values.protocol import ValueClass
 from tests.core.world import (
     ISSUED_IN,
     MISSING,
@@ -336,6 +338,7 @@ class _UnusableFactory(Factory):
         command: Fillable,
         registry: Registry,
         avoid: AvoidList | None = None,
+        given: Mapping[str, ValueClass] | None = None,
     ) -> EventCommand:
         raise AssertionError("the command should not have been filled")
 

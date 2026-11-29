@@ -120,12 +120,22 @@ class Factory:
         command: Fillable,
         registry: Registry,
         avoid: AvoidList | None = None,
+        given: Mapping[str, ValueClass] | None = None,
     ) -> EventCommand | Refusal | FillRefusal:
         """The command with its values set, or why it cannot have them."""
+
+        # An INIT keeps the values given, which its samplers may read, and
+        # draws the rest; a value the INIT fixes is kept over a given one.
 
         # A fill holds only at the registry it was drawn against, so the caller
         # decides the command there, and a new placement needs a new fill.
         avoid = avoid or {}
+        given = given or {}
+
+        if given and not isinstance(command, InitCommand):
+            raise TypeError(
+                f"only an INIT takes given values, not {type(command).__name__}"
+            )
 
         if isinstance(command, ConflictDraft):
             return self._fill_conflict(command, registry, avoid)
@@ -133,7 +143,7 @@ class Factory:
         action = self._pack.action_types[command.action_type]
 
         if isinstance(command, InitCommand) and isinstance(action, InitAction):
-            return self._fill_init(command, action, registry, avoid)
+            return self._fill_init(command, action, registry, avoid, given)
         if isinstance(command, MutateCommand | AgreeingDraft) and isinstance(
             action, MutateAction
         ):
@@ -188,6 +198,7 @@ class Factory:
         action: InitAction,
         registry: Registry,
         avoid: AvoidList,
+        given: Mapping[str, ValueClass],
     ) -> EventCommand | Refusal | FillRefusal:
         """The INIT with values that keep identifiers and anchors unique."""
 
@@ -195,12 +206,17 @@ class Factory:
             raise ValueError(f"{action.name} command is already filled")
 
         return self._redrawn(
-            lambda: replace(command, writes=self._draw_writes(action, avoid)),
+            lambda: replace(
+                command, writes=self._draw_writes(action, avoid, given)
+            ),
             registry,
         )
 
     def _draw_writes(
-        self, action: InitAction, avoid: AvoidList
+        self,
+        action: InitAction,
+        avoid: AvoidList,
+        given: Mapping[str, ValueClass],
     ) -> dict[str, ValueClass]:
         """The INIT's fixed values, then its sampled ones in order."""
 
@@ -208,7 +224,12 @@ class Factory:
         writes: dict[str, ValueClass] = dict(action.fixes)
 
         for (init, relation), sampler in self._pack.init_samplers.items():
-            if init != action.name:
+            if init != action.name or relation in writes:
+                continue
+            # A given value takes its sampler's place, so the writes keep
+            # the order a draw gives them.
+            if relation in given:
+                writes[relation] = given[relation]
                 continue
 
             avoided = avoid.get(relation, ())
@@ -222,6 +243,10 @@ class Factory:
             if value is None:
                 raise _Refused(_nothing_left(avoided))
             writes[relation] = value
+
+        # A given value no sampler draws comes last.
+        for relation, value in given.items():
+            writes.setdefault(relation, value)
 
         return writes
 

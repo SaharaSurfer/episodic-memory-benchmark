@@ -24,6 +24,7 @@ backbone_draws = 5
 update_slots = 8
 init_slots = 6
 double_disclosure_slots = 2
+near_edits = 3
 """
 
 

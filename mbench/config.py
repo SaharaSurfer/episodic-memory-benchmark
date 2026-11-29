@@ -187,12 +187,17 @@ class ChallengeNumbers:
     update_slots: int
     init_slots: int
     double_disclosure_slots: int
+    # The most near edits of the named entity's anchor a lure tries before
+    # it fails, and its target with it.
+    near_edits: int
 
     def __post_init__(self) -> None:
-        """Refuse a cap that would draw no backbone, and a negative budget."""
+        """Refuse a cap of no backbone or no edit, and a negative budget."""
 
         if self.backbone_draws < 1:
             raise BadConfig("challenge.backbone_draws", "needs 1 or more draws")
+        if self.near_edits < 1:
+            raise BadConfig("challenge.near_edits", "needs 1 or more edits")
 
         for field, slots in self.slots().items():
             if slots < 0:
@@ -280,6 +285,7 @@ def parse_config(text: str) -> BenchmarkConfig:
             "update_slots",
             "init_slots",
             "double_disclosure_slots",
+            "near_edits",
         },
     )
 
@@ -300,6 +306,7 @@ def parse_config(text: str) -> BenchmarkConfig:
     double_disclosure_slots = _integer(
         challenge, "challenge.double_disclosure_slots"
     )
+    near_edits = _integer(challenge, "challenge.near_edits")
 
     # Every field is read and typed before Tiers and Grid check their rules.
     return BenchmarkConfig(
@@ -320,6 +327,7 @@ def parse_config(text: str) -> BenchmarkConfig:
             update_slots=update_slots,
             init_slots=init_slots,
             double_disclosure_slots=double_disclosure_slots,
+            near_edits=near_edits,
         ),
     )
 

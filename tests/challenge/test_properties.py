@@ -16,6 +16,7 @@ from mbench.challenge.construction import (
     FalseAnchorRelation,
     LureRelation,
     NoCandidateLeft,
+    SlotKind,
     SlotPoint,
     construct_challenge,
 )
@@ -79,6 +80,7 @@ from tests.challenge.writer import (
     CONDITION_UNASKED,
     CONTESTABLE_SERIAL_PACK,
     FOCAL_LENGTH_PACK,
+    LOOKALIKE_MAGNIFICATION_ASKED,
     LOOKALIKE_PACK,
     MAGNIFICATION_ASKED,
     PACK,
@@ -87,6 +89,7 @@ from tests.challenge.writer import (
     condition_backbone,
     focal_length_backbone,
     magnification_backbone,
+    no_lookalike_backbone,
     serial_backbone,
     serial_left_to_contest,
     twin_backbone,
@@ -105,11 +108,12 @@ NOT_BUILT: Mapping[str, tuple[object, ...]] = {
 }
 
 # Swept cells the finance batch can't build yet, each matched by the values
-# it holds, as `{"hops": 1, "lures": 1}`. A cell with lures is built only on
-# a backbone that made exactly its lures, as none is injected yet.
+# it holds, as `{"hops": 1, "lures": 1}`. On the batch's keys, only a card
+# account takes four versions and a conflict, and its one INIT forces a
+# card: a forced tail, which no lure carries yet.
 NOT_YET_BUILDABLE: tuple[Mapping[str, object], ...] = (
-    {"hops": 0, "lures": 1},
-    {"hops": 0, "lures": 2},
+    {"versions": 4, "status": Status.CONFLICTING, "lures": 1},
+    {"versions": 4, "status": Status.CONFLICTING, "lures": 2},
 )
 
 
@@ -453,12 +457,13 @@ def _mirrored_later_steps(
 
     for injection in case.challenge.injection_log:
         command = injection.accepted.command
-        assert isinstance(
-            command, MutateCommand | ConflictingDoubleDisclosureCommand
-        )
         # A status conflict mirrors a step per move.
         for mirrored in injection.mirrored:
             if mirrored.step > 0:
+                # An injected INIT mirrors a first step: a lure has no tail.
+                assert isinstance(
+                    command, MutateCommand | ConflictingDoubleDisclosureCommand
+                )
                 step = case.pack.intents[mirrored.intent].steps[mirrored.step]
                 yield injection.point.session, command, step
 
@@ -651,6 +656,38 @@ def a_lookalike_is_a_lure_just_when_it_holds_none_of_the_pairs_values(
         )
 
 
+def the_key_lists_every_lookalike_on_g_noisy(case: Case) -> None:
+    named, _ = _held_pair(case)
+    of_type = _anchors_of_type(
+        case, case.challenge.target_spec.selector.anchor.type
+    )
+    near = {
+        entity
+        for entity, theirs in of_type.items()
+        if entity != named
+        and (zones := _zones(of_type[named], theirs)) is not None
+        and _near(zones)
+    }
+
+    # Found on G_noisy by zones alone, backbone and injected alike, so with
+    # the lure flags checked, G_noisy holds exactly the cell's lures.
+    assert {
+        lookalike.entity
+        for lookalike in case.challenge.evaluation_key.lookalikes
+    } == near
+
+
+def each_init_slot_used_holds_an_injected_init(case: Case) -> None:
+    used = case.challenge.report.used_slots.get(SlotKind.INIT, 0)
+    made = sum(
+        isinstance(record, InitEvent)
+        for injection in case.challenge.injection_log
+        for record in injection.accepted.records
+    )
+
+    assert used == made
+
+
 def no_two_entities_share_a_scoped_identifier_in_its_scope(case: Case) -> None:
     graph = case.challenge.g_noisy
     # Per scoped identifier and its scope (None for the scenario, else the
@@ -705,6 +742,8 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     no_two_entities_share_a_scoped_identifier_in_its_scope,
     the_key_lists_exactly_the_cells_lures,
     a_lookalike_is_a_lure_just_when_it_holds_none_of_the_pairs_values,
+    the_key_lists_every_lookalike_on_g_noisy,
+    each_init_slot_used_holds_an_injected_init,
     an_absent_question_names_no_entity_and_no_uncounted_lookalike,
 )
 
@@ -745,9 +784,9 @@ def _check(
 # states every act that changes a value, and a telescope's status has one
 # unstated move to a status it never held, so no conflict builds on it. No
 # two of its mount codes look alike, so it has no lure and no anchor an
-# absent question could be re-bound to. The hand-written backbones hold the
-# other cells to the properties. So does the finance sweep for conflicting
-# and absent cells, but none of its backbones has made a lure.
+# absent question could be re-bound to, or lure injected. The hand-written
+# backbones hold the other cells to the properties. So does the finance
+# sweep, whose lures are injected.
 SWEPT_SYNTHETIC: tuple[Cell, ...] = tuple(
     cell
     for cell in SWEPT
@@ -921,6 +960,12 @@ def _lures_topped_up() -> Log:
     return twin_backbone(room=True)[0]
 
 
+def _no_lookalike() -> Log:
+    """A telescope at A1 with no lookalike, beside one no top-up fits."""
+
+    return no_lookalike_backbone()[0]
+
+
 @dataclass(frozen=True)
 class Injected:
     """A hand-written backbone every build of the cell injects into."""
@@ -940,8 +985,10 @@ class Injected:
 # fifth tops up scoped identifiers that later installs hold. The next two
 # are contested: after a READ, and after a top-up, by the serials left. The
 # last two contest a status, which seals the entity: on its own, and after
-# a camera's INIT that touches the entity but not the pair. The last tops
-# up a pair beside its lure, whose values the top-up must keep off.
+# a camera's INIT that touches the entity but not the pair. The next tops
+# up a pair beside its lure, whose values the top-up must keep off. The last
+# inject lures: the cell's two where the backbone made none, after a top-up,
+# beside a backbone lure, and under absent.
 INJECTED: tuple[Injected, ...] = (
     Injected(_repaired, CONDITION_UNASKED, TWO_VERSIONS),
     Injected(_read_later, CONDITION_UNASKED, TWO_VERSIONS),
@@ -980,6 +1027,22 @@ INJECTED: tuple[Injected, ...] = (
         LOOKALIKE_PACK,
         replace(TWO_VERSIONS, lures=1, status=Status.ABSENT),
     ),
+    Injected(
+        _no_lookalike,
+        LOOKALIKE_MAGNIFICATION_ASKED,
+        replace(ONE_VERSION, lures=2),
+    ),
+    Injected(
+        _no_lookalike,
+        LOOKALIKE_MAGNIFICATION_ASKED,
+        replace(TWO_VERSIONS, lures=1),
+    ),
+    Injected(_lures_topped_up, LOOKALIKE_PACK, replace(ONE_VERSION, lures=2)),
+    Injected(
+        _no_lookalike,
+        LOOKALIKE_MAGNIFICATION_ASKED,
+        replace(ONE_VERSION, lures=1, status=Status.ABSENT),
+    ),
 )
 INJECTED_SEEDS = range(10)
 
@@ -987,7 +1050,10 @@ INJECTED_SEEDS = range(10)
 @pytest.mark.parametrize(
     "injected",
     INJECTED,
-    ids=lambda case: f"{case.backbone.__name__}-{case.spec.status}",
+    ids=lambda case: (
+        f"{case.backbone.__name__}-{case.spec.status}"
+        f"-v{case.spec.versions}-l{case.spec.lures}"
+    ),
 )
 def test_every_property_holds_on_hand_written_backbones_injected_into(
     injected: Injected,

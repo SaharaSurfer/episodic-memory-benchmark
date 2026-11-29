@@ -30,3 +30,15 @@ class TargetFailure(StrEnum):
     # Under absent, every near edit of the named entity's anchor names an
     # entity or has a lookalike that is no counted lure.
     NO_LEGAL_PERTURBATION = auto()
+
+
+class NearEditFailure(StrEnum):
+    """Why a lure's near edit of the named entity's anchor was replaced."""
+
+    # A value the INIT fixes moved the anchor out of the near zone.
+    NOT_NEAR = auto()
+    # The anchor lands on an entity of the type: in its same zone.
+    SAME_ZONE = auto()
+    # No slot point took the lure: the factory could make none, or a check
+    # refused each.
+    UNPLACED = auto()

@@ -273,6 +273,55 @@ def test_a_command_already_holding_values_raises() -> None:
         Factory(0, LOADED_PACK).fill(filled, Registry())
 
 
+@pytest.mark.parametrize("seed", SEEDS)
+def test_an_init_keeps_the_values_given_and_draws_the_rest(seed: int) -> None:
+    given = {"kind": SAVINGS, "lastFour": LastFour("1234")}
+
+    filled = Factory(seed, LOADED_PACK).fill(
+        unfilled_opening(), Registry(), given=given
+    )
+
+    assert isinstance(filled, InitCommand)
+    assert {part: filled.writes[part] for part in given} == given
+    # A later sampler reads a given value as it reads a drawn one.
+    assert filled.writes["productName"] in set(
+        map(ProductName, SAVINGS_PRODUCTS)
+    )
+    assert set(filled.writes) == set(DEPOSIT_ACCOUNT.relations)
+
+
+def test_given_values_leave_the_writes_in_the_order_of_a_draw() -> None:
+    drawn = _filled_opening(Factory(0, LOADED_PACK)).writes
+
+    filled = Factory(0, LOADED_PACK).fill(
+        unfilled_opening(), Registry(), given={"kind": drawn["kind"]}
+    )
+
+    assert isinstance(filled, InitCommand)
+    assert list(filled.writes) == list(drawn)
+
+
+def test_a_value_the_init_fixes_is_kept_over_a_given_one() -> None:
+    filled = Factory(0, LOADED_PACK).fill(
+        unfilled_opening(), Registry(), given={"hasStatus": INACTIVE}
+    )
+
+    assert isinstance(filled, InitCommand)
+    assert filled.writes["hasStatus"] == ACTIVE
+
+
+def test_a_mutate_given_values_raises() -> None:
+    world = World()
+    account = world.open()
+
+    with pytest.raises(TypeError, match="given"):
+        Factory(0, LOADED_PACK).fill(
+            _unfilled_reprice(account),
+            world.registry,
+            given={"hasInterestRate": InterestRate(Decimal("1"))},
+        )
+
+
 def test_an_init_command_naming_a_mutate_raises() -> None:
     command = replace(unfilled_opening(), action_type="CHANGE_ACCOUNT_FEE")
 

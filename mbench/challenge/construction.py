@@ -21,6 +21,7 @@ from mbench.challenge._recorder import ConstructionReport as ConstructionReport
 from mbench.challenge._recorder import ReadWindows as ReadWindows
 from mbench.challenge._recorder import Recorder as Recorder
 from mbench.challenge._recorder import Stratum as Stratum
+from mbench.challenge._refusals import NearEditFailure as NearEditFailure
 from mbench.challenge._refusals import PlacementRefusal as PlacementRefusal
 from mbench.challenge._refusals import TargetFailure as TargetFailure
 from mbench.challenge._targets import Candidate as Candidate
@@ -30,6 +31,7 @@ from mbench.challenge._targets import Lookalike as Lookalike
 from mbench.challenge._targets import LookalikeOrigin as LookalikeOrigin
 from mbench.challenge._targets import candidates as candidates
 from mbench.challenge._targets import kept as kept
+from mbench.challenge._targets import noisy_lookalikes
 from mbench.challenge.draw import (
     EvidencePosition,
     position_of,
@@ -134,11 +136,6 @@ def construct_challenge(
     for target in drawable:
         if _needs_no_injection(target, spec):
             recorder.needs_no_injection()
-    # Lures are not injected yet, so a candidate short of the cell's can't
-    # be built on, and the draw passes it over.
-    drawable = tuple(
-        target for target in drawable if len(target.lures) >= spec.lures
-    )
 
     # Sessions are numbered from 1, so the highest is the scenario's length.
     sessions = max(base.sessions, default=0)
@@ -155,19 +152,27 @@ def construct_challenge(
 
         # A candidate that can't take the cell's versions fails, and the
         # draw goes on.
-        placed = _injected(base, pack, target, spec, task_seed, recorder)
+        placed = _injected(
+            base, pack, target, spec, config, task_seed, recorder
+        )
         if placed is None:
             continue
         injections, merged = placed.injections, placed.merged
 
         g_noisy = fold_trace(merged.log.records, pack)
         gold = _gold(target, g_noisy, spec)
+        lookalikes = noisy_lookalikes(target, merged.log, g_noisy, pack)
 
         # Under absent, the history stays the answerable one's, and only
         # the question is re-bound, if some edit of its anchor is legal.
         absent = None
         if spec.status is Status.ABSENT:
-            absent = absence(target, merged.log, g_noisy, pack, perturbation)
+            counted = frozenset(
+                lookalike.entity for lookalike in lookalikes if lookalike.lure
+            )
+            absent = absence(
+                target, merged.log, g_noisy, pack, counted, perturbation
+            )
             if absent is None:
                 recorder.target_given_up(TargetFailure.NO_LEGAL_PERTURBATION)
                 continue
@@ -184,7 +189,7 @@ def construct_challenge(
 
         return Challenge(
             target_spec=TargetSpec(_selector(target, g_noisy, pack, absent)),
-            evaluation_key=_evaluation_key(target, gold, g_noisy, absent),
+            evaluation_key=_evaluation_key(gold, g_noisy, lookalikes, absent),
             injection_log=injections,
             merged_log=dated_log,
             origins=merged.origins,
@@ -192,6 +197,7 @@ def construct_challenge(
             report=recorder.freeze(
                 Built(
                     target,
+                    lookalikes,
                     gold,
                     injections,
                     _unfinished_arcs(injections, pack),
@@ -209,15 +215,18 @@ def _injected(
     pack: LoadedPack,
     target: Candidate,
     spec: ChallengeSpec,
+    config: BenchmarkConfig,
     task_seed: int,
     recorder: Recorder,
 ) -> Placed | None:
-    """What the target takes to reach the cell's versions; None if it can't."""
+    """What the target takes to reach the cell; None if it can't."""
 
     if _needs_no_injection(target, spec):
         return Placed((), merge(base, ()))
 
-    return place_injections(base, pack, target, spec, task_seed, recorder)
+    return place_injections(
+        base, pack, target, spec, config.challenge, task_seed, recorder
+    )
 
 
 def _unfinished_arcs(
@@ -308,19 +317,17 @@ def _gold(
 
 
 def _evaluation_key(
-    target: Candidate,
     gold: frozenset[ValueNode],
     g_noisy: Graph,
+    lookalikes: tuple[Lookalike, ...],
     absent: Absence | None,
 ) -> EvaluationKey:
     """Gold, its sessions, the named entity's lookalikes, and any absence."""
 
-    # Nothing injected is near the named entity yet, so its lookalikes are
-    # the backbone's, and every lure stays one: no write on the pair takes a
-    # lure's value. Under absent, the entity asked about doesn't exist, so
-    # nothing holds an answer.
+    # Under absent, the entity asked about doesn't exist, so nothing holds
+    # an answer.
     if absent is not None:
-        return EvaluationKey(None, (), target.lookalikes, absent)
+        return EvaluationKey(None, (), lookalikes, absent)
 
     sessions = {
         session
@@ -335,7 +342,7 @@ def _evaluation_key(
     values = frozenset(node.value for node in gold)
     # The conflict's two values; else the one latest version.
     if len(values) > 1:
-        return EvaluationKey(values, evidence, target.lookalikes)
+        return EvaluationKey(values, evidence, lookalikes)
     (value,) = values
 
-    return EvaluationKey(value, evidence, target.lookalikes)
+    return EvaluationKey(value, evidence, lookalikes)

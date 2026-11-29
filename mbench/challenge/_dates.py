@@ -40,17 +40,19 @@ def merged_constraints(
     # so the ETA of a step it mirrors from later in an intent is added here.
     planned = []
     for injection in injections:
-        accepted = injection.accepted
-        # Only a MUTATE or a conflict is injected yet, each on its referent.
-        assert isinstance(
-            accepted.command, MutateCommand | ConflictingDoubleDisclosureCommand
-        )
-        referent = accepted.command.referent
+        command = injection.accepted.command
         # A status conflict mirrors a step per move, each bound by its ETA.
         for mirrored in injection.mirrored:
+            # A first step has none, which an injected INIT mirrors.
             eta = _mirrored.eta(pack, mirrored)
             if eta is None:
                 continue
+            # Only a MUTATE or a conflict mirrors a later step yet, each on
+            # its referent.
+            assert isinstance(
+                command, MutateCommand | ConflictingDoubleDisclosureCommand
+            )
+            referent = command.referent
             planned.append(
                 PlannedStep(
                     eta,
