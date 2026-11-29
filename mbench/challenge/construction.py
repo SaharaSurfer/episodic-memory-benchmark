@@ -150,10 +150,11 @@ def construct_challenge(
     perturbation = fork_stream(task_seed, "perturbation")
     # Drawn before placement, by position, so dated position is balanced.
     asked = _version_asked(spec, fork_stream(task_seed, "version asked"))
+    # The position reads the version asked, so the order depends on the mode.
     order = stratified_order(
         drawable,
         lambda target: (target.holder.type, target.holder.relation),
-        lambda target: _drawn_position(target, g_base, sessions),
+        lambda target: _drawn_position(target, g_base, sessions, asked),
         fork_stream(task_seed, "target"),
     )
 
@@ -304,15 +305,21 @@ def _needs_no_injection(target: Candidate, spec: ChallengeSpec) -> bool:
 
 
 def _drawn_position(
-    target: Candidate, g_base: Graph, sessions: int
+    target: Candidate, g_base: Graph, sessions: int, asked: int
 ) -> EvidencePosition:
-    """The third of the session of the pair's latest backbone value."""
+    """The third of the version asked's session, or else the latest's."""
 
-    # Top-ups can move gold later, so this only approximates the third
-    # the challenge ends up in, which the report carries.
-    latest = target.holder.chain[-1]
+    # A top-up lands only after the pair's last write, so the backbone's
+    # versions keep their indices on G_noisy. A version a top-up or a
+    # conflict will write has no session yet, so the latest backbone value's
+    # stands in, which leaves latest cells as they were. A conflicting cell
+    # asks the last version, so it is the latest or not yet written. Top-ups
+    # can still move gold later, so this approximates the third the
+    # challenge ends up in, which the report carries.
+    chain = target.holder.chain
+    version = chain[asked] if asked < len(chain) else chain[-1]
 
-    return position_of(g_base.occurred_in(latest.id), sessions)
+    return position_of(g_base.occurred_in(version.id), sessions)
 
 
 def _refuse_unbuilt(spec: ChallengeSpec) -> None:

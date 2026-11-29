@@ -81,6 +81,7 @@ from tests.packs.base.values import (
     SERIALS,
     SMALL,
     SOUTH,
+    FarMountCode,
     FocalLength,
     MountCode,
     NearMountCode,
@@ -659,6 +660,12 @@ LOOKALIKE_FOCAL_LENGTH_ASKED = load(_lookalike_focal_lengths())
 # telescopes can crowd an anchor's every edit.
 WIDE_LOOKALIKE_PACK = load(
     asking_only(_near_mounts(CONTESTABLE, WideMountCode), MAGNIFICATION)
+)
+# As `FOCAL_LENGTH_PACK`, asking only a telescope's focal length, with nine
+# mount codes no two of which look alike, so as many telescopes can each be
+# a target with no lure. Write it with `focal_length_writer`.
+FAR_FOCAL_LENGTH_PACK = load(
+    _near_mounts(asking_only(_with_focal_length(), FOCAL_LENGTH), FarMountCode)
 )
 # As `WIDE_LOOKALIKE_PACK`, but no two telescopes share a mount code.
 SCOPED_LOOKALIKE_PACK = load(

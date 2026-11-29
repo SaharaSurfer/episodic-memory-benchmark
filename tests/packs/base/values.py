@@ -97,6 +97,17 @@ class ScopedWideMountCode(WideMountCode):
 
 
 @dataclass(frozen=True)
+class FarMountCode(NearMountCode):
+    """A mount code from nine, zoned as near codes are, none near another."""
+
+    tag: ClassVar[str] = "far_mount_code"
+    # Each two differ in both characters.
+    MEMBERS: ClassVar[frozenset[str]] = frozenset(
+        {"A1", "B2", "C3", "D4", "E5", "F6", "G7", "H8", "I9"}
+    )
+
+
+@dataclass(frozen=True)
 class LensKind(_Word):
     """How a telescope gathers light."""
 
