@@ -1,4 +1,6 @@
 import copy
+from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from mbench.challenge._dates import datable
@@ -6,6 +8,7 @@ from mbench.challenge._merge import (
     Injection,
     Merged,
     Slot,
+    SlotKind,
     SlotPoint,
     merge,
     merged_after,
@@ -65,11 +68,19 @@ def refused_by_predicate(refusal: Refusal) -> Refused:
 class PartialMergedLog:
     """The base log with the dry runs kept so far, and their ids."""
 
-    def __init__(self, base: Log, pack: LoadedPack, task_seed: int) -> None:
-        """Start from the base with nothing kept."""
+    def __init__(
+        self,
+        base: Log,
+        pack: LoadedPack,
+        task_seed: int,
+        slots: Mapping[SlotKind, int],
+    ) -> None:
+        """Start from the base with nothing kept, and every slot free."""
 
         self._base = base
         self._pack = pack
+        # Per kind, the slots the budget holds.
+        self._slots = dict(slots)
         self._kept: tuple[Injection, ...] = ()
         self._runs_kept = 0
         self._highest_instance = _highest_instance(base)
@@ -114,6 +125,18 @@ class PartialMergedLog:
         self._runs_kept += 1
         self._allocator = run._allocator
 
+    def next_slot(self, kind: SlotKind) -> Slot:
+        """The kind's next slot no kept injection fills."""
+
+        used = sum(injection.slot.kind is kind for injection in self._kept)
+
+        return Slot(kind, used)
+
+    def slots_left(self, kind: SlotKind) -> int:
+        """How many slots of the kind no kept injection fills."""
+
+        return self._slots_left((), kind)
+
     def placed(self) -> Placed:
         """The kept injections in placement order, and their merged log."""
 
@@ -123,6 +146,13 @@ class PartialMergedLog:
         """The number the next kept run takes: above the base's and the kept."""
 
         return self._highest_instance + self._runs_kept + 1
+
+    def _slots_left(self, run: tuple[Injection, ...], kind: SlotKind) -> int:
+        """The kind's slots the kept and the run leave; below 0 if over."""
+
+        used = Counter(injection.slot.kind for injection in self._kept + run)
+
+        return self._slots.get(kind, 0) - used[kind]
 
     def _registry_at(
         self, run: tuple[Injection, ...], point: SlotPoint
@@ -194,6 +224,26 @@ class DryRun:
             self.instance,
             self._injections,
             copy.copy(self._allocator),
+        )
+
+    def next_slot(self, kind: SlotKind) -> Slot:
+        """The kind's next slot, past the budget if the kept and run fill it."""
+
+        # A step is placed before its slots are checked, so a drawn
+        # alternative is never steered toward the one that fits.
+        used = sum(
+            injection.slot.kind is kind
+            for injection in self._partial._kept + self._injections
+        )
+
+        return Slot(kind, used)
+
+    def fits_slots(self) -> bool:
+        """Whether the kept and the run fill no more slots than the budget."""
+
+        return all(
+            self._partial._slots_left(self._injections, kind) >= 0
+            for kind in SlotKind
         )
 
     def registry_at(self, point: SlotPoint) -> Registry:

@@ -21,7 +21,7 @@ from mbench.challenge.construction import (
     construct_challenge,
 )
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
-from mbench.config import Cell
+from mbench.config import BenchmarkConfig, Cell
 from mbench.core.dates import (
     DateConstraint,
     PlannedStep,
@@ -57,6 +57,7 @@ from mbench.core.values.protocol import (
 from mbench.packs.finance import PACK as FINANCE_PACK
 from mbench.packs.loader import load
 from mbench.packs.spec import (
+    LoadedIntent,
     LoadedIntentStep,
     LoadedPack,
     SourceKind,
@@ -79,11 +80,14 @@ from tests.challenge.writer import (
     CONDITION_CONTESTABLE,
     CONDITION_UNASKED,
     CONTESTABLE_SERIAL_PACK,
+    DECIDED_AFTER_INSTALL,
     FOCAL_LENGTH_PACK,
+    INSTALLED_WITH_A_CAMERA,
     LOOKALIKE_MAGNIFICATION_ASKED,
     LOOKALIKE_PACK,
     MAGNIFICATION_ASKED,
     PACK,
+    REPAIRED_AFTER_INSTALL,
     SERIAL_PACK,
     Writer,
     condition_backbone,
@@ -106,21 +110,6 @@ NOT_BUILT: Mapping[str, tuple[object, ...]] = {
     "mode": (Mode.DATED,),
     "hops": (1,),
 }
-
-# Swept cells the finance batch can't build yet, each matched by the values
-# it holds, as `{"hops": 1, "lures": 1}`. On the batch's keys, only a card
-# account takes four versions and a conflict, and its one INIT forces a
-# card: a forced tail, which no lure carries yet.
-NOT_YET_BUILDABLE: tuple[Mapping[str, object], ...] = (
-    {"versions": 4, "status": Status.CONFLICTING, "lures": 1},
-    {"versions": 4, "status": Status.CONFLICTING, "lures": 2},
-)
-
-
-def _holds(spec: ChallengeSpec, values: Mapping[str, object]) -> bool:
-    """Whether the spec holds every value named, one per axis."""
-
-    return all(getattr(spec, axis) == value for axis, value in values.items())
 
 
 def _not_built(spec: ChallengeSpec) -> bool:
@@ -151,6 +140,7 @@ class Case:
     pack: LoadedPack
     spec: ChallengeSpec
     challenge: Challenge
+    config: BenchmarkConfig
 
 
 def _reachable(value: object) -> Iterator[object]:
@@ -444,67 +434,157 @@ def _made_in(log: Log) -> Mapping[NodeId, int]:
     }
 
 
-def _mirrored_later_steps(
-    case: Case,
-) -> Iterator[
-    tuple[
-        int,
-        MutateCommand | ConflictingDoubleDisclosureCommand,
-        LoadedIntentStep,
-    ]
-]:
-    """Per injection mirroring a later step: its session, command and step."""
+@dataclass(frozen=True)
+class _LaterStep:
+    """An injected step mirroring a later step of its intent."""
+
+    session: int
+    # The session its window and ETA count from.
+    counted_from: int
+    step: LoadedIntentStep
+    # For a step mirrored alone, the entity it acts on; None for a step of
+    # an injected INIT's forced tail, whose ETA the merged log's own bounds
+    # hold.
+    referent: NodeId | None
+
+
+def _ran_per_instance(case: Case) -> Mapping[tuple[str, int], dict[int, int]]:
+    """Per recipe instance injected, the session each of its steps ran in."""
+
+    ran: dict[tuple[str, int], dict[int, int]] = defaultdict(dict)
+    for injection in case.challenge.injection_log:
+        # A status conflict mirrors a step per move, both as one injection.
+        for mirrored in injection.mirrored:
+            started = ran[mirrored.intent, mirrored.instance]
+            started.setdefault(mirrored.step, injection.point.session)
+
+    return ran
+
+
+def _mirrored_later_steps(case: Case) -> Iterator[_LaterStep]:
+    """Each injected step mirroring a later step, with where it counts from."""
+
+    made = _made_in(case.challenge.merged_log)
+    ran = _ran_per_instance(case)
 
     for injection in case.challenge.injection_log:
         command = injection.accepted.command
-        # A status conflict mirrors a step per move.
+        session = injection.point.session
         for mirrored in injection.mirrored:
-            if mirrored.step > 0:
-                # An injected INIT mirrors a first step: a lure has no tail.
-                assert isinstance(
-                    command, MutateCommand | ConflictingDoubleDisclosureCommand
-                )
-                step = case.pack.intents[mirrored.intent].steps[mirrored.step]
-                yield injection.point.session, command, step
+            if mirrored.step == 0:
+                continue
+            step = case.pack.intents[mirrored.intent].steps[mirrored.step]
+            started = ran[mirrored.intent, mirrored.instance]
+            # A forced tail's step counts from the injected step before it.
+            if 0 in started:
+                before = max(n for n in started if n < mirrored.step)
+                yield _LaterStep(session, started[before], step, None)
+                continue
+            # A step mirrored alone counts from the INIT of its entity.
+            assert isinstance(
+                command, MutateCommand | ConflictingDoubleDisclosureCommand
+            )
+            referent = command.referent
+            yield _LaterStep(session, made[referent], step, referent)
 
 
 def _injected_etas(case: Case) -> list[DateConstraint]:
-    """The ETAs the injections mirror, each from its entity's INIT."""
-
-    log = case.challenge.merged_log
-    made = _made_in(log)
+    """The ETAs of steps mirrored alone, each from its entity's INIT."""
 
     return planned_constraints(
-        log,
+        case.challenge.merged_log,
         [
             PlannedStep(
-                step.eta, made[command.referent], session, command.referent
+                later.step.eta,
+                later.counted_from,
+                later.session,
+                later.referent,
             )
-            for session, command, step in _mirrored_later_steps(case)
-            if step.eta is not None
+            for later in _mirrored_later_steps(case)
+            if later.step.eta is not None and later.referent is not None
         ],
     )
 
 
 def every_injection_lands_in_its_mirrored_steps_window(case: Case) -> None:
-    made = _made_in(case.challenge.merged_log)
-
-    for session, command, step in _mirrored_later_steps(case):
-        start = made[command.referent]
+    for later in _mirrored_later_steps(case):
+        start = later.counted_from
         # A later step with no window runs in the session of the one before.
-        window = step.window
+        window = later.step.window
         if window is None:
-            assert session == start
+            assert later.session == start
         else:
-            assert start + window.min_sessions <= session
-            assert session <= start + window.max_sessions
+            assert start + window.min_sessions <= later.session
+            assert later.session <= start + window.max_sessions
+
+
+def _forced_tail(intent: LoadedIntent) -> tuple[int, ...]:
+    """The step groups an arc's first group forces, up to its first option."""
+
+    # As the construction's own rule; `forced_tail` is checked on its own
+    # in the pack's tests.
+    if len(intent.step_groups) == 1:
+        return ()
+
+    return intent.forced_tail(1)
+
+
+def every_injected_init_carries_its_forced_tail(case: Case) -> None:
+    log = case.challenge.merged_log
+    # Sessions are numbered from 1, so the highest is the scenario's length.
+    last = max(log.sessions)
+
+    for (name, _), started in _ran_per_instance(case).items():
+        intent = case.pack.intents[name]
+        if 0 not in started:
+            continue
+        previous = started[0]
+        for group in _forced_tail(intent):
+            window = intent.steps[intent.first_step(group)].window
+            assert window is not None
+            ran_in = [
+                started[number]
+                for number in intent.step_groups[group]
+                if number in started
+            ]
+            # Only a window wholly past the last session leaves it undone.
+            if not ran_in:
+                assert window.first_session(previous) > last, (name, group)
+                break
+            previous = ran_in[0]
+        else:
+            # Nothing after the tail is injected with it.
+            tail = {
+                number
+                for group in (0, *_forced_tail(intent))
+                for number in intent.step_groups[group]
+            }
+            assert set(started) <= tail, (name, sorted(started))
+
+
+def the_slots_used_stay_within_the_budget(case: Case) -> None:
+    numbers = case.config.challenge
+    budget = {
+        SlotKind.UPDATE: numbers.update_slots,
+        SlotKind.INIT: numbers.init_slots,
+        SlotKind.DOUBLE_DISCLOSURE: numbers.double_disclosure_slots,
+    }
+    used = Counter(
+        injection.slot.kind for injection in case.challenge.injection_log
+    )
+
+    assert case.challenge.report.used_slots == used
+    assert all(used[kind] <= budget[kind] for kind in SlotKind)
+    # Each slot is filled once.
+    slots = [injection.slot for injection in case.challenge.injection_log]
+    assert len(set(slots)) == len(slots)
 
 
 def the_dates_meet_every_constraint(case: Case) -> None:
     log = case.challenge.merged_log
     dates = _dates(log)
     days = [(date - dates[0]).days for date in dates]
-    first = CONFIG.challenge.first_date
+    first = case.config.challenge.first_date
 
     # The idle-range preference is left to the hand-written logs of the
     # dates' tests, whose right gaps are known without working them out.
@@ -736,6 +816,8 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     every_injected_record_sits_at_a_step_group_boundary,
     the_injections_at_a_point_follow_its_base_records_in_placement_order,
     every_injection_lands_in_its_mirrored_steps_window,
+    every_injected_init_carries_its_forced_tail,
+    the_slots_used_stay_within_the_budget,
     the_dates_meet_every_constraint,
     every_read_discloses_its_pairs_current_value,
     the_target_spec_holds_no_field_of_the_evaluation_key,
@@ -775,7 +857,8 @@ def _check(
 ) -> None:
     """Run every property on the one built challenge."""
 
-    case = Case(base, pack, spec, challenge)
+    # Built by `_built_twice`, under the test config.
+    case = Case(base, pack, spec, challenge, CONFIG)
     for check in PROPERTIES:
         check(case)
 
@@ -862,15 +945,7 @@ def test_every_property_holds_on_finance_backbones(
     _check(base, finance, cell.spec, outcome)
 
 
-@pytest.mark.parametrize(
-    "cell",
-    [
-        cell
-        for cell in SWEPT
-        if not any(_holds(cell.spec, values) for values in NOT_YET_BUILDABLE)
-    ],
-    ids=lambda cell: str(cell.spec),
-)
+@pytest.mark.parametrize("cell", SWEPT, ids=lambda cell: str(cell.spec))
 def test_every_swept_cell_builds_at_least_once_on_finance(
     finance_batch: Callable[[int, Cell], Built], cell: Cell
 ) -> None:
@@ -966,6 +1041,24 @@ def _no_lookalike() -> Log:
     return no_lookalike_backbone()[0]
 
 
+def _no_lookalike_installed_with_a_camera() -> Log:
+    """As `_no_lookalike`, where every install forces a camera after it."""
+
+    return no_lookalike_backbone(INSTALLED_WITH_A_CAMERA)[0]
+
+
+def _no_lookalike_decided_after_install() -> Log:
+    """As `_no_lookalike`, where every install forces a decision after it."""
+
+    return no_lookalike_backbone(DECIDED_AFTER_INSTALL)[0]
+
+
+def _no_lookalike_repaired_after_install() -> Log:
+    """As `_no_lookalike`, longer, every install forcing a repair and return."""
+
+    return no_lookalike_backbone(REPAIRED_AFTER_INSTALL, last=8)[0]
+
+
 @dataclass(frozen=True)
 class Injected:
     """A hand-written backbone every build of the cell injects into."""
@@ -986,9 +1079,11 @@ class Injected:
 # are contested: after a READ, and after a top-up, by the serials left. The
 # last two contest a status, which seals the entity: on its own, and after
 # a camera's INIT that touches the entity but not the pair. The next tops
-# up a pair beside its lure, whose values the top-up must keep off. The last
+# up a pair beside its lure, whose values the top-up must keep off. The next
 # inject lures: the cell's two where the backbone made none, after a top-up,
-# beside a backbone lure, and under absent.
+# beside a backbone lure, and under absent. The last three inject lures with
+# forced tails: a camera each, a drawn decision each after a top-up, and a
+# repair then its return.
 INJECTED: tuple[Injected, ...] = (
     Injected(_repaired, CONDITION_UNASKED, TWO_VERSIONS),
     Injected(_read_later, CONDITION_UNASKED, TWO_VERSIONS),
@@ -1042,6 +1137,22 @@ INJECTED: tuple[Injected, ...] = (
         _no_lookalike,
         LOOKALIKE_MAGNIFICATION_ASKED,
         replace(ONE_VERSION, lures=1, status=Status.ABSENT),
+    ),
+    Injected(
+        _no_lookalike_installed_with_a_camera,
+        INSTALLED_WITH_A_CAMERA,
+        replace(ONE_VERSION, lures=2),
+    ),
+    Injected(
+        _no_lookalike_decided_after_install,
+        DECIDED_AFTER_INSTALL,
+        replace(TWO_VERSIONS, lures=2),
+        may_run_out=True,
+    ),
+    Injected(
+        _no_lookalike_repaired_after_install,
+        REPAIRED_AFTER_INSTALL,
+        replace(ONE_VERSION, lures=1),
     ),
 )
 INJECTED_SEEDS = range(10)

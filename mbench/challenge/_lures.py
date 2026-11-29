@@ -11,7 +11,7 @@ from mbench.challenge._anchors import (
     in_same_zone,
     near_edits,
 )
-from mbench.challenge._avoid import held_later
+from mbench.challenge._avoid import held_later, held_later_per_relation
 from mbench.challenge._merge import Slot, SlotPoint
 from mbench.challenge._partial_log import (
     PartialMergedLog,
@@ -21,6 +21,13 @@ from mbench.challenge._partial_log import (
 from mbench.challenge._recipes import LURE, Transition
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import NearEditFailure, PlacementRefusal
+from mbench.challenge._tails import (
+    Off,
+    SlotsShort,
+    Unplaced,
+    carriable,
+    place_tail,
+)
 from mbench.challenge._targets import Candidate
 from mbench.challenge._tries import Streams, retried
 from mbench.core.folds.graph import fold_trace
@@ -45,7 +52,6 @@ def place_lure(
     pack: LoadedPack,
     target: Candidate,
     held: frozenset[ValueClass],
-    slot: Slot,
     most_edits: int,
     task_seed: int,
     recorder: Recorder,
@@ -59,10 +65,12 @@ def place_lure(
     assert create.transition is Transition.CREATE
 
     mirrorable = _mirrorable(pack, target.named_type)
-    # A type whose every INIT links, or forces a later step, takes no lure.
-    if not mirrorable:
+    # A type whose every INIT links, or whose tail no lure can carry, takes
+    # no lure; nor does a budget with no INIT slot left.
+    if not mirrorable or partial.slots_left(create.slot) < 1:
         return None
 
+    slot = partial.next_slot(create.slot)
     streams = Streams(task_seed, slot, pack)
     so_far = partial.placed().merged.log
     of_type = anchors(so_far, fold_trace(so_far.records, pack), pack)[
@@ -107,10 +115,10 @@ def place_lure(
             streams,
             recorder,
         )
-        if lure is not None:
+        if not isinstance(lure, NearEditFailure):
             retried(recorder, Level.BINDING, failed, placed=True)
             return lure
-        failed.append(NearEditFailure.UNPLACED)
+        failed.append(lure)
 
     # No edit left to try, so the lure, and its target, fail.
     retried(recorder, Level.BINDING, failed, placed=False)
@@ -138,17 +146,20 @@ def _placed(
     binding: _Binding,
     streams: Streams,
     recorder: Recorder,
-) -> NodeId | None:
+) -> NodeId | NearEditFailure:
     """The lure with the anchor kept at the first point that takes it."""
 
     relation = target.holder.relation
     step = binding.step
+    groups = boundaries(base, pack)
     refused: list[PlacementRefusal] = []
 
-    for point in _points(base, pack, streams.sampler):
+    for point in _points(groups, streams.sampler):
         run = partial.dry_run()
         registry = run.registry_at(point)
-        avoid = _avoid(run.after(point), registry, pack, target.named_type)
+        avoid = held_later_per_relation(
+            run.after(point), registry, pack, target.named_type
+        )
         # `Off`: no value the held pair holds, so the lure stays one.
         avoid[relation] = avoid[relation] | held
 
@@ -186,11 +197,33 @@ def _placed(
             recorder.placement_refused(outcome.reason)
             refused.append(outcome.reason)
             continue
-
-        partial.keep(run)
-        retried(recorder, Level.SESSION, refused, placed=True)
         (event, *_) = outcome.accepted.records
         assert isinstance(event, InitEvent)
+
+        # The recipe's steps are placed together: the INIT goes only with
+        # its forced tail.
+        tailed = place_tail(
+            run,
+            pack,
+            pack.intents[mirrored.intent],
+            groups,
+            (point, event.new_id),
+            Off(event.new_id, relation, held),
+            streams.tail,
+        )
+        # A tail drawn with no slot left fails the binding at once: another
+        # point would only draw again, toward the alternative that fits.
+        if isinstance(tailed, SlotsShort):
+            retried(recorder, Level.SESSION, refused, placed=False)
+            return NearEditFailure.NO_SLOT_LEFT
+        if isinstance(tailed, Unplaced):
+            for reason in tailed.refused:
+                recorder.placement_refused(reason)
+            refused.extend(tailed.refused)
+            continue
+
+        partial.keep(tailed)
+        retried(recorder, Level.SESSION, refused, placed=True)
         return event.new_id
 
     # Each try is either refused or kept, so an edit with no refusal reached
@@ -199,7 +232,7 @@ def _placed(
         recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
     retried(recorder, Level.SESSION, refused, placed=False)
 
-    return None
+    return NearEditFailure.UNPLACED
 
 
 def _mirrorable(pack: LoadedPack, entity_type: str) -> list[_Mirrorable]:
@@ -208,9 +241,8 @@ def _mirrorable(pack: LoadedPack, entity_type: str) -> list[_Mirrorable]:
     found: list[_Mirrorable] = []
 
     # A lure at hops 0 is bound to no other entity, so it mirrors a step
-    # naming no link. It is injected alone, so the step starts its intent,
-    # alone in its step group, and its arc forces no later step: a forced
-    # tail is not carried yet.
+    # naming no link. Nothing is injected with it but its forced tail, so the
+    # step starts its intent, alone in its step group.
     for intent in pack.intents.values():
         step = intent.steps[0]
         if (
@@ -218,7 +250,7 @@ def _mirrorable(pack: LoadedPack, entity_type: str) -> list[_Mirrorable]:
             and pack.action_types[step.action_type].referent_type == entity_type
             and not step.links
             and intent.step_groups[0] == (0,)
-            and not (len(intent.step_groups) > 1 and intent.forced_tail(1))
+            and carriable(intent)
         ):
             found.append((IntentStep(intent.name, 0, 0), step))
 
@@ -240,29 +272,13 @@ def _identifiers_held(
     }
 
 
-def _avoid(
-    later: tuple[AcceptedCommand, ...],
-    registry: Registry,
-    pack: LoadedPack,
-    entity_type: str,
-) -> dict[str, frozenset[ValueClass]]:
-    """Per relation of the type, the scoped identifiers held after a point."""
-
-    # A relation that is no scoped identifier holds nothing to avoid.
-    return {
-        name: held_later(later, registry, pack, entity_type, name)
-        for name in pack.entity_types[entity_type].relations
-    }
-
-
 def _points(
-    base: Log, pack: LoadedPack, stream: random.Random
+    groups: Mapping[int, tuple[int, ...]], stream: random.Random
 ) -> Iterator[SlotPoint]:
     """Every slot point of the base, sessions and boundaries shuffled."""
 
     # An INIT that names no entity needs nothing live, so any session will
     # do, and any boundary in it.
-    groups = boundaries(base, pack)
     sessions = sorted(groups)
     stream.shuffle(sessions)
 

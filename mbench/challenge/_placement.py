@@ -3,7 +3,7 @@ from collections.abc import Callable, Iterator
 
 from mbench.challenge._avoid import held_later
 from mbench.challenge._lures import place_lure
-from mbench.challenge._merge import Slot, SlotPoint
+from mbench.challenge._merge import Slot, SlotKind, SlotPoint
 from mbench.challenge._mirrored import made_in, window_admits
 from mbench.challenge._partial_log import (
     PartialMergedLog,
@@ -11,7 +11,7 @@ from mbench.challenge._partial_log import (
     Refused,
     refused_by_predicate,
 )
-from mbench.challenge._recipes import CONFLICT, LURE, TOP_UP, Transition
+from mbench.challenge._recipes import CONFLICT, TOP_UP, Transition
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import PlacementRefusal
 from mbench.challenge._targets import Candidate, HeldPair
@@ -50,7 +50,16 @@ def place_injections(
 ) -> Placed | None:
     """The cell's injections on the target, in order; None if one won't go."""
 
-    partial = PartialMergedLog(base, pack, task_seed)
+    partial = PartialMergedLog(
+        base,
+        pack,
+        task_seed,
+        {
+            SlotKind.UPDATE: numbers.update_slots,
+            SlotKind.INIT: numbers.init_slots,
+            SlotKind.DOUBLE_DISCLOSURE: numbers.double_disclosure_slots,
+        },
+    )
     # Every value the held pair holds, the injected ones included, which an
     # injected lure's value is kept off.
     held = {node.value for node in target.holder.chain}
@@ -102,20 +111,18 @@ def place_injections(
         held.update(contested)
 
     # Then the lures the backbone didn't make, each an INIT in a slot of its
-    # own. The config holds every grid cell's INITs, so a cell beyond them
-    # is no grid's.
-    (create,) = LURE.steps
+    # own, with its forced tail in slots of theirs. The config holds every
+    # grid cell's INITs, so a cell beyond them is no grid's.
     lures = range(spec.lures - len(target.lures))
     if len(lures) > numbers.init_slots:
         return None
-    for index in lures:
+    for _ in lures:
         lure = place_lure(
             partial,
             base,
             pack,
             target,
             frozenset(held),
-            Slot(create.slot, index),
             numbers.near_edits,
             task_seed,
             recorder,

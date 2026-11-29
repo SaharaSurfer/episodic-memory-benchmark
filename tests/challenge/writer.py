@@ -9,20 +9,30 @@ from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import Choice
 from mbench.packs.declared import (
+    FORCE,
+    Alt,
+    Created,
+    DisclosureStep,
     Existing,
     Fixed,
+    InitStep,
     Intent,
     Move,
     MutateStep,
     Pack,
     Rel,
     TypeBlock,
+    live,
+    one_of,
 )
 from mbench.packs.loader import load
 from mbench.packs.spec import InitAction, LoadedPack, Source, SourceKind
 from tests.packs.base.behaviour import (
+    CAMERA_ROLE,
     INSTALL,
+    INSTALL_AND_ATTACH,
     INSTALL_AND_REFOCUS,
+    INSTALL_STEP,
     LOGBOOK,
     RETIRE_LIVE,
     SCOPE,
@@ -80,6 +90,9 @@ from tests.packs.base.values import (
 )
 
 PACK = load(SYNTHETIC_PACK)
+
+# A role for a telescope an arc binds besides the one it installs.
+OTHER_SCOPE = "other_scope"
 
 
 def condition_unasked(pack: Pack = SYNTHETIC_PACK) -> LoadedPack:
@@ -675,16 +688,170 @@ def _without_intents(pack: Pack, *names: str) -> Pack:
     return replace(pack, behaviour=replace(behaviour, intents=kept))
 
 
-# As `LOOKALIKE_MAGNIFICATION_ASKED`, but a telescope is installed only with
-# a camera, whose arc forces it: no INIT of a telescope forces nothing after.
-INSTALLED_WITH_A_CAMERA = load(
+def _installed_only_by(intent: Intent) -> LoadedPack:
+    """As `LOOKALIKE_MAGNIFICATION_ASKED`, a telescope installed only so."""
+
+    lookalikes = _near_mounts(CONTESTABLE)
+    behaviour = lookalikes.behaviour
+    assert behaviour is not None, "the pack has no intents"
+    installs = {INSTALL.name, INSTALL_AND_REFOCUS.name, INSTALL_AND_ATTACH.name}
+    kept = tuple(
+        other for other in behaviour.intents if other.name not in installs
+    )
+    pack = replace(
+        lookalikes, behaviour=replace(behaviour, intents=(*kept, intent))
+    )
+
+    return load(asking_only(pack, MAGNIFICATION))
+
+
+# As `LOOKALIKE_MAGNIFICATION_ASKED`, but no install forces a step after it:
+# a lure is injected alone.
+UNTAILED_LOOKALIKE_PACK = load(
     asking_only(
-        _without_intents(
-            _near_mounts(CONTESTABLE), INSTALL.name, INSTALL_AND_REFOCUS.name
-        ),
+        _without_intents(_near_mounts(CONTESTABLE), INSTALL_AND_ATTACH.name),
         MAGNIFICATION,
     )
 )
+
+# A telescope is installed only with a camera, whose arc forces it: no INIT
+# of a telescope forces nothing after.
+INSTALLED_WITH_A_CAMERA = _installed_only_by(INSTALL_AND_ATTACH)
+
+
+# A telescope's install forces, a few sessions on, one of three ends: its
+# return from a repair it never went to, which no dry run passes; a refocus;
+# or a camera mounted on it.
+INSTALL_AND_DECIDE = Intent(
+    "install_and_decide",
+    roles={SCOPE: Created(where=live)},
+    steps=(
+        INSTALL_STEP,
+        one_of(
+            (
+                Alt(
+                    (
+                        MutateStep(
+                            RETURN_TELESCOPE,
+                            referent=SCOPE,
+                            initiator=OBSERVATORY.name,
+                            source=LOGBOOK,
+                        ),
+                    ),
+                    weight=6,
+                ),
+                Alt(
+                    (
+                        MutateStep(
+                            REFOCUS_TELESCOPE,
+                            referent=SCOPE,
+                            initiator=OBSERVATORY.name,
+                            source=LOGBOOK,
+                        ),
+                    ),
+                    weight=3,
+                ),
+                Alt(
+                    (
+                        InitStep(
+                            ATTACH_CAMERA,
+                            creates=CAMERA_ROLE,
+                            links={MOUNTED_ON: SCOPE},
+                            initiator=OBSERVATORY.name,
+                            source=LOGBOOK,
+                        ),
+                    ),
+                ),
+            ),
+            after=(1, 2),
+            then=FORCE,
+            eta=(1, 7),
+        ),
+    ),
+)
+DECIDED_AFTER_INSTALL = _installed_only_by(INSTALL_AND_DECIDE)
+
+# A telescope's install forces a repair, a few sessions on, of another
+# telescope the arc binds: a tail no lure binds.
+INSTALL_AND_REPAIR_ANOTHER = Intent(
+    "install_and_repair_another",
+    roles={OTHER_SCOPE: Existing(TELESCOPE, where=live)},
+    steps=(
+        INSTALL_STEP,
+        MutateStep(
+            REPAIR_TELESCOPE,
+            referent=OTHER_SCOPE,
+            initiator=ASTRONOMER.name,
+            after=(1, 2),
+            then=FORCE,
+        ),
+    ),
+)
+INSTALLED_BY_ANOTHERS_REPAIR = _installed_only_by(INSTALL_AND_REPAIR_ANOTHER)
+
+# A telescope's install forces a READ of it a few sessions on: a step that
+# fills no slot, so no lure carries it.
+INSTALL_AND_READ = Intent(
+    "install_and_read",
+    roles={SCOPE: Created(where=live)},
+    steps=(
+        INSTALL_STEP,
+        DisclosureStep(
+            SCOPE,
+            initiator=OBSERVATORY.name,
+            source=LOGBOOK,
+            after=(1, 2),
+            then=FORCE,
+        ),
+    ),
+)
+INSTALLED_THEN_READ = _installed_only_by(INSTALL_AND_READ)
+
+# A telescope's install forces its repair a few sessions on, and the repair
+# its return a few more on: a tail of two step groups.
+INSTALL_REPAIR_AND_RETURN = Intent(
+    "install_repair_and_return",
+    roles={SCOPE: Created(where=live)},
+    steps=(
+        INSTALL_STEP,
+        MutateStep(
+            REPAIR_TELESCOPE,
+            referent=SCOPE,
+            initiator=ASTRONOMER.name,
+            after=(1, 2),
+            then=FORCE,
+        ),
+        MutateStep(
+            RETURN_TELESCOPE,
+            referent=SCOPE,
+            initiator=OBSERVATORY.name,
+            source=LOGBOOK,
+            after=(1, 2),
+            then=FORCE,
+        ),
+    ),
+)
+REPAIRED_AFTER_INSTALL = _installed_only_by(INSTALL_REPAIR_AND_RETURN)
+
+
+# A telescope's install forces its return, a few sessions on, from a repair
+# it never went to: a tail no dry run passes.
+INSTALL_AND_RETURN = Intent(
+    "install_and_return",
+    roles={SCOPE: Created(where=live)},
+    steps=(
+        INSTALL_STEP,
+        MutateStep(
+            RETURN_TELESCOPE,
+            referent=SCOPE,
+            initiator=OBSERVATORY.name,
+            source=LOGBOOK,
+            after=(1, 2),
+            then=FORCE,
+        ),
+    ),
+)
+RETURNED_AFTER_INSTALL = _installed_only_by(INSTALL_AND_RETURN)
 
 
 def twin_backbone(*, room: bool = False) -> tuple[Log, NodeId, NodeId]:
@@ -706,19 +873,20 @@ def twin_backbone(*, room: bool = False) -> tuple[Log, NodeId, NodeId]:
 
 
 def no_lookalike_backbone(
-    pack: LoadedPack = LOOKALIKE_MAGNIFICATION_ASKED,
+    pack: LoadedPack = LOOKALIKE_MAGNIFICATION_ASKED, *, last: int = 4
 ) -> tuple[Log, NodeId]:
     """A telescope at A1, set to low, with no lookalike; then sessions.
 
-    Under `LOOKALIKE_MAGNIFICATION_ASKED` unless named. A far telescope at
-    C9, whose code has no near edit, is read in each later session, so no
-    top-up of it fits and no lure of it can be made.
+    Under `LOOKALIKE_MAGNIFICATION_ASKED` unless named, up to the last
+    session. A far telescope at C9, whose code has no near edit, is read in
+    each later session, so no top-up of it fits and no lure of it can be
+    made.
     """
 
     writer = Writer(pack)
     scope = writer.install(1, A1, magnification=LOW)
     far = writer.install(1, C9, magnification=LOW)
-    for session in range(2, 5):
+    for session in range(2, last + 1):
         writer.read(far, session)
 
     return writer.log, scope

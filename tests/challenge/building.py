@@ -59,6 +59,17 @@ def built(
     return outcome
 
 
+def init_slots(slots: int) -> BenchmarkConfig:
+    """The test config with these INIT slots, its grid asking one lure."""
+
+    # A grid of one lure at most needs one INIT slot, but a cell off it may
+    # still be asked for.
+    grid = replace(CONFIG.grid, lures=(0, 1), hops=(0,))
+    challenge = replace(CONFIG.challenge, init_slots=slots)
+
+    return replace(CONFIG, grid=grid, challenge=challenge)
+
+
 def two_versions_over_seeds(
     base: Log, pack: LoadedPack = CONDITION_UNASKED
 ) -> list[Challenge]:

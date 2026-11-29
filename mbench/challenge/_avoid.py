@@ -53,6 +53,21 @@ def held_later(
     return frozenset(held)
 
 
+def held_later_per_relation(
+    later: tuple[AcceptedCommand, ...],
+    registry: Registry,
+    pack: LoadedPack,
+    entity_type: str,
+) -> dict[str, frozenset[ValueClass]]:
+    """Per relation of the type, the scoped identifiers held after a point."""
+
+    # A relation that is no scoped identifier holds nothing to avoid.
+    return {
+        name: held_later(later, registry, pack, entity_type, name)
+        for name in pack.entity_types[entity_type].relations
+    }
+
+
 def _type_of(entity: NodeId, registry: Registry) -> str:
     """The type of an entity the registry holds."""
 

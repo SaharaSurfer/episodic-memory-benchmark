@@ -36,19 +36,29 @@ def merged_constraints(
 ) -> list[DateConstraint]:
     """Every bound the merged log's sessions must meet, its injections' too."""
 
-    # The log's own bounds find no step before an injection in its instance,
-    # so the ETA of a step it mirrors from later in an intent is added here.
+    # The log's own bounds find no step before a lone injection in its
+    # instance, so the ETA of a step it mirrors from later in an intent is
+    # added here. A forced tail's steps follow their INIT in its instance,
+    # so the log's bounds hold their ETAs already.
+    tailed = {
+        (step.intent, step.instance)
+        for injection in injections
+        if (step := injection.accepted.intent_step) is not None
+        and step.step == 0
+    }
     planned = []
     for injection in injections:
         command = injection.accepted.command
         # A status conflict mirrors a step per move, each bound by its ETA.
         for mirrored in injection.mirrored:
-            # A first step has none, which an injected INIT mirrors.
+            if (mirrored.intent, mirrored.instance) in tailed:
+                continue
+            # A first step has none.
             eta = _mirrored.eta(pack, mirrored)
             if eta is None:
                 continue
-            # Only a MUTATE or a conflict mirrors a later step yet, each on
-            # its referent.
+            # Only a MUTATE or a conflict mirrors a later step alone, each
+            # on its referent.
             assert isinstance(
                 command, MutateCommand | ConflictingDoubleDisclosureCommand
             )

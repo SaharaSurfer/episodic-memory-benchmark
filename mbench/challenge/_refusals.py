@@ -40,5 +40,8 @@ class NearEditFailure(StrEnum):
     # The anchor lands on an entity of the type: in its same zone.
     SAME_ZONE = auto()
     # No slot point took the lure: the factory could make none, or a check
-    # refused each.
+    # refused each, the lure's or its forced tail's.
     UNPLACED = auto()
+    # The lure's forced tail, as drawn, needs a slot of a kind the budget has
+    # none left of.
+    NO_SLOT_LEFT = auto()
