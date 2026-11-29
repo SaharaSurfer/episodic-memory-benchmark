@@ -88,8 +88,8 @@ class ConstructionReport:
     # reached is left out.
     ladder_levels: Mapping[Level, int] = field(default_factory=dict)
     # Under dated mode, the built challenge's cue form, and every form that
-    # named its session, in the order they are listed; None and empty under
-    # latest, or if nothing was built.
+    # named its session, once each, in the order they are listed; None and
+    # empty under latest, or if nothing was built.
     cue_form: CueForm | None = None
     cue_forms: tuple[CueForm, ...] = ()
 

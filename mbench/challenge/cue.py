@@ -1,19 +1,67 @@
 import datetime
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import StrEnum, auto
 from random import Random
 
 from mbench.config import CueWeights
+from mbench.core.folds.graph import Graph, Pair, ValueNode
+from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
+from mbench.core.values.protocol import ValueClass
+from mbench.packs.spec import LoadedPack
 
 
 class CueForm(StrEnum):
     """How a dated cue names the session of the version asked."""
 
+    # The write of the version asked: "when the interest rate on it was
+    # changed".
+    EVENT_OWN = auto()
+    # Another event of the session: "when the fraud report case 30551 was
+    # opened".
+    EVENT_OTHER = auto()
     # The session's month and year: "in the conversation in August 2022".
     COARSE = auto()
     # The session's date: "on 4 August 2022".
     EXACT = auto()
+
+
+# The forms that name an event, which share one weight in the draw.
+EVENT_FORMS = frozenset({CueForm.EVENT_OWN, CueForm.EVENT_OTHER})
+
+
+@dataclass(frozen=True)
+class CueEvent:
+    """An event a cue names, by what the graph shows of it.
+
+    Never its ActionType or its initiator: the graph shows neither, so a
+    reader of the graph could not tell two events apart by them.
+    """
+
+    entity: NodeId
+    # The relation the event wrote; None for the INIT creating the entity.
+    relation: str | None = None
+    # The status a status move wrote; None for any other event, as a value
+    # update is named by its relation alone.
+    value: ValueClass | None = None
+
+    def sessions(self, graph: Graph) -> frozenset[int]:
+        """Every session of the graph holding an event this describes."""
+
+        if self.relation is None:
+            return frozenset({graph.occurred_in(self.entity)})
+
+        # The status chain's first value is its INIT's, which a move to the
+        # same status would be told apart from by nothing the graph shows.
+        chain = graph.update_chain((self.entity, self.relation))
+        nodes = (
+            chain[1:]
+            if self.value is None
+            else [node for node in chain if node.value == self.value]
+        )
+
+        return frozenset(graph.occurred_in(node.id) for node in nodes)
 
 
 @dataclass(frozen=True)
@@ -25,11 +73,36 @@ class DatedCue:
     """
 
     form: CueForm
-    # The session's date; the form says how much of it the question gives.
+    # The session's date; a date form says how much of it the question gives.
     date: datetime.date
+    # The event an event form names; None for a date form.
+    event: CueEvent | None = None
 
-    def fits(self, date: datetime.date) -> bool:
-        """Whether a session on the date is one the cue's words could name."""
+    def __post_init__(self) -> None:
+        """Refuse an event form with no event, and a date form with one."""
+
+        if (self.form in EVENT_FORMS) != (self.event is not None):
+            raise ValueError(f"a {self.form} cue with event {self.event}")
+
+    def names(self, log: Log, graph: Graph) -> frozenset[int]:
+        """Every session of the log the cue's words could name."""
+
+        if self.event is not None:
+            return self.event.sessions(graph)
+
+        return self._named_by_date(log)
+
+    def _named_by_date(self, log: Log) -> frozenset[int]:
+        """Every session of the log a date form's words could name."""
+
+        return frozenset(
+            index
+            for index, row in log.sessions.items()
+            if row.date is not None and self._fits(row.date)
+        )
+
+    def _fits(self, date: datetime.date) -> bool:
+        """Whether a session on the date is one a date form could name."""
 
         match self.form:
             case CueForm.COARSE:
@@ -39,41 +112,162 @@ class DatedCue:
                 )
             case CueForm.EXACT:
                 return date == self.date
+            case _:
+                raise ValueError(f"an {self.form} cue has no date to fit")
 
 
-def cue_forms(log: Log, session: int) -> tuple[DatedCue, ...]:
-    """Every form that picks out the session and no other of the dated log."""
+def cue_forms(
+    log: Log,
+    graph: Graph,
+    pack: LoadedPack,
+    pair: Pair,
+    asked: frozenset[ValueNode],
+    barred: frozenset[NodeId],
+) -> tuple[DatedCue, ...]:
+    """Every cue naming the session of the asked nodes on the pair alone."""
+
+    # An event on a barred entity, or the pair's, is named only as the
+    # version's own write.
+
+    (session,) = {graph.occurred_in(node.id) for node in asked}
+    date = _date_of(log, session)
+    asked_values = [node.value for node in asked]
+
+    def offered(event: CueEvent | None) -> bool:
+        """Whether the event exists and wrote no value the question asks."""
+
+        # A cue whose event wrote the answer would give it away.
+        return event is not None and event.value not in asked_values
+
+    own = None
+    if len(asked) == 1:
+        (node,) = asked
+        own = _written_by(graph, pack, pair, node)
+
+    others = [
+        event
+        for event in _events(graph, pack, session)
+        if event.entity not in barred | {pair[0]}
+    ]
+
+    events = [
+        *(
+            DatedCue(CueForm.EVENT_OWN, date, event)
+            for event in (own,)
+            if offered(event)
+        ),
+        *(
+            DatedCue(CueForm.EVENT_OTHER, date, event)
+            for event in others
+            if offered(event)
+        ),
+    ]
+
+    # Another session the words fit would make the cue name two.
+    return (
+        *(cue for cue in events if cue.names(log, graph) == {session}),
+        *date_forms(log, session),
+    )
+
+
+def date_forms(log: Log, session: int) -> tuple[DatedCue, ...]:
+    """Every date form naming the session of the log alone."""
+
+    date = _date_of(log, session)
+    cues = (DatedCue(CueForm.COARSE, date), DatedCue(CueForm.EXACT, date))
+
+    return tuple(cue for cue in cues if cue._named_by_date(log) == {session})
+
+
+def _date_of(log: Log, session: int) -> datetime.date:
+    """The session's date, which every cue naming it holds."""
 
     date = log.sessions[session].date
     if date is None:
         raise ValueError(f"session {session} of the log is not dated")
 
-    others = [
-        row.date for index, row in log.sessions.items() if index != session
-    ]
-    cues = (DatedCue(form, date) for form in CueForm)
+    return date
 
-    # Another session the words fit would make the cue name two.
-    return tuple(
-        cue
-        for cue in cues
-        if not any(other is not None and cue.fits(other) for other in others)
+
+def _events(graph: Graph, pack: LoadedPack, session: int) -> Iterator[CueEvent]:
+    """Each event of the session unique by what it wrote, in a stable order."""
+
+    block = graph.block(session)
+    nodes = {node.id: node for node in block.value_nodes}
+
+    events = {CueEvent(entity.id) for entity in block.entity_nodes}
+    for edge in block.value_edges:
+        assert edge.relation is not None and isinstance(edge.target, str)
+        node = nodes[NodeId(edge.target)]
+        event = _written_by(graph, pack, (edge.source, edge.relation), node)
+        if event is not None:
+            events.add(event)
+
+    # A session holds one event per entity and relation, as a write sharing
+    # its session with another on the pair is never one; sorted, since the
+    # graph's sets keep no order from run to run.
+    yield from sorted(
+        events, key=lambda event: (event.entity, event.relation or "")
     )
+
+
+def _written_by(
+    graph: Graph, pack: LoadedPack, pair: Pair, node: ValueNode
+) -> CueEvent | None:
+    """The event that wrote the node, if it is unique by what it wrote."""
+
+    entity, relation = pair
+    chain = graph.update_chain(pair)
+    session = graph.occurred_in(node.id)
+
+    # A pair's first value is written by the INIT creating its entity, and
+    # an INIT is unique, as an entity is created once. A first value written
+    # later has no event the graph tells apart.
+    if node == chain[0]:
+        if graph.occurred_in(entity) == session:
+            return CueEvent(entity)
+        return None
+
+    # Two writes on one pair in one session are a conflict, whose event
+    # would show that two figures were given.
+    if sum(graph.occurred_in(other.id) == session for other in chain) > 1:
+        return None
+
+    # A status move is unique if its chain holds the status it wrote once;
+    # a value update, if it is the pair's only write after the first.
+    entity_type = next(
+        each.type for each in graph.entity_nodes() if each.id == entity
+    )
+    if pack.entity_types[entity_type].status == relation:
+        if [other.value for other in chain].count(node.value) == 1:
+            return CueEvent(entity, relation, node.value)
+        return None
+    if len(chain) == 2:
+        return CueEvent(entity, relation)
+
+    return None
 
 
 def drawn_cue(
     cues: tuple[DatedCue, ...], weights: CueWeights, stream: Random
 ) -> DatedCue | None:
-    """One of the cues, drawn by its form's weight; None if there is none."""
+    """One of the cues, drawn by its kind's weight; None if there is none."""
+
+    # The event forms are one kind, so a session of many events weighs no
+    # more than one of a single event; within its kind a cue is drawn alike.
 
     if not cues:
         return None
 
-    # Forms that all weigh nothing are drawn alike: a weight ranks the
-    # forms, and never leaves a session no form names it by.
-    weight_of = {cue: _weight(cue.form, weights) for cue in cues}
+    by_kind: dict[_Kind, list[DatedCue]] = {}
+    for cue in cues:
+        by_kind.setdefault(_kind(cue.form), []).append(cue)
+
+    # Kinds that all weigh nothing are drawn alike: a weight ranks the
+    # kinds, and never leaves a session no form names it by.
+    weight_of = {kind: _weight(kind, weights) for kind in by_kind}
     if not any(weight_of.values()):
-        weight_of = dict.fromkeys(cues, 1.0)
+        weight_of = dict.fromkeys(by_kind, 1.0)
 
     # Drawn whatever the cues are, so the stream's use doesn't hang on them.
     roll = stream.random()
@@ -81,25 +275,49 @@ def drawn_cue(
     # The exact date's chance is its weight's share, raised to the exact
     # share where that is short of it, so the weights hold wherever they
     # already give the exact date its share.
-    exact = next((cue for cue in cues if cue.form is CueForm.EXACT), None)
-    if exact is not None:
+    if _Kind.EXACT in by_kind:
         chance = max(
-            weights.exact_share, weight_of[exact] / sum(weight_of.values())
+            weights.exact_share,
+            weight_of[_Kind.EXACT] / sum(weight_of.values()),
         )
         if roll < chance:
+            (exact,) = by_kind[_Kind.EXACT]
             return exact
-        del weight_of[exact]
+        del weight_of[_Kind.EXACT]
 
     # Left with no weight only when the exact date's chance was all of it.
-    (drawn,) = stream.choices(list(weight_of), list(weight_of.values()))
-    return drawn
+    (kind,) = stream.choices(list(weight_of), list(weight_of.values()))
+
+    return stream.choice(by_kind[kind])
 
 
-def _weight(form: CueForm, weights: CueWeights) -> float:
-    """The form's weight in the draw."""
+class _Kind(StrEnum):
+    """What a cue form names a session by, each kind with its own weight."""
+
+    EVENT = auto()
+    COARSE = auto()
+    EXACT = auto()
+
+
+def _kind(form: CueForm) -> _Kind:
+    """The kind of the form."""
 
     match form:
+        case CueForm.EVENT_OWN | CueForm.EVENT_OTHER:
+            return _Kind.EVENT
         case CueForm.COARSE:
-            return weights.coarse
+            return _Kind.COARSE
         case CueForm.EXACT:
+            return _Kind.EXACT
+
+
+def _weight(kind: _Kind, weights: CueWeights) -> float:
+    """The kind's weight in the draw."""
+
+    match kind:
+        case _Kind.EVENT:
+            return weights.event
+        case _Kind.COARSE:
+            return weights.coarse
+        case _Kind.EXACT:
             return weights.exact

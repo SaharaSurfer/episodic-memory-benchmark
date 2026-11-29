@@ -9,10 +9,19 @@ import pytest
 
 from mbench.challenge import construction
 from mbench.challenge.construction import Challenge
-from mbench.challenge.cue import CueForm, DatedCue, cue_forms, drawn_cue
+from mbench.challenge.cue import (
+    EVENT_FORMS,
+    CueEvent,
+    CueForm,
+    DatedCue,
+    date_forms,
+    drawn_cue,
+)
 from mbench.challenge.draw import DatedPosition
 from mbench.challenge.spec import Mode
 from mbench.config import BenchmarkConfig, CueWeights
+from mbench.core.folds.graph import Graph
+from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log, SessionRow
 from tests.challenge.building import CONFIG, FOUR_VERSIONS, built
 from tests.challenge.writer import FOCAL_LENGTH_PACK, focal_length_backbone
@@ -46,7 +55,7 @@ def _dated(*dates: datetime.date) -> Log:
 def test_a_session_alone_in_its_month_has_a_coarse_and_an_exact_form() -> None:
     log = _dated(JAN_3, JAN_20, FEB_9)
 
-    assert cue_forms(log, 3) == (
+    assert date_forms(log, 3) == (
         DatedCue(CueForm.COARSE, FEB_9),
         DatedCue(CueForm.EXACT, FEB_9),
     )
@@ -55,21 +64,21 @@ def test_a_session_alone_in_its_month_has_a_coarse_and_an_exact_form() -> None:
 def test_two_sessions_in_one_month_give_neither_a_coarse_form() -> None:
     log = _dated(JAN_3, JAN_20, FEB_9)
 
-    assert cue_forms(log, 1) == (DatedCue(CueForm.EXACT, JAN_3),)
-    assert cue_forms(log, 2) == (DatedCue(CueForm.EXACT, JAN_20),)
+    assert date_forms(log, 1) == (DatedCue(CueForm.EXACT, JAN_3),)
+    assert date_forms(log, 2) == (DatedCue(CueForm.EXACT, JAN_20),)
 
 
 def test_two_sessions_on_one_date_give_neither_any_form() -> None:
     log = _dated(JAN_3, FEB_9, FEB_9)
 
-    assert cue_forms(log, 2) == ()
-    assert cue_forms(log, 3) == ()
+    assert date_forms(log, 2) == ()
+    assert date_forms(log, 3) == ()
 
 
 def test_the_same_month_of_another_year_is_another_coarse_period() -> None:
     log = _dated(JAN_3, FEB_9, JAN_2023)
 
-    assert [cue.form for cue in cue_forms(log, 1)] == [
+    assert [cue.form for cue in date_forms(log, 1)] == [
         CueForm.COARSE,
         CueForm.EXACT,
     ]
@@ -79,34 +88,36 @@ def test_an_undated_session_has_no_form_to_name_it_by() -> None:
     log = Log(sessions={1: SessionRow(1, date=JAN_3), 2: SessionRow(2)})
 
     with pytest.raises(ValueError, match="session 2 of the log is not dated"):
-        cue_forms(log, 2)
+        date_forms(log, 2)
 
 
-def test_a_coarse_cue_fits_every_date_of_its_month_and_no_other() -> None:
+def test_a_coarse_cue_names_every_session_of_its_month_and_no_other() -> None:
     cue = DatedCue(CueForm.COARSE, JAN_3)
+    log = _dated(JAN_3, JAN_20, FEB_9, JAN_2023)
 
-    assert cue.fits(JAN_20)
-    assert not cue.fits(FEB_9)
-    assert not cue.fits(JAN_2023)
+    assert cue.names(log, Graph()) == {1, 2}
 
 
-def test_an_exact_cue_fits_its_date_alone() -> None:
+def test_an_exact_cue_names_the_sessions_of_its_date_alone() -> None:
     cue = DatedCue(CueForm.EXACT, JAN_3)
+    log = _dated(JAN_3, JAN_20, JAN_3)
 
-    assert cue.fits(JAN_3)
-    assert not cue.fits(JAN_20)
+    assert cue.names(log, Graph()) == {1, 3}
 
 
 BOTH = (DatedCue(CueForm.COARSE, FEB_9), DatedCue(CueForm.EXACT, FEB_9))
 
 
 def _weights(
-    coarse: float = 2, exact: float = 1, exact_share: float = 0
+    coarse: float = 2,
+    exact: float = 1,
+    exact_share: float = 0,
+    event: float = 0,
 ) -> CueWeights:
-    """Cue weights; the event form is never offered, so its weight is any."""
+    """Cue weights, the event forms weighing nothing unless given a weight."""
 
     return CueWeights(
-        event=3, coarse=coarse, exact=exact, exact_share=exact_share
+        event=event, coarse=coarse, exact=exact, exact_share=exact_share
     )
 
 
@@ -159,6 +170,40 @@ def test_forms_that_all_weigh_nothing_are_drawn_alike() -> None:
 
 def test_no_cue_is_drawn_when_no_form_names_the_session() -> None:
     assert drawn_cue((), _weights(exact_share=1), Random(0)) is None
+
+
+THREE_TO_ONE = _weights(event=3, coarse=2, exact=1)
+
+
+def _event(form: CueForm, entity: str) -> DatedCue:
+    """An event cue of the form on the entity's INIT."""
+
+    return DatedCue(form, FEB_9, CueEvent(NodeId(entity)))
+
+
+def test_the_three_kinds_are_drawn_in_their_weights() -> None:
+    cues = (_event(CueForm.EVENT_OWN, "asked"), *BOTH)
+
+    drawn = _drawn_forms(cues, THREE_TO_ONE)
+
+    assert drawn[CueForm.EVENT_OWN] / DRAWS == pytest.approx(1 / 2, abs=0.03)
+    assert drawn[CueForm.COARSE] / DRAWS == pytest.approx(1 / 3, abs=0.03)
+    assert drawn[CueForm.EXACT] / DRAWS == pytest.approx(1 / 6, abs=0.03)
+
+
+def test_many_events_weigh_as_one_and_are_drawn_alike() -> None:
+    cues = (
+        _event(CueForm.EVENT_OWN, "asked"),
+        _event(CueForm.EVENT_OTHER, "a"),
+        _event(CueForm.EVENT_OTHER, "b"),
+        *BOTH,
+    )
+
+    drawn = _drawn_forms(cues, THREE_TO_ONE)
+
+    events = drawn[CueForm.EVENT_OWN] + drawn[CueForm.EVENT_OTHER]
+    assert events / DRAWS == pytest.approx(1 / 2, abs=0.03)
+    assert drawn[CueForm.EVENT_OWN] / events == pytest.approx(1 / 3, abs=0.04)
 
 
 def _with_weights(weights: CueWeights) -> BenchmarkConfig:
@@ -257,17 +302,25 @@ def test_a_built_cue_is_coarse_just_where_its_month_names_one_session() -> None:
         session = _asked_in(challenge)
         assert cue is not None
 
-        # Counted here by month, apart from the cue's own `fits`.
+        # Counted here by month, apart from the cue's own `names`.
         expected = (
             (CueForm.COARSE, CueForm.EXACT)
             if _alone_in_its_month(challenge.merged_log, session)
             else (CueForm.EXACT,)
         )
-        assert report.cue_forms == expected
-        # The exact form weighs nothing, so it is drawn only when alone.
-        assert report.cue_form is cue.form is expected[0]
+        dates = tuple(
+            form for form in report.cue_forms if form not in EVENT_FORMS
+        )
+        assert dates == expected
+        # The exact form and the events weigh nothing, so a coarse form is
+        # drawn wherever one is offered; elsewhere they are drawn alike.
+        assert report.cue_form is cue.form
+        if CueForm.COARSE in dates:
+            assert cue.form is CueForm.COARSE
+        else:
+            assert cue.form in {CueForm.EXACT, *EVENT_FORMS}
         assert cue.date == challenge.merged_log.sessions[session].date
-        offered.add(report.cue_forms)
+        offered.add(dates)
 
     # Both a session alone in its month and one sharing it were asked.
     assert offered == {(CueForm.COARSE, CueForm.EXACT), (CueForm.EXACT,)}
@@ -318,3 +371,36 @@ def test_every_dated_position_draws_about_the_exact_share() -> None:
     assert set(shares) == set(DatedPosition)
     for share in shares.values():
         assert share == pytest.approx(0.5, abs=0.15)
+
+
+def _kind(form: CueForm) -> str:
+    """The form, the event forms counted as one kind."""
+
+    return "event" if form in EVENT_FORMS else form
+
+
+def test_built_cues_are_drawn_in_the_weights_of_the_kinds_offered() -> None:
+    weights = _weights(event=3, coarse=2, exact=1)
+    weight = {"event": 3.0, CueForm.COARSE: 2.0, CueForm.EXACT: 1.0}
+    challenges = _built_over_seeds(_a_month_apart, weights, SHARE_SEEDS)
+
+    # Each challenge's chance of a kind is its weight among the kinds it
+    # offers; summed, the count each kind should be drawn.
+    expected = defaultdict[str, float](float)
+    drawn = Counter[str]()
+    for challenge in challenges:
+        report = challenge.report
+        assert report.cue_form is not None
+        offered = {_kind(form) for form in report.cue_forms}
+        total = sum(weight[kind] for kind in offered)
+        for kind in offered:
+            expected[kind] += weight[kind] / total
+        drawn[_kind(report.cue_form)] += 1
+
+    # Some sessions hold an event and some don't, so the kinds offered vary;
+    # drawn alike instead, the exact date would come half as often again.
+    assert {"event", CueForm.COARSE, CueForm.EXACT} <= set(drawn)
+    for kind, count in expected.items():
+        assert drawn[kind] / SHARE_SEEDS == pytest.approx(
+            count / SHARE_SEEDS, abs=0.08
+        )

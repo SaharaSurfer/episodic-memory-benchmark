@@ -47,6 +47,7 @@ from mbench.config import BenchmarkConfig
 from mbench.core.folds.graph import Graph, ValueNode, fold_trace
 from mbench.core.records.commands import MutateCommand
 from mbench.core.records.frozen import freeze_fields
+from mbench.core.records.ids import NodeId
 from mbench.core.records.log import IntentStep, Log
 from mbench.core.records.seeds import fork_stream
 from mbench.core.regeneration_log import Level, Outcome
@@ -203,9 +204,16 @@ def construct_challenge(
         cue = None
         available: tuple[CueForm, ...] = ()
         if spec.mode is Mode.DATED:
-            (asked_in,) = {g_noisy.occurred_in(node.id) for node in gold}
-            cues = cue_forms(dated_log, asked_in)
-            available = tuple(each.form for each in cues)
+            cues = cue_forms(
+                dated_log,
+                g_noisy,
+                pack,
+                (target.holder.entity, target.holder.relation),
+                gold,
+                _barred(target, lookalikes),
+            )
+            # By first appearance: a session may hold many other events.
+            available = tuple(dict.fromkeys(each.form for each in cues))
             cue = drawn_cue(
                 cues,
                 config.challenge.cue_weights,
@@ -358,6 +366,18 @@ def _selector(
         values = dict(edited(values, absent.edit))
 
     return Selector(Anchor(target.named_type, values), target.holder.relation)
+
+
+def _barred(
+    target: Candidate, lookalikes: tuple[Lookalike, ...]
+) -> frozenset[NodeId]:
+    """The entities no other event of a cue may name: named, holder, lures."""
+
+    # A cue on one of them would point at the answer or at a lure's value.
+    # At hops 0 a lure's path is the lure itself.
+    lures = {lookalike.entity for lookalike in lookalikes if lookalike.lure}
+
+    return frozenset({target.named, target.holder.entity, *lures})
 
 
 def _version_asked(spec: ChallengeSpec, stream: Random) -> int:

@@ -12,7 +12,7 @@ from mbench.challenge.construction import (
     TargetFailure,
     construct_challenge,
 )
-from mbench.challenge.cue import cue_forms
+from mbench.challenge.cue import EVENT_FORMS, DatedCue
 from mbench.challenge.draw import DatedPosition, dated_position
 from mbench.challenge.spec import Mode
 from mbench.core.records.ids import NodeId
@@ -90,6 +90,17 @@ def test_the_reported_position_is_where_gold_is_on_the_chain() -> None:
         )
 
 
+def _named_by_its_cue(challenge: Challenge) -> int:
+    """The one session the challenge's cue names, on its date."""
+
+    cue = challenge.target_spec.cue
+    assert cue is not None
+    (session,) = cue.names(challenge.merged_log, challenge.g_noisy)
+    assert cue.date == challenge.merged_log.sessions[session].date
+
+    return session
+
+
 def test_the_cue_is_by_the_date_of_gold_s_session_its_evidence() -> None:
     scope, challenges = _four_versions_over_seeds()
 
@@ -97,9 +108,7 @@ def test_the_cue_is_by_the_date_of_gold_s_session_its_evidence() -> None:
         asked_in = _gold_session(challenge, scope)
 
         # The backbone re-says no focal length, so it is said once.
-        assert challenge.target_spec.cue in cue_forms(
-            challenge.merged_log, asked_in
-        )
+        assert _named_by_its_cue(challenge) == asked_in
         assert challenge.evaluation_key.evidence == (asked_in,)
 
 
@@ -126,9 +135,7 @@ def test_a_version_a_top_up_writes_is_asked_by_its_session() -> None:
     for challenge in topped_up:
         asked_in = _gold_session(challenge, scope)
 
-        assert challenge.target_spec.cue in cue_forms(
-            challenge.merged_log, asked_in
-        )
+        assert _named_by_its_cue(challenge) == asked_in
         assert challenge.evaluation_key.evidence == (asked_in,)
 
 
@@ -165,7 +172,8 @@ def _dating_on_one_date(
 ) -> None:
     """Make construction's dating put every session on one date.
 
-    For that many calls first, or for every call if None.
+    For that many calls first, or for every call if None. No event form is
+    offered, so a session shares its date forms with every other.
     """
 
     # Read off the namespace: construction uses its dating, not exports it.
@@ -183,6 +191,16 @@ def _dating_on_one_date(
     # Construction's own dating never gives two sessions one date: each gap
     # is a day at least.
     monkeypatch.setattr(construction, "dated", dated)
+
+    # An event would still name the session, an INIT at one version always.
+    forms: Callable[..., tuple[DatedCue, ...]] = vars(construction)["cue_forms"]
+    monkeypatch.setattr(
+        construction,
+        "cue_forms",
+        lambda *args: tuple(
+            cue for cue in forms(*args) if cue.form not in EVENT_FORMS
+        ),
+    )
 
 
 def _no_cue_form(outcome: Outcome) -> Retry:

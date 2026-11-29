@@ -21,6 +21,7 @@ from mbench.challenge.construction import (
     SlotPoint,
     construct_challenge,
 )
+from mbench.challenge.cue import CueForm
 from mbench.challenge.draw import DatedPosition, dated_position
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, Cell
@@ -664,15 +665,9 @@ def the_cue_picks_out_exactly_the_session_of_the_version_asked(
         return
 
     assert cue is not None
-    sessions = case.challenge.merged_log.sessions
-    (named,) = [
-        index
-        for index, row in sessions.items()
-        if row.date is not None and cue.fits(row.date)
-    ]
-
     # Under absent, the source lure's pair holds the version asked.
     graph = case.challenge.g_noisy
+    (named,) = cue.names(case.challenge.merged_log, graph)
     chain = graph.update_chain(_held_pair(case))
     written = [
         index
@@ -694,6 +689,34 @@ def the_cue_picks_out_exactly_the_session_of_the_version_asked(
 
     if case.spec.status is not Status.ABSENT:
         assert named in case.challenge.evaluation_key.evidence
+
+
+def an_event_cue_names_no_lure_nor_contested_write(case: Case) -> None:
+    cue = case.challenge.target_spec.cue
+    if cue is None or cue.event is None:
+        return
+
+    event = cue.event
+    graph = case.challenge.g_noisy
+    # At hops 0 the named entity holds the pair, and a lure is its own path.
+    held, _ = _held_pair(case)
+    lures = {
+        lookalike.entity
+        for lookalike in case.challenge.evaluation_key.lookalikes
+        if lookalike.lure
+    }
+
+    if cue.form is CueForm.EVENT_OWN:
+        assert event.entity == held
+        assert case.spec.status is not Status.CONFLICTING
+    else:
+        assert event.entity not in {held, *lures}
+
+    # A write sharing its session with another on its pair is a conflict.
+    if event.relation is not None:
+        (named,) = cue.names(case.challenge.merged_log, graph)
+        chain = graph.update_chain((event.entity, event.relation))
+        assert [graph.occurred_in(node.id) for node in chain].count(named) == 1
 
 
 def _zones(mine: AnchorValues, theirs: AnchorValues) -> list[Zone] | None:
@@ -889,6 +912,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     every_read_discloses_its_pairs_current_value,
     the_target_spec_holds_no_field_of_the_evaluation_key,
     the_cue_picks_out_exactly_the_session_of_the_version_asked,
+    an_event_cue_names_no_lure_nor_contested_write,
     no_two_entities_share_a_scoped_identifier_in_its_scope,
     the_key_lists_exactly_the_cells_lures,
     a_lookalike_is_a_lure_just_when_it_holds_none_of_the_pairs_values,
