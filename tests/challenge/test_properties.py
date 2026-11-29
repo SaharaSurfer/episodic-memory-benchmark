@@ -2,7 +2,7 @@ import datetime
 import math
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import asdict, dataclass, fields, is_dataclass
+from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from functools import cache
 from itertools import combinations, pairwise
 
@@ -28,20 +28,25 @@ from mbench.core.folds.graph import Pair, fold_trace
 from mbench.core.folds.registry import Registry, fold_world
 from mbench.core.legality.predicate import refuse_untrue_disclosure
 from mbench.core.legality.replay import replay
-from mbench.core.records.commands import MutateCommand, ReadCommand
+from mbench.core.records.commands import (
+    ConflictingDoubleDisclosureCommand,
+    MutateCommand,
+    ReadCommand,
+)
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
     Disclosure,
     InitEvent,
     IntentStep,
     Log,
+    MutateEvent,
     Record,
 )
 from mbench.core.step_groups import boundaries
 from mbench.core.values.protocol import UniquenessScope, ValueClass
 from mbench.packs.finance import PACK as FINANCE_PACK
 from mbench.packs.loader import load
-from mbench.packs.spec import LoadedIntentStep, LoadedPack
+from mbench.packs.spec import LoadedIntentStep, LoadedPack, SourceKind
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
@@ -51,15 +56,21 @@ from tests.challenge.building import (
     ONE_VERSION,
     TWO_VERSIONS,
     assert_placement_ran_out,
+    contests,
+    touches,
 )
 from tests.challenge.writer import (
     CONDITION_UNASKED,
+    CONTESTABLE_SERIAL_PACK,
     FOCAL_LENGTH_PACK,
+    MAGNIFICATION_ASKED,
     PACK,
     SERIAL_PACK,
     Writer,
     focal_length_backbone,
+    magnification_backbone,
     serial_backbone,
+    serial_left_to_contest,
 )
 from tests.core.datings import meets
 from tests.packs.base.behaviour import REPAIR_OR_RETIRE
@@ -72,7 +83,7 @@ from tests.scenario.scripted import SEEDS, UNIFORM_TIERS
 NOT_BUILT: Mapping[str, tuple[object, ...]] = {
     "mode": (Mode.DATED,),
     "lures": (1, 2),
-    "status": (Status.CONFLICTING, Status.ABSENT),
+    "status": (Status.ABSENT,),
     "hops": (1,),
 }
 
@@ -175,8 +186,64 @@ def the_base_graph_is_contained_in_g_noisy(case: Case) -> None:
 
 def the_pair_holds_exactly_the_cells_versions(case: Case) -> None:
     pair = _held_pair(case)
+    # G_noisy counts a conflict's two value nodes; the cell's versions don't.
+    conflict = 2 if case.spec.status is Status.CONFLICTING else 0
 
-    assert case.challenge.g_noisy.versions(pair) == case.spec.versions
+    assert (
+        case.challenge.g_noisy.versions(pair) == case.spec.versions + conflict
+    )
+
+
+def a_conflict_is_the_pairs_one_contest_and_its_last_touch(case: Case) -> None:
+    pair = _held_pair(case)
+    found = contests(case.challenge, pair)
+    if case.spec.status is not Status.CONFLICTING:
+        assert not found
+        return
+
+    (contest,) = found
+    records = case.challenge.merged_log.records
+    *before, event, first, second = [
+        record for record in records if touches(record, pair)
+    ]
+
+    # The event, then its two disclosures; nothing after them touches the
+    # pair, which is sealed.
+    assert (event, first, second) == records[contest : contest + 3]
+    # A later READ in the same session would resolve it, so the conflict
+    # takes a session after the pair's every other touch.
+    assert all(record.session < event.session for record in before)
+
+
+def a_conflicts_values_are_new_and_gold_is_their_set(case: Case) -> None:
+    if case.spec.status is not Status.CONFLICTING:
+        return
+
+    pair = _held_pair(case)
+    records = case.challenge.merged_log.records
+    (contest,) = contests(case.challenge, pair)
+    event, first, second = records[contest : contest + 3]
+    assert isinstance(event, MutateEvent)
+    assert isinstance(first, Disclosure)
+    assert isinstance(second, Disclosure)
+    *earlier, _, _ = case.challenge.g_noisy.update_chain(pair)
+    sources = [
+        case.pack.sources[disclosure.source] for disclosure in (first, second)
+    ]
+    key = case.challenge.evaluation_key
+
+    assert first.value != second.value
+    assert {first.value, second.value}.isdisjoint(
+        node.value for node in earlier
+    )
+    assert sources[0].authority == sources[1].authority
+    # One document may state both values; one speaker giving two figures
+    # reads as a self-correction.
+    assert first.source != second.source or (
+        sources[0].kind is SourceKind.DOCUMENT
+    )
+    assert key.gold == frozenset({first.value, second.value})
+    assert key.evidence == (event.session,)
 
 
 def every_injected_record_sits_at_a_step_group_boundary(case: Case) -> None:
@@ -245,13 +312,21 @@ def _made_in(log: Log) -> Mapping[NodeId, int]:
 
 def _mirrored_later_steps(
     case: Case,
-) -> Iterator[tuple[int, MutateCommand, LoadedIntentStep]]:
+) -> Iterator[
+    tuple[
+        int,
+        MutateCommand | ConflictingDoubleDisclosureCommand,
+        LoadedIntentStep,
+    ]
+]:
     """Per injection mirroring a later step: its session, command and step."""
 
     for injection in case.challenge.injection_log:
         mirrored = injection.accepted.intent_step
         command = injection.accepted.command
-        assert isinstance(command, MutateCommand)
+        assert isinstance(
+            command, MutateCommand | ConflictingDoubleDisclosureCommand
+        )
         if mirrored is not None and mirrored.step > 0:
             step = case.pack.intents[mirrored.intent].steps[mirrored.step]
             yield injection.point.session, command, step
@@ -380,6 +455,8 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_merged_log_replays_clean,
     the_base_graph_is_contained_in_g_noisy,
     the_pair_holds_exactly_the_cells_versions,
+    a_conflict_is_the_pairs_one_contest_and_its_last_touch,
+    a_conflicts_values_are_new_and_gold_is_their_set,
     every_injected_record_sits_at_a_step_group_boundary,
     the_injections_at_a_point_follow_its_base_records_in_placement_order,
     every_injection_lands_in_its_mirrored_steps_window,
@@ -422,7 +499,15 @@ def _check(
         check(case)
 
 
-@given(seed=SEEDS, cell=st.sampled_from(SWEPT), task_seed=SEEDS)
+# The synthetic pack's owner states every act that changes a value, so no
+# conflict builds on it; the hand-written backbones and the finance sweep
+# hold conflicting cells to the properties.
+SWEPT_SYNTHETIC: tuple[Cell, ...] = tuple(
+    cell for cell in SWEPT if cell.spec.status is not Status.CONFLICTING
+)
+
+
+@given(seed=SEEDS, cell=st.sampled_from(SWEPT_SYNTHETIC), task_seed=SEEDS)
 @settings(max_examples=15, deadline=None)
 def test_every_property_holds_on_synthetic_backbones(
     seed: int, cell: Cell, task_seed: int
@@ -558,63 +643,87 @@ def _serial_taken_later() -> Log:
     return serial_backbone((), (s2, s3))
 
 
+def _contested_after_a_read() -> Log:
+    """A telescope read in session 2, then three sessions to contest it in."""
+
+    return magnification_backbone(read_in=2)[0]
+
+
+def _serial_left_to_contest() -> Log:
+    """A telescope at S1 beside one holding S5, then five sessions."""
+
+    return serial_left_to_contest()[0]
+
+
 @dataclass(frozen=True)
-class ToppedUp:
-    """A hand-written backbone every build of the cell tops up."""
+class Injected:
+    """A hand-written backbone every build of the cell injects into."""
 
     backbone: Callable[[], Log]
     pack: LoadedPack
     spec: ChallengeSpec
-    # Top-ups placed one by one may leave the last no session, so a build of
-    # more than one may fail at placement; one top-up always finds a point.
+    # Steps placed one by one may leave the last no session, so a build of
+    # more than one may fail at placement; one step always finds a point.
     may_run_out: bool = False
 
 
-# Backbones whose asked pairs are short of the cell, so every build tops one
-# up: generated ones seldom do, and a rule of the injection holds on nothing
-# without one. Each of the first three puts a point off limits a sweep must
-# keep; the fourth takes two top-ups, up to four versions; the last tops up
-# scoped identifiers that later installs hold.
-TOPPED_UP: tuple[ToppedUp, ...] = (
-    ToppedUp(_repaired, CONDITION_UNASKED, TWO_VERSIONS),
-    ToppedUp(_read_later, CONDITION_UNASKED, TWO_VERSIONS),
-    ToppedUp(_in_step_groups, CONDITION_UNASKED, TWO_VERSIONS),
-    ToppedUp(
+# Backbones whose asked pairs are short of the cell, so every build injects
+# into one: generated ones seldom do, and a rule of the injection holds on
+# nothing without one. Each of the first three puts a point off limits a
+# sweep must keep; the fourth takes two top-ups, up to four versions; the
+# fifth tops up scoped identifiers that later installs hold. The last two
+# are contested: after a READ, and after a top-up, by the serials left.
+INJECTED: tuple[Injected, ...] = (
+    Injected(_repaired, CONDITION_UNASKED, TWO_VERSIONS),
+    Injected(_read_later, CONDITION_UNASKED, TWO_VERSIONS),
+    Injected(_in_step_groups, CONDITION_UNASKED, TWO_VERSIONS),
+    Injected(
         _refitted_to_700,
         FOCAL_LENGTH_PACK,
         FOUR_VERSIONS,
         may_run_out=True,
     ),
-    ToppedUp(_serial_taken_later, SERIAL_PACK, TWO_VERSIONS),
+    Injected(_serial_taken_later, SERIAL_PACK, TWO_VERSIONS),
+    Injected(
+        _contested_after_a_read,
+        MAGNIFICATION_ASKED,
+        replace(ONE_VERSION, status=Status.CONFLICTING),
+    ),
+    Injected(
+        _serial_left_to_contest,
+        CONTESTABLE_SERIAL_PACK,
+        replace(TWO_VERSIONS, status=Status.CONFLICTING),
+        may_run_out=True,
+    ),
 )
-TOPPED_UP_SEEDS = range(10)
+INJECTED_SEEDS = range(10)
 
 
 @pytest.mark.parametrize(
-    "topped_up", TOPPED_UP, ids=lambda case: case.backbone.__name__
+    "injected", INJECTED, ids=lambda case: case.backbone.__name__
 )
-def test_every_property_holds_on_hand_written_backbones_topped_up(
-    topped_up: ToppedUp,
+def test_every_property_holds_on_hand_written_backbones_injected_into(
+    injected: Injected,
 ) -> None:
-    base = topped_up.backbone()
+    base = injected.backbone()
     built = 0
 
-    for task_seed in TOPPED_UP_SEEDS:
+    for task_seed in INJECTED_SEEDS:
         outcome = _built_twice(
             base,
-            topped_up.backbone(),
-            topped_up.pack,
-            topped_up.spec,
+            injected.backbone(),
+            injected.pack,
+            injected.spec,
             task_seed,
         )
-        if topped_up.may_run_out and isinstance(outcome, NoCandidateLeft):
+        if injected.may_run_out and isinstance(outcome, NoCandidateLeft):
             assert_placement_ran_out(outcome)
             continue
         assert isinstance(outcome, Challenge), outcome
         assert outcome.injection_log
         built += 1
 
-        _check(base, topped_up.pack, topped_up.spec, outcome)
+        _check(base, injected.pack, injected.spec, outcome)
 
     assert built
 

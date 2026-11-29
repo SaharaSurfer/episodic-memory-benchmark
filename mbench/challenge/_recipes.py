@@ -9,6 +9,8 @@ class Transition(StrEnum):
 
     # A MUTATE moving the bound pair on from its current value.
     EXTEND = auto()
+    # A MUTATE giving the bound pair two values at once, neither true.
+    CONTEST = auto()
 
 
 @dataclass(frozen=True)
@@ -36,4 +38,11 @@ class Recipe:
 # One more version on the asked pair.
 TOP_UP = Recipe(
     "TOP_UP", (RecipeStep(Transition.EXTEND, Fresh(), SlotKind.UPDATE),)
+)
+
+# The asked pair given two values by two sources of equal authority, after
+# its last touch, which seals it.
+CONFLICT = Recipe(
+    "CONFLICT",
+    (RecipeStep(Transition.CONTEST, Fresh(), SlotKind.DOUBLE_DISCLOSURE),),
 )

@@ -15,7 +15,10 @@ from mbench.core.dates import (
     next_bounds,
     planned_constraints,
 )
-from mbench.core.records.commands import MutateCommand
+from mbench.core.records.commands import (
+    ConflictingDoubleDisclosureCommand,
+    MutateCommand,
+)
 from mbench.core.records.log import Log, SessionRow
 from mbench.packs.spec import IdleRange, LoadedPack
 
@@ -42,8 +45,10 @@ def merged_constraints(
         eta = None if mirrored is None else _mirrored.eta(pack, mirrored)
         if eta is None:
             continue
-        # Only a MUTATE is injected yet, and it acts on its referent.
-        assert isinstance(accepted.command, MutateCommand)
+        # Only a MUTATE or a conflict is injected yet, each on its referent.
+        assert isinstance(
+            accepted.command, MutateCommand | ConflictingDoubleDisclosureCommand
+        )
         referent = accepted.command.referent
         planned.append(
             PlannedStep(

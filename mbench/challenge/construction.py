@@ -9,7 +9,7 @@ from mbench.challenge._merge import Slot as Slot
 from mbench.challenge._merge import SlotKind as SlotKind
 from mbench.challenge._merge import SlotPoint as SlotPoint
 from mbench.challenge._partial_log import Placed
-from mbench.challenge._placement import place_top_ups
+from mbench.challenge._placement import place_injections
 from mbench.challenge._recorder import Built
 from mbench.challenge._recorder import ConstructionReport as ConstructionReport
 from mbench.challenge._recorder import ReadWindows as ReadWindows
@@ -69,8 +69,9 @@ class TargetSpec:
 class EvaluationKey:
     """What evaluation reads: the answer, and the sessions that hold it."""
 
-    gold: ValueClass
-    # Every session the gold value node was written or re-said in, in order.
+    # One value; under conflicting, the set of the two contested.
+    gold: ValueClass | frozenset[ValueClass]
+    # Every session a gold value node was written or re-said in, in order.
     evidence: tuple[int, ...]
 
 
@@ -139,7 +140,7 @@ def construct_challenge(
         injections, merged = placed.injections, placed.merged
 
         g_noisy = fold_trace(merged.log.records, pack)
-        gold = _gold(target, g_noisy)
+        gold = _gold(target, g_noisy, spec)
 
         # Base and injected records are dated by one rule, once, on the
         # merged log.
@@ -153,7 +154,7 @@ def construct_challenge(
 
         return Challenge(
             target_spec=TargetSpec(_selector(target, g_noisy, pack)),
-            evaluation_key=_evaluation_key(gold, g_noisy),
+            evaluation_key=_evaluation_key(gold, g_noisy, spec),
             injection_log=injections,
             merged_log=dated_log,
             origins=merged.origins,
@@ -186,11 +187,7 @@ def _injected(
     if _needs_no_injection(target, spec):
         return Placed((), merge(base, ()))
 
-    # The filter kept only a pair short of the cell with the slots and the
-    # sessions its top-ups need.
-    missing = spec.versions - len(target.holder.chain)
-
-    return place_top_ups(base, pack, target, missing, task_seed, recorder)
+    return place_injections(base, pack, target, spec, task_seed, recorder)
 
 
 def _unfinished_arcs(
@@ -210,10 +207,14 @@ def _unfinished_arcs(
 
 
 def _needs_no_injection(target: Candidate, spec: ChallengeSpec) -> bool:
-    """Whether the backbone already gave the pair the cell's versions."""
+    """Whether the backbone already gave the pair all the cell asks."""
 
-    # Lures and status are not built yet, so versions are all a cell needs.
-    return len(target.holder.chain) == spec.versions
+    # The backbone never writes a conflict, so a conflicting cell always
+    # injects one. Lures are not built yet.
+    return (
+        len(target.holder.chain) == spec.versions
+        and spec.status is not Status.CONFLICTING
+    )
 
 
 def _drawn_position(
@@ -234,7 +235,7 @@ def _refuse_unbuilt(spec: ChallengeSpec) -> None:
     unbuilt = (
         ("mode", spec.mode, spec.mode is not Mode.LATEST),
         ("lures", spec.lures, spec.lures > 0),
-        ("status", spec.status, spec.status is not Status.ANSWERABLE),
+        ("status", spec.status, spec.status is Status.ABSENT),
         ("hops", spec.hops, spec.hops > 0),
     )
 
@@ -255,19 +256,39 @@ def _selector(target: Candidate, graph: Graph, pack: LoadedPack) -> Selector:
     return Selector(Anchor(target.named_type, values), target.holder.relation)
 
 
-def _gold(target: Candidate, g_noisy: Graph) -> ValueNode:
-    """The pair's latest value node, which the question asks for."""
+def _gold(
+    target: Candidate, g_noisy: Graph, spec: ChallengeSpec
+) -> frozenset[ValueNode]:
+    """The pair's latest value nodes, which the question asks for."""
 
     # Read off G_noisy, not the candidate's backbone chain, which injected
     # writes on the pair would leave behind.
-    (gold,) = g_noisy.latest((target.holder.entity, target.holder.relation))
+    gold = g_noisy.latest((target.holder.entity, target.holder.relation))
+
+    # The conflict's two, in one session; else the one latest version.
+    assert len(gold) == (2 if spec.status is Status.CONFLICTING else 1), gold
 
     return gold
 
 
-def _evaluation_key(gold: ValueNode, g_noisy: Graph) -> EvaluationKey:
-    """Gold's value, and the sessions it appears in."""
+def _evaluation_key(
+    gold: frozenset[ValueNode], g_noisy: Graph, spec: ChallengeSpec
+) -> EvaluationKey:
+    """Gold's value, or the set of the two contested, and their sessions."""
 
-    sessions = {g_noisy.occurred_in(gold.id), *g_noisy.mentions(gold.id)}
+    sessions = {
+        session
+        for node in gold
+        for session in (
+            g_noisy.occurred_in(node.id),
+            *g_noisy.mentions(node.id),
+        )
+    }
+    evidence = tuple(sorted(sessions))
 
-    return EvaluationKey(gold.value, tuple(sorted(sessions)))
+    values = frozenset(node.value for node in gold)
+    if spec.status is Status.CONFLICTING:
+        return EvaluationKey(values, evidence)
+    (value,) = values
+
+    return EvaluationKey(value, evidence)

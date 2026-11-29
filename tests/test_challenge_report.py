@@ -186,6 +186,22 @@ def test_a_hand_made_batch_prints_the_expected_lines() -> None:
     )
 
 
+def test_a_conflicting_cell_has_no_no_injection_count_by_construction() -> None:
+    conflicting = ChallengeSpec(
+        versions=1,
+        mode=Mode.LATEST,
+        lures=0,
+        status=Status.CONFLICTING,
+        hops=0,
+    )
+    batch: list[TaskReports] = [(_task(conflicting, 0), (_built(5, 0),))]
+
+    report = challenge_report(batch, RegenerationLog[TaskParameters]())
+
+    assert report.cells[Cell(8, conflicting)].no_injection is None
+    assert "  no injection needed: n/a, by construction\n" in render(report)
+
+
 def test_a_redraw_of_a_task_outside_the_batch_is_refused() -> None:
     log = _log()
     log.add(_redraw(_task(ONE_VERSION, 9), Outcome.FAILED))

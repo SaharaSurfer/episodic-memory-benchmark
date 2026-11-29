@@ -83,7 +83,8 @@ class Built:
     """The outputs of a built challenge that its report is read off."""
 
     target: Candidate
-    gold: ValueNode
+    # One node, or a conflict's two, written in one session.
+    gold: frozenset[ValueNode]
     # In placement order.
     injections: tuple[Injection, ...]
     # The mirrored steps of the injected MUTATEs that leave their arc undone.
@@ -183,7 +184,9 @@ def _stratum(built: Built) -> Stratum:
 
     # Sessions are numbered from 1, so the highest is the scenario's length.
     sessions = max(built.dated_log.sessions, default=0)
-    gold_session = built.g_noisy.occurred_in(built.gold.id)
+    (gold_session,) = {
+        built.g_noisy.occurred_in(node.id) for node in built.gold
+    }
 
     return Stratum(
         built.target.holder.type,

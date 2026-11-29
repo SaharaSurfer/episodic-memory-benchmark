@@ -54,6 +54,14 @@ _PREDICATE_REASONS = {
 }
 
 
+def refused_by_predicate(refusal: Refusal) -> Refused:
+    """The predicate's refusal under its own reason, else the predicate's."""
+
+    return Refused(
+        _PREDICATE_REASONS.get(refusal, PlacementRefusal.PREDICATE), refusal
+    )
+
+
 class PartialMergedLog:
     """The base log with the dry runs kept so far, and their ids."""
 
@@ -217,10 +225,7 @@ class DryRun:
         allocator = copy.copy(self._allocator)
         outcome = self._partial._decide(command, registry, allocator)
         if isinstance(outcome, Refusal):
-            return Refused(
-                _PREDICATE_REASONS.get(outcome, PlacementRefusal.PREDICATE),
-                outcome,
-            )
+            return refused_by_predicate(outcome)
 
         injection = Injection(
             point, slot, replace(outcome, intent_step=intent_step)

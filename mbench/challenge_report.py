@@ -3,6 +3,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from mbench.challenge.construction import ConstructionReport, FilterReason
+from mbench.challenge.spec import Status
 from mbench.config import Cell
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.regeneration_log import (
@@ -32,7 +33,9 @@ class CellBlock:
     # Summed over every backbone drawn, as are the two counts below.
     candidates: int
     refusals: Mapping[FilterReason, int]
-    no_injection: int
+    # None for a conflicting cell: the backbone never writes a conflict, so
+    # its every candidate needs one injected.
+    no_injection: int | None
 
     def __post_init__(self) -> None:
         """Hold the counts by key read-only."""
@@ -68,7 +71,10 @@ def challenge_report(
     redraws = _redraws(regeneration_log, by_cell.keys(), held)
 
     return ChallengeReport(
-        {cell: _block(tasks, redraws[cell]) for cell, tasks in by_cell.items()}
+        {
+            cell: _block(cell, tasks, redraws[cell])
+            for cell, tasks in by_cell.items()
+        }
     )
 
 
@@ -97,7 +103,9 @@ def _redraws(
 
 
 def _block(
-    tasks: list[Sequence[ConstructionReport]], redraws: Counter[Outcome]
+    cell: Cell,
+    tasks: list[Sequence[ConstructionReport]],
+    redraws: Counter[Outcome],
 ) -> CellBlock:
     """One cell's block, from its tasks' reports and its redraws."""
 
@@ -119,7 +127,11 @@ def _block(
             for reason in FilterReason
             if refusals[reason]
         },
-        no_injection=sum(report.no_injection for report in draws),
+        no_injection=(
+            None
+            if cell.spec.status is Status.CONFLICTING
+            else sum(report.no_injection for report in draws)
+        ),
     )
 
 
@@ -168,5 +180,10 @@ def _block_lines(block: CellBlock) -> list[str]:
         f"backbone draws: {block.backbone_draws}, {redraw_text}",
         f"candidates: {block.candidates}",
         f"refused: {refusals or '(none)'}",
-        f"no injection needed: {block.no_injection}",
+        "no injection needed: "
+        + (
+            "n/a, by construction"
+            if block.no_injection is None
+            else str(block.no_injection)
+        ),
     ]

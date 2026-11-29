@@ -1,65 +1,96 @@
 import random
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from mbench.challenge._avoid import held_later
 from mbench.challenge._merge import Slot, SlotPoint
 from mbench.challenge._mirrored import made_in, window_admits
-from mbench.challenge._partial_log import PartialMergedLog, Placed, Refused
-from mbench.challenge._recipes import TOP_UP, Transition
+from mbench.challenge._partial_log import (
+    PartialMergedLog,
+    Placed,
+    Refused,
+    refused_by_predicate,
+)
+from mbench.challenge._recipes import CONFLICT, TOP_UP, Transition
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import PlacementRefusal
 from mbench.challenge._targets import Candidate, HeldPair
+from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.core.folds.registry import true_value
-from mbench.core.records.commands import MutateCommand
+from mbench.core.legality.predicate import Refusal
+from mbench.core.records.commands import (
+    ConflictingDoubleDisclosureCommand,
+    MutateCommand,
+)
 from mbench.core.records.log import IntentStep, Log
 from mbench.core.records.seeds import fork_seed, fork_stream
 from mbench.core.regeneration_log import Level, Outcome
 from mbench.core.step_groups import boundaries
-from mbench.core.values.factory import Factory, FillRefusal
+from mbench.core.values.factory import ConflictDraft, Factory, FillRefusal
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import (
     LoadedMutateStep,
     LoadedOneOf,
     LoadedPack,
     MutateAction,
+    SourceKind,
+    owners_speakers,
 )
 
 
-def place_top_ups(
+def place_injections(
     base: Log,
     pack: LoadedPack,
     target: Candidate,
-    count: int,
+    spec: ChallengeSpec,
     task_seed: int,
     recorder: Recorder,
 ) -> Placed | None:
-    """That many more versions on the target's pair; None if one won't go."""
+    """The cell's injections on the target, in order; None if one won't go."""
 
-    (step,) = TOP_UP.steps
-    # The one transition built so far: a MUTATE on the asked pair.
-    assert step.transition is Transition.EXTEND
-
+    partial = PartialMergedLog(base, pack, task_seed)
     # `Fresh`: no earlier version on the pair, the injected ones included.
     earlier = {node.value for node in target.holder.chain}
-    partial = PartialMergedLog(base, pack, task_seed)
 
-    # In placement order, each in a slot of its own; no step is undone, so
-    # one that finds no point fails the target.
-    for index in range(count):
-        slot = Slot(step.slot, index)
+    # The filter kept only a pair short of the cell with the slots and the
+    # sessions its top-ups need.
+    missing = spec.versions - len(target.holder.chain)
+    (top_up,) = TOP_UP.steps
+    # The one transition a top-up makes: a MUTATE on the asked pair.
+    assert top_up.transition is Transition.EXTEND
+
+    # Least flexible first: the top-ups, each in a slot of its own, then the
+    # conflict after them. No step is undone, so one that finds no point
+    # fails the target.
+    for index in range(missing):
         value = _place_top_up(
             partial,
             base,
             pack,
             target,
             frozenset(earlier),
-            slot,
+            Slot(top_up.slot, index),
             task_seed,
             recorder,
         )
         if value is None:
             return None
         earlier.add(value)
+
+    if spec.status is Status.CONFLICTING:
+        (contest,) = CONFLICT.steps
+        assert contest.transition is Transition.CONTEST
+        placed = _place_conflict(
+            partial,
+            base,
+            pack,
+            target,
+            frozenset(earlier),
+            Slot(contest.slot, 0),
+            task_seed,
+            recorder,
+        )
+        if not placed:
+            return None
 
     return partial.placed()
 
@@ -114,11 +145,16 @@ def _place_top_up(
             continue
         # A point no step using the action may land at is not offered.
         mirrored = _mirror(
-            pack, action, run.instance, made, point.session, streams.mirror
+            pack,
+            _using(action.name),
+            run.instance,
+            made,
+            point.session,
+            streams.mirror,
         )
         if mirrored is None:
             continue
-        intent_step, initiator, source = mirrored
+        intent_step, step = mirrored
 
         # The READ window, read off the base after the step's own
         # constraints. A top-up follows the pair's last write, so no write
@@ -131,12 +167,12 @@ def _place_top_up(
 
         command = MutateCommand(
             point.session,
-            initiator,
+            step.initiator,
             action.name,
             referent=holder.entity,
             # A status action writes the status it fixes, naming none.
             value=None if action.fixes is not None else value,
-            source=source,
+            source=step.source,
         )
         outcome = run.step(point, slot, command, intent_step)
         if isinstance(outcome, Refused):
@@ -156,6 +192,160 @@ def _place_top_up(
     _retried(recorder, refused, placed=False)
 
     return None
+
+
+def _place_conflict(
+    partial: PartialMergedLog,
+    base: Log,
+    pack: LoadedPack,
+    target: Candidate,
+    earlier: frozenset[ValueClass],
+    slot: Slot,
+    task_seed: int,
+    recorder: Recorder,
+) -> bool:
+    """The conflict kept on the partial log after the pair's last touch."""
+
+    holder = target.holder
+    streams = _Streams(task_seed, slot, pack)
+    # A later statement would resolve the conflict, so it follows every
+    # write of the pair, injected ones included, and every READ of it.
+    touched = max((partial.after_last_write(target), *holder.reads))
+    made = made_in(base, holder.entity)
+    sources = _equally_weighty(pack)
+    mirrorable = _contestable_step(pack, holder)
+    refused: list[PlacementRefusal] = []
+
+    # A pack with no two sources of equal authority states no conflict.
+    if not sources:
+        recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
+        _retried(recorder, refused, placed=False)
+        return False
+
+    for point in _points(base, pack, holder, touched, streams.sampler):
+        run = partial.dry_run()
+        registry = run.registry_at(point)
+        entry = registry.entry(holder.entity)
+        if entry is None:
+            continue
+        current = true_value(entry, holder.relation)
+        if current is None:
+            continue
+
+        # A value relation's two values are written by one MUTATE, so one
+        # step of it is mirrored, and its initiator is the event's.
+        mirrored = _mirror(
+            pack,
+            mirrorable,
+            run.instance,
+            made,
+            point.session,
+            streams.mirror,
+        )
+        if mirrored is None:
+            continue
+        intent_step, step = mirrored
+
+        later = held_later(
+            run.after(point), registry, pack, holder.type, holder.relation
+        )
+        draft = ConflictDraft(
+            point.session,
+            step.initiator,
+            holder.entity,
+            holder.relation,
+            # Drawn in order, so either source may state either value.
+            streams.sources.choice(sources),
+        )
+        command = streams.factory.fill(
+            draft, registry, {holder.relation: earlier | later}
+        )
+        if command is FillRefusal.EXCLUSION_LIST_EMPTY:
+            recorder.placement_refused(PlacementRefusal.EXCLUSION_LIST_EMPTY)
+            refused.append(PlacementRefusal.EXCLUSION_LIST_EMPTY)
+            continue
+        if isinstance(command, FillRefusal):
+            continue
+        if isinstance(command, Refusal):
+            reason = refused_by_predicate(command).reason
+            recorder.placement_refused(reason)
+            refused.append(reason)
+            continue
+        assert isinstance(command, ConflictingDoubleDisclosureCommand)
+
+        # The step mirrored must use the MUTATE that writes both values.
+        writers = [
+            pack.action_for(holder.type, holder.relation, (current, value))
+            for value in (command.a, command.b)
+        ]
+        if any(
+            writer is None or writer.name != step.action_type
+            for writer in writers
+        ):
+            continue
+
+        outcome = run.step(point, slot, command, intent_step)
+        if isinstance(outcome, Refused):
+            recorder.placement_refused(outcome.reason)
+            refused.append(outcome.reason)
+            continue
+
+        partial.keep(run)
+        _retried(recorder, refused, placed=True)
+        return True
+
+    # Bound to the target's pair, like a top-up, so with no point left the
+    # candidate fails.
+    if not refused:
+        recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
+    _retried(recorder, refused, placed=False)
+
+    return False
+
+
+def _using(action: str) -> Callable[[LoadedMutateStep], bool]:
+    """Whether a step uses the action."""
+
+    return lambda step: step.action_type == action
+
+
+def _equally_weighty(pack: LoadedPack) -> list[tuple[str, str]]:
+    """Every ordered pair of sources a conflict may cite, in a fixed order."""
+
+    # One document may state both values, as two messages; one speaker
+    # giving two figures reads as a self-correction.
+    return [
+        (first.id, second.id)
+        for first in pack.sources.values()
+        for second in pack.sources.values()
+        if first.authority == second.authority
+        and not (first.id == second.id and first.kind is SourceKind.SPEAKER)
+    ]
+
+
+def _contestable_step(
+    pack: LoadedPack, holder: HeldPair
+) -> Callable[[LoadedMutateStep], bool]:
+    """The test of a step a conflict on the pair may mirror."""
+
+    # The owner can't be unsure of a change it stated itself.
+    owners = owners_speakers(pack.speakers.values(), pack.owner)
+    writers = {
+        action.name
+        for action in pack.action_types.values()
+        if isinstance(action, MutateAction)
+        and action.referent_type == holder.type
+        and action.relation == holder.relation
+    }
+
+    def contestable(step: LoadedMutateStep) -> bool:
+        """Whether the step is one a conflict on the pair may mirror."""
+
+        source = step.source or pack.default_sources[step.initiator]
+
+        return step.action_type in writers and source not in owners
+
+    return contestable
 
 
 def _retried(
@@ -184,6 +374,7 @@ class _Streams:
         labels = (slot.kind.value, slot.index)
         self.sampler = fork_stream(task_seed, "sampler", *labels)
         self.mirror = fork_stream(task_seed, "mirror", *labels)
+        self.sources = fork_stream(task_seed, "sources", *labels)
         self.factory = Factory(fork_seed(task_seed, "factory", *labels), pack)
 
 
@@ -213,13 +404,13 @@ def _points(
 
 def _mirror(
     pack: LoadedPack,
-    action: MutateAction,
+    accepts: Callable[[LoadedMutateStep], bool],
     instance: int,
     made: int,
     session: int,
     stream: random.Random,
-) -> tuple[IntentStep, str, str | None] | None:
-    """A step using the action that may land in the session, drawn."""
+) -> tuple[IntentStep, LoadedMutateStep] | None:
+    """A step the injection accepts that may land in the session, drawn."""
 
     steps = [
         (intent_step, step)
@@ -233,7 +424,7 @@ def _mirror(
         )
         # A MUTATE has no links, so its ActionType is its whole shape.
         if isinstance(step, LoadedMutateStep)
-        and step.action_type == action.name
+        and accepts(step)
         and window_admits(
             pack,
             intent_step := IntentStep(intent.name, number, instance),
@@ -244,6 +435,4 @@ def _mirror(
     if not steps:
         return None
 
-    intent_step, step = stream.choice(steps)
-
-    return intent_step, step.initiator, step.source
+    return stream.choice(steps)

@@ -5,10 +5,17 @@ from enum import StrEnum, auto
 from typing import TYPE_CHECKING, NamedTuple
 
 from mbench.challenge._merge import SlotPoint
-from mbench.challenge.spec import ChallengeSpec
+from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import Graph, Pair, ValueNode
-from mbench.core.folds.registry import Liveness, Registry, fold_world, liveness
+from mbench.core.folds.registry import (
+    Entry,
+    Liveness,
+    Registry,
+    fold_world,
+    liveness,
+    true_value,
+)
 from mbench.core.records.commands import ReadCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
@@ -19,6 +26,7 @@ from mbench.core.records.log import (
     MutateEvent,
 )
 from mbench.core.step_groups import record_seqs
+from mbench.core.values.factory import Factory, FillRefusal
 from mbench.packs.spec import LoadedPack, MutateAction
 
 # Imported for types alone: the recorder reads this module's reasons.
@@ -33,6 +41,7 @@ class FilterReason(StrEnum):
     NOT_NAMEABLE = auto()
     TOO_MANY_VERSIONS = auto()
     NO_ROOM_FOR_VERSIONS = auto()
+    NO_ROOM_FOR_CONFLICT = auto()
     GOLD_REPEATS_VERSION = auto()
 
 
@@ -61,6 +70,13 @@ class HeldPair:
     # READ of it before the next write, where a write would make that READ
     # untrue. One per write a READ follows.
     read_windows: int
+    # The live sessions after the pair's last touch, a write or a READ: the
+    # ones a conflict may take, if no top-up comes first.
+    conflict_sessions: tuple[int, ...]
+    # How many values, up to two, the pair could be contested to at the
+    # base's end: off its chain, each a step from its latest value written
+    # by an ActionType the owner doesn't state.
+    contest_values: int
 
 
 @dataclass(frozen=True)
@@ -84,6 +100,7 @@ def candidates(
     last_writes = _last_writes(base)
     starts_live = _starts_live(base, pack)
     reads = _reads(base)
+    registry = fold_world(base.records, pack)
 
     # The log's order is fixed before any draw, unlike the ids it allocated.
     for record in base.records:
@@ -99,6 +116,9 @@ def candidates(
 
             last = last_writes[record.new_id, relation]
             read = reads.get((record.new_id, relation), _PairReads((), 0))
+            touched = max((last, *read.points)).session
+            entry = registry.entry(record.new_id)
+            assert entry is not None, record.new_id
             holder = HeldPair(
                 record.new_id,
                 entity_type,
@@ -114,6 +134,12 @@ def candidates(
                 relation in declared.askable,
                 read.points,
                 read.windows,
+                tuple(
+                    session
+                    for session in starts_live[record.new_id]
+                    if session > touched
+                ),
+                _contest_values(entry, relation, chain, pack),
             )
             listed.append(
                 Candidate(record.new_id, entity_type, declared.nameable, holder)
@@ -235,6 +261,36 @@ def _writable(pack: LoadedPack, entity_type: str, relation: str) -> bool:
     )
 
 
+def _contest_values(
+    entry: Entry, relation: str, chain: Sequence[ValueNode], pack: LoadedPack
+) -> int:
+    """How many values, up to two, the pair could be contested to now."""
+
+    # A status is contested by two of its moves, whose steps must share an
+    # initiator; this count draws no moves, so a status has none.
+    if (entry.type, relation) not in pack.step_samplers:
+        return 0
+    current = true_value(entry, relation)
+    if current is None:
+        return 0
+
+    # Drawn off a growing avoid-list until two pass or none is left, so the
+    # count doesn't rest on the seed, only which values are found.
+    factory = Factory(0, pack)
+    avoided = {node.value for node in chain}
+    found = 0
+    while found < 2:
+        value = factory.next_value(entry, relation, {relation: avoided})
+        if isinstance(value, FillRefusal):
+            break
+        avoided.add(value)
+        writer = pack.action_for(entry.type, relation, (current, value))
+        if writer is not None and pack.passes_owner_rule(writer.name):
+            found += 1
+
+    return found
+
+
 def _first_refusal(
     candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
 ) -> FilterReason | None:
@@ -301,14 +357,40 @@ def _room_for_versions(
     return None
 
 
+def _room_for_conflict(
+    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+) -> FilterReason | None:
+    """Refuse a pair a conflict can't be the last word on."""
+
+    if spec.status is not Status.CONFLICTING:
+        return None
+
+    # The conflict changes the pair, so a once relation takes none; it goes
+    # after the pair's last touch, which a later statement would resolve,
+    # on a holder still live; and its two values are both new.
+    holder = candidate.holder
+    if (
+        not holder.writable
+        or not holder.conflict_sessions
+        or holder.contest_values < 2
+    ):
+        return FilterReason.NO_ROOM_FOR_CONFLICT
+
+    return None
+
+
 def _gold_fresh(
     candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
 ) -> FilterReason | None:
     """Refuse a backbone gold value that an older version also held."""
 
     # Short of the cell, gold is a top-up, which differs from every earlier
-    # version by its recipe.
-    if len(candidate.holder.chain) < spec.versions:
+    # version by its recipe. Under conflicting, gold is the conflict, whose
+    # two values are new by its recipe too.
+    if (
+        len(candidate.holder.chain) < spec.versions
+        or spec.status is Status.CONFLICTING
+    ):
         return None
 
     *older, gold = candidate.holder.chain
@@ -328,5 +410,6 @@ _ROWS: tuple[_Row, ...] = (
     _nameable,
     _versions_fit,
     _room_for_versions,
+    _room_for_conflict,
     _gold_fresh,
 )

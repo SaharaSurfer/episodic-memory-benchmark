@@ -22,6 +22,8 @@ class SlotKind(StrEnum):
 
     # One MUTATE and its default disclosure.
     UPDATE = auto()
+    # One MUTATE disclosed by two sources.
+    DOUBLE_DISCLOSURE = auto()
 
 
 @dataclass(frozen=True)

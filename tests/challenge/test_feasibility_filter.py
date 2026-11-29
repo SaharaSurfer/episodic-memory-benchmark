@@ -21,21 +21,25 @@ from tests.packs.base.values import HIGH, LOW
 SCOPE = NodeId("scope")
 
 
-def _cell(versions: int) -> ChallengeSpec:
-    """The answerable, latest cell at hops 0 with no lures."""
+def _cell(versions: int, status: Status = Status.ANSWERABLE) -> ChallengeSpec:
+    """The latest cell at hops 0 with no lures, answerable by default."""
 
     return ChallengeSpec(
         versions=versions,
         mode=Mode.LATEST,
         lures=0,
-        status=Status.ANSWERABLE,
+        status=status,
         hops=0,
     )
 
 
 def _candidate(
     *values: ValueClass,
+    # The live sessions after the pair's last write, which a top-up may take.
     later_sessions: int = 3,
+    # The live sessions after its last write or READ, which a conflict may.
+    sessions_untouched: int = 3,
+    contest_values: int = 2,
     writable: bool = True,
     askable: bool = True,
     nameable: bool = True,
@@ -58,6 +62,8 @@ def _candidate(
         askable=askable,
         reads=(),
         read_windows=0,
+        conflict_sessions=tuple(range(2, 2 + sessions_untouched)),
+        contest_values=contest_values,
     )
 
     return Candidate(SCOPE, TELESCOPE, nameable, holder)
@@ -179,3 +185,47 @@ def test_a_short_pair_is_never_judged_on_its_gold() -> None:
     candidate = _candidate(LOW, HIGH, LOW)
 
     assert _refusal(candidate, _cell(4)) is None
+
+
+def test_a_conflict_with_two_values_and_a_session_left_is_kept() -> None:
+    candidate = _candidate(LOW)
+
+    assert _refusal(candidate, _cell(1, Status.CONFLICTING)) is None
+
+
+def test_a_conflict_with_no_untouched_live_session_has_no_room() -> None:
+    candidate = _candidate(LOW, sessions_untouched=0)
+
+    assert _refusal(candidate, _cell(1, Status.CONFLICTING)) is (
+        FilterReason.NO_ROOM_FOR_CONFLICT
+    )
+
+
+def test_a_conflict_with_one_value_to_contest_to_has_no_room() -> None:
+    candidate = _candidate(LOW, contest_values=1)
+
+    assert _refusal(candidate, _cell(1, Status.CONFLICTING)) is (
+        FilterReason.NO_ROOM_FOR_CONFLICT
+    )
+
+
+def test_a_conflict_on_a_pair_no_mutate_writes_has_no_room() -> None:
+    # A once relation is one: no MUTATE writes it.
+    candidate = _candidate(LOW, writable=False)
+
+    assert _refusal(candidate, _cell(1, Status.CONFLICTING)) is (
+        FilterReason.NO_ROOM_FOR_CONFLICT
+    )
+
+
+def test_the_conflict_row_ignores_an_answerable_cell() -> None:
+    candidate = _candidate(LOW, sessions_untouched=0, contest_values=0)
+
+    assert _refusal(candidate, _cell(1)) is None
+
+
+def test_a_conflicting_cell_is_never_judged_on_its_backbone_gold() -> None:
+    # Gold is the conflict, whose values no earlier version holds.
+    candidate = _candidate(LOW, HIGH, LOW)
+
+    assert _refusal(candidate, _cell(3, Status.CONFLICTING)) is None

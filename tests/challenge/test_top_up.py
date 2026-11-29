@@ -218,8 +218,10 @@ def test_the_injected_action_type_is_the_one_found_for_the_write() -> None:
         if challenge.target_spec.selector.relation != CONDITION:
             continue
         command = _command(challenge)
+        gold = challenge.evaluation_key.gold
+        assert not isinstance(gold, frozenset)
 
-        assert command.action_type == found[challenge.evaluation_key.gold]
+        assert command.action_type == found[gold]
         actions.add(command.action_type)
 
     assert actions == set(found.values())

@@ -10,7 +10,7 @@ from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import Choice
 from mbench.packs.declared import Existing, Intent, MutateStep, Pack, Rel
 from mbench.packs.loader import load
-from mbench.packs.spec import InitAction, LoadedPack
+from mbench.packs.spec import InitAction, LoadedPack, Source, SourceKind
 from tests.packs.base.behaviour import (
     LOGBOOK,
     SCOPE,
@@ -148,6 +148,66 @@ def _with_serial() -> Pack:
 # asked pair a top-up can write. Write it with `Writer(SERIAL_PACK)`, naming
 # each install's serial.
 SERIAL_PACK = load(_with_serial())
+
+
+NOTICE = "notice"
+
+
+def _contestable(pack: Pack, action: str) -> Pack:
+    """The pack where the observatory also takes the action, as its logbook
+    says, and a notice speaks with the logbook's authority.
+
+    The owner states none of the observatory's acts, so a value the action
+    writes may be contested, by the logbook twice or with the notice.
+    """
+
+    behaviour = pack.behaviour
+    assert behaviour is not None, "the pack has no intents"
+    intent = Intent(
+        f"observatory_{action.lower()}",
+        roles={SCOPE: Existing(TELESCOPE)},
+        steps=(
+            MutateStep(
+                action,
+                referent=SCOPE,
+                initiator=OBSERVATORY.name,
+                source=LOGBOOK,
+            ),
+        ),
+    )
+    notice = Source(NOTICE, SourceKind.DOCUMENT, authority=2)
+
+    return replace(
+        pack,
+        behaviour=replace(behaviour, intents=(*behaviour.intents, intent)),
+        dialogue=replace(
+            pack.dialogue, sources=(*pack.dialogue.sources, notice)
+        ),
+    )
+
+
+def asking_only(pack: Pack, relation: str) -> Pack:
+    """The pack with no question asking any other relation of a telescope."""
+
+    (telescope,) = (block for block in pack.types if block.name == TELESCOPE)
+    others = [
+        other
+        for other, rel in telescope.relations.items()
+        if rel.askable and other != relation
+    ]
+
+    return _unasked(pack, *others)
+
+
+# A telescope's magnification may be contested: from one version, to its two
+# other values. Load it asking one relation, as `MAGNIFICATION_ASKED` does.
+CONTESTABLE = _contestable(SYNTHETIC_PACK, REFOCUS_TELESCOPE)
+# A telescope's focal length may be contested, but a step from 600 mm reaches
+# only 700 mm. Write it with `focal_length_writer`.
+CONTESTABLE_FOCAL_LENGTH = _contestable(_with_focal_length(), REFIT_TELESCOPE)
+# A telescope's serial may be contested, to two of five, after top-ups too.
+# Write it with `Writer(CONTESTABLE_SERIAL_PACK)`, naming each serial.
+CONTESTABLE_SERIAL_PACK = load(_contestable(_with_serial(), RENUMBER_TELESCOPE))
 
 
 class Writer:
@@ -331,12 +391,10 @@ class Writer:
         return outcome
 
 
-def focal_length_writer() -> Writer:
-    """A writer of `FOCAL_LENGTH_PACK`, installing each telescope at 600 mm."""
+def focal_length_writer(pack: LoadedPack = FOCAL_LENGTH_PACK) -> Writer:
+    """A writer of a focal length pack, installing each telescope at 600 mm."""
 
-    return Writer(
-        FOCAL_LENGTH_PACK, installs_with={FOCAL_LENGTH: FOCAL_LENGTHS.at(0)}
-    )
+    return Writer(pack, installs_with={FOCAL_LENGTH: FOCAL_LENGTHS.at(0)})
 
 
 def focal_length_backbone(*refits: int) -> tuple[Log, NodeId]:
@@ -394,5 +452,48 @@ def one_version_backbone() -> tuple[Log, NodeId]:
     scope = writer.install(1, magnification=LOW)
     writer.attach(scope, 2)
     writer.repair(scope, 3)
+
+    return writer.log, scope
+
+
+# Only a telescope's magnification is asked, so it is every target.
+MAGNIFICATION_ASKED = load(asking_only(CONTESTABLE, MAGNIFICATION))
+
+
+def magnification_backbone(
+    *, read_in: int | None = None, retired: bool = False, last: int = 5
+) -> tuple[Log, NodeId]:
+    """A telescope set to low in session 1, then sessions up to the last.
+
+    Under `MAGNIFICATION_ASKED`. Another telescope is read in each later
+    session, the last too, so its magnification is no target. The first may
+    be read in one of them, and then retired there.
+    """
+
+    writer = Writer(MAGNIFICATION_ASKED)
+    scope = writer.install(1, magnification=LOW)
+    other = writer.install(1, SOUTH)
+    for session in range(2, last + 1):
+        writer.read(other, session)
+        if session == read_in:
+            writer.read(scope, session)
+            if retired:
+                writer.retire(scope, session)
+
+    return writer.log, scope
+
+
+def serial_left_to_contest() -> tuple[Log, NodeId]:
+    """A telescope at S1 beside one holding S5, then five sessions.
+
+    Under `CONTESTABLE_SERIAL_PACK`. The other telescope is read in each of
+    them, so its serial is no target.
+    """
+
+    writer = Writer(CONTESTABLE_SERIAL_PACK)
+    scope = writer.install(1, NORTH, serial=SERIALS[0])
+    other = writer.install(1, SOUTH, serial=SERIALS[-1])
+    for session in range(2, 7):
+        writer.read(other, session)
 
     return writer.log, scope

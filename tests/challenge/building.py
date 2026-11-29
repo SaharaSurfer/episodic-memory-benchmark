@@ -8,7 +8,15 @@ from mbench.challenge.construction import (
 )
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, parse_config
-from mbench.core.records.log import Log
+from mbench.core.folds.graph import Pair
+from mbench.core.records.log import (
+    CONTEST,
+    Disclosure,
+    InitEvent,
+    Log,
+    MutateEvent,
+    Record,
+)
 from mbench.packs.spec import LoadedPack
 from tests.benchmark_config import SMALL
 from tests.challenge.writer import CONDITION_UNASKED, PACK
@@ -95,3 +103,28 @@ def built_unless_placement_ran_out(
         return None
 
     return outcome
+
+
+def touches(record: Record, pair: Pair) -> bool:
+    """Whether the record writes or discloses the pair."""
+
+    entity, relation = pair
+    match record:
+        case InitEvent(new_id=written) | MutateEvent(referent=written):
+            return written == entity and relation in record.writes
+        case Disclosure():
+            return (record.entity, record.relation) == pair
+
+    return False
+
+
+def contests(challenge: Challenge, pair: Pair) -> list[int]:
+    """Where in the merged log a CONTEST event writes the pair."""
+
+    return [
+        index
+        for index, record in enumerate(challenge.merged_log.records)
+        if isinstance(record, MutateEvent)
+        and record.action_type == CONTEST
+        and touches(record, pair)
+    ]
