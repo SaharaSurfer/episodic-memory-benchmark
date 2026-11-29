@@ -248,6 +248,7 @@ def test_pairs_with_no_room_for_the_cells_versions_are_refused() -> None:
         no_injection=0,
         stratum=None,
         span=None,
+        dated_position=None,
     )
 
 

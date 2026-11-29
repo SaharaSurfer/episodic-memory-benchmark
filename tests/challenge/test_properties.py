@@ -21,6 +21,7 @@ from mbench.challenge.construction import (
     SlotPoint,
     construct_challenge,
 )
+from mbench.challenge.draw import DatedPosition, dated_position
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, Cell
 from mbench.core.dates import (
@@ -109,7 +110,6 @@ from tests.scenario.scripted import SEEDS, UNIFORM_TIERS
 # value removes it here; the one that empties this deletes it, its guard and
 # construction's refusal together.
 NOT_BUILT: Mapping[str, tuple[object, ...]] = {
-    "mode": (Mode.DATED,),
     "hops": (1,),
 }
 
@@ -649,8 +649,49 @@ def the_target_spec_holds_no_field_of_the_evaluation_key(case: Case) -> None:
         # A tuple's items each on their own, as the spec could hold just one.
         parts = (value, *value) if isinstance(value, tuple) else (value,)
 
+        # A field left None says nothing, so holding None gives nothing away.
         for part in parts:
-            assert (type(part), part) not in held, (field.name, part)
+            if part is not None:
+                assert (type(part), part) not in held, (field.name, part)
+
+
+def the_cue_picks_out_exactly_the_session_of_the_version_asked(
+    case: Case,
+) -> None:
+    cue = case.challenge.target_spec.cue
+    if case.spec.mode is not Mode.DATED:
+        assert cue is None
+        return
+
+    assert cue is not None
+    sessions = case.challenge.merged_log.sessions
+    (named,) = [
+        index for index, row in sessions.items() if row.date == cue.date
+    ]
+
+    # Under absent, the source lure's pair holds the version asked.
+    graph = case.challenge.g_noisy
+    chain = graph.update_chain(_held_pair(case))
+    written = [
+        index
+        for index, node in enumerate(chain)
+        if graph.occurred_in(node.id) == named
+    ]
+
+    # A pair takes one write a session, but a conflict writes its two halves
+    # in one, ending the chain; they stand together as its last version.
+    report = case.challenge.report
+    if case.spec.status is Status.CONFLICTING:
+        assert written == [len(chain) - 2, len(chain) - 1]
+        assert report.dated_position is DatedPosition.LAST
+    else:
+        (asked,) = written
+        assert report.dated_position is dated_position(
+            asked, case.spec.versions
+        )
+
+    if case.spec.status is not Status.ABSENT:
+        assert named in case.challenge.evaluation_key.evidence
 
 
 def _zones(mine: AnchorValues, theirs: AnchorValues) -> list[Zone] | None:
@@ -845,6 +886,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_dates_meet_every_constraint,
     every_read_discloses_its_pairs_current_value,
     the_target_spec_holds_no_field_of_the_evaluation_key,
+    the_cue_picks_out_exactly_the_session_of_the_version_asked,
     no_two_entities_share_a_scoped_identifier_in_its_scope,
     the_key_lists_exactly_the_cells_lures,
     a_lookalike_is_a_lure_just_when_it_holds_none_of_the_pairs_values,
@@ -907,7 +949,8 @@ SWEPT_SYNTHETIC: tuple[Cell, ...] = tuple(
 
 
 @given(seed=SEEDS, cell=st.sampled_from(SWEPT_SYNTHETIC), task_seed=SEEDS)
-@settings(max_examples=15, deadline=None)
+# Twice the 15 the latest cells had alone, now dated cells share them.
+@settings(max_examples=30, deadline=None)
 def test_every_property_holds_on_synthetic_backbones(
     seed: int, cell: Cell, task_seed: int
 ) -> None:
@@ -1111,9 +1154,9 @@ class Injected:
 # a camera's INIT that touches the entity but not the pair. The next tops
 # up a pair beside its lure, whose values the top-up must keep off. The next
 # inject lures: the cell's two where the backbone made none, after a top-up,
-# beside a backbone lure, and under absent. The last three inject lures with
+# beside a backbone lure, and under absent. The next three inject lures with
 # forced tails: a camera each, a drawn decision each after a top-up, and a
-# repair then its return.
+# repair then its return. The last three are asked dated.
 INJECTED: tuple[Injected, ...] = (
     Injected(_repaired, CONDITION_UNASKED, TWO_VERSIONS),
     Injected(_read_later, CONDITION_UNASKED, TWO_VERSIONS),
@@ -1190,6 +1233,24 @@ INJECTED: tuple[Injected, ...] = (
         REPAIRED_AFTER_INSTALL,
         replace(ONE_VERSION, lures=1),
     ),
+    # Asked dated: a version topped up, a conflict's session, and the
+    # source lure's version under absent.
+    Injected(
+        _refitted_to_700,
+        FOCAL_LENGTH_PACK,
+        replace(FOUR_VERSIONS, mode=Mode.DATED),
+        may_run_out=True,
+    ),
+    Injected(
+        _contested_after_a_read,
+        MAGNIFICATION_ASKED,
+        replace(ONE_VERSION, mode=Mode.DATED, status=Status.CONFLICTING),
+    ),
+    Injected(
+        _lures_topped_up,
+        LOOKALIKE_PACK,
+        replace(TWO_VERSIONS, mode=Mode.DATED, lures=1, status=Status.ABSENT),
+    ),
 )
 INJECTED_SEEDS = range(10)
 
@@ -1198,7 +1259,7 @@ INJECTED_SEEDS = range(10)
     "injected",
     INJECTED,
     ids=lambda case: (
-        f"{case.backbone.__name__}-{case.spec.status}"
+        f"{case.backbone.__name__}-{case.spec.status}-{case.spec.mode}"
         f"-v{case.spec.versions}-l{case.spec.lures}"
     ),
 )

@@ -35,6 +35,9 @@ class TargetFailure(StrEnum):
     # Under absent, every near edit of the named entity's anchor names an
     # entity or has a lookalike that is no counted lure.
     NO_LEGAL_PERTURBATION = auto()
+    # Under dated mode, no form of the cue picks out exactly the session of
+    # the version asked.
+    NO_CUE_FORM = auto()
 
 
 class NearEditFailure(StrEnum):

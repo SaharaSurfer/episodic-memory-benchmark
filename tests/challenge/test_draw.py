@@ -1,10 +1,15 @@
 from collections import Counter
 from random import Random
 
+import pytest
+
 from mbench.challenge.draw import (
+    DatedPosition,
     EvidencePosition,
+    dated_position,
     position_of,
     stratified_order,
+    version_asked,
 )
 
 FIRST = EvidencePosition.FIRST
@@ -96,3 +101,44 @@ def test_thirds_of_a_scenario_not_divisible_by_three_cover_it() -> None:
     positions = [position_of(session, sessions=8) for session in range(1, 9)]
 
     assert positions == [FIRST] * 3 + [MIDDLE] * 2 + [LAST] * 3
+
+
+@pytest.mark.parametrize(
+    ("versions", "positions"),
+    [
+        (4, ["first", "middle", "middle", "last"]),
+        (2, ["first", "last"]),
+        # The one version is the latest, as the latest mode asks it.
+        (1, ["last"]),
+    ],
+)
+def test_each_version_on_a_chain_has_its_dated_position(
+    versions: int, positions: list[str]
+) -> None:
+    assert [dated_position(index, versions) for index in range(versions)] == [
+        DatedPosition(position) for position in positions
+    ]
+
+
+@pytest.mark.parametrize("versions", [1, 2, 4])
+def test_the_version_asked_is_any_version_on_the_chain(versions: int) -> None:
+    asked = {version_asked(versions, Random(seed)) for seed in range(200)}
+
+    assert asked == set(range(versions))
+
+
+def test_the_version_asked_is_drawn_by_position_not_by_index() -> None:
+    draws = 3000
+    indices = Counter(version_asked(4, Random(seed)) for seed in range(draws))
+    positions: Counter[DatedPosition] = Counter()
+    for index, count in indices.items():
+        positions[dated_position(index, 4)] += count
+
+    # A third each. Uniform over the four indices would give the middle a
+    # half and the first and the last a quarter each.
+    assert all(
+        0.30 <= positions[position] / draws <= 0.37
+        for position in DatedPosition
+    )
+    # The middle is either inner version, half the time each.
+    assert 0.4 <= indices[1] / (indices[1] + indices[2]) <= 0.6

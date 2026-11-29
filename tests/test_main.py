@@ -249,10 +249,10 @@ def test_the_seed_option_is_the_batchs_seed(
             "versions=3",
             "error: versions = 3 is not a level of the grid (1, 2, 4)\n",
         ),
-        # Breaks when dated mode is built: name another unbuilt level then.
+        # Breaks when hops 1 is built: name another unbuilt level then.
         (
-            "mode=dated",
-            "error: challenge construction: mode = dated is not built yet\n",
+            "hops=1",
+            "error: challenge construction: hops = 1 is not built yet\n",
         ),
     ],
     ids=["not_a_grid_level", "not_built_yet"],

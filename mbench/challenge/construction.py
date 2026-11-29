@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
+from random import Random
 
 from mbench.challenge._absence import Absence as Absence
 from mbench.challenge._absence import FalseAnchorRelation as FalseAnchorRelation
@@ -33,10 +34,13 @@ from mbench.challenge._targets import LookalikeOrigin as LookalikeOrigin
 from mbench.challenge._targets import candidates as candidates
 from mbench.challenge._targets import kept as kept
 from mbench.challenge._targets import noisy_lookalikes
+from mbench.challenge.cue import DatedCue, drawn_cue
 from mbench.challenge.draw import (
     EvidencePosition,
+    dated_position,
     position_of,
     stratified_order,
+    version_asked,
 )
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig
@@ -76,6 +80,8 @@ class TargetSpec:
     """What question formulation reads, and nothing it could infer gold from."""
 
     selector: Selector
+    # Under dated mode, the time the question gives; None under latest.
+    cue: DatedCue | None
 
 
 @dataclass(frozen=True)
@@ -142,6 +148,8 @@ def construct_challenge(
     # Sessions are numbered from 1, so the highest is the scenario's length.
     sessions = max(base.sessions, default=0)
     perturbation = fork_stream(task_seed, "perturbation")
+    # Drawn before placement, by position, so dated position is balanced.
+    asked = _version_asked(spec, fork_stream(task_seed, "version asked"))
     order = stratified_order(
         drawable,
         lambda target: (target.holder.type, target.holder.relation),
@@ -162,7 +170,7 @@ def construct_challenge(
         injections, merged = placed.injections, placed.merged
 
         g_noisy = fold_trace(merged.log.records, pack)
-        gold = _gold(target, g_noisy, spec)
+        gold = _gold(target, g_noisy, spec, asked)
         lookalikes = noisy_lookalikes(target, merged.log, g_noisy, pack)
 
         # Under absent, the history stays the answerable one's, and only
@@ -189,8 +197,20 @@ def construct_challenge(
             fork_stream(task_seed, "dates"),
         )
 
+        # Drawn on the finished, dated history, so it is checked once. Under
+        # absent, it names the session of the source lure's version asked.
+        cue = None
+        if spec.mode is Mode.DATED:
+            (asked_in,) = {g_noisy.occurred_in(node.id) for node in gold}
+            cue = drawn_cue(dated_log, asked_in, fork_stream(task_seed, "cue"))
+            if cue is None:
+                recorder.target_given_up(TargetFailure.NO_CUE_FORM)
+                continue
+
         return Challenge(
-            target_spec=TargetSpec(_selector(target, g_noisy, pack, absent)),
+            target_spec=TargetSpec(
+                _selector(target, g_noisy, pack, absent), cue
+            ),
             evaluation_key=_evaluation_key(gold, g_noisy, lookalikes, absent),
             injection_log=injections,
             merged_log=dated_log,
@@ -205,6 +225,7 @@ def construct_challenge(
                     _unfinished_arcs(injections, pack),
                     g_noisy,
                     dated_log,
+                    dated_position(asked, spec.versions),
                 )
             ),
         )
@@ -297,10 +318,7 @@ def _drawn_position(
 def _refuse_unbuilt(spec: ChallengeSpec) -> None:
     """Raise, naming the axis, for a cell construction can't build yet."""
 
-    unbuilt = (
-        ("mode", spec.mode, spec.mode is not Mode.LATEST),
-        ("hops", spec.hops, spec.hops > 0),
-    )
+    unbuilt = (("hops", spec.hops, spec.hops > 0),)
 
     for axis, value, refused in unbuilt:
         if refused:
@@ -326,19 +344,37 @@ def _selector(
     return Selector(Anchor(target.named_type, values), target.holder.relation)
 
 
+def _version_asked(spec: ChallengeSpec, stream: Random) -> int:
+    """The index on the pair's chain of the version the question asks."""
+
+    # Latest mode asks the last. A conflict is always the chain's last
+    # version, so a dated cue under conflicting names its session, and the
+    # last before it stands in for it.
+    if spec.mode is Mode.LATEST or spec.status is Status.CONFLICTING:
+        return spec.versions - 1
+
+    return version_asked(spec.versions, stream)
+
+
 def _gold(
-    target: Candidate, g_noisy: Graph, spec: ChallengeSpec
+    target: Candidate, g_noisy: Graph, spec: ChallengeSpec, asked: int
 ) -> frozenset[ValueNode]:
-    """The pair's latest value nodes, which the question asks for."""
+    """The value nodes the question asks for: the version asked's."""
 
     # Read off G_noisy, not the candidate's backbone chain, which injected
     # writes on the pair would leave behind.
-    gold = g_noisy.latest((target.holder.entity, target.holder.relation))
+    pair = (target.holder.entity, target.holder.relation)
 
-    # The conflict's two, in one session; else the one latest version.
-    assert len(gold) == (2 if spec.status is Status.CONFLICTING else 1), gold
+    # The conflict's two, in one session, which end the chain.
+    if spec.status is Status.CONFLICTING:
+        gold = g_noisy.latest(pair)
+        assert len(gold) == 2, gold
+        return gold
 
-    return gold
+    chain = g_noisy.update_chain(pair)
+    assert len(chain) == spec.versions, chain
+
+    return frozenset({chain[asked]})
 
 
 def _evaluation_key(

@@ -7,7 +7,7 @@ from mbench.challenge.construction import (
     FilterReason,
     Stratum,
 )
-from mbench.challenge.draw import EvidencePosition
+from mbench.challenge.draw import DatedPosition, EvidencePosition
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.challenge_report import (
     CellBlock,
@@ -63,6 +63,7 @@ def _built(candidates: int, no_injection: int) -> ConstructionReport:
         no_injection=no_injection,
         stratum=STRATUM,
         span=30,
+        dated_position=DatedPosition.LAST,
     )
 
 
@@ -73,6 +74,7 @@ def _failed(candidates: int, **refusals: int) -> ConstructionReport:
         no_injection=0,
         stratum=None,
         span=None,
+        dated_position=None,
     )
 
 

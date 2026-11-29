@@ -13,7 +13,7 @@ from mbench.challenge._targets import (
     Lookalike,
     written_pairs,
 )
-from mbench.challenge.draw import EvidencePosition, position_of
+from mbench.challenge.draw import DatedPosition, EvidencePosition, position_of
 from mbench.core.folds.graph import Graph, Pair, ValueNode
 from mbench.core.records.commands import ReadCommand
 from mbench.core.records.frozen import freeze_fields
@@ -53,6 +53,9 @@ class ConstructionReport:
     # The days from the first session's date to the last's; None if nothing
     # was built.
     span: int | None
+    # Where on the chain the built challenge's version asked is: the last
+    # under latest; None if nothing was built.
+    dated_position: DatedPosition | None
     # Per injected command, in placement order, the intent step it mirrored
     # (a status conflict's two, one per move), numbered as the injection's
     # own instance.
@@ -105,6 +108,7 @@ class Built:
     unfinished_arcs: tuple[IntentStep, ...]
     g_noisy: Graph
     dated_log: Log
+    dated_position: DatedPosition
 
 
 class _GivenUp(NamedTuple):
@@ -203,6 +207,7 @@ class Recorder:
             no_injection=self._no_injection,
             stratum=None if built is None else _stratum(built),
             span=None if built is None else span(built.dated_log),
+            dated_position=None if built is None else built.dated_position,
             mirrored=() if built is None else _mirrored(built),
             used_slots={} if built is None else _used_slots(built),
             unfinished_arcs=() if built is None else built.unfinished_arcs,

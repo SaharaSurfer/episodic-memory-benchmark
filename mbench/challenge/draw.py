@@ -55,3 +55,40 @@ def stratified_order[T, R: Hashable](
         drawn = stream.choice(in_stratum)
         left.remove(drawn)
         yield drawn
+
+
+class DatedPosition(StrEnum):
+    """Where on the pair's chain the version asked is."""
+
+    FIRST = auto()
+    # Any version between the first and the last.
+    MIDDLE = auto()
+    LAST = auto()
+
+
+def dated_position(index: int, versions: int) -> DatedPosition:
+    """The position of the version at the index on a chain of `versions`."""
+
+    # Read last first, so the one version of a single-version chain is the
+    # latest, as the latest mode asks it.
+    if index == versions - 1:
+        return DatedPosition.LAST
+    if index == 0:
+        return DatedPosition.FIRST
+    return DatedPosition.MIDDLE
+
+
+def version_asked(versions: int, stream: Random) -> int:
+    """The index of a version drawn by position, then within its position."""
+
+    by_position: dict[DatedPosition, list[int]] = {}
+    for index in range(versions):
+        by_position.setdefault(dated_position(index, versions), []).append(
+            index
+        )
+
+    # Each position the chain has is equally likely, whatever its length:
+    # the middle at four versions is either inner one.
+    drawn = stream.choice(list(by_position))
+
+    return stream.choice(by_position[drawn])
