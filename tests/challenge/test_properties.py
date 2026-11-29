@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from functools import cache
 from itertools import combinations, pairwise
+from typing import cast
 
 import pytest
 from hypothesis import assume, given, settings
@@ -12,6 +13,8 @@ from hypothesis import strategies as st
 
 from mbench.challenge.construction import (
     Challenge,
+    FalseAnchorRelation,
+    LureRelation,
     NoCandidateLeft,
     SlotPoint,
     construct_challenge,
@@ -44,7 +47,12 @@ from mbench.core.records.log import (
 )
 from mbench.core.step_groups import boundaries
 from mbench.core.values.contested import Contested
-from mbench.core.values.protocol import UniquenessScope, ValueClass
+from mbench.core.values.protocol import (
+    UniquenessScope,
+    ValueClass,
+    Zone,
+    ZonedValueClass,
+)
 from mbench.packs.finance import PACK as FINANCE_PACK
 from mbench.packs.loader import load
 from mbench.packs.spec import (
@@ -93,7 +101,6 @@ from tests.scenario.scripted import SEEDS, UNIFORM_TIERS
 # construction's refusal together.
 NOT_BUILT: Mapping[str, tuple[object, ...]] = {
     "mode": (Mode.DATED,),
-    "status": (Status.ABSENT,),
     "hops": (1,),
 }
 
@@ -128,6 +135,10 @@ SWEPT: tuple[Cell, ...] = tuple(
 FINANCE_KEYS = (0, 1, 2)
 
 
+# An entity's anchor: each part's value.
+type AnchorValues = dict[str, ValueClass]
+
+
 @dataclass(frozen=True)
 class Case:
     """One built challenge and what it was built from."""
@@ -155,24 +166,44 @@ def _reachable(value: object) -> Iterator[object]:
             yield from _reachable(item)
 
 
+def _anchors_of_type(
+    case: Case, entity_type: str
+) -> dict[NodeId, AnchorValues]:
+    """Each entity of the type in G_noisy, with its anchor's values."""
+
+    graph = case.challenge.g_noisy
+    parts = case.pack.entity_types[entity_type].anchor
+
+    return {
+        entity.id: {
+            part: chain[-1].value
+            for part in parts
+            if (chain := graph.update_chain((entity.id, part)))
+        }
+        for entity in graph.entity_nodes()
+        if entity.type == entity_type
+    }
+
+
 def _held_pair(case: Case) -> Pair:
-    """The pair the target spec asks about, found on G_noisy by its anchor."""
+    """The pair the target spec asks about, found on G_noisy by its anchor.
+
+    Under absent, the source lure's: the pair asked about before the re-bind.
+    """
 
     selector = case.challenge.target_spec.selector
+    absence = case.challenge.evaluation_key.absence
+    if absence is not None:
+        return absence.source_lure, selector.relation
+
     anchor = selector.anchor
-    graph = case.challenge.g_noisy
-    parts = case.pack.entity_types[anchor.type].anchor
+    asked = dict(anchor.values)
 
     # At hops 0 the entity named holds the pair.
     (named,) = (
-        entity.id
-        for entity in graph.entity_nodes()
-        if entity.type == anchor.type
-        and all(
-            (chain := graph.update_chain((entity.id, part)))
-            and chain[-1].value == anchor.values[part]
-            for part in parts
-        )
+        entity
+        for entity, theirs in _anchors_of_type(case, anchor.type).items()
+        if theirs == asked
     )
 
     return named, selector.relation
@@ -514,6 +545,73 @@ def the_target_spec_holds_no_field_of_the_evaluation_key(case: Case) -> None:
             assert (type(part), part) not in held, (field.name, part)
 
 
+def _zones(mine: AnchorValues, theirs: AnchorValues) -> list[Zone] | None:
+    """Each anchor part's zone, seen from the first; None if parts differ."""
+
+    if mine.keys() != theirs.keys():
+        return None
+
+    return [
+        cast(ZonedValueClass, value).zone(cast(ZonedValueClass, theirs[part]))
+        for part, value in mine.items()
+    ]
+
+
+def _near(zones: list[Zone]) -> bool:
+    """Whether the zones put one anchor in the other's near zone."""
+
+    return zones.count(Zone.NEAR) == 1 and zones.count(Zone.SAME) == (
+        len(zones) - 1
+    )
+
+
+def _relation(
+    false_anchor: AnchorValues, lure: AnchorValues
+) -> FalseAnchorRelation:
+    """How the lure's anchor stands to the false anchor, from their zones."""
+
+    zones = _zones(false_anchor, lure)
+    assert zones is not None
+    if _near(zones):
+        return FalseAnchorRelation.NEAR
+    if len(zones) - zones.count(Zone.SAME) == 2:
+        return FalseAnchorRelation.TWO_PARTS
+
+    return FalseAnchorRelation.FAR
+
+
+def an_absent_question_names_no_entity_and_no_uncounted_lookalike(
+    case: Case,
+) -> None:
+    key = case.challenge.evaluation_key
+    if case.spec.status is not Status.ABSENT:
+        assert key.absence is None
+        return
+
+    absence = key.absence
+    assert absence is not None
+    assert key.gold is None
+    assert key.evidence == ()
+    anchor = case.challenge.target_spec.selector.anchor
+    asked = dict(anchor.values)
+    of_type = _anchors_of_type(case, anchor.type)
+    lures = [lookalike.entity for lookalike in key.lookalikes if lookalike.lure]
+    edit = absence.edit
+
+    # One near edit of the source lure's anchor.
+    assert asked == {**of_type[absence.source_lure], edit.part: edit.value}
+    for entity, theirs in of_type.items():
+        zones = _zones(asked, theirs)
+        if zones is None:
+            continue
+        assert zones.count(Zone.SAME) < len(zones), entity
+        if _near(zones):
+            assert entity == absence.source_lure or entity in lures, entity
+    assert absence.lure_relations == tuple(
+        LureRelation(lure, _relation(asked, of_type[lure])) for lure in lures
+    )
+
+
 def the_key_lists_exactly_the_cells_lures(case: Case) -> None:
     lookalikes = case.challenge.evaluation_key.lookalikes
 
@@ -607,6 +705,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     no_two_entities_share_a_scoped_identifier_in_its_scope,
     the_key_lists_exactly_the_cells_lures,
     a_lookalike_is_a_lure_just_when_it_holds_none_of_the_pairs_values,
+    an_absent_question_names_no_entity_and_no_uncounted_lookalike,
 )
 
 
@@ -642,15 +741,17 @@ def _check(
         check(case)
 
 
-# The synthetic pack's owner states every act that changes a value, and a
-# telescope's status has one unstated move to a status it never held, so no
-# conflict builds on it; and no two of its mount codes look alike, so it has
-# no lure. The hand-written backbones hold both to the properties, and the
-# finance sweep conflicting cells too: none of its backbones has made a lure.
+# The synthetic pack builds answerable cells without lures only. Its owner
+# states every act that changes a value, and a telescope's status has one
+# unstated move to a status it never held, so no conflict builds on it. No
+# two of its mount codes look alike, so it has no lure and no anchor an
+# absent question could be re-bound to. The hand-written backbones hold the
+# other cells to the properties. So does the finance sweep for conflicting
+# and absent cells, but none of its backbones has made a lure.
 SWEPT_SYNTHETIC: tuple[Cell, ...] = tuple(
     cell
     for cell in SWEPT
-    if cell.spec.status is not Status.CONFLICTING and cell.spec.lures == 0
+    if cell.spec.status is Status.ANSWERABLE and cell.spec.lures == 0
 )
 
 
@@ -874,12 +975,19 @@ INJECTED: tuple[Injected, ...] = (
         replace(ONE_VERSION, status=Status.CONFLICTING),
     ),
     Injected(_lures_topped_up, LOOKALIKE_PACK, replace(TWO_VERSIONS, lures=1)),
+    Injected(
+        _lures_topped_up,
+        LOOKALIKE_PACK,
+        replace(TWO_VERSIONS, lures=1, status=Status.ABSENT),
+    ),
 )
 INJECTED_SEEDS = range(10)
 
 
 @pytest.mark.parametrize(
-    "injected", INJECTED, ids=lambda case: case.backbone.__name__
+    "injected",
+    INJECTED,
+    ids=lambda case: f"{case.backbone.__name__}-{case.spec.status}",
 )
 def test_every_property_holds_on_hand_written_backbones_injected_into(
     injected: Injected,

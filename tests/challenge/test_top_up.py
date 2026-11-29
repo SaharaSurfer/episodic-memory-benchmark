@@ -219,6 +219,7 @@ def test_the_injected_action_type_is_the_one_found_for_the_write() -> None:
             continue
         command = _command(challenge)
         gold = challenge.evaluation_key.gold
+        assert gold is not None
         assert not isinstance(gold, frozenset)
 
         assert command.action_type == found[gold]

@@ -22,3 +22,11 @@ class PlacementRefusal(StrEnum):
     DOWNSTREAM_REPLAY = auto()
     # The merged log's sessions could no longer be dated to meet its bounds.
     DATE_INFEASIBLE = auto()
+
+
+class TargetFailure(StrEnum):
+    """Why a drawn target was given up after placement, for the next one."""
+
+    # Under absent, every near edit of the named entity's anchor names an
+    # entity or has a lookalike that is no counted lure.
+    NO_LEGAL_PERTURBATION = auto()

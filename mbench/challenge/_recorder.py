@@ -1,12 +1,12 @@
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import NamedTuple
 
 from mbench.challenge._dates import span
 from mbench.challenge._merge import Injection, SlotKind
-from mbench.challenge._refusals import PlacementRefusal
+from mbench.challenge._refusals import PlacementRefusal, TargetFailure
 from mbench.challenge._targets import (
     Candidate,
     FilterReason,
@@ -102,6 +102,13 @@ class Built:
     dated_log: Log
 
 
+class _GivenUp(NamedTuple):
+    """A target given up: its retry's index, and the candidates tried then."""
+
+    retry: int
+    tried: int
+
+
 class Recorder:
     """What one call of challenge construction was told happened."""
 
@@ -114,6 +121,7 @@ class Recorder:
         self._retries: list[Retry] = []
         self._placement_refusals: Counter[PlacementRefusal] = Counter()
         self._read_windows: list[ReadWindows] = []
+        self._given_up: list[_GivenUp] = []
 
     def judged(self, reason: FilterReason | None) -> None:
         """A candidate the filter judged: refused for the reason, or kept."""
@@ -131,6 +139,16 @@ class Recorder:
                 holder.read_windows,
             )
         )
+
+    def target_given_up(self, reason: TargetFailure) -> None:
+        """The last candidate tried given up; the next one drawn retries it."""
+
+        # One window record is made per candidate tried.
+        self._given_up.append(
+            _GivenUp(len(self._retries), len(self._read_windows))
+        )
+        # Failed until the next candidate is built, which only freezing knows.
+        self.retried(Level.TARGET, reason, Outcome.FAILED, changes_content=True)
 
     def needs_no_injection(self) -> None:
         """A kept candidate that meets the cell with nothing injected."""
@@ -181,12 +199,28 @@ class Recorder:
             mirrored=() if built is None else _mirrored(built),
             used_slots={} if built is None else _used_slots(built),
             unfinished_arcs=() if built is None else built.unfinished_arcs,
-            retries=tuple(self._retries),
+            retries=self._settled_retries(any_built=built is not None),
             placement_refusals=Counter(self._placement_refusals),
             read_windows=tuple(self._read_windows),
             read_gaps=() if built is None else _read_gaps(built),
             lookalikes=() if built is None else built.target.lookalikes,
         )
+
+    def _settled_retries(self, *, any_built: bool) -> tuple[Retry, ...]:
+        """The retries, each given-up target's settled by the next candidate."""
+
+        retries = list(self._retries)
+        tried = len(self._read_windows)
+
+        # The last candidate tried is the one built, if any was, so only a
+        # target given up just before it was retried with success.
+        for given_up in self._given_up:
+            if any_built and given_up.tried == tried - 1:
+                retries[given_up.retry] = replace(
+                    retries[given_up.retry], outcome=Outcome.SUCCEEDED
+                )
+
+        return tuple(retries)
 
 
 def _stratum(built: Built) -> Stratum:

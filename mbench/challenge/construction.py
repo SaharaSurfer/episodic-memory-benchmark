@@ -1,6 +1,12 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from mbench.challenge._absence import Absence as Absence
+from mbench.challenge._absence import FalseAnchorRelation as FalseAnchorRelation
+from mbench.challenge._absence import LureRelation as LureRelation
+from mbench.challenge._absence import absence
+from mbench.challenge._anchors import Edit as Edit
+from mbench.challenge._anchors import edited
 from mbench.challenge._dates import UndatableLog as UndatableLog
 from mbench.challenge._dates import dated
 from mbench.challenge._merge import Injection, merge
@@ -16,6 +22,7 @@ from mbench.challenge._recorder import ReadWindows as ReadWindows
 from mbench.challenge._recorder import Recorder as Recorder
 from mbench.challenge._recorder import Stratum as Stratum
 from mbench.challenge._refusals import PlacementRefusal as PlacementRefusal
+from mbench.challenge._refusals import TargetFailure as TargetFailure
 from mbench.challenge._targets import Candidate as Candidate
 from mbench.challenge._targets import FilterReason as FilterReason
 from mbench.challenge._targets import HeldPair as HeldPair
@@ -71,12 +78,16 @@ class TargetSpec:
 class EvaluationKey:
     """What evaluation reads: the answer, and the sessions that hold it."""
 
-    # One value; under conflicting, the set of the two contested.
-    gold: ValueClass | frozenset[ValueClass]
+    # One value; under conflicting, the set of the two contested; under
+    # absent, None.
+    gold: ValueClass | frozenset[ValueClass] | None
     # Every session a gold value node was written or re-said in, in order.
     evidence: tuple[int, ...]
-    # Every lookalike of the named entity, with its origin, by creation.
+    # Every lookalike of the named entity, with its origin, by creation;
+    # under absent, of the source lure.
     lookalikes: tuple[Lookalike, ...] = ()
+    # Under absent, what the question's named entity was re-bound from.
+    absence: Absence | None = None
 
 
 @dataclass(frozen=True)
@@ -131,6 +142,7 @@ def construct_challenge(
 
     # Sessions are numbered from 1, so the highest is the scenario's length.
     sessions = max(base.sessions, default=0)
+    perturbation = fork_stream(task_seed, "perturbation")
     order = stratified_order(
         drawable,
         lambda target: (target.holder.type, target.holder.relation),
@@ -151,6 +163,15 @@ def construct_challenge(
         g_noisy = fold_trace(merged.log.records, pack)
         gold = _gold(target, g_noisy, spec)
 
+        # Under absent, the history stays the answerable one's, and only
+        # the question is re-bound, if some edit of its anchor is legal.
+        absent = None
+        if spec.status is Status.ABSENT:
+            absent = absence(target, merged.log, g_noisy, pack, perturbation)
+            if absent is None:
+                recorder.target_given_up(TargetFailure.NO_LEGAL_PERTURBATION)
+                continue
+
         # Base and injected records are dated by one rule, once, on the
         # merged log.
         dated_log = dated(
@@ -162,8 +183,8 @@ def construct_challenge(
         )
 
         return Challenge(
-            target_spec=TargetSpec(_selector(target, g_noisy, pack)),
-            evaluation_key=_evaluation_key(target, gold, g_noisy, spec),
+            target_spec=TargetSpec(_selector(target, g_noisy, pack, absent)),
+            evaluation_key=_evaluation_key(target, gold, g_noisy, absent),
             injection_log=injections,
             merged_log=dated_log,
             origins=merged.origins,
@@ -244,7 +265,6 @@ def _refuse_unbuilt(spec: ChallengeSpec) -> None:
 
     unbuilt = (
         ("mode", spec.mode, spec.mode is not Mode.LATEST),
-        ("status", spec.status, spec.status is Status.ABSENT),
         ("hops", spec.hops, spec.hops > 0),
     )
 
@@ -253,14 +273,21 @@ def _refuse_unbuilt(spec: ChallengeSpec) -> None:
             raise NotImplementedError(f"{axis} = {value} is not built yet")
 
 
-def _selector(target: Candidate, graph: Graph, pack: LoadedPack) -> Selector:
-    """The named entity's anchor, read off the graph, and the relation asked."""
+def _selector(
+    target: Candidate,
+    graph: Graph,
+    pack: LoadedPack,
+    absent: Absence | None,
+) -> Selector:
+    """The anchor asked, read off the graph, and the relation asked."""
 
     # An anchor part is never extended, so its one value node is its value.
     values = {
         part: graph.update_chain((target.named, part))[-1].value
         for part in pack.entity_types[target.named_type].anchor
     }
+    if absent is not None:
+        values = dict(edited(values, absent.edit))
 
     return Selector(Anchor(target.named_type, values), target.holder.relation)
 
@@ -284,9 +311,16 @@ def _evaluation_key(
     target: Candidate,
     gold: frozenset[ValueNode],
     g_noisy: Graph,
-    spec: ChallengeSpec,
+    absent: Absence | None,
 ) -> EvaluationKey:
-    """Gold, its sessions, and the named entity's lookalikes."""
+    """Gold, its sessions, the named entity's lookalikes, and any absence."""
+
+    # Nothing injected is near the named entity yet, so its lookalikes are
+    # the backbone's, and every lure stays one: no write on the pair takes a
+    # lure's value. Under absent, the entity asked about doesn't exist, so
+    # nothing holds an answer.
+    if absent is not None:
+        return EvaluationKey(None, (), target.lookalikes, absent)
 
     sessions = {
         session
@@ -299,10 +333,8 @@ def _evaluation_key(
     evidence = tuple(sorted(sessions))
 
     values = frozenset(node.value for node in gold)
-    # Nothing injected is near the named entity yet, so its lookalikes are
-    # the backbone's, and every lure stays one: no write on the pair takes a
-    # lure's value.
-    if spec.status is Status.CONFLICTING:
+    # The conflict's two values; else the one latest version.
+    if len(values) > 1:
         return EvaluationKey(values, evidence, target.lookalikes)
     (value,) = values
 

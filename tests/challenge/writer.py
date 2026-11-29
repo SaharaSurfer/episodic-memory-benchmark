@@ -73,6 +73,7 @@ from tests.packs.base.values import (
     MountCode,
     NearMountCode,
     Serial,
+    WideMountCode,
 )
 
 PACK = load(SYNTHETIC_PACK)
@@ -234,11 +235,13 @@ def asking_only(pack: Pack, relation: str) -> Pack:
     return _unasked(pack, *others)
 
 
-def _near_mounts(pack: Pack) -> Pack:
+def _near_mounts(
+    pack: Pack, codes: type[NearMountCode] = NearMountCode
+) -> Pack:
     """The pack whose telescopes' mount codes have lookalikes."""
 
     def zoned(block: TypeBlock) -> TypeBlock:
-        relation = replace(block.relations[MOUNT_CODE], cls=NearMountCode)
+        relation = replace(block.relations[MOUNT_CODE], cls=codes)
 
         return replace(
             block, relations={**block.relations, MOUNT_CODE: relation}
@@ -247,7 +250,7 @@ def _near_mounts(pack: Pack) -> Pack:
     return with_init_sampler(
         INSTALL_TELESCOPE,
         MOUNT_CODE,
-        Choice(tuple(map(NearMountCode, sorted(NearMountCode.MEMBERS)))),
+        Choice(tuple(map(codes, sorted(codes.MEMBERS)))),
         _telescope_changed(pack, zoned),
     )
 
@@ -602,6 +605,13 @@ MAGNIFICATION_ASKED = load(asking_only(CONTESTABLE, MAGNIFICATION))
 # As `MAGNIFICATION_ASKED`, with the mount codes of `LOOKALIKE_PACK`.
 LOOKALIKE_MAGNIFICATION_ASKED = load(
     asking_only(_near_mounts(CONTESTABLE), MAGNIFICATION)
+)
+
+
+# As `LOOKALIKE_MAGNIFICATION_ASKED`, with the wider mount codes, so that
+# telescopes can crowd an anchor's every edit.
+WIDE_LOOKALIKE_PACK = load(
+    asking_only(_near_mounts(CONTESTABLE, WideMountCode), MAGNIFICATION)
 )
 
 

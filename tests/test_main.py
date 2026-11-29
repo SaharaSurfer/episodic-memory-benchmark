@@ -168,7 +168,7 @@ def test_the_catalogue_subcommand_prints_what_the_bare_command_does(
     assert capsys.readouterr().out == bare
 
 
-def test_the_challenge_command_builds_the_grids_first_cell_by_default(
+def test_the_challenge_command_builds_one_cell_per_status_by_default(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     config = str(write_config(tmp_path))
@@ -177,10 +177,14 @@ def test_the_challenge_command_builds_the_grids_first_cell_by_default(
 
     out = capsys.readouterr().out
     assert out.startswith("Pack 'finance', seed 0, 1 tasks per cell\n")
-    assert "Challenge report: 1 tasks in 1 cells\n" in out
-    assert (
-        "\nnum_sessions 8, versions 1, latest, lures 0, answerable, hops 0\n"
-    ) in out
+    assert "Challenge report: 3 tasks in 3 cells\n" in out
+    # The grid's first cell, at each status in the grid's order.
+    blocks = [
+        f"\nnum_sessions 8, versions 1, latest, lures 0, {status}, hops 0\n"
+        for status in ("answerable", "conflicting", "absent")
+    ]
+    at = [out.index(block) for block in blocks]
+    assert at == sorted(at)
 
 
 def test_options_choose_the_cells_the_tasks_and_the_seed(

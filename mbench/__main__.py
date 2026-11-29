@@ -1,6 +1,7 @@
 import sys
 from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -111,11 +112,15 @@ def _challenge(benchmark: Benchmark, options: Namespace) -> int:
 def _cells(
     options: Sequence[Mapping[str, str]] | None, grid: Grid
 ) -> list[Cell]:
-    """The cells the options name, or the grid's first cell for none."""
+    """The cells the options name, or one per status for none."""
 
     first = grid.cells()[0]
+    # The grid's first cell at each of its statuses, for a quick first run.
     if not options:
-        return [first]
+        return [
+            Cell(first.num_sessions, replace(first.spec, status=status))
+            for status in grid.status
+        ]
 
     cells = [_cell(levels, grid, first) for levels in options]
 
@@ -232,7 +237,7 @@ def _parser() -> ArgumentParser:
         help=(
             "a cell to build, repeatable; an axis not named takes the grid's"
             f" first level (axes: {', '.join(AXES)}; default: the grid's"
-            " first cell)"
+            " first cell at each status)"
         ),
     )
     challenge_parser.add_argument(

@@ -3,8 +3,9 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum, auto
 from itertools import combinations
-from typing import TYPE_CHECKING, NamedTuple, cast
+from typing import TYPE_CHECKING, NamedTuple
 
+from mbench.challenge._anchors import anchors, near_entities
 from mbench.challenge._merge import SlotPoint
 from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
@@ -29,7 +30,7 @@ from mbench.core.records.log import (
 )
 from mbench.core.step_groups import record_seqs
 from mbench.core.values.factory import Factory, FillRefusal
-from mbench.core.values.protocol import ValueClass, Zone, ZonedValueClass
+from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack, MutateAction
 
 # Imported for types alone: the recorder reads this module's reasons.
@@ -142,7 +143,7 @@ def candidates(
     starts_live = _starts_live(base, pack)
     reads = _reads(base)
     registry = fold_world(base.records, pack)
-    anchors = _anchors(base, g_base, pack)
+    by_type = anchors(base, g_base, pack)
 
     # The log's order is fixed before any draw, unlike the ids it allocated.
     for record in base.records:
@@ -151,7 +152,7 @@ def candidates(
 
         entity_type = pack.action_types[record.action_type].referent_type
         declared = pack.entity_types[entity_type]
-        near = _near_entities(record.new_id, anchors.get(entity_type, {}))
+        near = near_entities(record.new_id, by_type.get(entity_type, {}))
         for relation in declared.relations:
             chain = g_base.update_chain((record.new_id, relation))
             if not chain:
@@ -204,74 +205,6 @@ def candidates(
             )
 
     return tuple(listed)
-
-
-# Each entity's anchor, by creation: dicts keep their insertion order.
-type _Anchors = Mapping[NodeId, Mapping[str, ValueClass]]
-
-
-def _anchors(
-    base: Log, g_base: Graph, pack: LoadedPack
-) -> Mapping[str, _Anchors]:
-    """Per nameable type, each entity's anchor in G_base, by creation."""
-
-    anchors: dict[str, dict[NodeId, Mapping[str, ValueClass]]] = defaultdict(
-        dict
-    )
-
-    for record in base.records:
-        if not isinstance(record, InitEvent):
-            continue
-        entity_type = pack.action_types[record.action_type].referent_type
-        declared = pack.entity_types[entity_type]
-        # Only a type a question may name has zones, and lookalikes.
-        if not declared.nameable:
-            continue
-
-        # An anchor part is never extended, so its one value node is its
-        # value; a part G_base never shows makes the entity like no other.
-        values = {
-            part: chain[-1].value
-            for part in declared.anchor
-            if (chain := g_base.update_chain((record.new_id, part)))
-        }
-        anchors[entity_type][record.new_id] = values
-
-    return anchors
-
-
-def _near_entities(named: NodeId, anchors: _Anchors) -> tuple[NodeId, ...]:
-    """The entities in the named one's near zone, by creation."""
-
-    mine = anchors.get(named)
-    if mine is None:
-        return ()
-
-    return tuple(
-        other
-        for other, theirs in anchors.items()
-        if other != named and _in_near_zone(mine, theirs)
-    )
-
-
-def _in_near_zone(
-    mine: Mapping[str, ValueClass], theirs: Mapping[str, ValueClass]
-) -> bool:
-    """Whether the other anchor has one part near this one's, the rest same."""
-
-    if mine.keys() != theirs.keys():
-        return False
-
-    # A nameable type's anchor parts all have zones: the pack refuses one
-    # without at load.
-    zones = [
-        cast(ZonedValueClass, value).zone(cast(ZonedValueClass, theirs[part]))
-        for part, value in mine.items()
-    ]
-
-    return (
-        zones.count(Zone.NEAR) == 1 and zones.count(Zone.SAME) == len(zones) - 1
-    )
 
 
 def _lookalikes(

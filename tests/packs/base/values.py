@@ -77,6 +77,18 @@ class NearMountCode(MountCode):
 
 
 @dataclass(frozen=True)
+class WideMountCode(NearMountCode):
+    """A near mount code from a set wide enough to crowd an anchor's edits."""
+
+    tag: ClassVar[str] = "wide_mount_code"
+    # A1 looks like A2, B1 and C1; A2 like B2; B1 like B2 and C1; D8 and D9
+    # only like each other.
+    MEMBERS: ClassVar[frozenset[str]] = frozenset(
+        {"A1", "A2", "B1", "B2", "C1", "D8", "D9"}
+    )
+
+
+@dataclass(frozen=True)
 class LensKind(_Word):
     """How a telescope gathers light."""
 
@@ -165,6 +177,14 @@ A1 = NearMountCode("A1")
 A2 = NearMountCode("A2")
 B1 = NearMountCode("B1")
 C9 = NearMountCode("C9")
+# Which of these look alike: see WideMountCode.
+WIDE_A1 = WideMountCode("A1")
+WIDE_A2 = WideMountCode("A2")
+WIDE_B1 = WideMountCode("B1")
+WIDE_B2 = WideMountCode("B2")
+WIDE_C1 = WideMountCode("C1")
+WIDE_D8 = WideMountCode("D8")
+WIDE_D9 = WideMountCode("D9")
 REFRACTOR = LensKind("refractor")
 REFLECTOR = LensKind("reflector")
 SMALL = MirrorSize("small")
