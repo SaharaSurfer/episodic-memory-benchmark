@@ -178,6 +178,23 @@ class CameraModel(_Word):
 
 
 @dataclass(frozen=True)
+class NamedCameraModel(CameraModel, ZonedValueClass):
+    """A camera model a question may name a camera by: none looks alike."""
+
+    tag: ClassVar[str] = "named_camera_model"
+
+    def zone(self, other: Self) -> Zone:
+        """Same for one model, far for any other."""
+
+        return Zone.SAME if self == other else Zone.FAR
+
+    def near(self) -> Iterator[Self]:
+        """No model has a lookalike."""
+
+        return iter(())
+
+
+@dataclass(frozen=True)
 class Serial(_Word):
     """The serial number engraved on a telescope, none shared in a scenario."""
 
@@ -188,6 +205,8 @@ class Serial(_Word):
     )
 
 
+NAMED_PINHOLE = NamedCameraModel("pinhole")
+NAMED_REFLEX = NamedCameraModel("reflex")
 NORTH = MountCode("north")
 SOUTH = MountCode("south")
 EAST = MountCode("east")

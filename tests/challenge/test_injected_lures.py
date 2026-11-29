@@ -126,7 +126,7 @@ def test_two_lures_are_injected_where_the_backbone_made_none() -> None:
         # A1's two near edits, one per lure.
         assert {mounts[lure] for lure in lures} == {A2, B1}
         assert set(challenge.evaluation_key.lookalikes) == {
-            Lookalike(lure, LookalikeOrigin.INJECTED, lure=True)
+            Lookalike(lure, LookalikeOrigin.INJECTED, lure=True, end=lure)
             for lure in lures
         }
         assert challenge.report.lookalikes == (
@@ -162,7 +162,9 @@ def test_a_backbone_lure_and_an_injected_one_meet_two_lures() -> None:
         # may be made first.
         assert set(challenge.evaluation_key.lookalikes) == {
             backbone_lookalike(twin, lure=True),
-            Lookalike(injected, LookalikeOrigin.INJECTED, lure=True),
+            Lookalike(
+                injected, LookalikeOrigin.INJECTED, lure=True, end=injected
+            ),
         }
         assert not _magnifications(challenge.g_noisy, injected) & (
             _magnifications(challenge.g_noisy, scope)

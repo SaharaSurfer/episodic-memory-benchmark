@@ -16,7 +16,7 @@ from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import ValueNode
 from mbench.core.records.ids import NodeId
 from mbench.core.values.protocol import ValueClass
-from tests.challenge.building import CONFIG
+from tests.challenge.building import CONFIG, refused
 from tests.packs.base.pack import MAGNIFICATION, TELESCOPE
 from tests.packs.base.values import HIGH, LOW
 
@@ -49,6 +49,8 @@ def _candidate(
     nameable: bool = True,
     # Whether each of the backbone's lookalikes of the telescope is a lure.
     lookalikes: Sequence[bool] = (),
+    # Whether a hop of its path reaches another entity besides the holder.
+    forks: bool = False,
 ) -> Candidate:
     """A telescope's magnification at hops 0 holding the values in order."""
 
@@ -73,12 +75,16 @@ def _candidate(
         contest_values=contest_values,
     )
 
+    near = [NodeId(f"near{number}") for number in range(len(lookalikes))]
+    # At hops 0 a lookalike's path ends on itself.
     backbone_lookalikes = tuple(
-        Lookalike(NodeId(f"near{number}"), LookalikeOrigin.BACKBONE, lure)
-        for number, lure in enumerate(lookalikes)
+        Lookalike(entity, LookalikeOrigin.BACKBONE, lure, entity)
+        for entity, lure in zip(near, lookalikes, strict=True)
     )
 
-    return Candidate(SCOPE, TELESCOPE, nameable, holder, backbone_lookalikes)
+    return Candidate(
+        SCOPE, TELESCOPE, nameable, holder, backbone_lookalikes, forks=forks
+    )
 
 
 def _judged(
@@ -86,12 +92,12 @@ def _judged(
     spec: ChallengeSpec,
     numbers: ChallengeNumbers = CONFIG.challenge,
 ) -> tuple[tuple[Candidate, ...], Mapping[FilterReason, int]]:
-    """The candidates the filter keeps, and its refusals by reason."""
+    """The candidates the filter keeps, and its refusals above 0 by reason."""
 
     recorder = Recorder()
     passed = kept(listed, spec, numbers, recorder)
 
-    return passed, recorder.freeze(None).refusals
+    return passed, refused(recorder.freeze(None))
 
 
 def _refusal(
@@ -288,3 +294,16 @@ def test_too_many_lures_is_judged_before_room_for_a_conflict() -> None:
     assert _refusal(candidate, _cell(1, Status.CONFLICTING)) is (
         FilterReason.TOO_MANY_LURES
     )
+
+
+def test_a_path_that_forks_is_refused() -> None:
+    candidate = _candidate(LOW, forks=True)
+
+    assert _refusal(candidate, _cell(1)) is FilterReason.PATH_FORKS
+
+
+def test_a_forking_path_is_judged_after_every_other_row() -> None:
+    # Gold repeats an older version, the last row before the fork's.
+    candidate = _candidate(LOW, HIGH, LOW, forks=True)
+
+    assert _refusal(candidate, _cell(3)) is FilterReason.GOLD_REPEATS_VERSION

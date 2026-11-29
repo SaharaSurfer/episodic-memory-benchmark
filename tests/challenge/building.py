@@ -2,16 +2,22 @@ from dataclasses import replace
 
 from mbench.challenge.construction import (
     Challenge,
+    ConstructionReport,
+    FilterReason,
+    Hop,
     Lookalike,
     LookalikeOrigin,
     NoCandidateLeft,
+    Recorder,
     SlotPoint,
     TargetFailure,
+    candidates,
     construct_challenge,
+    kept,
 )
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, parse_config
-from mbench.core.folds.graph import Pair
+from mbench.core.folds.graph import Pair, fold_trace
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
     CONTEST,
@@ -192,10 +198,40 @@ def given_up(outcome: Outcome) -> Retry:
     )
 
 
-def backbone_lookalike(entity: NodeId, *, lure: bool) -> Lookalike:
-    """A lookalike the backbone made, a lure or not."""
+def refused(report: ConstructionReport) -> dict[FilterReason, int]:
+    """The report's refusals by reason, leaving out the reasons at 0."""
 
-    return Lookalike(entity, LookalikeOrigin.BACKBONE, lure=lure)
+    return {reason: count for reason, count in report.refusals.items() if count}
+
+
+# A candidate by the entity named, the path walked and the relation asked.
+type CandidateKey = tuple[NodeId, tuple[Hop, ...], str]
+
+
+def judged(
+    base: Log, spec: ChallengeSpec, pack: LoadedPack = PACK
+) -> dict[CandidateKey, FilterReason | None]:
+    """Per candidate listed on the base, the filter's reason; None if kept."""
+
+    reasons: dict[CandidateKey, FilterReason | None] = {}
+    graph = fold_trace(base.records, pack)
+
+    for candidate in candidates(base, graph, pack, spec.hops):
+        recorder = Recorder()
+        passed = kept([candidate], spec, CONFIG.challenge, recorder)
+        key = (candidate.named, candidate.path, candidate.holder.relation)
+        # Judged alone, a refused candidate has the one reason.
+        reasons[key] = (
+            None if passed else next(iter(refused(recorder.freeze(None))))
+        )
+
+    return reasons
+
+
+def backbone_lookalike(entity: NodeId, *, lure: bool) -> Lookalike:
+    """A lookalike the backbone made, a lure or not, at hops 0."""
+
+    return Lookalike(entity, LookalikeOrigin.BACKBONE, lure=lure, end=entity)
 
 
 def top_up_points(challenges: list[Challenge]) -> set[SlotPoint]:

@@ -42,6 +42,7 @@ from tests.packs.base.behaviour import (
 from tests.packs.base.pack import (
     ASTRONOMER,
     ATTACH_CAMERA,
+    CAMERA,
     CONDITION,
     FINDER_LENS,
     INSTALL_TELESCOPE,
@@ -51,6 +52,7 @@ from tests.packs.base.pack import (
     MOUNT_CODE,
     MOUNTED_ON,
     OBSERVATORY,
+    OPTICS,
     REFOCUS_TELESCOPE,
     REPAIR_TELESCOPE,
     RETIRE_TELESCOPE,
@@ -73,6 +75,8 @@ from tests.packs.base.values import (
     EAST,
     HIGH,
     LOW,
+    NAMED_PINHOLE,
+    NAMED_REFLEX,
     NORTH,
     OBSERVING,
     PINHOLE,
@@ -84,6 +88,7 @@ from tests.packs.base.values import (
     FarMountCode,
     FocalLength,
     MountCode,
+    NamedCameraModel,
     NearMountCode,
     ScopedWideMountCode,
     Serial,
@@ -252,6 +257,77 @@ def asking_only(pack: Pack, relation: str) -> Pack:
     return _unasked(pack, *others)
 
 
+def _camera_changed(
+    pack: Pack, change: Callable[[TypeBlock], TypeBlock]
+) -> Pack:
+    """The pack with its camera block changed."""
+
+    return replace(
+        pack,
+        types=tuple(
+            change(block) if block.name == CAMERA else block
+            for block in pack.types
+        ),
+    )
+
+
+def _cameras_named(pack: Pack) -> Pack:
+    """The pack whose cameras a question names, asking none of their own.
+
+    So a question at hops 1 names a camera and asks of its telescope.
+    """
+
+    def named(block: TypeBlock) -> TypeBlock:
+        model = replace(block.relations[MODEL], cls=NamedCameraModel)
+        optics = replace(block.relations[OPTICS], askable=False)
+
+        return replace(
+            block,
+            nameable=True,
+            relations={**block.relations, MODEL: model, OPTICS: optics},
+        )
+
+    return with_init_sampler(
+        ATTACH_CAMERA,
+        MODEL,
+        Choice((NAMED_PINHOLE, NAMED_REFLEX)),
+        _camera_changed(pack, named),
+    )
+
+
+def _camera_models_asked(pack: Pack) -> Pack:
+    """The pack where a question may ask a camera's model."""
+
+    def asked(block: TypeBlock) -> TypeBlock:
+        model = replace(block.relations[MODEL], askable=True)
+
+        return replace(block, relations={**block.relations, MODEL: model})
+
+    wording = replace(
+        pack.wording,
+        noun_phrases={
+            **pack.wording.noun_phrases,
+            (CAMERA, MODEL): "the model of {holder}",
+        },
+    )
+
+    return replace(_camera_changed(pack, asked), wording=wording)
+
+
+# A question may name a camera, by a model none looks like, and asks only
+# a telescope's relations. Write it with `Writer(NAMED_CAMERA_PACK)`, naming
+# each camera's model.
+NAMED_CAMERA_PACK = load(_cameras_named(SYNTHETIC_PACK))
+# As `NAMED_CAMERA_PACK`, asking only a telescope's condition.
+NAMED_CAMERA_CONDITION_ASKED = load(
+    asking_only(_cameras_named(SYNTHETIC_PACK), CONDITION)
+)
+# As `NAMED_CAMERA_PACK`, asking only a telescope's magnification.
+NAMED_CAMERA_MAGNIFICATION_ASKED = load(
+    asking_only(_cameras_named(SYNTHETIC_PACK), MAGNIFICATION)
+)
+
+
 def _near_mounts(
     pack: Pack, codes: type[NearMountCode] = NearMountCode
 ) -> Pack:
@@ -275,6 +351,12 @@ def _near_mounts(
 # A telescope's mount code may look like another's. Write it with
 # `Writer(LOOKALIKE_PACK)`, naming each mount.
 LOOKALIKE_PACK = load(_near_mounts(SYNTHETIC_PACK))
+# As `LOOKALIKE_PACK`, asking a camera's model too, which, unlike its
+# optics, two cameras may differ on: so at hops 1 a lookalike telescope's
+# camera may be a lure.
+LOOKALIKE_CAMERA_MODEL_ASKED = load(
+    _camera_models_asked(_near_mounts(SYNTHETIC_PACK))
+)
 
 
 # A telescope's magnification may be contested: from one version, to its two
@@ -431,16 +513,23 @@ class Writer:
         return event.new_id
 
     def attach(
-        self, scope: NodeId, session: int, step: IntentStep | None = None
+        self,
+        scope: NodeId,
+        session: int,
+        step: IntentStep | None = None,
+        model: ValueClass = PINHOLE,
+        # The role filter the command names for the telescope, if any.
+        scope_filter: str | None = None,
     ) -> NodeId:
-        """Mount a pinhole camera on the telescope; return its id."""
+        """Mount a camera, a pinhole by default, on the telescope; its id."""
 
         command = InitCommand(
             session,
             ASTRONOMER.name,
             ATTACH_CAMERA,
-            writes={MODEL: PINHOLE},
+            writes={MODEL: model},
             links={MOUNTED_ON: scope},
+            filters={} if scope_filter is None else {MOUNTED_ON: scope_filter},
         )
         (event, *_) = self._commit(command, step).records
         assert isinstance(event, InitEvent)

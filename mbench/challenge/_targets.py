@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from mbench.challenge._anchors import anchors, near_entities
 from mbench.challenge._merge import SlotPoint
+from mbench.challenge._paths import Hop, Paths
 from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import Graph, Pair, ValueNode
@@ -19,7 +20,7 @@ from mbench.core.folds.registry import (
     true_value,
 )
 from mbench.core.legality.role_filters import Verdict, judge_gate
-from mbench.core.records.commands import ReadCommand
+from mbench.core.records.commands import InitCommand, ReadCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
     AcceptedCommand,
@@ -47,8 +48,13 @@ class FilterReason(StrEnum):
     TOO_MANY_VERSIONS = auto()
     NO_ROOM_FOR_VERSIONS = auto()
     TOO_MANY_LURES = auto()
+    # The answer fixed by a gate on the path. No rule computes it yet, so it
+    # refuses nothing, but it is counted like every other reason.
+    GATE_FIXED = auto()
     NO_ROOM_FOR_CONFLICT = auto()
     GOLD_REPEATS_VERSION = auto()
+    # A hop of the path reaches more than one entity, or none.
+    PATH_FORKS = auto()
 
 
 @dataclass(frozen=True)
@@ -106,6 +112,9 @@ class Lookalike:
     # Whether its path ends on the asked relation holding values, none of
     # them one the held pair holds: a lure, which the cell counts.
     lure: bool
+    # The one entity its path, built like the named entity's, reaches: the
+    # lookalike itself at hops 0; None where a hop forks or breaks.
+    end: NodeId | None
 
 
 @dataclass(frozen=True)
@@ -116,13 +125,21 @@ class Candidate:
     named_type: str
     # Whether a question may name an entity of the type.
     nameable: bool
-    # At hops 0, held by the named entity itself.
+    # At the end of the path; at hops 0, the named entity itself.
     holder: HeldPair
     # The backbone's lookalikes of the named entity, in creation order.
     lookalikes: tuple[Lookalike, ...] = ()
     # Every value the lures' end pairs hold, which no write on the held pair
     # may take, so that each lure stays one.
     lure_values: frozenset[ValueClass] = frozenset()
+    # The links from the named entity to the holder; empty at hops 0.
+    path: tuple[Hop, ...] = ()
+    # Whether a hop of the path reaches another entity besides the holder,
+    # so that gold would rest on which one a reader took.
+    forks: bool = False
+    # Whether the hop link's role filter reads the asked relation, which can
+    # skew the answers its holders take; None at hops 0.
+    hop_filter_reads: bool | None = None
 
     @property
     def lures(self) -> tuple[Lookalike, ...]:
@@ -134,78 +151,174 @@ class Candidate:
 
 
 def candidates(
-    base: Log, g_base: Graph, pack: LoadedPack
+    base: Log, g_base: Graph, pack: LoadedPack, hops: int
 ) -> tuple[Candidate, ...]:
-    """Every pair holding a value in G_base, by creation, then relation."""
+    """Every pair holding a value that the hops reach from a named entity."""
 
+    # By the named entity's creation, then its path, then the relation.
     listed: list[Candidate] = []
-    last_writes = _last_writes(base)
-    entity_touches = _last_entity_touches(base)
-    starts_live = _starts_live(base, pack)
-    reads = _reads(base)
-    registry = fold_world(base.records, pack)
+    facts = _PairFacts(base, pack)
     by_type = anchors(base, g_base, pack)
+    paths = Paths(g_base)
+    filters = _link_filters(base)
 
     # The log's order is fixed before any draw, unlike the ids it allocated.
-    for record in base.records:
-        if not isinstance(record, InitEvent):
-            continue
-
-        entity_type = pack.action_types[record.action_type].referent_type
-        declared = pack.entity_types[entity_type]
-        near = near_entities(record.new_id, by_type.get(entity_type, {}))
-        for relation in declared.relations:
-            chain = g_base.update_chain((record.new_id, relation))
-            if not chain:
-                continue
-            held = _values(chain)
-            lookalikes, lure_values = _lookalikes(near, relation, held, g_base)
-
-            last = last_writes[record.new_id, relation]
-            read = reads.get((record.new_id, relation), _PairReads((), 0))
-            touched = max((last, *read.points))
-            # A conflict there seals the entity, which nothing may then act
-            # on, its other pairs included.
-            if relation in pack.relations_legality_reads[entity_type]:
-                touched = max(touched, entity_touches[record.new_id])
-            entry = registry.entry(record.new_id)
-            assert entry is not None, record.new_id
-            holder = HeldPair(
-                record.new_id,
-                entity_type,
-                relation,
-                chain,
-                last,
-                tuple(
-                    session
-                    for session in starts_live[record.new_id]
-                    if session > last.session
-                ),
-                _writable(pack, entity_type, relation),
-                relation in declared.askable,
-                read.points,
-                read.windows,
-                touched,
-                tuple(
-                    session
-                    for session in starts_live[record.new_id]
-                    if session > touched.session
-                ),
-                # A conflict's two values are kept off the lures' too.
-                _contest_values(entry, relation, held | lure_values, pack),
-            )
-            listed.append(
-                Candidate(
-                    record.new_id,
-                    entity_type,
-                    declared.nameable,
-                    holder,
-                    lookalikes,
-                    lure_values,
+    for named, named_type in _created(base, pack):
+        declared = pack.entity_types[named_type]
+        near = near_entities(named, by_type.get(named_type, {}))
+        for path, end in _walks(paths, named, hops):
+            end_type = paths.type_of(end)
+            for relation in pack.entity_types[end_type].relations:
+                chain = g_base.update_chain((end, relation))
+                if not chain:
+                    continue
+                held = _values(chain)
+                lookalikes, lure_values = _lookalikes(
+                    near, path, end_type, relation, held, g_base, paths
                 )
-            )
+                listed.append(
+                    Candidate(
+                        named,
+                        named_type,
+                        declared.nameable,
+                        facts.held_pair(
+                            end, end_type, relation, chain, lure_values
+                        ),
+                        lookalikes,
+                        lure_values,
+                        path,
+                        forks=paths.end(named, path) != end,
+                        hop_filter_reads=_hop_filter_reads(
+                            named, path, end, end_type, relation, filters, pack
+                        ),
+                    )
+                )
 
     return tuple(listed)
+
+
+def _created(base: Log, pack: LoadedPack) -> Iterator[tuple[NodeId, str]]:
+    """Every entity the base creates, with its type, in creation order."""
+
+    for record in base.records:
+        if isinstance(record, InitEvent):
+            yield (
+                record.new_id,
+                pack.action_types[record.action_type].referent_type,
+            )
+
+
+def _walks(
+    paths: Paths, named: NodeId, hops: int
+) -> Iterator[tuple[tuple[Hop, ...], NodeId]]:
+    """Every path of the hops from the named entity, and where it lands."""
+
+    # A cell asks no more than one link.
+    if hops == 0:
+        yield (), named
+        return
+
+    for hop, end in paths.steps(named):
+        yield (hop,), end
+
+
+def _link_filters(base: Log) -> Mapping[Pair, str]:
+    """Per link an INIT command named a role filter for, the filter."""
+
+    named: dict[Pair, str] = {}
+
+    for accepted in base.accepted:
+        command = accepted.command
+        if not isinstance(command, InitCommand):
+            continue
+        for record in accepted.records:
+            if isinstance(record, InitEvent):
+                for link, role_filter in command.filters.items():
+                    named[record.new_id, link] = role_filter
+
+    return named
+
+
+def _hop_filter_reads(
+    named: NodeId,
+    path: Sequence[Hop],
+    end: NodeId,
+    end_type: str,
+    relation: str,
+    filters: Mapping[Pair, str],
+    pack: LoadedPack,
+) -> bool | None:
+    """Whether the hop link's role filter reads the asked relation, if any."""
+
+    # Hops 0 walk no link.
+    if not path:
+        return None
+
+    # A link the command named no filter for, a copied one included, has
+    # none to read anything.
+    (hop,) = path
+    role_filter = filters.get((hop.owner(named, end), hop.link))
+    if role_filter is None:
+        return False
+
+    return relation in pack.filter_reads[role_filter].get(end_type, ())
+
+
+class _PairFacts:
+    """What the base did to each pair, read once for every candidate."""
+
+    def __init__(self, base: Log, pack: LoadedPack) -> None:
+        """Read the base's writes, touches, READs and liveness."""
+
+        self._pack = pack
+        self._last_writes = _last_writes(base)
+        self._entity_touches = _last_entity_touches(base)
+        self._starts_live = _starts_live(base, pack)
+        self._reads = _reads(base)
+        self._registry = fold_world(base.records, pack)
+
+    def held_pair(
+        self,
+        entity: NodeId,
+        entity_type: str,
+        relation: str,
+        chain: tuple[ValueNode, ...],
+        lure_values: frozenset[ValueClass],
+    ) -> HeldPair:
+        """The pair's facts, its conflict's values kept off the lures'."""
+
+        pack = self._pack
+        last = self._last_writes[entity, relation]
+        read = self._reads.get((entity, relation), _PairReads((), 0))
+        touched = max((last, *read.points))
+        # A conflict there seals the entity, which nothing may then act on,
+        # its other pairs included.
+        if relation in pack.relations_legality_reads[entity_type]:
+            touched = max(touched, self._entity_touches[entity])
+        entry = self._registry.entry(entity)
+        assert entry is not None, entity
+        starts_live = self._starts_live[entity]
+
+        return HeldPair(
+            entity,
+            entity_type,
+            relation,
+            chain,
+            last,
+            tuple(session for session in starts_live if session > last.session),
+            _writable(pack, entity_type, relation),
+            relation in pack.entity_types[entity_type].askable,
+            read.points,
+            read.windows,
+            touched,
+            tuple(
+                session for session in starts_live if session > touched.session
+            ),
+            # A conflict's two values are kept off the lures' too.
+            _contest_values(
+                entry, relation, _values(chain) | lure_values, pack
+            ),
+        )
 
 
 def noisy_lookalikes(
@@ -223,9 +336,12 @@ def noisy_lookalikes(
 
     lookalikes, _ = _lookalikes(
         near,
+        target.path,
+        holder.type,
         holder.relation,
         held,
         g_noisy,
+        Paths(g_noisy),
         lambda entity: (
             LookalikeOrigin.BACKBONE
             if entity in backbone
@@ -238,9 +354,12 @@ def noisy_lookalikes(
 
 def _lookalikes(
     near: Sequence[NodeId],
+    path: Sequence[Hop],
+    held_type: str,
     relation: str,
     held: frozenset[ValueClass],
     graph: Graph,
+    paths: Paths,
     origin: Callable[[NodeId], LookalikeOrigin] = (
         lambda _: LookalikeOrigin.BACKBONE
     ),
@@ -250,14 +369,20 @@ def _lookalikes(
     lookalikes: list[Lookalike] = []
     lure_values: set[ValueClass] = set()
 
-    # At hops 0 a lookalike's path ends on itself, so its pair on the asked
-    # relation is the one compared with the held pair.
+    # A lookalike's path is built like the named entity's: at hops 0 it ends
+    # on the lookalike itself. Its end pair on the asked relation is the one
+    # compared with the held pair, if the end is of the holder's type.
     for entity in near:
-        values = _values(graph.update_chain((entity, relation)))
+        end = paths.end(entity, path)
+        values = (
+            _values(graph.update_chain((end, relation)))
+            if end is not None and paths.type_of(end) == held_type
+            else frozenset()
+        )
         # An INIT may leave the relation unwritten, and a lookalike holding
         # nothing on it offers no wrong answer.
         lure = bool(values) and values.isdisjoint(held)
-        lookalikes.append(Lookalike(entity, origin(entity), lure))
+        lookalikes.append(Lookalike(entity, origin(entity), lure, end))
         if lure:
             lure_values.update(values)
 
@@ -609,6 +734,23 @@ def _gold_fresh(
     return None
 
 
+def _gate_fixed(
+    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+) -> FilterReason | None:
+    """Refuse an answer a gate on the path fixes: no rule says one does yet."""
+
+    return None
+
+
+def _single_valued(
+    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+) -> FilterReason | None:
+    """Refuse a path whose hops don't each reach exactly one entity."""
+
+    # Gold is read by walking the path, so a fork leaves it undefined.
+    return FilterReason.PATH_FORKS if candidate.forks else None
+
+
 type _Row = Callable[
     [Candidate, ChallengeSpec, ChallengeNumbers], FilterReason | None
 ]
@@ -620,6 +762,8 @@ _ROWS: tuple[_Row, ...] = (
     _versions_fit,
     _room_for_versions,
     _lures_fit,
+    _gate_fixed,
     _room_for_conflict,
     _gold_fresh,
+    _single_valued,
 )

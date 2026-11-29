@@ -242,31 +242,13 @@ def test_the_seed_option_is_the_batchs_seed(
     assert seeds == [seed]
 
 
-@pytest.mark.parametrize(
-    ("cell", "message"),
-    [
-        (
-            "versions=3",
-            "error: versions = 3 is not a level of the grid (1, 2, 4)\n",
-        ),
-        # Breaks when hops 1 is built: name another unbuilt level then.
-        (
-            "hops=1",
-            "error: challenge construction: hops = 1 is not built yet\n",
-        ),
-    ],
-    ids=["not_a_grid_level", "not_built_yet"],
-)
-def test_a_cell_the_command_cannot_build_ends_with_a_message(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    cell: str,
-    message: str,
+def test_a_cell_off_the_grid_ends_with_a_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     args = [
         "challenge",
         "--cell",
-        cell,
+        "versions=3",
         "--config",
         str(write_config(tmp_path)),
     ]
@@ -275,7 +257,9 @@ def test_a_cell_the_command_cannot_build_ends_with_a_message(
 
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err == message
+    assert captured.err == (
+        "error: versions = 3 is not a level of the grid (1, 2, 4)\n"
+    )
 
 
 # The axes left out take the first cell's levels, so both name one cell.

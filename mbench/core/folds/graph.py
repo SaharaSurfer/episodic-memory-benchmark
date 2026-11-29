@@ -146,6 +146,11 @@ class Graph:
 
         return self._said_in.get(node, frozenset())
 
+    def links(self) -> Mapping[Pair, NodeId]:
+        """Every structural link, by its entity and relation, in its order."""
+
+        return self._links
+
     def block(self, session: int) -> SessionBlock:
         """What the session created, plus its mentions."""
 

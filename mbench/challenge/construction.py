@@ -17,6 +17,7 @@ from mbench.challenge._merge import SlotKind as SlotKind
 from mbench.challenge._merge import SlotPoint as SlotPoint
 from mbench.challenge._merge import merge
 from mbench.challenge._partial_log import Placed
+from mbench.challenge._paths import Hop as Hop
 from mbench.challenge._placement import place_injections
 from mbench.challenge._recorder import Built
 from mbench.challenge._recorder import ConstructionReport as ConstructionReport
@@ -70,10 +71,13 @@ class Anchor:
 
 @dataclass(frozen=True)
 class Selector:
-    """What a question picks out: the named entity and the relation asked."""
+    """What a question picks out: the named entity, a path, a relation."""
 
     anchor: Anchor
     relation: str
+    # The links from the named entity to the one holding the value asked;
+    # empty where the named entity holds it.
+    path: tuple[Hop, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -92,7 +96,8 @@ class EvaluationKey:
     # One value; under conflicting, the set of the two contested; under
     # absent, None.
     gold: ValueClass | frozenset[ValueClass] | None
-    # Every session a gold value node was written or re-said in, in order.
+    # Every session a gold value node was written or re-said in, and the
+    # hop link's, in order.
     evidence: tuple[int, ...]
     # Every lookalike of the named entity, with its origin, by creation;
     # under absent, of the source lure.
@@ -133,14 +138,15 @@ def construct_challenge(
 ) -> Challenge | NoCandidateLeft:
     """The challenge the cell asks for on the base log, if a target fits."""
 
-    _refuse_unbuilt(spec)
-
     # Told what happens as it happens, and read once, below.
     recorder = Recorder()
 
     g_base = fold_trace(base.records, pack)
     drawable = kept(
-        candidates(base, g_base, pack), spec, config.challenge, recorder
+        candidates(base, g_base, pack, spec.hops),
+        spec,
+        config.challenge,
+        recorder,
     )
     for target in drawable:
         if _needs_no_injection(target, spec):
@@ -160,6 +166,9 @@ def construct_challenge(
     )
 
     for target in order:
+        # No recipe yet injects a lure that has a holder of its own.
+        if target.path and len(target.lures) < spec.lures:
+            continue
         recorder.tried(target)
 
         # A candidate that can't take the cell's versions fails, and the
@@ -227,7 +236,9 @@ def construct_challenge(
             target_spec=TargetSpec(
                 _selector(target, g_noisy, pack, absent), cue
             ),
-            evaluation_key=_evaluation_key(gold, g_noisy, lookalikes, absent),
+            evaluation_key=_evaluation_key(
+                target, gold, g_noisy, lookalikes, absent
+            ),
             injection_log=injections,
             merged_log=dated_log,
             origins=merged.origins,
@@ -339,16 +350,6 @@ def _drawn_position(
     return position_of(g_base.occurred_in(version.id), sessions)
 
 
-def _refuse_unbuilt(spec: ChallengeSpec) -> None:
-    """Raise, naming the axis, for a cell construction can't build yet."""
-
-    unbuilt = (("hops", spec.hops, spec.hops > 0),)
-
-    for axis, value, refused in unbuilt:
-        if refused:
-            raise NotImplementedError(f"{axis} = {value} is not built yet")
-
-
 def _selector(
     target: Candidate,
     graph: Graph,
@@ -365,17 +366,26 @@ def _selector(
     if absent is not None:
         values = dict(edited(values, absent.edit))
 
-    return Selector(Anchor(target.named_type, values), target.holder.relation)
+    return Selector(
+        Anchor(target.named_type, values), target.holder.relation, target.path
+    )
 
 
 def _barred(
     target: Candidate, lookalikes: tuple[Lookalike, ...]
 ) -> frozenset[NodeId]:
-    """The entities no other event of a cue may name: named, holder, lures."""
+    """The entities no other event of a cue may name: on a path to a value."""
 
-    # A cue on one of them would point at the answer or at a lure's value.
-    # At hops 0 a lure's path is the lure itself.
-    lures = {lookalike.entity for lookalike in lookalikes if lookalike.lure}
+    # A cue on one of them would point at the answer or at a lure's value:
+    # the named entity, the holder, and each lure and the end of its path,
+    # which is the lure itself at hops 0. One hop has no entity between.
+    lures = {
+        entity
+        for lookalike in lookalikes
+        if lookalike.lure
+        for entity in (lookalike.entity, lookalike.end)
+        if entity is not None
+    }
 
     return frozenset({target.named, target.holder.entity, *lures})
 
@@ -414,6 +424,7 @@ def _gold(
 
 
 def _evaluation_key(
+    target: Candidate,
     gold: frozenset[ValueNode],
     g_noisy: Graph,
     lookalikes: tuple[Lookalike, ...],
@@ -434,6 +445,12 @@ def _evaluation_key(
             *g_noisy.mentions(node.id),
         )
     }
+    # A link is disclosed once, by the INIT of the entity it leaves, so a
+    # reader finds the holder only through that session.
+    if target.path:
+        (hop,) = target.path
+        owner = hop.owner(target.named, target.holder.entity)
+        sessions.add(g_noisy.occurred_in(owner))
     evidence = tuple(sorted(sessions))
 
     values = frozenset(node.value for node in gold)

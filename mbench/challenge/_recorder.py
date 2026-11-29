@@ -46,6 +46,7 @@ class ConstructionReport:
 
     # Every candidate listed on G_base, kept or refused.
     candidates: int
+    # Every reason, a count of 0 included, so each report has the same ones.
     refusals: Mapping[FilterReason, int]
     # The kept candidates that already meet the cell with nothing injected.
     no_injection: int
@@ -92,6 +93,9 @@ class ConstructionReport:
     # empty under latest, or if nothing was built.
     cue_form: CueForm | None = None
     cue_forms: tuple[CueForm, ...] = ()
+    # At hops 1, whether the role filter of the built challenge's hop link
+    # reads the asked relation; None at hops 0, or if nothing was built.
+    hop_filter_reads: bool | None = None
 
     def __post_init__(self) -> None:
         """Hold the counts read-only."""
@@ -200,13 +204,7 @@ class Recorder:
     def freeze(self, built: Built | None) -> ConstructionReport:
         """The report of what was told, and of the challenge if built."""
 
-        refusals = Counter(
-            {
-                reason: count
-                for reason, count in self._judged.items()
-                if reason is not None
-            }
-        )
+        refusals = {reason: self._judged[reason] for reason in FilterReason}
 
         retries = self._settled_retries(any_built=built is not None)
 
@@ -228,6 +226,9 @@ class Recorder:
             ladder_levels=Counter(retry.level for retry in retries),
             cue_form=None if built is None else built.cue_form,
             cue_forms=() if built is None else built.cue_forms,
+            hop_filter_reads=(
+                None if built is None else built.target.hop_filter_reads
+            ),
         )
 
     def _settled_retries(self, *, any_built: bool) -> tuple[Retry, ...]:

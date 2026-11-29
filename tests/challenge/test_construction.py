@@ -12,12 +12,9 @@ from mbench.challenge.construction import (
     EvaluationKey,
     FilterReason,
     NoCandidateLeft,
-    Recorder,
     Selector,
     Stratum,
-    candidates,
     construct_challenge,
-    kept,
 )
 from mbench.challenge.draw import EvidencePosition
 from mbench.challenge.spec import ChallengeSpec
@@ -26,7 +23,14 @@ from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack
-from tests.challenge.building import CONFIG, ONE_VERSION, TWO_VERSIONS, built
+from tests.challenge.building import (
+    CONFIG,
+    ONE_VERSION,
+    TWO_VERSIONS,
+    built,
+    judged,
+    refused,
+)
 from tests.challenge.writer import (
     CONDITION_UNASKED,
     FOCAL_LENGTH_PACK,
@@ -100,18 +104,13 @@ def _drawn(
 def _judged_by_pair(
     base: Log, spec: ChallengeSpec, pack: LoadedPack = PACK
 ) -> dict[tuple[NodeId, str], FilterReason | None]:
-    """Per pair listed on the base, the filter's reason; None if kept."""
+    """Per pair listed on the base at hops 0, the filter's reason."""
 
-    judged: dict[tuple[NodeId, str], FilterReason | None] = {}
-    for candidate in candidates(base, fold_trace(base.records, pack), pack):
-        recorder = Recorder()
-        passed = kept([candidate], spec, CONFIG.challenge, recorder)
-        holder = candidate.holder
-        judged[holder.entity, holder.relation] = (
-            None if passed else next(iter(recorder.freeze(None).refusals))
-        )
-
-    return judged
+    # At hops 0 the entity named holds the pair.
+    return {
+        (named, relation): reason
+        for (named, _, relation), reason in judged(base, spec, pack).items()
+    }
 
 
 def _three_telescopes() -> Log:
@@ -212,7 +211,7 @@ def test_the_report_counts_every_candidate_and_the_target_is_kept() -> None:
     # Six relations on each telescope, every one holding a value: three are
     # unaskable, and the first's magnification holds two values.
     assert challenge.report.candidates == 12
-    assert challenge.report.refusals == {
+    assert refused(challenge.report) == {
         FilterReason.NOT_ASKABLE: 6,
         FilterReason.TOO_MANY_VERSIONS: 1,
     }
@@ -242,6 +241,7 @@ def test_pairs_with_no_room_for_the_cells_versions_are_refused() -> None:
     assert outcome.report == ConstructionReport(
         candidates=6,
         refusals={
+            **dict.fromkeys(FilterReason, 0),
             FilterReason.NOT_ASKABLE: 3,
             FilterReason.NO_ROOM_FOR_VERSIONS: 3,
         },

@@ -86,13 +86,9 @@ def _challenge(benchmark: Benchmark, options: Namespace) -> int:
     except CellError as error:
         return _fail(str(error))
 
-    try:
-        tasks, regeneration_log = build_batch(
-            benchmark, cells, options.tasks, options.seed
-        )
-    except NotImplementedError as error:
-        # A cell construction can't build yet names its axis.
-        return _fail(f"challenge construction: {error}")
+    tasks, regeneration_log = build_batch(
+        benchmark, cells, options.tasks, options.seed
+    )
 
     batch = [
         (task.parameters, [draw.construction for draw in task.draws])

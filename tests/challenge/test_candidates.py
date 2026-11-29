@@ -26,7 +26,9 @@ def _enumerated(writer: Writer) -> tuple[Candidate, ...]:
 
     pack = writer.pack
 
-    return candidates(writer.log, fold_trace(writer.log.records, pack), pack)
+    return candidates(
+        writer.log, fold_trace(writer.log.records, pack), pack, hops=0
+    )
 
 
 def _listed(writer: Writer) -> dict[tuple[NodeId, str], Candidate]:

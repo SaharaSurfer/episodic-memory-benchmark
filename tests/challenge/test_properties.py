@@ -2,7 +2,7 @@ import datetime
 import math
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import asdict, dataclass, fields, is_dataclass, replace
+from dataclasses import dataclass, fields, is_dataclass, replace
 from functools import cache
 from itertools import combinations, pairwise
 from typing import cast
@@ -14,6 +14,7 @@ from hypothesis import strategies as st
 from mbench.challenge.construction import (
     Challenge,
     FalseAnchorRelation,
+    Hop,
     Injection,
     LureRelation,
     NoCandidateLeft,
@@ -57,6 +58,7 @@ from mbench.core.values.protocol import (
     Zone,
     ZonedValueClass,
 )
+from mbench.packs.declared import Direction
 from mbench.packs.finance import PACK as FINANCE_PACK
 from mbench.packs.loader import load
 from mbench.packs.spec import (
@@ -107,25 +109,22 @@ from tests.packs.base.behaviour import REPAIR_OR_RETIRE
 from tests.packs.base.values import SERIALS
 from tests.scenario.scripted import SEEDS, UNIFORM_TIERS
 
-# Per axis, the values construction still refuses. A ticket that builds a
-# value removes it here; the one that empties this deletes it, its guard and
-# construction's refusal together.
-NOT_BUILT: Mapping[str, tuple[object, ...]] = {
-    "hops": (1,),
-}
+SWEPT: tuple[Cell, ...] = tuple(CONFIG.grid.cells())
 
 
-def _not_built(spec: ChallengeSpec) -> bool:
-    """Whether the spec holds a value construction still refuses."""
+def _unbuildable(spec: ChallengeSpec) -> bool:
+    """Whether the finance sweep and floor leave the cell out, for now."""
 
-    return any(
-        getattr(spec, axis) in values for axis, values in NOT_BUILT.items()
-    )
+    # A lure at hops 1 needs a holder of its own, which nothing injects
+    # until ticket 27, and the finance backbones make too few such lures.
+    return spec.hops == 1 and spec.lures > 0
 
 
-SWEPT: tuple[Cell, ...] = tuple(
-    cell for cell in CONFIG.grid.cells() if not _not_built(cell.spec)
+# The cells the finance batch builds on.
+BUILDABLE: tuple[Cell, ...] = tuple(
+    cell for cell in SWEPT if not _unbuildable(cell.spec)
 )
+
 
 # The test config's one level, which its tiers split.
 FINANCE_KEYS = (0, 1, 2)
@@ -182,28 +181,62 @@ def _anchors_of_type(
     }
 
 
-def _held_pair(case: Case) -> Pair:
-    """The pair the target spec asks about, found on G_noisy by its anchor.
+def _named(case: Case) -> NodeId:
+    """The entity the target spec names, found on G_noisy by its anchor.
 
-    Under absent, the source lure's: the pair asked about before the re-bind.
+    Under absent, the source lure: the entity named before the re-bind.
     """
 
-    selector = case.challenge.target_spec.selector
     absence = case.challenge.evaluation_key.absence
     if absence is not None:
-        return absence.source_lure, selector.relation
+        return absence.source_lure
 
-    anchor = selector.anchor
+    anchor = case.challenge.target_spec.selector.anchor
     asked = dict(anchor.values)
-
-    # At hops 0 the entity named holds the pair.
     (named,) = (
         entity
         for entity, theirs in _anchors_of_type(case, anchor.type).items()
         if theirs == asked
     )
 
-    return named, selector.relation
+    return named
+
+
+def _hop_ends(graph: Graph, entity: NodeId, hop: Hop) -> list[NodeId]:
+    """Every entity one hop from the entity reaches on the graph."""
+
+    if hop.direction is Direction.FORWARD:
+        return [
+            target
+            for (source, link), target in graph.links().items()
+            if source == entity and link == hop.link
+        ]
+
+    return [
+        source
+        for (source, link), target in graph.links().items()
+        if target == entity and link == hop.link
+    ]
+
+
+def _path_end(graph: Graph, entity: NodeId, path: tuple[Hop, ...]) -> NodeId:
+    """The one entity the path reaches from the entity, failing on a fork."""
+
+    for hop in path:
+        ends = _hop_ends(graph, entity, hop)
+        assert len(ends) == 1, (entity, hop, ends)
+        (entity,) = ends
+
+    return entity
+
+
+def _held_pair(case: Case) -> Pair:
+    """The pair the target spec asks about: at its path's end from the named."""
+
+    selector = case.challenge.target_spec.selector
+    end = _path_end(case.challenge.g_noisy, _named(case), selector.path)
+
+    return end, selector.relation
 
 
 def _dates(log: Log) -> list[datetime.date]:
@@ -213,6 +246,40 @@ def _dates(log: Log) -> list[datetime.date]:
     assert all(date is not None for date in dates), dates
 
     return [date for date in dates if date is not None]
+
+
+def the_path_walks_the_cells_hops(case: Case) -> None:
+    assert len(case.challenge.target_spec.selector.path) == case.spec.hops
+
+
+def each_hop_is_single_valued_in_g_noisy(case: Case) -> None:
+    # Gold is read by walking the path, so each hop must reach one entity.
+    path = case.challenge.target_spec.selector.path
+    _path_end(case.challenge.g_noisy, _named(case), path)
+
+
+def _hop_link_sessions(case: Case) -> set[int]:
+    """The session each hop link of the path was disclosed in."""
+
+    graph = case.challenge.g_noisy
+    entity = _named(case)
+    sessions: set[int] = set()
+
+    # A link is disclosed by the INIT of the entity it leaves.
+    for hop in case.challenge.target_spec.selector.path:
+        end = _path_end(graph, entity, (hop,))
+        sessions.add(graph.occurred_in(hop.owner(entity, end)))
+        entity = end
+
+    return sessions
+
+
+def the_evidence_holds_the_hop_links_session(case: Case) -> None:
+    evidence = case.challenge.evaluation_key.evidence
+    if case.spec.status is Status.ABSENT:
+        return
+
+    assert _hop_link_sessions(case) <= set(evidence)
 
 
 def the_merged_log_replays_clean(case: Case) -> None:
@@ -284,7 +351,9 @@ def a_conflicts_values_are_new_and_gold_is_their_set(case: Case) -> None:
         sources[0].kind is SourceKind.DOCUMENT
     )
     assert key.gold == frozenset({first.value, second.value})
-    assert key.evidence == (event.session,)
+    assert key.evidence == tuple(
+        sorted({event.session, *_hop_link_sessions(case)})
+    )
 
 
 def _type_of(case: Case, entity: NodeId) -> str:
@@ -650,9 +719,10 @@ def the_target_spec_holds_no_field_of_the_evaluation_key(case: Case) -> None:
         # A tuple's items each on their own, as the spec could hold just one.
         parts = (value, *value) if isinstance(value, tuple) else (value,)
 
-        # A field left None says nothing, so holding None gives nothing away.
+        # A field left None or empty says nothing, so holding None or an
+        # empty tuple, a path at hops 0, gives nothing away.
         for part in parts:
-            if part is not None:
+            if part is not None and part != ():
                 assert (type(part), part) not in held, (field.name, part)
 
 
@@ -698,19 +768,20 @@ def an_event_cue_names_no_lure_nor_contested_write(case: Case) -> None:
 
     event = cue.event
     graph = case.challenge.g_noisy
-    # At hops 0 the named entity holds the pair, and a lure is its own path.
     held, _ = _held_pair(case)
+    # Each lure and the end of its path; at hops 0, the lure itself.
     lures = {
-        lookalike.entity
+        entity
         for lookalike in case.challenge.evaluation_key.lookalikes
         if lookalike.lure
+        for entity in (lookalike.entity, lookalike.end)
     }
 
     if cue.form is CueForm.EVENT_OWN:
         assert event.entity == held
         assert case.spec.status is not Status.CONFLICTING
     else:
-        assert event.entity not in {held, *lures}
+        assert event.entity not in {_named(case), held, *lures}
 
     # A write sharing its session with another on its pair is a conflict.
     if event.relation is not None:
@@ -811,13 +882,23 @@ def a_lookalike_is_a_lure_just_when_it_holds_none_of_the_pairs_values(
 ) -> None:
     graph = case.challenge.g_noisy
     pair = _held_pair(case)
-    _, relation = pair
+    holder, relation = pair
     held = _held_values(graph, pair)
+    path = case.challenge.target_spec.selector.path
 
     # Read off G_noisy, so a write on the pair that took a lure's value, or
-    # left a lookalike none in common, shows.
+    # left a lookalike none in common, shows. A lookalike's path is built
+    # like the named entity's, and must end on the holder's type.
     for lookalike in case.challenge.evaluation_key.lookalikes:
-        theirs = _held_values(graph, (lookalike.entity, relation))
+        if lookalike.end is None:
+            assert not lookalike.lure, lookalike
+            continue
+        assert _path_end(graph, lookalike.entity, path) == lookalike.end
+        theirs = (
+            _held_values(graph, (lookalike.end, relation))
+            if _type_of(case, lookalike.end) == _type_of(case, holder)
+            else set()
+        )
         assert lookalike.lure == (bool(theirs) and theirs.isdisjoint(held)), (
             lookalike,
             theirs,
@@ -826,7 +907,7 @@ def a_lookalike_is_a_lure_just_when_it_holds_none_of_the_pairs_values(
 
 
 def the_key_lists_every_lookalike_on_g_noisy(case: Case) -> None:
-    named, _ = _held_pair(case)
+    named = _named(case)
     of_type = _anchors_of_type(
         case, case.challenge.target_spec.selector.anchor.type
     )
@@ -895,6 +976,9 @@ def no_two_entities_share_a_scoped_identifier_in_its_scope(case: Case) -> None:
 # on the synthetic pack under Hypothesis and on a fixed finance batch; a rule
 # that means something in some cells only returns early on the spec.
 PROPERTIES: tuple[Callable[[Case], None], ...] = (
+    the_path_walks_the_cells_hops,
+    each_hop_is_single_valued_in_g_noisy,
+    the_evidence_holds_the_hop_links_session,
     the_merged_log_replays_clean,
     the_base_graph_is_contained_in_g_noisy,
     the_pair_holds_exactly_the_cells_versions,
@@ -1028,7 +1112,7 @@ def finance_batch(finance: LoadedPack) -> Callable[[int, Cell], Built]:
     return build_for
 
 
-@pytest.mark.parametrize("cell", SWEPT, ids=lambda cell: str(cell.spec))
+@pytest.mark.parametrize("cell", BUILDABLE, ids=lambda cell: str(cell.spec))
 @pytest.mark.parametrize("seed", FINANCE_KEYS)
 def test_every_property_holds_on_finance_backbones(
     finance: LoadedPack,
@@ -1043,7 +1127,7 @@ def test_every_property_holds_on_finance_backbones(
     _check(base, finance, cell.spec, outcome)
 
 
-@pytest.mark.parametrize("cell", SWEPT, ids=lambda cell: str(cell.spec))
+@pytest.mark.parametrize("cell", BUILDABLE, ids=lambda cell: str(cell.spec))
 def test_every_swept_cell_builds_at_least_once_on_finance(
     finance_batch: Callable[[int, Cell], Built], cell: Cell
 ) -> None:
@@ -1314,21 +1398,3 @@ def test_every_property_holds_on_hand_written_backbones_injected_into(
         _check(base, injected.pack, injected.spec, outcome, injected.config)
 
     assert built
-
-
-@pytest.mark.parametrize(
-    ("axis", "value"),
-    [(axis, value) for axis, values in NOT_BUILT.items() for value in values],
-    ids=str,
-)
-def test_every_value_not_built_is_still_refused_naming_its_axis(
-    axis: str, value: object
-) -> None:
-    # Built field by field: the axis is named at run time.
-    axes = asdict(ONE_VERSION)
-    axes[axis] = value
-    spec = ChallengeSpec(**axes)
-
-    # The refusal comes before the base is read, so any base serves.
-    with pytest.raises(NotImplementedError, match=axis):
-        construct_challenge(Writer().log, PACK, CONFIG, spec, 0)

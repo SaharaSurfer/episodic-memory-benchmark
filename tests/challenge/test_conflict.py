@@ -21,6 +21,7 @@ from tests.challenge.building import (
     built,
     built_unless_placement_ran_out,
     contests,
+    refused,
 )
 from tests.challenge.writer import (
     CONDITION_CONTESTABLE,
@@ -170,7 +171,7 @@ def _refused_for_conflict(base: Log, pack: LoadedPack) -> None:
 
     assert isinstance(outcome, NoCandidateLeft)
     # Every pair a question may ask, on an entity it may name.
-    refusals = dict(outcome.report.refusals)
+    refusals = refused(outcome.report)
     unasked = refusals.pop(FilterReason.NOT_ASKABLE) + refusals.pop(
         FilterReason.NOT_NAMEABLE, 0
     )
