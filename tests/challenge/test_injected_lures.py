@@ -12,23 +12,25 @@ from mbench.challenge.construction import (
     SlotKind,
     construct_challenge,
 )
-from mbench.config import BenchmarkConfig
 from mbench.core.folds.graph import Graph
 from mbench.core.records.commands import InitCommand
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import InitEvent, IntentStep, Log
+from mbench.core.records.log import InitEvent, IntentStep
 from mbench.core.regeneration_log import Level, Outcome, Retry
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedInitStep, LoadedPack
 from tests.challenge.building import (
     CONFIG,
     NO_LURE_UPDATES,
+    NO_RESTARTS,
+    ONE_LURE,
     ONE_VERSION,
     SEEDS,
     TWO_VERSIONS,
     backbone_lookalike,
     built,
     init_slots,
+    near_edits,
 )
 from tests.challenge.writer import (
     INSTALLED_AT_A1,
@@ -40,6 +42,7 @@ from tests.challenge.writer import (
     UNTAILED_LOOKALIKE_PACK,
     WIDE_LOOKALIKE_PACK,
     Writer,
+    crowded,
     no_lookalike_backbone,
 )
 from tests.packs.base.behaviour import (
@@ -60,10 +63,8 @@ from tests.packs.base.values import (
     WIDE_A2,
     WIDE_B1,
     WIDE_C1,
-    MountCode,
 )
 
-ONE_LURE = replace(ONE_VERSION, lures=1)
 TWO_LURES = replace(ONE_VERSION, lures=2)
 
 
@@ -236,35 +237,6 @@ def test_a_lure_takes_no_value_the_pair_holds_after_its_top_up() -> None:
         assert _magnifications(graph, lure).isdisjoint(held)
 
 
-def _crowded(
-    *taken: MountCode, pack: LoadedPack = WIDE_LOOKALIKE_PACK
-) -> tuple[Log, NodeId]:
-    """A telescope at A1, and these of its edits taken by telescopes.
-
-    Under `WIDE_LOOKALIKE_PACK` unless named, where A1's near edits are A2,
-    B1 and C1. Each telescope taken shares A1's low, so it is no lure of A1,
-    and is refocused, so it holds two versions and is no target at one.
-    """
-
-    writer = Writer(pack)
-    (first, *_) = taken
-    scope = writer.install(1, type(first)("A1"), magnification=LOW)
-    others = [writer.install(1, mount, magnification=LOW) for mount in taken]
-    for other in others:
-        writer.refocus(other, 2, HIGH)
-
-    return writer.log, scope
-
-
-def _near_edits(edits: int) -> BenchmarkConfig:
-    """The test config, a lure trying this many near edits."""
-
-    return replace(
-        NO_LURE_UPDATES,
-        challenge=replace(NO_LURE_UPDATES.challenge, near_edits=edits),
-    )
-
-
 def _failed_edits(
     outcome: Challenge | NoCandidateLeft,
 ) -> list[tuple[Enum, Outcome]]:
@@ -278,7 +250,7 @@ def _failed_edits(
 
 
 def test_a_near_edit_landing_on_a_telescope_is_replaced() -> None:
-    base, _ = _crowded(WIDE_A2, WIDE_B1)
+    base, _ = crowded(WIDE_A2, WIDE_B1)
     replaced = set()
 
     for task_seed in range(SEEDS):
@@ -304,9 +276,9 @@ def test_a_near_edit_landing_on_a_telescope_is_replaced() -> None:
 
 
 def test_an_edit_onto_a_held_identifier_is_no_try() -> None:
-    base, _ = _crowded(SCOPED_A2, SCOPED_B1, pack=SCOPED_LOOKALIKE_PACK)
+    base, _ = crowded(SCOPED_A2, SCOPED_B1, pack=SCOPED_LOOKALIKE_PACK)
     # One try: only an edit skipped, not one failed, leaves C1 to reach.
-    one_edit = _near_edits(1)
+    one_edit = near_edits(1)
 
     for task_seed in range(SEEDS):
         challenge = built(
@@ -322,20 +294,20 @@ def test_an_edit_onto_a_held_identifier_is_no_try() -> None:
         assert _failed_edits(challenge) == []
 
 
-@pytest.mark.parametrize("near_edits", [3, 2])
+@pytest.mark.parametrize("edits", [3, 2])
 def test_a_lure_fails_its_target_after_the_configs_near_edits(
-    near_edits: int,
+    edits: int,
 ) -> None:
-    base, _ = _crowded(WIDE_A2, WIDE_B1, WIDE_C1)
+    base, _ = crowded(WIDE_A2, WIDE_B1, WIDE_C1)
 
     outcome = construct_challenge(
-        base, WIDE_LOOKALIKE_PACK, _near_edits(near_edits), ONE_LURE, 0
+        base, WIDE_LOOKALIKE_PACK, near_edits(edits), ONE_LURE, 0
     )
 
     assert isinstance(outcome, NoCandidateLeft)
     assert (
         _failed_edits(outcome)
-        == [(NearEditFailure.SAME_ZONE, Outcome.FAILED)] * near_edits
+        == [(NearEditFailure.SAME_ZONE, Outcome.FAILED)] * edits
     )
 
 
@@ -347,7 +319,7 @@ def test_an_edit_the_init_fixes_back_to_the_anchor_is_not_near() -> None:
         writer.read(scope, session)
 
     outcome = construct_challenge(
-        writer.log, INSTALLED_AT_A1, CONFIG, ONE_LURE, 0
+        writer.log, INSTALLED_AT_A1, NO_RESTARTS, ONE_LURE, 0
     )
 
     assert isinstance(outcome, NoCandidateLeft)
@@ -362,7 +334,9 @@ def test_an_edit_no_point_takes_is_replaced_until_the_last() -> None:
     # Every install fixes low, the value the pair holds, so no INIT is a lure.
     base, _ = no_lookalike_backbone(INSTALLED_AT_LOW)
 
-    outcome = construct_challenge(base, INSTALLED_AT_LOW, CONFIG, ONE_LURE, 0)
+    outcome = construct_challenge(
+        base, INSTALLED_AT_LOW, NO_RESTARTS, ONE_LURE, 0
+    )
 
     assert isinstance(outcome, NoCandidateLeft)
     # A1 has two near edits, each tried once.

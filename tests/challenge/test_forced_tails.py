@@ -1,5 +1,4 @@
 from collections import Counter
-from dataclasses import replace
 
 from mbench.challenge.construction import (
     Challenge,
@@ -15,7 +14,7 @@ from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep
 from mbench.core.regeneration_log import Level
 from tests.challenge.building import (
     NO_LURE_UPDATES,
-    ONE_VERSION,
+    ONE_LURE,
     built,
     init_slots,
 )
@@ -41,8 +40,6 @@ from tests.packs.base.pack import (
     RETURN_TELESCOPE,
 )
 from tests.packs.base.values import A1, C9, LOW
-
-ONE_LURE = replace(ONE_VERSION, lures=1)
 
 # Enough for the share of a weighted draw to show.
 DRAWS = 80

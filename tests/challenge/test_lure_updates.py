@@ -41,12 +41,15 @@ SESSIONS = 12
 
 
 def _config(probability: float, *, rebuilds: int = 1) -> BenchmarkConfig:
-    """The test config with these lure-update numbers."""
+    """The test config with these lure-update numbers, in one attempt."""
 
+    # A failed target is never placed anew, so each rebuild counted is one
+    # placement's.
     challenge = replace(
         CONFIG.challenge,
         lure_update_probability=probability,
         lure_rebuilds=rebuilds,
+        restarts=0,
     )
 
     return replace(CONFIG, challenge=challenge)

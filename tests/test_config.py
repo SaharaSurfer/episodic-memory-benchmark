@@ -38,6 +38,7 @@ def _document(
     near_edits: str | None = "3",
     lure_update_probability: str | None = "0.5",
     lure_rebuilds: str | None = "1",
+    restarts: str | None = "3",
     **axes: str | None,
 ) -> str:
     # A field given as None is left out of the text.
@@ -53,6 +54,7 @@ def _document(
             ("near_edits", near_edits),
             ("lure_update_probability", lure_update_probability),
             ("lure_rebuilds", lure_rebuilds),
+            ("restarts", restarts),
         )
         if value is not None
     )
@@ -97,6 +99,7 @@ GOOD_CHALLENGE = ChallengeNumbers(
     near_edits=3,
     lure_update_probability=0.5,
     lure_rebuilds=1,
+    restarts=3,
 )
 
 # Three levels of num_sessions, and the levels the grid is designed with.
@@ -358,6 +361,7 @@ def test_one_task_per_cell_is_enough() -> None:
             "challenge.lure_update_probability",
         ),
         (_document(lure_rebuilds=None), "challenge.lure_rebuilds"),
+        (_document(restarts=None), "challenge.restarts"),
         (
             _document(
                 first_date=None,
@@ -368,6 +372,7 @@ def test_one_task_per_cell_is_enough() -> None:
                 near_edits=None,
                 lure_update_probability=None,
                 lure_rebuilds=None,
+                restarts=None,
             ).replace("[challenge]\n", ""),
             "challenge",
         ),
@@ -401,6 +406,7 @@ def test_one_task_per_cell_is_enough() -> None:
         "near_edits",
         "lure_update_probability",
         "lure_rebuilds",
+        "restarts",
         "challenge",
         "grid",
         "tiers",
@@ -443,6 +449,7 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
             "challenge.lure_update_probability",
         ),
         (_document(lure_rebuilds="1.0"), "challenge.lure_rebuilds"),
+        (_document(restarts="3.0"), "challenge.restarts"),
         (
             GOOD.replace(
                 "[tiers]\nedges = [2, 5, 9]\nmix = [1, 3]\n", "tiers = 3\n"
@@ -472,6 +479,7 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         "lure_update_probability_text",
         "lure_update_probability_a_bool",
         "lure_rebuilds_a_float",
+        "restarts_a_float",
         "tiers_not_a_table",
         "grid_not_a_table",
     ],
@@ -576,6 +584,18 @@ def test_no_lure_rebuild_loads() -> None:
     config = parse_config(_document(lure_rebuilds="0"))
 
     assert config.challenge.lure_rebuilds == 0
+
+
+def test_a_negative_count_of_restarts_is_refused() -> None:
+    assert _refusal(_document(restarts="-1")) == (
+        "challenge.restarts: needs 0 or more restarts"
+    )
+
+
+def test_no_restart_loads() -> None:
+    config = parse_config(_document(restarts="0"))
+
+    assert config.challenge.restarts == 0
 
 
 def test_the_slot_counts_load_per_kind() -> None:

@@ -8,15 +8,18 @@ from mbench.challenge.construction import (
 )
 from mbench.core.records.log import IntentStep
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
-from mbench.core.step_groups import boundaries
 from mbench.packs.declared import FORCE, Intent, MutateStep
 from tests.challenge.building import (
-    CONFIG,
+    NO_RESTARTS,
     SEEDS,
-    THREE_VERSIONS,
     TWO_VERSIONS,
+    given_up,
+    read_out_of_its_window,
+    retries_at,
+    three_versions_on_one,
     top_up_points,
     two_versions_over_seeds,
+    window_points,
 )
 from tests.challenge.writer import (
     CONDITION_UNASKED,
@@ -67,14 +70,7 @@ LATE_REFOCUS = replace(
 def _three_versions_on_one() -> list[Challenge | NoCandidateLeft]:
     """The outcomes of topping the one-version backbone up to three."""
 
-    base, _ = one_version_backbone()
-
-    return [
-        construct_challenge(
-            base, CONDITION_UNASKED, CONFIG, THREE_VERSIONS, seed
-        )
-        for seed in range(SEEDS)
-    ]
+    return [three_versions_on_one(NO_RESTARTS, seed) for seed in range(SEEDS)]
 
 
 def _sessions(challenges: list[Challenge]) -> set[int]:
@@ -122,8 +118,9 @@ def test_a_top_up_with_no_session_left_fails_with_no_legal_session() -> None:
         assert outcome.report.placement_refusals == {
             PlacementRefusal.NO_LEGAL_SESSION: 1
         }
-        # No try was refused, so nothing was retried.
-        assert outcome.report.retries == ()
+        # No try was refused, so no session was retried: the target is
+        # given up, its one record.
+        assert outcome.report.retries == (given_up(Outcome.FAILED),)
 
 
 def test_a_later_top_up_is_never_offered_an_earlier_ones_session() -> None:
@@ -215,26 +212,19 @@ def test_a_point_leaving_no_dating_is_logged_and_never_taken() -> None:
 
 def test_a_retry_with_no_session_left_fails_and_so_does_the_candidate() -> None:
     writer = Writer()
-    scope = writer.install(1)
-    writer.attach(scope, 2)
-    writer.repair(scope, 3)
-    # Says the magnification is low, after the window's last session, so
-    # it pushes the top-up out of the window.
-    writer.read(scope, 4)
+    read_out_of_its_window(writer)
 
     outcome = construct_challenge(
-        writer.log, CONDITION_UNASKED, CONFIG, TWO_VERSIONS, 0
+        writer.log, CONDITION_UNASKED, NO_RESTARTS, TWO_VERSIONS, 0
     )
 
-    # Every point of sessions 2 and 3, the window's, comes before the READ.
-    groups = boundaries(writer.log, PACK)
-    points = len(groups[2]) + len(groups[3])
+    points = window_points(writer.log)
     assert isinstance(outcome, NoCandidateLeft)
     assert outcome.report.placement_refusals == {
         PlacementRefusal.READ_WINDOW: points
     }
     assert (
-        outcome.report.retries
+        retries_at(outcome, Level.SESSION)
         == (
             Retry(
                 Stage.CHALLENGE_CONSTRUCTION,

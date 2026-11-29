@@ -14,6 +14,7 @@ from hypothesis import strategies as st
 from mbench.challenge.construction import (
     Challenge,
     FalseAnchorRelation,
+    Injection,
     LureRelation,
     NoCandidateLeft,
     SlotKind,
@@ -399,6 +400,27 @@ def every_injected_record_sits_at_a_step_group_boundary(case: Case) -> None:
                 after,
             )
         previous_injected = True
+
+
+def placement_runs_the_top_ups_then_the_conflict_then_the_lures(
+    case: Case,
+) -> None:
+    pair = _held_pair(case)
+    # The stages in the order they are placed in.
+    top_up, conflict, lure = range(3)
+
+    # A conflict is the one double disclosure; a top-up is any other
+    # injection on the held pair; everything else is a lure's.
+    def stage(injection: Injection) -> int:
+        if injection.slot.kind is SlotKind.DOUBLE_DISCLOSURE:
+            return conflict
+        if any(touches(record, pair) for record in injection.accepted.records):
+            return top_up
+        return lure
+
+    stages = [stage(injection) for injection in case.challenge.injection_log]
+
+    assert stages == sorted(stages), stages
 
 
 def the_injections_at_a_point_follow_its_base_records_in_placement_order(
@@ -816,6 +838,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     a_status_conflicts_moves_are_unstated_and_share_an_initiator,
     every_injected_record_sits_at_a_step_group_boundary,
     the_injections_at_a_point_follow_its_base_records_in_placement_order,
+    placement_runs_the_top_ups_then_the_conflict_then_the_lures,
     every_injection_lands_in_its_mirrored_steps_window,
     every_injected_init_carries_its_forced_tail,
     the_slots_used_stay_within_the_budget,

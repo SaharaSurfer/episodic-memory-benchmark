@@ -9,11 +9,12 @@ from mbench.challenge._anchors import Edit as Edit
 from mbench.challenge._anchors import edited
 from mbench.challenge._dates import UndatableLog as UndatableLog
 from mbench.challenge._dates import dated
-from mbench.challenge._merge import Injection, merge
+from mbench.challenge._merge import Injection as Injection
 from mbench.challenge._merge import Origin as Origin
 from mbench.challenge._merge import Slot as Slot
 from mbench.challenge._merge import SlotKind as SlotKind
 from mbench.challenge._merge import SlotPoint as SlotPoint
+from mbench.challenge._merge import merge
 from mbench.challenge._partial_log import Placed
 from mbench.challenge._placement import place_injections
 from mbench.challenge._recorder import Built
@@ -44,6 +45,7 @@ from mbench.core.records.commands import MutateCommand
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.log import IntentStep, Log
 from mbench.core.records.seeds import fork_stream
+from mbench.core.regeneration_log import Level, Outcome
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack
 
@@ -224,9 +226,32 @@ def _injected(
     if _needs_no_injection(target, spec):
         return Placed((), merge(base, ()))
 
-    return place_injections(
-        base, pack, target, spec, config.challenge, task_seed, recorder
-    )
+    # Nothing placed is undone step by step: a failed placement is thrown
+    # away whole and rerun with fresh draws, up to the config's restarts.
+    for restart in range(1 + config.challenge.restarts):
+        placed = place_injections(
+            base,
+            pack,
+            target,
+            spec,
+            config.challenge,
+            task_seed,
+            restart,
+            recorder,
+        )
+        if restart > 0:
+            recorder.retried(
+                Level.TARGET,
+                TargetFailure.PLACEMENT_FAILED,
+                Outcome.FAILED if placed is None else Outcome.SUCCEEDED,
+                changes_content=True,
+            )
+        if placed is not None:
+            return placed
+
+    recorder.target_given_up(TargetFailure.NO_RESTART_LEFT)
+
+    return None
 
 
 def _unfinished_arcs(

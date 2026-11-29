@@ -196,6 +196,9 @@ class ChallengeNumbers:
     # How many times a lure whose update finds no point is built anew before
     # it fails its target.
     lure_rebuilds: int
+    # How many times a target whose placement fails is placed anew, each
+    # with fresh draws, before the next candidate is drawn.
+    restarts: int
 
     def __post_init__(self) -> None:
         """Refuse a cap of no backbone or no edit, and a negative count."""
@@ -214,6 +217,8 @@ class ChallengeNumbers:
             raise BadConfig(
                 "challenge.lure_rebuilds", "needs 0 or more rebuilds"
             )
+        if self.restarts < 0:
+            raise BadConfig("challenge.restarts", "needs 0 or more restarts")
 
         for field, slots in self.slots().items():
             if slots < 0:
@@ -304,6 +309,7 @@ def parse_config(text: str) -> BenchmarkConfig:
             "near_edits",
             "lure_update_probability",
             "lure_rebuilds",
+            "restarts",
         },
     )
 
@@ -329,6 +335,7 @@ def parse_config(text: str) -> BenchmarkConfig:
         challenge, "challenge.lure_update_probability"
     )
     lure_rebuilds = _integer(challenge, "challenge.lure_rebuilds")
+    restarts = _integer(challenge, "challenge.restarts")
 
     # Every field is read and typed before Tiers and Grid check their rules.
     return BenchmarkConfig(
@@ -352,6 +359,7 @@ def parse_config(text: str) -> BenchmarkConfig:
             near_edits=near_edits,
             lure_update_probability=lure_update_probability,
             lure_rebuilds=lure_rebuilds,
+            restarts=restarts,
         ),
     )
 

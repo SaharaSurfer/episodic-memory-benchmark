@@ -53,3 +53,6 @@ lure_update_probability = 0.5
 # How many times a lure whose update finds no point is built anew before
 # it fails its target.
 lure_rebuilds = 1
+# How many times a target whose placement fails is placed anew, each with
+# fresh draws from the task seed, before the next candidate is drawn.
+restarts = 3

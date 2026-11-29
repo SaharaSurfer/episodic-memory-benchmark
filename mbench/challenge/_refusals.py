@@ -25,8 +25,13 @@ class PlacementRefusal(StrEnum):
 
 
 class TargetFailure(StrEnum):
-    """Why a drawn target was given up after placement, for the next one."""
+    """Why a drawn target was placed anew, or given up for the next one."""
 
+    # A step of the target's placement found no point, so the whole target
+    # is placed anew: a restart.
+    PLACEMENT_FAILED = auto()
+    # The target's placement failed on its last restart too.
+    NO_RESTART_LEFT = auto()
     # Under absent, every near edit of the named entity's anchor names an
     # entity or has a lookalike that is no counted lure.
     NO_LEGAL_PERTURBATION = auto()

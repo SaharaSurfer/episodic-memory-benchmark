@@ -7,8 +7,8 @@ from mbench.challenge.construction import (
 from mbench.core.records.commands import MutateCommand
 from mbench.core.values.protocol import ValueClass
 from tests.challenge.building import (
-    CONFIG,
     FOUR_VERSIONS,
+    NO_RESTARTS,
     SEEDS,
     THREE_VERSIONS,
     TWO_VERSIONS,
@@ -70,7 +70,7 @@ def test_a_pair_with_no_serial_left_off_the_list_refuses_its_one_try() -> None:
 
     for seed in range(SEEDS):
         outcome = construct_challenge(
-            base, SERIAL_PACK, CONFIG, FOUR_VERSIONS, seed
+            base, SERIAL_PACK, NO_RESTARTS, FOUR_VERSIONS, seed
         )
 
         assert isinstance(outcome, NoCandidateLeft), outcome

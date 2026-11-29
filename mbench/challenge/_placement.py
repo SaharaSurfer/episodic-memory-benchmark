@@ -33,7 +33,7 @@ from mbench.core.records.commands import (
 )
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import IntentStep, Log
-from mbench.core.records.seeds import fork_stream
+from mbench.core.records.seeds import fork_seed, fork_stream
 from mbench.core.regeneration_log import Level
 from mbench.core.step_groups import boundaries
 from mbench.core.values.factory import ConflictDraft, FillRefusal
@@ -69,14 +69,21 @@ def place_injections(
     spec: ChallengeSpec,
     numbers: ChallengeNumbers,
     task_seed: int,
+    restart: int,
     recorder: Recorder,
 ) -> Placed | None:
     """The cell's injections on the target, in order; None if one won't go."""
 
+    # A first attempt draws as one never restarted; each restart draws
+    # anew, every stream of it, or it would make what failed again.
+    attempt_seed = (
+        task_seed if restart == 0 else fork_seed(task_seed, "restart", restart)
+    )
+
     partial = PartialMergedLog(
         base,
         pack,
-        task_seed,
+        attempt_seed,
         {
             SlotKind.UPDATE: numbers.update_slots,
             SlotKind.INIT: numbers.init_slots,
@@ -108,7 +115,7 @@ def place_injections(
             _top_up_pair(partial, base, target),
             frozenset(earlier),
             Slot(top_up.slot, index),
-            task_seed,
+            attempt_seed,
             recorder,
         )
         if value is None:
@@ -126,7 +133,7 @@ def place_injections(
             target,
             frozenset(earlier),
             Slot(contest.slot, 0),
-            task_seed,
+            attempt_seed,
             recorder,
         )
         if contested is None:
@@ -150,9 +157,11 @@ def place_injections(
             # A relation no MUTATE writes gives no lure a chain, nor the
             # named entity, so there is no update to draw.
             target.holder.writable
+            # Read off the task seed, never the attempt's, so that how often
+            # a cell fails says nothing of lure chains.
             and lure_updated(task_seed, ordinal, numbers),
             numbers,
-            task_seed,
+            attempt_seed,
             recorder,
         ):
             return None

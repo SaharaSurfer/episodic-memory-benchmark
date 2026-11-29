@@ -6,6 +6,7 @@ from mbench.challenge.construction import (
     LookalikeOrigin,
     NoCandidateLeft,
     SlotPoint,
+    TargetFailure,
     construct_challenge,
 )
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
@@ -21,15 +22,50 @@ from mbench.core.records.log import (
     MutateEvent,
     Record,
 )
+from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
+from mbench.core.step_groups import boundaries
 from mbench.packs.spec import LoadedMutateStep, LoadedOneOf, LoadedPack
 from tests.benchmark_config import SMALL
-from tests.challenge.writer import CONDITION_UNASKED, PACK
+from tests.challenge.writer import (
+    CONDITION_UNASKED,
+    PACK,
+    Writer,
+    one_version_backbone,
+)
 
 CONFIG = parse_config(SMALL)
+
+
+def with_restarts(restarts: int) -> BenchmarkConfig:
+    """The test config with this many restarts of a failed target."""
+
+    return replace(
+        CONFIG, challenge=replace(CONFIG.challenge, restarts=restarts)
+    )
+
+
+# The test config with a failed target never placed anew, for tests that
+# count what one placement of it does.
+NO_RESTARTS = with_restarts(0)
 # The test config with no lure ever updated, for tests of a lure itself.
 NO_LURE_UPDATES = replace(
     CONFIG, challenge=replace(CONFIG.challenge, lure_update_probability=0.0)
 )
+
+
+def near_edits(edits: int, *, restarts: int = 0) -> BenchmarkConfig:
+    """The test config, no lure updated, a lure trying this many near edits.
+
+    In one attempt unless restarts are named.
+    """
+
+    return replace(
+        NO_LURE_UPDATES,
+        challenge=replace(
+            NO_LURE_UPDATES.challenge, near_edits=edits, restarts=restarts
+        ),
+    )
+
 
 # The answerable, latest cell at hops 0 with no lures, at one version: every
 # relation of an installed telescope holds one value, so it always finds a
@@ -37,6 +73,8 @@ NO_LURE_UPDATES = replace(
 ONE_VERSION = ChallengeSpec(
     versions=1, mode=Mode.LATEST, lures=0, status=Status.ANSWERABLE, hops=0
 )
+# As `ONE_VERSION`, asking one lure.
+ONE_LURE = replace(ONE_VERSION, lures=1)
 TWO_VERSIONS = ChallengeSpec(
     versions=2, mode=Mode.LATEST, lures=0, status=Status.ANSWERABLE, hops=0
 )
@@ -86,6 +124,74 @@ def two_versions_over_seeds(
     ]
 
 
+def three_versions_on_one(
+    config: BenchmarkConfig, task_seed: int
+) -> Challenge | NoCandidateLeft:
+    """The one-version backbone topped up to three, under the config."""
+
+    base, _ = one_version_backbone()
+
+    return construct_challenge(
+        base, CONDITION_UNASKED, config, THREE_VERSIONS, task_seed
+    )
+
+
+def read_out_of_its_window(writer: Writer) -> NodeId:
+    """A telescope whose one top-up a READ after its window always refuses."""
+
+    scope = writer.install(1)
+    writer.attach(scope, 2)
+    writer.repair(scope, 3)
+    # Says the magnification is low, after the window's last session, so it
+    # pushes the top-up out of the window.
+    writer.read(scope, 4)
+
+    return scope
+
+
+def window_points(log: Log) -> int:
+    """How many points of sessions 2 and 3, a read-out telescope's window."""
+
+    # Every one comes before the READ, so each is tried and refused.
+    groups = boundaries(log, PACK)
+
+    return len(groups[2]) + len(groups[3])
+
+
+def retries_at(
+    outcome: Challenge | NoCandidateLeft, level: Level
+) -> tuple[Retry, ...]:
+    """The construction's retries at the ladder level, in order."""
+
+    return tuple(
+        retry for retry in outcome.report.retries if retry.level is level
+    )
+
+
+def restarted(outcome: Outcome) -> Retry:
+    """The record of one restart of a target whose placement failed."""
+
+    return Retry(
+        Stage.CHALLENGE_CONSTRUCTION,
+        Level.TARGET,
+        TargetFailure.PLACEMENT_FAILED,
+        outcome,
+        changes_content=True,
+    )
+
+
+def given_up(outcome: Outcome) -> Retry:
+    """The record of a target given up once its restarts are spent."""
+
+    return Retry(
+        Stage.CHALLENGE_CONSTRUCTION,
+        Level.TARGET,
+        TargetFailure.NO_RESTART_LEFT,
+        outcome,
+        changes_content=True,
+    )
+
+
 def backbone_lookalike(entity: NodeId, *, lure: bool) -> Lookalike:
     """A lookalike the backbone made, a lure or not."""
 
@@ -123,7 +229,7 @@ def built_unless_placement_ran_out(
     outcome = construct_challenge(base, pack, CONFIG, spec, task_seed)
 
     # Top-ups placed one by one may take the last sessions first, which
-    # fails the target: restarts don't rescue it yet.
+    # fails the target if every restart does so too.
     if isinstance(outcome, NoCandidateLeft):
         assert_placement_ran_out(outcome)
         return None

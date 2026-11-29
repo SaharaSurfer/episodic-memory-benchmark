@@ -67,7 +67,7 @@ class ConstructionReport:
     # regeneration log with the task.
     retries: tuple[Retry, ...] = ()
     # Every refused placement of an injected step, over every candidate
-    # placed, counted by reason.
+    # placed and each of its restarts, counted by reason.
     placement_refusals: Mapping[PlacementRefusal, int] = field(
         default_factory=dict
     )
@@ -80,6 +80,9 @@ class ConstructionReport:
     # The built target's lookalikes, each with its origin, by creation;
     # empty if nothing was built.
     lookalikes: tuple[Lookalike, ...] = ()
+    # Per ladder level, how many of the retries were at it; a level never
+    # reached is left out.
+    ladder_levels: Mapping[Level, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Hold the counts read-only."""
@@ -192,6 +195,8 @@ class Recorder:
             }
         )
 
+        retries = self._settled_retries(any_built=built is not None)
+
         return ConstructionReport(
             candidates=self._judged.total(),
             refusals=refusals,
@@ -201,11 +206,12 @@ class Recorder:
             mirrored=() if built is None else _mirrored(built),
             used_slots={} if built is None else _used_slots(built),
             unfinished_arcs=() if built is None else built.unfinished_arcs,
-            retries=self._settled_retries(any_built=built is not None),
+            retries=retries,
             placement_refusals=Counter(self._placement_refusals),
             read_windows=tuple(self._read_windows),
             read_gaps=() if built is None else _read_gaps(built),
             lookalikes=() if built is None else built.lookalikes,
+            ladder_levels=Counter(retry.level for retry in retries),
         )
 
     def _settled_retries(self, *, any_built: bool) -> tuple[Retry, ...]:

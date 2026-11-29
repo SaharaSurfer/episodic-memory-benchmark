@@ -666,6 +666,26 @@ SCOPED_LOOKALIKE_PACK = load(
 )
 
 
+def crowded(
+    *taken: MountCode, pack: LoadedPack = WIDE_LOOKALIKE_PACK
+) -> tuple[Log, NodeId]:
+    """A telescope at A1, and these of its edits taken by telescopes.
+
+    Under `WIDE_LOOKALIKE_PACK` unless named, where A1's near edits are A2,
+    B1 and C1. Each telescope taken shares A1's low, so it is no lure of A1,
+    and is refocused, so it holds two versions and is no target at one.
+    """
+
+    writer = Writer(pack)
+    (first, *_) = taken
+    scope = writer.install(1, type(first)("A1"), magnification=LOW)
+    others = [writer.install(1, mount, magnification=LOW) for mount in taken]
+    for other in others:
+        writer.refocus(other, 2, HIGH)
+
+    return writer.log, scope
+
+
 def _installed_with(pack: Pack, relation: str, value: ValueClass) -> Pack:
     """The pack whose install fixes the telescope's relation to the value."""
 
