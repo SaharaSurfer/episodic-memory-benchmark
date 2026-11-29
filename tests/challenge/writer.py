@@ -51,10 +51,15 @@ from tests.packs.base.samplers import (
     REFIT_TELESCOPE,
     REFOCUS,
     drawing_a_telescope_relation,
+    with_init_sampler,
     with_step_sampler,
 )
 from tests.packs.base.values import (
+    A1,
+    A2,
+    C9,
     EAST,
+    HIGH,
     LOW,
     NORTH,
     OBSERVING,
@@ -66,6 +71,7 @@ from tests.packs.base.values import (
     SOUTH,
     FocalLength,
     MountCode,
+    NearMountCode,
     Serial,
 )
 
@@ -228,6 +234,29 @@ def asking_only(pack: Pack, relation: str) -> Pack:
     return _unasked(pack, *others)
 
 
+def _near_mounts(pack: Pack) -> Pack:
+    """The pack whose telescopes' mount codes have lookalikes."""
+
+    def zoned(block: TypeBlock) -> TypeBlock:
+        relation = replace(block.relations[MOUNT_CODE], cls=NearMountCode)
+
+        return replace(
+            block, relations={**block.relations, MOUNT_CODE: relation}
+        )
+
+    return with_init_sampler(
+        INSTALL_TELESCOPE,
+        MOUNT_CODE,
+        Choice(tuple(map(NearMountCode, sorted(NearMountCode.MEMBERS)))),
+        _telescope_changed(pack, zoned),
+    )
+
+
+# A telescope's mount code may look like another's. Write it with
+# `Writer(LOOKALIKE_PACK)`, naming each mount.
+LOOKALIKE_PACK = load(_near_mounts(SYNTHETIC_PACK))
+
+
 # A telescope's magnification may be contested: from one version, to its two
 # other values. Load it asking one relation, as `MAGNIFICATION_ASKED` does.
 CONTESTABLE = _contestable(SYNTHETIC_PACK, REFOCUS_TELESCOPE)
@@ -341,11 +370,18 @@ class Writer:
 
         return self._builder.log
 
+    @property
+    def pack(self) -> LoadedPack:
+        """The pack the log is written under."""
+
+        return self._pack
+
     def install(
         self,
         session: int,
         mount: MountCode = NORTH,
-        magnification: ValueClass = LOW,
+        # None leaves the magnification unwritten, which legality allows.
+        magnification: ValueClass | None = LOW,
         step: IntentStep | None = None,
         serial: Serial | None = None,
     ) -> NodeId:
@@ -362,7 +398,7 @@ class Writer:
             **action.fixes,
             MOUNT_CODE: mount,
             MIRROR_SIZE: SMALL,
-            MAGNIFICATION: magnification,
+            **({} if magnification is None else {MAGNIFICATION: magnification}),
             **self._installs_with,
             **({} if serial is None else {SERIAL: serial}),
         }
@@ -563,6 +599,28 @@ def one_version_backbone() -> tuple[Log, NodeId]:
 
 # Only a telescope's magnification is asked, so it is every target.
 MAGNIFICATION_ASKED = load(asking_only(CONTESTABLE, MAGNIFICATION))
+# As `MAGNIFICATION_ASKED`, with the mount codes of `LOOKALIKE_PACK`.
+LOOKALIKE_MAGNIFICATION_ASKED = load(
+    asking_only(_near_mounts(CONTESTABLE), MAGNIFICATION)
+)
+
+
+def twin_backbone(*, room: bool = False) -> tuple[Log, NodeId, NodeId]:
+    """Two lookalike telescopes, at low and at high; return the log and both.
+
+    Under `LOOKALIKE_PACK`, each is the other's lure on the magnification,
+    and on no other relation, where the two agree. With room, a third, far
+    from both, runs the log on to session 4, so a top-up has sessions.
+    """
+
+    writer = Writer(LOOKALIKE_PACK)
+    scope = writer.install(1, A1, magnification=LOW)
+    twin = writer.install(2, A2, magnification=HIGH)
+    if room:
+        far = writer.install(3, C9, magnification=LOW)
+        writer.refocus(far, 4, HIGH)
+
+    return writer.log, scope, twin
 
 
 def magnification_backbone(

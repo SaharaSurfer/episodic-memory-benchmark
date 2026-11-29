@@ -24,7 +24,7 @@ from mbench.core.dates import (
     log_constraints,
     planned_constraints,
 )
-from mbench.core.folds.graph import Pair, fold_trace
+from mbench.core.folds.graph import Graph, Pair, fold_trace
 from mbench.core.folds.registry import Registry, fold_world
 from mbench.core.legality.predicate import refuse_untrue_disclosure
 from mbench.core.legality.replay import replay
@@ -43,6 +43,7 @@ from mbench.core.records.log import (
     Record,
 )
 from mbench.core.step_groups import boundaries
+from mbench.core.values.contested import Contested
 from mbench.core.values.protocol import UniquenessScope, ValueClass
 from mbench.packs.finance import PACK as FINANCE_PACK
 from mbench.packs.loader import load
@@ -70,6 +71,7 @@ from tests.challenge.writer import (
     CONDITION_UNASKED,
     CONTESTABLE_SERIAL_PACK,
     FOCAL_LENGTH_PACK,
+    LOOKALIKE_PACK,
     MAGNIFICATION_ASKED,
     PACK,
     SERIAL_PACK,
@@ -79,6 +81,7 @@ from tests.challenge.writer import (
     magnification_backbone,
     serial_backbone,
     serial_left_to_contest,
+    twin_backbone,
 )
 from tests.core.datings import meets
 from tests.packs.base.behaviour import REPAIR_OR_RETIRE
@@ -90,15 +93,17 @@ from tests.scenario.scripted import SEEDS, UNIFORM_TIERS
 # construction's refusal together.
 NOT_BUILT: Mapping[str, tuple[object, ...]] = {
     "mode": (Mode.DATED,),
-    "lures": (1, 2),
     "status": (Status.ABSENT,),
     "hops": (1,),
 }
 
 # Swept cells the finance batch can't build yet, each matched by the values
-# it holds, as `{"hops": 1, "lures": 1}`. Empty: four versions are reached
-# by top-ups as well as found on the backbone.
-NOT_YET_BUILDABLE: tuple[Mapping[str, object], ...] = ()
+# it holds, as `{"hops": 1, "lures": 1}`. A cell with lures is built only on
+# a backbone that made exactly its lures, as none is injected yet.
+NOT_YET_BUILDABLE: tuple[Mapping[str, object], ...] = (
+    {"hops": 0, "lures": 1},
+    {"hops": 0, "lures": 2},
+)
 
 
 def _holds(spec: ChallengeSpec, values: Mapping[str, object]) -> bool:
@@ -509,6 +514,45 @@ def the_target_spec_holds_no_field_of_the_evaluation_key(case: Case) -> None:
             assert (type(part), part) not in held, (field.name, part)
 
 
+def the_key_lists_exactly_the_cells_lures(case: Case) -> None:
+    lookalikes = case.challenge.evaluation_key.lookalikes
+
+    assert sum(lookalike.lure for lookalike in lookalikes) == case.spec.lures
+
+
+def _held_values(graph: Graph, pair: Pair) -> set[ValueClass]:
+    """Every value the pair held on the graph, either side of a conflict."""
+
+    return {
+        member
+        for node in graph.update_chain(pair)
+        for member in (
+            node.value.members
+            if isinstance(node.value, Contested)
+            else (node.value,)
+        )
+    }
+
+
+def a_lookalike_is_a_lure_just_when_it_holds_none_of_the_pairs_values(
+    case: Case,
+) -> None:
+    graph = case.challenge.g_noisy
+    pair = _held_pair(case)
+    _, relation = pair
+    held = _held_values(graph, pair)
+
+    # Read off G_noisy, so a write on the pair that took a lure's value, or
+    # left a lookalike none in common, shows.
+    for lookalike in case.challenge.evaluation_key.lookalikes:
+        theirs = _held_values(graph, (lookalike.entity, relation))
+        assert lookalike.lure == (bool(theirs) and theirs.isdisjoint(held)), (
+            lookalike,
+            theirs,
+            held,
+        )
+
+
 def no_two_entities_share_a_scoped_identifier_in_its_scope(case: Case) -> None:
     graph = case.challenge.g_noisy
     # Per scoped identifier and its scope (None for the scenario, else the
@@ -561,6 +605,8 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     every_read_discloses_its_pairs_current_value,
     the_target_spec_holds_no_field_of_the_evaluation_key,
     no_two_entities_share_a_scoped_identifier_in_its_scope,
+    the_key_lists_exactly_the_cells_lures,
+    a_lookalike_is_a_lure_just_when_it_holds_none_of_the_pairs_values,
 )
 
 
@@ -598,10 +644,13 @@ def _check(
 
 # The synthetic pack's owner states every act that changes a value, and a
 # telescope's status has one unstated move to a status it never held, so no
-# conflict builds on it; the hand-written backbones and the finance sweep
-# hold conflicting cells to the properties.
+# conflict builds on it; and no two of its mount codes look alike, so it has
+# no lure. The hand-written backbones hold both to the properties, and the
+# finance sweep conflicting cells too: none of its backbones has made a lure.
 SWEPT_SYNTHETIC: tuple[Cell, ...] = tuple(
-    cell for cell in SWEPT if cell.spec.status is not Status.CONFLICTING
+    cell
+    for cell in SWEPT
+    if cell.spec.status is not Status.CONFLICTING and cell.spec.lures == 0
 )
 
 
@@ -765,6 +814,12 @@ def _contested_after_a_camera() -> Log:
     return condition_backbone(CONDITION_CONTESTABLE, attached_in=3)[0]
 
 
+def _lures_topped_up() -> Log:
+    """Two lookalike telescopes, each the other's lure, and room to top up."""
+
+    return twin_backbone(room=True)[0]
+
+
 @dataclass(frozen=True)
 class Injected:
     """A hand-written backbone every build of the cell injects into."""
@@ -784,7 +839,8 @@ class Injected:
 # fifth tops up scoped identifiers that later installs hold. The next two
 # are contested: after a READ, and after a top-up, by the serials left. The
 # last two contest a status, which seals the entity: on its own, and after
-# a camera's INIT that touches the entity but not the pair.
+# a camera's INIT that touches the entity but not the pair. The last tops
+# up a pair beside its lure, whose values the top-up must keep off.
 INJECTED: tuple[Injected, ...] = (
     Injected(_repaired, CONDITION_UNASKED, TWO_VERSIONS),
     Injected(_read_later, CONDITION_UNASKED, TWO_VERSIONS),
@@ -817,6 +873,7 @@ INJECTED: tuple[Injected, ...] = (
         CONDITION_CONTESTABLE,
         replace(ONE_VERSION, status=Status.CONFLICTING),
     ),
+    Injected(_lures_topped_up, LOOKALIKE_PACK, replace(TWO_VERSIONS, lures=1)),
 )
 INJECTED_SEEDS = range(10)
 

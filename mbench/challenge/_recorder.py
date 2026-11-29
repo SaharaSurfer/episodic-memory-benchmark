@@ -7,7 +7,12 @@ from typing import NamedTuple
 from mbench.challenge._dates import span
 from mbench.challenge._merge import Injection, SlotKind
 from mbench.challenge._refusals import PlacementRefusal
-from mbench.challenge._targets import Candidate, FilterReason, written_pairs
+from mbench.challenge._targets import (
+    Candidate,
+    FilterReason,
+    Lookalike,
+    written_pairs,
+)
 from mbench.challenge.draw import EvidencePosition, position_of
 from mbench.core.folds.graph import Graph, Pair, ValueNode
 from mbench.core.records.commands import ReadCommand
@@ -72,6 +77,9 @@ class ConstructionReport:
     # same session, in merged-log order, the commands between the two; empty
     # if nothing was built.
     read_gaps: tuple[int, ...] = ()
+    # The built target's lookalikes, each with its origin, by creation;
+    # empty if nothing was built.
+    lookalikes: tuple[Lookalike, ...] = ()
 
     def __post_init__(self) -> None:
         """Hold the counts read-only."""
@@ -177,6 +185,7 @@ class Recorder:
             placement_refusals=Counter(self._placement_refusals),
             read_windows=tuple(self._read_windows),
             read_gaps=() if built is None else _read_gaps(built),
+            lookalikes=() if built is None else built.target.lookalikes,
         )
 
 

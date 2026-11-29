@@ -2,6 +2,8 @@ from dataclasses import replace
 
 from mbench.challenge.construction import (
     Challenge,
+    Lookalike,
+    LookalikeOrigin,
     NoCandidateLeft,
     SlotPoint,
     construct_challenge,
@@ -9,6 +11,7 @@ from mbench.challenge.construction import (
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, parse_config
 from mbench.core.folds.graph import Pair
+from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
     CONTEST,
     Disclosure,
@@ -65,6 +68,12 @@ def two_versions_over_seeds(
         built(base, TWO_VERSIONS, pack=pack, task_seed=seed)
         for seed in range(SEEDS)
     ]
+
+
+def backbone_lookalike(entity: NodeId, *, lure: bool) -> Lookalike:
+    """A lookalike the backbone made, a lure or not."""
+
+    return Lookalike(entity, LookalikeOrigin.BACKBONE, lure=lure)
 
 
 def top_up_points(challenges: list[Challenge]) -> set[SlotPoint]:

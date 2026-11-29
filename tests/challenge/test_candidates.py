@@ -5,20 +5,28 @@ from mbench.challenge.construction import (
 )
 from mbench.core.folds.graph import fold_trace
 from mbench.core.records.ids import NodeId
-from tests.challenge.writer import PACK, Writer
+from tests.challenge.building import backbone_lookalike
+from tests.challenge.writer import (
+    LOOKALIKE_MAGNIFICATION_ASKED,
+    LOOKALIKE_PACK,
+    PACK,
+    Writer,
+)
 from tests.packs.base.pack import (
     CONDITION,
     MAGNIFICATION,
     MIRROR_SIZE,
     TELESCOPE,
 )
-from tests.packs.base.values import HIGH, LOW, SOUTH
+from tests.packs.base.values import A1, A2, B1, C9, EXTREME, HIGH, LOW, SOUTH
 
 
 def _enumerated(writer: Writer) -> tuple[Candidate, ...]:
     """The candidates enumerated on the writer's log, in their order."""
 
-    return candidates(writer.log, fold_trace(writer.log.records, PACK), PACK)
+    pack = writer.pack
+
+    return candidates(writer.log, fold_trace(writer.log.records, pack), pack)
 
 
 def _listed(writer: Writer) -> dict[tuple[NodeId, str], Candidate]:
@@ -139,3 +147,87 @@ def test_a_candidate_carries_its_pairs_reads_and_the_windows_they_close() -> (
     # Nothing writes the mirror size after the install, so its three READs
     # all close the one window after it.
     assert (mirror_size.reads, mirror_size.read_windows) == (reads, 1)
+
+
+def test_a_near_entity_with_another_value_on_the_asked_relation_is_a_lure() -> (
+    None
+):
+    writer = Writer(LOOKALIKE_PACK)
+    scope = writer.install(1, A1, magnification=LOW)
+    twin = writer.install(2, A2, magnification=HIGH)
+
+    candidate = _listed(writer)[scope, MAGNIFICATION]
+
+    assert candidate.lookalikes == (backbone_lookalike(twin, lure=True),)
+    assert candidate.lures == (backbone_lookalike(twin, lure=True),)
+
+
+def test_every_entity_near_the_named_one_is_a_lookalike_and_no_far_one() -> (
+    None
+):
+    writer = Writer(LOOKALIKE_PACK)
+    scope = writer.install(1, A1, magnification=LOW)
+    first = writer.install(2, B1, magnification=HIGH)
+    writer.install(2, C9, magnification=HIGH)
+    second = writer.install(3, A2, magnification=EXTREME)
+
+    candidate = _listed(writer)[scope, MAGNIFICATION]
+
+    # In the base log's order of creation, not their codes'.
+    assert candidate.lookalikes == (
+        backbone_lookalike(first, lure=True),
+        backbone_lookalike(second, lure=True),
+    )
+
+
+def test_a_lookalike_sharing_the_asked_relations_value_is_no_lure() -> None:
+    writer = Writer(LOOKALIKE_PACK)
+    scope = writer.install(1, A1, magnification=LOW)
+    twin = writer.install(2, A2, magnification=HIGH)
+
+    listed = _listed(writer)
+
+    # Every install writes a small mirror, so the two mirror sizes agree.
+    assert listed[scope, MIRROR_SIZE].lookalikes == (
+        backbone_lookalike(twin, lure=False),
+    )
+    assert listed[scope, MIRROR_SIZE].lures == ()
+
+
+def test_a_lookalike_holding_any_value_the_pair_held_is_no_lure() -> None:
+    writer = Writer(LOOKALIKE_PACK)
+    scope = writer.install(1, A1, magnification=LOW)
+    writer.refocus(scope, 2, HIGH)
+    # Its latest value is none the pair held, but its first is the pair's.
+    twin = writer.install(2, A2, magnification=HIGH)
+    writer.refocus(twin, 3, EXTREME)
+    older = writer.install(3, B1, magnification=LOW)
+
+    candidate = _listed(writer)[scope, MAGNIFICATION]
+
+    assert candidate.lookalikes == (
+        backbone_lookalike(twin, lure=False),
+        backbone_lookalike(older, lure=False),
+    )
+
+
+def test_a_lookalike_holding_nothing_on_the_asked_relation_is_no_lure() -> None:
+    writer = Writer(LOOKALIKE_PACK)
+    scope = writer.install(1, A1, magnification=LOW)
+    twin = writer.install(2, A2, magnification=None)
+
+    candidate = _listed(writer)[scope, MAGNIFICATION]
+
+    assert candidate.lookalikes == (backbone_lookalike(twin, lure=False),)
+
+
+def test_a_pair_is_contested_to_no_value_its_lures_hold() -> None:
+    writer = Writer(LOOKALIKE_MAGNIFICATION_ASKED)
+    scope = writer.install(1, A1, magnification=LOW)
+    writer.install(1, A2, magnification=HIGH)
+
+    candidate = _listed(writer)[scope, MAGNIFICATION]
+
+    # A magnification takes one of three values; low is the pair's own and
+    # high its lure's, which leaves one where a conflict needs two.
+    assert candidate.holder.contest_values == 1

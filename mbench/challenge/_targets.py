@@ -3,7 +3,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum, auto
 from itertools import combinations
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 from mbench.challenge._merge import SlotPoint
 from mbench.challenge.spec import ChallengeSpec, Status
@@ -29,7 +29,7 @@ from mbench.core.records.log import (
 )
 from mbench.core.step_groups import record_seqs
 from mbench.core.values.factory import Factory, FillRefusal
-from mbench.core.values.protocol import ValueClass
+from mbench.core.values.protocol import ValueClass, Zone, ZonedValueClass
 from mbench.packs.spec import LoadedPack, MutateAction
 
 # Imported for types alone: the recorder reads this module's reasons.
@@ -44,6 +44,7 @@ class FilterReason(StrEnum):
     NOT_NAMEABLE = auto()
     TOO_MANY_VERSIONS = auto()
     NO_ROOM_FOR_VERSIONS = auto()
+    TOO_MANY_LURES = auto()
     NO_ROOM_FOR_CONFLICT = auto()
     GOLD_REPEATS_VERSION = auto()
 
@@ -87,6 +88,24 @@ class HeldPair:
     contest_values: int
 
 
+class LookalikeOrigin(StrEnum):
+    """Where a lookalike of the named entity was made."""
+
+    BACKBONE = auto()
+    INJECTED = auto()
+
+
+@dataclass(frozen=True)
+class Lookalike:
+    """An entity of the named one's type whose anchor is in its near zone."""
+
+    entity: NodeId
+    origin: LookalikeOrigin
+    # Whether its path ends on the asked relation holding values, none of
+    # them one the held pair holds: a lure, which the cell counts.
+    lure: bool
+
+
 @dataclass(frozen=True)
 class Candidate:
     """A possible target: the entity a question names, and the pair held."""
@@ -97,6 +116,19 @@ class Candidate:
     nameable: bool
     # At hops 0, held by the named entity itself.
     holder: HeldPair
+    # The backbone's lookalikes of the named entity, in creation order.
+    lookalikes: tuple[Lookalike, ...] = ()
+    # Every value the lures' end pairs hold, which no write on the held pair
+    # may take, so that each lure stays one.
+    lure_values: frozenset[ValueClass] = frozenset()
+
+    @property
+    def lures(self) -> tuple[Lookalike, ...]:
+        """The lookalikes that are lures, in creation order."""
+
+        return tuple(
+            lookalike for lookalike in self.lookalikes if lookalike.lure
+        )
 
 
 def candidates(
@@ -110,6 +142,7 @@ def candidates(
     starts_live = _starts_live(base, pack)
     reads = _reads(base)
     registry = fold_world(base.records, pack)
+    anchors = _anchors(base, g_base, pack)
 
     # The log's order is fixed before any draw, unlike the ids it allocated.
     for record in base.records:
@@ -118,10 +151,13 @@ def candidates(
 
         entity_type = pack.action_types[record.action_type].referent_type
         declared = pack.entity_types[entity_type]
+        near = _near_entities(record.new_id, anchors.get(entity_type, {}))
         for relation in declared.relations:
             chain = g_base.update_chain((record.new_id, relation))
             if not chain:
                 continue
+            held = _values(chain)
+            lookalikes, lure_values = _lookalikes(near, relation, held, g_base)
 
             last = last_writes[record.new_id, relation]
             read = reads.get((record.new_id, relation), _PairReads((), 0))
@@ -153,13 +189,121 @@ def candidates(
                     for session in starts_live[record.new_id]
                     if session > touched.session
                 ),
-                _contest_values(entry, relation, chain, pack),
+                # A conflict's two values are kept off the lures' too.
+                _contest_values(entry, relation, held | lure_values, pack),
             )
             listed.append(
-                Candidate(record.new_id, entity_type, declared.nameable, holder)
+                Candidate(
+                    record.new_id,
+                    entity_type,
+                    declared.nameable,
+                    holder,
+                    lookalikes,
+                    lure_values,
+                )
             )
 
     return tuple(listed)
+
+
+# Each entity's anchor, by creation: dicts keep their insertion order.
+type _Anchors = Mapping[NodeId, Mapping[str, ValueClass]]
+
+
+def _anchors(
+    base: Log, g_base: Graph, pack: LoadedPack
+) -> Mapping[str, _Anchors]:
+    """Per nameable type, each entity's anchor in G_base, by creation."""
+
+    anchors: dict[str, dict[NodeId, Mapping[str, ValueClass]]] = defaultdict(
+        dict
+    )
+
+    for record in base.records:
+        if not isinstance(record, InitEvent):
+            continue
+        entity_type = pack.action_types[record.action_type].referent_type
+        declared = pack.entity_types[entity_type]
+        # Only a type a question may name has zones, and lookalikes.
+        if not declared.nameable:
+            continue
+
+        # An anchor part is never extended, so its one value node is its
+        # value; a part G_base never shows makes the entity like no other.
+        values = {
+            part: chain[-1].value
+            for part in declared.anchor
+            if (chain := g_base.update_chain((record.new_id, part)))
+        }
+        anchors[entity_type][record.new_id] = values
+
+    return anchors
+
+
+def _near_entities(named: NodeId, anchors: _Anchors) -> tuple[NodeId, ...]:
+    """The entities in the named one's near zone, by creation."""
+
+    mine = anchors.get(named)
+    if mine is None:
+        return ()
+
+    return tuple(
+        other
+        for other, theirs in anchors.items()
+        if other != named and _in_near_zone(mine, theirs)
+    )
+
+
+def _in_near_zone(
+    mine: Mapping[str, ValueClass], theirs: Mapping[str, ValueClass]
+) -> bool:
+    """Whether the other anchor has one part near this one's, the rest same."""
+
+    if mine.keys() != theirs.keys():
+        return False
+
+    # A nameable type's anchor parts all have zones: the pack refuses one
+    # without at load.
+    zones = [
+        cast(ZonedValueClass, value).zone(cast(ZonedValueClass, theirs[part]))
+        for part, value in mine.items()
+    ]
+
+    return (
+        zones.count(Zone.NEAR) == 1 and zones.count(Zone.SAME) == len(zones) - 1
+    )
+
+
+def _lookalikes(
+    near: Sequence[NodeId],
+    relation: str,
+    held: frozenset[ValueClass],
+    graph: Graph,
+) -> tuple[tuple[Lookalike, ...], frozenset[ValueClass]]:
+    """The near entities as backbone lookalikes, and the lures' values."""
+
+    lookalikes: list[Lookalike] = []
+    lure_values: set[ValueClass] = set()
+
+    # At hops 0 a lookalike's path ends on itself, so its pair on the asked
+    # relation is the one compared with the held pair.
+    for entity in near:
+        values = _values(graph.update_chain((entity, relation)))
+        # An INIT may leave the relation unwritten, and a lookalike holding
+        # nothing on it offers no wrong answer.
+        lure = bool(values) and values.isdisjoint(held)
+        lookalikes.append(Lookalike(entity, LookalikeOrigin.BACKBONE, lure))
+        if lure:
+            lure_values.update(values)
+
+    return tuple(lookalikes), frozenset(lure_values)
+
+
+def _values(chain: Sequence[ValueNode]) -> frozenset[ValueClass]:
+    """Every value the chain holds."""
+
+    # The backbone never writes a conflict, so no value is contested.
+    return frozenset(node.value for node in chain)
 
 
 def written_pairs(accepted: AcceptedCommand) -> Iterator[Pair]:
@@ -304,7 +448,10 @@ def _writable(pack: LoadedPack, entity_type: str, relation: str) -> bool:
 
 
 def _contest_values(
-    entry: Entry, relation: str, chain: Sequence[ValueNode], pack: LoadedPack
+    entry: Entry,
+    relation: str,
+    avoided: frozenset[ValueClass],
+    pack: LoadedPack,
 ) -> int:
     """How many values, up to two, the pair could be contested to now."""
 
@@ -312,20 +459,20 @@ def _contest_values(
     if current is None:
         return 0
     if relation == pack.entity_types[entry.type].status:
-        return _contest_moves(entry, relation, current, chain, pack)
+        return _contest_moves(entry, relation, current, avoided, pack)
     if (entry.type, relation) not in pack.step_samplers:
         return 0
 
     # Drawn off a growing avoid-list until two pass or none is left, so the
     # count doesn't rest on the seed, only which values are found.
     factory = Factory(0, pack)
-    avoided = {node.value for node in chain}
+    drawn = set(avoided)
     found = 0
     while found < 2:
-        value = factory.next_value(entry, relation, {relation: avoided})
+        value = factory.next_value(entry, relation, {relation: drawn})
         if isinstance(value, FillRefusal):
             break
-        avoided.add(value)
+        drawn.add(value)
         writer = pack.action_for(entry.type, relation, (current, value))
         if writer is not None and pack.passes_owner_rule(writer.name):
             found += 1
@@ -337,13 +484,12 @@ def _contest_moves(
     entry: Entry,
     relation: str,
     current: ValueClass,
-    chain: Sequence[ValueNode],
+    avoided: frozenset[ValueClass],
     pack: LoadedPack,
 ) -> int:
     """How many moves, up to two, the status could be contested by now."""
 
-    earlier = {node.value for node in chain}
-    # Every move from the current status to one it never held, legal now.
+    # Every move from the current status to one avoided by none, legal now.
     moves = [
         action
         for action in pack.action_types.values()
@@ -351,7 +497,7 @@ def _contest_moves(
         and action.referent_type == entry.type
         and action.relation == relation
         and action.fixes is not None
-        and action.fixes not in earlier
+        and action.fixes not in avoided
         and action.takes((current, action.fixes))
         and judge_gate(entry, action.gate) is Verdict.PASS
     ]
@@ -435,6 +581,18 @@ def _room_for_versions(
     return None
 
 
+def _lures_fit(
+    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+) -> FilterReason | None:
+    """Refuse a named entity the backbone gave more lures than the cell."""
+
+    # Injection only adds lures, so the cell can't be reached from above.
+    if len(candidate.lures) > spec.lures:
+        return FilterReason.TOO_MANY_LURES
+
+    return None
+
+
 def _room_for_conflict(
     candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
 ) -> FilterReason | None:
@@ -488,6 +646,7 @@ _ROWS: tuple[_Row, ...] = (
     _nameable,
     _versions_fit,
     _room_for_versions,
+    _lures_fit,
     _room_for_conflict,
     _gold_fresh,
 )

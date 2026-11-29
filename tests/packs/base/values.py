@@ -48,6 +48,35 @@ class MountCode(_Word, ZonedValueClass):
 
 
 @dataclass(frozen=True)
+class NearMountCode(MountCode):
+    """A mount code whose lookalikes are the codes one character away."""
+
+    tag: ClassVar[str] = "near_mount_code"
+    MEMBERS: ClassVar[frozenset[str]] = frozenset({"A1", "A2", "B1", "C9"})
+
+    def zone(self, other: Self) -> Zone:
+        """Same for one code, near one character away, far otherwise."""
+
+        if other == self:
+            return Zone.SAME
+
+        differing = sum(
+            mine != theirs
+            for mine, theirs in zip(self.payload, other.payload, strict=True)
+        )
+
+        return Zone.NEAR if differing == 1 else Zone.FAR
+
+    def near(self) -> Iterator[Self]:
+        """Every code one character away."""
+
+        for member in sorted(self.MEMBERS):
+            code = type(self)(member)
+            if self.zone(code) is Zone.NEAR:
+                yield code
+
+
+@dataclass(frozen=True)
 class LensKind(_Word):
     """How a telescope gathers light."""
 
@@ -131,6 +160,11 @@ class Serial(_Word):
 NORTH = MountCode("north")
 SOUTH = MountCode("south")
 EAST = MountCode("east")
+# A1 looks like A2 and B1, and C9 like none of them.
+A1 = NearMountCode("A1")
+A2 = NearMountCode("A2")
+B1 = NearMountCode("B1")
+C9 = NearMountCode("C9")
 REFRACTOR = LensKind("refractor")
 REFLECTOR = LensKind("reflector")
 SMALL = MirrorSize("small")

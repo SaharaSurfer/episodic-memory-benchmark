@@ -19,6 +19,8 @@ from mbench.challenge._refusals import PlacementRefusal as PlacementRefusal
 from mbench.challenge._targets import Candidate as Candidate
 from mbench.challenge._targets import FilterReason as FilterReason
 from mbench.challenge._targets import HeldPair as HeldPair
+from mbench.challenge._targets import Lookalike as Lookalike
+from mbench.challenge._targets import LookalikeOrigin as LookalikeOrigin
 from mbench.challenge._targets import candidates as candidates
 from mbench.challenge._targets import kept as kept
 from mbench.challenge.draw import (
@@ -73,6 +75,8 @@ class EvaluationKey:
     gold: ValueClass | frozenset[ValueClass]
     # Every session a gold value node was written or re-said in, in order.
     evidence: tuple[int, ...]
+    # Every lookalike of the named entity, with its origin, by creation.
+    lookalikes: tuple[Lookalike, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -119,6 +123,11 @@ def construct_challenge(
     for target in drawable:
         if _needs_no_injection(target, spec):
             recorder.needs_no_injection()
+    # Lures are not injected yet, so a candidate short of the cell's can't
+    # be built on, and the draw passes it over.
+    drawable = tuple(
+        target for target in drawable if len(target.lures) >= spec.lures
+    )
 
     # Sessions are numbered from 1, so the highest is the scenario's length.
     sessions = max(base.sessions, default=0)
@@ -154,7 +163,7 @@ def construct_challenge(
 
         return Challenge(
             target_spec=TargetSpec(_selector(target, g_noisy, pack)),
-            evaluation_key=_evaluation_key(gold, g_noisy, spec),
+            evaluation_key=_evaluation_key(target, gold, g_noisy, spec),
             injection_log=injections,
             merged_log=dated_log,
             origins=merged.origins,
@@ -210,9 +219,10 @@ def _needs_no_injection(target: Candidate, spec: ChallengeSpec) -> bool:
     """Whether the backbone already gave the pair all the cell asks."""
 
     # The backbone never writes a conflict, so a conflicting cell always
-    # injects one. Lures are not built yet.
+    # injects one.
     return (
         len(target.holder.chain) == spec.versions
+        and len(target.lures) == spec.lures
         and spec.status is not Status.CONFLICTING
     )
 
@@ -234,7 +244,6 @@ def _refuse_unbuilt(spec: ChallengeSpec) -> None:
 
     unbuilt = (
         ("mode", spec.mode, spec.mode is not Mode.LATEST),
-        ("lures", spec.lures, spec.lures > 0),
         ("status", spec.status, spec.status is Status.ABSENT),
         ("hops", spec.hops, spec.hops > 0),
     )
@@ -272,9 +281,12 @@ def _gold(
 
 
 def _evaluation_key(
-    gold: frozenset[ValueNode], g_noisy: Graph, spec: ChallengeSpec
+    target: Candidate,
+    gold: frozenset[ValueNode],
+    g_noisy: Graph,
+    spec: ChallengeSpec,
 ) -> EvaluationKey:
-    """Gold's value, or the set of the two contested, and their sessions."""
+    """Gold, its sessions, and the named entity's lookalikes."""
 
     sessions = {
         session
@@ -287,8 +299,11 @@ def _evaluation_key(
     evidence = tuple(sorted(sessions))
 
     values = frozenset(node.value for node in gold)
+    # Nothing injected is near the named entity yet, so its lookalikes are
+    # the backbone's, and every lure stays one: no write on the pair takes a
+    # lure's value.
     if spec.status is Status.CONFLICTING:
-        return EvaluationKey(values, evidence)
+        return EvaluationKey(values, evidence, target.lookalikes)
     (value,) = values
 
-    return EvaluationKey(value, evidence)
+    return EvaluationKey(value, evidence, target.lookalikes)

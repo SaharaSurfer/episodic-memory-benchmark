@@ -48,8 +48,10 @@ def place_injections(
     """The cell's injections on the target, in order; None if one won't go."""
 
     partial = PartialMergedLog(base, pack, task_seed)
-    # `Fresh`: no earlier version on the pair, the injected ones included.
+    # `Fresh`: no earlier version on the pair, the injected ones included;
+    # and no value a lure's end pair holds, so each lure stays one.
     earlier = {node.value for node in target.holder.chain}
+    earlier.update(target.lure_values)
 
     # The filter kept only a pair short of the cell with the slots and the
     # sessions its top-ups need.

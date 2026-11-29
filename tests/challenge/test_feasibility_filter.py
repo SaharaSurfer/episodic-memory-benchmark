@@ -5,6 +5,8 @@ from mbench.challenge.construction import (
     Candidate,
     FilterReason,
     HeldPair,
+    Lookalike,
+    LookalikeOrigin,
     Recorder,
     SlotPoint,
     kept,
@@ -21,13 +23,15 @@ from tests.packs.base.values import HIGH, LOW
 SCOPE = NodeId("scope")
 
 
-def _cell(versions: int, status: Status = Status.ANSWERABLE) -> ChallengeSpec:
-    """The latest cell at hops 0 with no lures, answerable by default."""
+def _cell(
+    versions: int, status: Status = Status.ANSWERABLE, lures: int = 0
+) -> ChallengeSpec:
+    """The latest cell at hops 0, answerable with no lures by default."""
 
     return ChallengeSpec(
         versions=versions,
         mode=Mode.LATEST,
-        lures=0,
+        lures=lures,
         status=status,
         hops=0,
     )
@@ -43,6 +47,8 @@ def _candidate(
     writable: bool = True,
     askable: bool = True,
     nameable: bool = True,
+    # Whether each of the backbone's lookalikes of the telescope is a lure.
+    lookalikes: Sequence[bool] = (),
 ) -> Candidate:
     """A telescope's magnification at hops 0 holding the values in order."""
 
@@ -67,7 +73,12 @@ def _candidate(
         contest_values=contest_values,
     )
 
-    return Candidate(SCOPE, TELESCOPE, nameable, holder)
+    backbone_lookalikes = tuple(
+        Lookalike(NodeId(f"near{number}"), LookalikeOrigin.BACKBONE, lure)
+        for number, lure in enumerate(lookalikes)
+    )
+
+    return Candidate(SCOPE, TELESCOPE, nameable, holder, backbone_lookalikes)
 
 
 def _judged(
@@ -230,3 +241,50 @@ def test_a_conflicting_cell_is_never_judged_on_its_backbone_gold() -> None:
     candidate = _candidate(LOW, HIGH, LOW)
 
     assert _refusal(candidate, _cell(3, Status.CONFLICTING)) is None
+
+
+def test_more_backbone_lures_than_the_cell_holds_are_refused() -> None:
+    candidate = _candidate(LOW, lookalikes=(True, True))
+
+    assert _refusal(candidate, _cell(1, lures=1)) is (
+        FilterReason.TOO_MANY_LURES
+    )
+
+
+def test_any_backbone_lure_is_refused_at_no_lures() -> None:
+    candidate = _candidate(LOW, lookalikes=(True,))
+
+    assert _refusal(candidate, _cell(1)) is FilterReason.TOO_MANY_LURES
+
+
+def test_as_many_backbone_lures_as_the_cell_holds_are_kept() -> None:
+    candidate = _candidate(LOW, lookalikes=(True, True))
+
+    assert _refusal(candidate, _cell(1, lures=2)) is None
+
+
+def test_fewer_backbone_lures_than_the_cell_holds_are_kept() -> None:
+    # The rest are injected.
+    candidate = _candidate(LOW, lookalikes=(True,))
+
+    assert _refusal(candidate, _cell(1, lures=2)) is None
+
+
+def test_a_lookalike_that_is_no_lure_is_not_counted() -> None:
+    candidate = _candidate(LOW, lookalikes=(False, True, False))
+
+    assert _refusal(candidate, _cell(1, lures=1)) is None
+
+
+def test_too_many_lures_is_judged_after_room_for_versions() -> None:
+    candidate = _candidate(LOW, writable=False, lookalikes=(True,))
+
+    assert _refusal(candidate, _cell(2)) is FilterReason.NO_ROOM_FOR_VERSIONS
+
+
+def test_too_many_lures_is_judged_before_room_for_a_conflict() -> None:
+    candidate = _candidate(LOW, sessions_untouched=0, lookalikes=(True,))
+
+    assert _refusal(candidate, _cell(1, Status.CONFLICTING)) is (
+        FilterReason.TOO_MANY_LURES
+    )
