@@ -13,11 +13,12 @@ from mbench.core.records.log import (
     CONTEST,
     Disclosure,
     InitEvent,
+    IntentStep,
     Log,
     MutateEvent,
     Record,
 )
-from mbench.packs.spec import LoadedPack
+from mbench.packs.spec import LoadedMutateStep, LoadedOneOf, LoadedPack
 from tests.benchmark_config import SMALL
 from tests.challenge.writer import CONDITION_UNASKED, PACK
 
@@ -128,3 +129,18 @@ def contests(challenge: Challenge, pair: Pair) -> list[int]:
         and record.action_type == CONTEST
         and touches(record, pair)
     ]
+
+
+def mutate_steps(
+    pack: LoadedPack, mirrored: IntentStep
+) -> list[LoadedMutateStep]:
+    """The MUTATE steps at the intent step, a `one_of`'s alternatives too."""
+
+    top = pack.intents[mirrored.intent].steps[mirrored.step]
+    steps = (
+        [step for alt in top.alternatives for step in alt.steps]
+        if isinstance(top, LoadedOneOf)
+        else [top]
+    )
+
+    return [step for step in steps if isinstance(step, LoadedMutateStep)]

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from enum import StrEnum, auto
 from typing import NamedTuple
 
-from mbench.core.records.log import AcceptedCommand, Log
+from mbench.core.records.log import AcceptedCommand, IntentStep, Log
 from mbench.core.step_groups import record_seqs
 
 
@@ -41,6 +41,19 @@ class Injection:
     point: SlotPoint
     slot: Slot
     accepted: AcceptedCommand
+    # A status conflict's second move mirrors a step of its own; the first's
+    # is the accepted command's.
+    second_mirrored: IntentStep | None = None
+
+    @property
+    def mirrored(self) -> tuple[IntentStep, ...]:
+        """Every intent step the injection mirrored, in its values' order."""
+
+        return tuple(
+            step
+            for step in (self.accepted.intent_step, self.second_mirrored)
+            if step is not None
+        )
 
 
 @dataclass(frozen=True)

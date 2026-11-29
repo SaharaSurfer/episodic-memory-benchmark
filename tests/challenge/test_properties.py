@@ -46,7 +46,12 @@ from mbench.core.step_groups import boundaries
 from mbench.core.values.protocol import UniquenessScope, ValueClass
 from mbench.packs.finance import PACK as FINANCE_PACK
 from mbench.packs.loader import load
-from mbench.packs.spec import LoadedIntentStep, LoadedPack, SourceKind
+from mbench.packs.spec import (
+    LoadedIntentStep,
+    LoadedPack,
+    SourceKind,
+    owners_speakers,
+)
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
@@ -57,9 +62,11 @@ from tests.challenge.building import (
     TWO_VERSIONS,
     assert_placement_ran_out,
     contests,
+    mutate_steps,
     touches,
 )
 from tests.challenge.writer import (
+    CONDITION_CONTESTABLE,
     CONDITION_UNASKED,
     CONTESTABLE_SERIAL_PACK,
     FOCAL_LENGTH_PACK,
@@ -67,6 +74,7 @@ from tests.challenge.writer import (
     PACK,
     SERIAL_PACK,
     Writer,
+    condition_backbone,
     focal_length_backbone,
     magnification_backbone,
     serial_backbone,
@@ -246,6 +254,92 @@ def a_conflicts_values_are_new_and_gold_is_their_set(case: Case) -> None:
     assert key.evidence == (event.session,)
 
 
+def _type_of(case: Case, entity: NodeId) -> str:
+    """The entity's type, read off G_noisy."""
+
+    (found,) = (
+        node.type
+        for node in case.challenge.g_noisy.entity_nodes()
+        if node.id == entity
+    )
+
+    return found
+
+
+def _acts_on(record: Record, entity: NodeId) -> bool:
+    """Whether the record acts on the entity, as sealing reads it."""
+
+    match record:
+        case InitEvent():
+            return entity == record.new_id or entity in record.links.values()
+        case MutateEvent():
+            return record.referent == entity
+        case Disclosure():
+            return record.entity == entity
+
+    return False
+
+
+def a_conflict_where_legality_reads_it_seals_its_entity(case: Case) -> None:
+    if case.spec.status is not Status.CONFLICTING:
+        return
+
+    pair = _held_pair(case)
+    entity, relation = pair
+    entity_type = _type_of(case, entity)
+    if relation not in case.pack.relations_legality_reads[entity_type]:
+        return
+
+    records = case.challenge.merged_log.records
+    (contest,) = contests(case.challenge, pair)
+    event = records[contest]
+
+    # Past the event and its two disclosures, nothing acts on the entity,
+    # and nothing before it in its session or later does: the conflict
+    # takes a session after the entity's last touch.
+    after = records[contest + 3 :]
+    assert not any(_acts_on(record, entity) for record in after)
+    assert all(
+        record.session < event.session
+        for record in records[:contest]
+        if _acts_on(record, entity)
+    )
+
+
+def a_status_conflicts_moves_are_unstated_and_share_an_initiator(
+    case: Case,
+) -> None:
+    owners = owners_speakers(case.pack.speakers.values(), case.pack.owner)
+
+    for injection in case.challenge.injection_log:
+        command = injection.accepted.command
+        if not isinstance(command, ConflictingDoubleDisclosureCommand):
+            continue
+        entity_type = _type_of(case, command.referent)
+        if command.relation != case.pack.entity_types[entity_type].status:
+            continue
+
+        *_, before, _, _ = case.challenge.g_noisy.update_chain(
+            (command.referent, command.relation)
+        )
+        first, second = injection.mirrored
+        for mirrored, value in ((first, command.a), (second, command.b)):
+            # A legal move from the status the conflict found, by a step
+            # whose source isn't the owner's speaker and whose initiator is
+            # the event's.
+            move = case.pack.action_for(
+                entity_type, command.relation, (before.value, value)
+            )
+            assert move is not None, value
+            assert any(
+                step.action_type == move.name
+                and step.initiator == command.initiator
+                and (step.source or case.pack.default_sources[step.initiator])
+                not in owners
+                for step in mutate_steps(case.pack, mirrored)
+            ), (mirrored, move.name)
+
+
 def every_injected_record_sits_at_a_step_group_boundary(case: Case) -> None:
     allowed = boundaries(case.base, case.pack)
     challenge = case.challenge
@@ -322,14 +416,15 @@ def _mirrored_later_steps(
     """Per injection mirroring a later step: its session, command and step."""
 
     for injection in case.challenge.injection_log:
-        mirrored = injection.accepted.intent_step
         command = injection.accepted.command
         assert isinstance(
             command, MutateCommand | ConflictingDoubleDisclosureCommand
         )
-        if mirrored is not None and mirrored.step > 0:
-            step = case.pack.intents[mirrored.intent].steps[mirrored.step]
-            yield injection.point.session, command, step
+        # A status conflict mirrors a step per move.
+        for mirrored in injection.mirrored:
+            if mirrored.step > 0:
+                step = case.pack.intents[mirrored.intent].steps[mirrored.step]
+                yield injection.point.session, command, step
 
 
 def _injected_etas(case: Case) -> list[DateConstraint]:
@@ -457,6 +552,8 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_pair_holds_exactly_the_cells_versions,
     a_conflict_is_the_pairs_one_contest_and_its_last_touch,
     a_conflicts_values_are_new_and_gold_is_their_set,
+    a_conflict_where_legality_reads_it_seals_its_entity,
+    a_status_conflicts_moves_are_unstated_and_share_an_initiator,
     every_injected_record_sits_at_a_step_group_boundary,
     the_injections_at_a_point_follow_its_base_records_in_placement_order,
     every_injection_lands_in_its_mirrored_steps_window,
@@ -499,7 +596,8 @@ def _check(
         check(case)
 
 
-# The synthetic pack's owner states every act that changes a value, so no
+# The synthetic pack's owner states every act that changes a value, and a
+# telescope's status has one unstated move to a status it never held, so no
 # conflict builds on it; the hand-written backbones and the finance sweep
 # hold conflicting cells to the properties.
 SWEPT_SYNTHETIC: tuple[Cell, ...] = tuple(
@@ -655,6 +753,18 @@ def _serial_left_to_contest() -> Log:
     return serial_left_to_contest()[0]
 
 
+def _condition_left_to_contest() -> Log:
+    """A telescope observing, with four sessions to contest it in."""
+
+    return condition_backbone(CONDITION_CONTESTABLE)[0]
+
+
+def _contested_after_a_camera() -> Log:
+    """A telescope given a camera in session 3, then two sessions."""
+
+    return condition_backbone(CONDITION_CONTESTABLE, attached_in=3)[0]
+
+
 @dataclass(frozen=True)
 class Injected:
     """A hand-written backbone every build of the cell injects into."""
@@ -671,8 +781,10 @@ class Injected:
 # into one: generated ones seldom do, and a rule of the injection holds on
 # nothing without one. Each of the first three puts a point off limits a
 # sweep must keep; the fourth takes two top-ups, up to four versions; the
-# fifth tops up scoped identifiers that later installs hold. The last two
-# are contested: after a READ, and after a top-up, by the serials left.
+# fifth tops up scoped identifiers that later installs hold. The next two
+# are contested: after a READ, and after a top-up, by the serials left. The
+# last two contest a status, which seals the entity: on its own, and after
+# a camera's INIT that touches the entity but not the pair.
 INJECTED: tuple[Injected, ...] = (
     Injected(_repaired, CONDITION_UNASKED, TWO_VERSIONS),
     Injected(_read_later, CONDITION_UNASKED, TWO_VERSIONS),
@@ -694,6 +806,16 @@ INJECTED: tuple[Injected, ...] = (
         CONTESTABLE_SERIAL_PACK,
         replace(TWO_VERSIONS, status=Status.CONFLICTING),
         may_run_out=True,
+    ),
+    Injected(
+        _condition_left_to_contest,
+        CONDITION_CONTESTABLE,
+        replace(ONE_VERSION, status=Status.CONFLICTING),
+    ),
+    Injected(
+        _contested_after_a_camera,
+        CONDITION_CONTESTABLE,
+        replace(ONE_VERSION, status=Status.CONFLICTING),
     ),
 )
 INJECTED_SEEDS = range(10)

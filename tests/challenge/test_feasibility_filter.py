@@ -62,6 +62,7 @@ def _candidate(
         askable=askable,
         reads=(),
         read_windows=0,
+        last_touch=SlotPoint(1, 0),
         conflict_sessions=tuple(range(2, 2 + sessions_untouched)),
         contest_values=contest_values,
     )

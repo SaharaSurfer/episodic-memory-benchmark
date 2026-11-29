@@ -209,11 +209,14 @@ def _place_conflict(
     holder = target.holder
     streams = _Streams(task_seed, slot, pack)
     # A later statement would resolve the conflict, so it follows every
-    # write of the pair, injected ones included, and every READ of it.
-    touched = max((partial.after_last_write(target), *holder.reads))
+    # write of the pair, injected ones included, and every READ of it; and
+    # where it seals the entity, every base act on the entity.
+    touched = max(partial.after_last_write(target), holder.last_touch)
     made = made_in(base, holder.entity)
     sources = _equally_weighty(pack)
     mirrorable = _contestable_step(pack, holder)
+    # A status's two values are two moves, each with a step of its own.
+    contests_status = holder.relation == pack.entity_types[holder.type].status
     refused: list[PlacementRefusal] = []
 
     # A pack with no two sources of equal authority states no conflict.
@@ -233,7 +236,9 @@ def _place_conflict(
             continue
 
         # A value relation's two values are written by one MUTATE, so one
-        # step of it is mirrored, and its initiator is the event's.
+        # step of it is mirrored, and its initiator is the event's. A
+        # status's moves are mirrored once their values are drawn, by steps
+        # sharing the initiator of the one drawn here.
         mirrored = _mirror(
             pack,
             mirrorable,
@@ -273,18 +278,34 @@ def _place_conflict(
             continue
         assert isinstance(command, ConflictingDoubleDisclosureCommand)
 
-        # The step mirrored must use the MUTATE that writes both values.
         writers = [
             pack.action_for(holder.type, holder.relation, (current, value))
             for value in (command.a, command.b)
         ]
-        if any(
-            writer is None or writer.name != step.action_type
-            for writer in writers
-        ):
+        if any(writer is None for writer in writers):
+            continue
+        names = [writer.name for writer in writers if writer is not None]
+
+        second: IntentStep | None = None
+        if contests_status:
+            moves = _moves_mirrored(
+                pack,
+                mirrorable,
+                names,
+                step.initiator,
+                run.instance,
+                made,
+                point.session,
+                streams.mirror,
+            )
+            if moves is None:
+                continue
+            intent_step, second = moves
+        # The step mirrored must use the MUTATE that writes both values.
+        elif any(name != step.action_type for name in names):
             continue
 
-        outcome = run.step(point, slot, command, intent_step)
+        outcome = run.step(point, slot, command, intent_step, second)
         if isinstance(outcome, Refused):
             recorder.placement_refused(outcome.reason)
             refused.append(outcome.reason)
@@ -301,6 +322,39 @@ def _place_conflict(
     _retried(recorder, refused, placed=False)
 
     return False
+
+
+def _moves_mirrored(
+    pack: LoadedPack,
+    mirrorable: Callable[[LoadedMutateStep], bool],
+    moves: list[str],
+    initiator: str,
+    instance: int,
+    made: int,
+    session: int,
+    stream: random.Random,
+) -> tuple[IntentStep, IntentStep] | None:
+    """Per move of a status conflict, a step using it by the initiator."""
+
+    def framing(move: str) -> Callable[[LoadedMutateStep], bool]:
+        """The test of a step mirroring the move, by the initiator."""
+
+        return lambda step: (
+            mirrorable(step)
+            and step.action_type == move
+            and step.initiator == initiator
+        )
+
+    mirrored = []
+    for move in moves:
+        drawn = _mirror(pack, framing(move), instance, made, session, stream)
+        if drawn is None:
+            return None
+        mirrored.append(drawn[0])
+
+    first, second = mirrored
+
+    return first, second
 
 
 def _using(action: str) -> Callable[[LoadedMutateStep], bool]:

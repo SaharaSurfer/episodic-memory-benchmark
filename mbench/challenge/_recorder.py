@@ -48,8 +48,9 @@ class ConstructionReport:
     # The days from the first session's date to the last's; None if nothing
     # was built.
     span: int | None
-    # Per injected command, in placement order, the intent step it mirrored,
-    # numbered as the injection's own instance.
+    # Per injected command, in placement order, the intent step it mirrored
+    # (a status conflict's two, one per move), numbered as the injection's
+    # own instance.
     mirrored: tuple[IntentStep, ...] = ()
     # Per kind, the slots the built challenge's injections fill; empty if
     # nothing was built.
@@ -202,12 +203,10 @@ def _used_slots(built: Built) -> Mapping[SlotKind, int]:
 
 
 def _mirrored(built: Built) -> tuple[IntentStep, ...]:
-    """Per injection, in placement order, the intent step it mirrored."""
+    """Per injection, in placement order, the intent steps it mirrored."""
 
     return tuple(
-        injection.accepted.intent_step
-        for injection in built.injections
-        if injection.accepted.intent_step is not None
+        step for injection in built.injections for step in injection.mirrored
     )
 
 

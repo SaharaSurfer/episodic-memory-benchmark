@@ -216,6 +216,7 @@ class DryRun:
         slot: Slot,
         command: Command,
         intent_step: IntentStep | None,
+        second_mirrored: IntentStep | None = None,
     ) -> Injection | Refused:
         """The command checked at the point, downstream, and for its dates."""
 
@@ -228,7 +229,10 @@ class DryRun:
             return refused_by_predicate(outcome)
 
         injection = Injection(
-            point, slot, replace(outcome, intent_step=intent_step)
+            point,
+            slot,
+            replace(outcome, intent_step=intent_step),
+            second_mirrored,
         )
         refused = self._partial._check_merged(self._injections + (injection,))
         if refused is not None:

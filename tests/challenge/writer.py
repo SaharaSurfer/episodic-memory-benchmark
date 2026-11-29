@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from decimal import Decimal
 
@@ -8,11 +8,21 @@ from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import Choice
-from mbench.packs.declared import Existing, Intent, MutateStep, Pack, Rel
+from mbench.packs.declared import (
+    Existing,
+    Fixed,
+    Intent,
+    Move,
+    MutateStep,
+    Pack,
+    Rel,
+    TypeBlock,
+)
 from mbench.packs.loader import load
 from mbench.packs.spec import InitAction, LoadedPack, Source, SourceKind
 from tests.packs.base.behaviour import (
     LOGBOOK,
+    RETIRE_LIVE,
     SCOPE,
     SYNTHETIC_PACK,
     with_intents,
@@ -21,6 +31,7 @@ from tests.packs.base.pack import (
     ASTRONOMER,
     ATTACH_CAMERA,
     CONDITION,
+    FINDER_LENS,
     INSTALL_TELESCOPE,
     MAGNIFICATION,
     MIRROR_SIZE,
@@ -46,7 +57,10 @@ from tests.packs.base.values import (
     EAST,
     LOW,
     NORTH,
+    OBSERVING,
     PINHOLE,
+    REFRACTOR,
+    RETIRED,
     SERIALS,
     SMALL,
     SOUTH,
@@ -64,20 +78,32 @@ def condition_unasked(pack: Pack = SYNTHETIC_PACK) -> LoadedPack:
     return load(_unasked(pack, CONDITION))
 
 
+def _telescope_changed(
+    pack: Pack, change: Callable[[TypeBlock], TypeBlock]
+) -> Pack:
+    """The pack with its telescope block changed."""
+
+    return replace(
+        pack,
+        types=tuple(
+            change(block) if block.name == TELESCOPE else block
+            for block in pack.types
+        ),
+    )
+
+
 def _unasked(pack: Pack, *relations: str) -> Pack:
     """The pack with no question asking these relations of a telescope."""
 
-    types = []
-    for block in pack.types:
-        if block.name == TELESCOPE:
-            unasked = {
-                relation: replace(block.relations[relation], askable=False)
-                for relation in relations
-            }
-            block = replace(block, relations={**block.relations, **unasked})
-        types.append(block)
+    def unasking(block: TypeBlock) -> TypeBlock:
+        unasked = {
+            relation: replace(block.relations[relation], askable=False)
+            for relation in relations
+        }
 
-    return replace(pack, types=tuple(types))
+        return replace(block, relations={**block.relations, **unasked})
+
+    return _telescope_changed(pack, unasking)
 
 
 # Logs written with `PACK` hold under it too. A telescope's magnification is
@@ -153,24 +179,27 @@ SERIAL_PACK = load(_with_serial())
 NOTICE = "notice"
 
 
-def _contestable(pack: Pack, action: str) -> Pack:
-    """The pack where the observatory also takes the action, as its logbook
-    says, and a notice speaks with the logbook's authority.
+def _contestable(
+    pack: Pack, action: str, initiator: str = OBSERVATORY.name
+) -> Pack:
+    """The pack where the initiator, the observatory unless named, also takes
+    the action, as the logbook says, and a notice speaks with the logbook's
+    authority.
 
-    The owner states none of the observatory's acts, so a value the action
+    The owner states none of the logbook's entries, so a value the action
     writes may be contested, by the logbook twice or with the notice.
     """
 
     behaviour = pack.behaviour
     assert behaviour is not None, "the pack has no intents"
     intent = Intent(
-        f"observatory_{action.lower()}",
+        f"{initiator.lower()}_{action.lower()}",
         roles={SCOPE: Existing(TELESCOPE)},
         steps=(
             MutateStep(
                 action,
                 referent=SCOPE,
-                initiator=OBSERVATORY.name,
+                initiator=initiator,
                 source=LOGBOOK,
             ),
         ),
@@ -208,6 +237,82 @@ CONTESTABLE_FOCAL_LENGTH = _contestable(_with_focal_length(), REFIT_TELESCOPE)
 # A telescope's serial may be contested, to two of five, after top-ups too.
 # Write it with `Writer(CONTESTABLE_SERIAL_PACK)`, naming each serial.
 CONTESTABLE_SERIAL_PACK = load(_contestable(_with_serial(), RENUMBER_TELESCOPE))
+
+# The observatory retires a telescope in use on its own, outside any arc, so
+# a retirement mirrored has no window.
+_RETIRING = with_intents(RETIRE_LIVE)
+
+# A telescope's condition may be contested: from observing, the observatory
+# may send it for repair or retire it, neither of which the owner states.
+# Only its condition is asked.
+CONDITION_CONTESTABLE = load(
+    asking_only(_contestable(_RETIRING, REPAIR_TELESCOPE), CONDITION)
+)
+# As above, but the astronomer is the one who sends a telescope for repair,
+# so the two moves from observing share no initiator.
+CONDITION_MOVES_APART = load(
+    asking_only(
+        _contestable(_RETIRING, REPAIR_TELESCOPE, ASTRONOMER.name), CONDITION
+    )
+)
+# The plain pack asking only the condition: from observing, the owner states
+# a repair, so a retirement is the one move left to contest.
+CONDITION_ONE_MOVE_LEFT = load(asking_only(_RETIRING, CONDITION))
+
+
+def _refractor_finder(block: TypeBlock) -> TypeBlock:
+    """The telescope installed with a refractor finder, never repaired."""
+
+    (install,) = block.inits
+    provenance = {**install.provenance, FINDER_LENS: Fixed(REFRACTOR)}
+
+    return replace(block, inits=(replace(install, provenance=provenance),))
+
+
+# As `CONDITION_CONTESTABLE`, but a telescope's finder is a refractor, which
+# the repair's gate refuses, so a retirement is the one move left.
+CONDITION_UNREPAIRABLE = load(
+    asking_only(
+        _contestable(
+            _telescope_changed(_RETIRING, _refractor_finder), REPAIR_TELESCOPE
+        ),
+        CONDITION,
+    )
+)
+
+DECOMMISSION_TELESCOPE = "DECOMMISSION_TELESCOPE"
+
+
+def _decommissioned(pack: Pack) -> Pack:
+    """The pack where a telescope in use may also be decommissioned, which
+    retires it as a retirement does."""
+
+    move = Move(DECOMMISSION_TELESCOPE, from_=(OBSERVING,), to=RETIRED)
+    verbs = {
+        **pack.wording.verbs,
+        DECOMMISSION_TELESCOPE: "decommissioned {referent}",
+    }
+
+    return replace(
+        _telescope_changed(
+            pack,
+            lambda block: replace(
+                block, status_moves=(*block.status_moves, move)
+            ),
+        ),
+        wording=replace(pack.wording, verbs=verbs),
+    )
+
+
+# From observing, the observatory may retire or decommission a telescope,
+# neither of which the owner states; but both moves end retired, so the
+# condition has one value to be contested to.
+CONDITION_RETIRED_TWICE = load(
+    asking_only(
+        _contestable(_decommissioned(_RETIRING), DECOMMISSION_TELESCOPE),
+        CONDITION,
+    )
+)
 
 
 class Writer:
@@ -495,5 +600,26 @@ def serial_left_to_contest() -> tuple[Log, NodeId]:
     other = writer.install(1, SOUTH, serial=SERIALS[-1])
     for session in range(2, 7):
         writer.read(other, session)
+
+    return writer.log, scope
+
+
+def condition_backbone(
+    pack: LoadedPack, *, attached_in: int | None = None
+) -> tuple[Log, NodeId]:
+    """A telescope installed observing, then four sessions.
+
+    Another telescope is read in each later session, the last too, so its
+    condition is no target. The first may be given a camera in one of them,
+    which touches the telescope but not its condition.
+    """
+
+    writer = Writer(pack)
+    scope = writer.install(1)
+    other = writer.install(1, SOUTH)
+    for session in range(2, 6):
+        writer.read(other, session)
+        if session == attached_in:
+            writer.attach(scope, session)
 
     return writer.log, scope

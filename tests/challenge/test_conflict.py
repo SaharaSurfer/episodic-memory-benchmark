@@ -23,6 +23,11 @@ from tests.challenge.building import (
     contests,
 )
 from tests.challenge.writer import (
+    CONDITION_CONTESTABLE,
+    CONDITION_MOVES_APART,
+    CONDITION_ONE_MOVE_LEFT,
+    CONDITION_RETIRED_TWICE,
+    CONDITION_UNREPAIRABLE,
     CONTESTABLE,
     CONTESTABLE_FOCAL_LENGTH,
     CONTESTABLE_SERIAL_PACK,
@@ -31,6 +36,7 @@ from tests.challenge.writer import (
     SERIAL,
     Writer,
     asking_only,
+    condition_backbone,
     focal_length_writer,
     magnification_backbone,
     serial_left_to_contest,
@@ -163,9 +169,12 @@ def _refused_for_conflict(base: Log, pack: LoadedPack) -> None:
     )
 
     assert isinstance(outcome, NoCandidateLeft)
-    # Every pair a question may ask.
+    # Every pair a question may ask, on an entity it may name.
     refusals = dict(outcome.report.refusals)
-    asked = outcome.report.candidates - refusals.pop(FilterReason.NOT_ASKABLE)
+    unasked = refusals.pop(FilterReason.NOT_ASKABLE) + refusals.pop(
+        FilterReason.NOT_NAMEABLE, 0
+    )
+    asked = outcome.report.candidates - unasked
     assert refusals == {FilterReason.NO_ROOM_FOR_CONFLICT: asked}
 
 
@@ -221,3 +230,62 @@ def test_a_once_relation_has_no_room_for_a_conflict() -> None:
         writer.read(other, session)
 
     _refused_for_conflict(writer.log, pack)
+
+
+def test_a_status_conflict_reports_both_steps_it_mirrors() -> None:
+    base, _ = condition_backbone(CONDITION_CONTESTABLE)
+
+    for seed in range(SEEDS):
+        challenge = built(
+            base,
+            ONE_VERSION_CONFLICTING,
+            pack=CONDITION_CONTESTABLE,
+            task_seed=seed,
+        )
+        (injection,) = challenge.injection_log
+        first = injection.accepted.intent_step
+        second = injection.second_mirrored
+        assert first is not None
+        assert second is not None
+
+        # One step per move, each its move's by the event's initiator, as
+        # the properties hold.
+        assert challenge.report.mirrored == (first, second)
+
+
+def test_a_status_with_one_move_the_owner_does_not_state_has_no_room() -> None:
+    # From observing, only the owner states a repair, so no initiator the
+    # owner doesn't speak for takes both moves.
+    base, _ = condition_backbone(CONDITION_ONE_MOVE_LEFT)
+
+    _refused_for_conflict(base, CONDITION_ONE_MOVE_LEFT)
+
+
+def test_a_status_whose_two_moves_share_no_initiator_has_no_room() -> None:
+    # The astronomer sends it for repair, the observatory retires it.
+    base, _ = condition_backbone(CONDITION_MOVES_APART)
+
+    _refused_for_conflict(base, CONDITION_MOVES_APART)
+
+
+def test_a_status_move_its_gate_refuses_leaves_no_room() -> None:
+    # A telescope with a refractor finder can't be sent for repair, so a
+    # retirement is the one move left.
+    base, _ = condition_backbone(CONDITION_UNREPAIRABLE)
+
+    _refused_for_conflict(base, CONDITION_UNREPAIRABLE)
+
+
+def test_two_moves_to_one_status_leave_no_room() -> None:
+    # Retired or decommissioned, the telescope ends retired: one value.
+    base, _ = condition_backbone(CONDITION_RETIRED_TWICE)
+
+    _refused_for_conflict(base, CONDITION_RETIRED_TWICE)
+
+
+def test_an_entity_touched_in_the_last_session_has_no_room_for_it() -> None:
+    # The condition was last written at the install, but the telescope is
+    # given a camera in the last session, which a sealed one couldn't take.
+    base, _ = condition_backbone(CONDITION_CONTESTABLE, attached_in=5)
+
+    _refused_for_conflict(base, CONDITION_CONTESTABLE)

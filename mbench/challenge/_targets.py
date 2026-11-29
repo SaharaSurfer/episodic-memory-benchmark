@@ -2,6 +2,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum, auto
+from itertools import combinations
 from typing import TYPE_CHECKING, NamedTuple
 
 from mbench.challenge._merge import SlotPoint
@@ -16,6 +17,7 @@ from mbench.core.folds.registry import (
     liveness,
     true_value,
 )
+from mbench.core.legality.role_filters import Verdict, judge_gate
 from mbench.core.records.commands import ReadCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
@@ -27,6 +29,7 @@ from mbench.core.records.log import (
 )
 from mbench.core.step_groups import record_seqs
 from mbench.core.values.factory import Factory, FillRefusal
+from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack, MutateAction
 
 # Imported for types alone: the recorder reads this module's reasons.
@@ -70,12 +73,17 @@ class HeldPair:
     # READ of it before the next write, where a write would make that READ
     # untrue. One per write a READ follows.
     read_windows: int
-    # The live sessions after the pair's last touch, a write or a READ: the
-    # ones a conflict may take, if no top-up comes first.
+    # The slot point just after the base's last touch a conflict must
+    # follow: the pair's, a write or a READ, or, where legality reads the
+    # relation, the whole entity's, which a conflict seals.
+    last_touch: SlotPoint
+    # The live sessions after the last touch: the ones a conflict may take,
+    # if no top-up comes first.
     conflict_sessions: tuple[int, ...]
     # How many values, up to two, the pair could be contested to at the
     # base's end: off its chain, each a step from its latest value written
-    # by an ActionType the owner doesn't state.
+    # by an ActionType the owner doesn't state; for a status, two only if
+    # two such moves share an initiator.
     contest_values: int
 
 
@@ -98,6 +106,7 @@ def candidates(
 
     listed: list[Candidate] = []
     last_writes = _last_writes(base)
+    entity_touches = _last_entity_touches(base)
     starts_live = _starts_live(base, pack)
     reads = _reads(base)
     registry = fold_world(base.records, pack)
@@ -116,7 +125,11 @@ def candidates(
 
             last = last_writes[record.new_id, relation]
             read = reads.get((record.new_id, relation), _PairReads((), 0))
-            touched = max((last, *read.points)).session
+            touched = max((last, *read.points))
+            # A conflict there seals the entity, which nothing may then act
+            # on, its other pairs included.
+            if relation in pack.relations_legality_reads[entity_type]:
+                touched = max(touched, entity_touches[record.new_id])
             entry = registry.entry(record.new_id)
             assert entry is not None, record.new_id
             holder = HeldPair(
@@ -134,10 +147,11 @@ def candidates(
                 relation in declared.askable,
                 read.points,
                 read.windows,
+                touched,
                 tuple(
                     session
                     for session in starts_live[record.new_id]
-                    if session > touched
+                    if session > touched.session
                 ),
                 _contest_values(entry, relation, chain, pack),
             )
@@ -189,6 +203,34 @@ def _last_writes(base: Log) -> Mapping[Pair, SlotPoint]:
             last[pair] = SlotPoint(seqs.session, seqs.last)
 
     return last
+
+
+def _last_entity_touches(base: Log) -> Mapping[NodeId, SlotPoint]:
+    """Per entity the base acts on, the point just after its last touch."""
+
+    last: dict[NodeId, SlotPoint] = {}
+
+    for accepted, seqs in zip(base.accepted, record_seqs(base), strict=True):
+        if seqs is None:
+            continue
+        for entity in _touched_entities(accepted):
+            last[entity] = SlotPoint(seqs.session, seqs.last)
+
+    return last
+
+
+def _touched_entities(accepted: AcceptedCommand) -> Iterator[NodeId]:
+    """Every entity the command acts on, as sealing reads it."""
+
+    # An event's referent, an INIT's endpoints, which its derivations and
+    # copied links read through, and a disclosure's entity.
+    for record in accepted.records:
+        match record:
+            case InitEvent():
+                yield record.new_id
+                yield from record.links.values()
+            case MutateEvent(referent=entity) | Disclosure(entity=entity):
+                yield entity
 
 
 class _PairReads(NamedTuple):
@@ -266,12 +308,12 @@ def _contest_values(
 ) -> int:
     """How many values, up to two, the pair could be contested to now."""
 
-    # A status is contested by two of its moves, whose steps must share an
-    # initiator; this count draws no moves, so a status has none.
-    if (entry.type, relation) not in pack.step_samplers:
-        return 0
     current = true_value(entry, relation)
     if current is None:
+        return 0
+    if relation == pack.entity_types[entry.type].status:
+        return _contest_moves(entry, relation, current, chain, pack)
+    if (entry.type, relation) not in pack.step_samplers:
         return 0
 
     # Drawn off a growing avoid-list until two pass or none is left, so the
@@ -289,6 +331,42 @@ def _contest_values(
             found += 1
 
     return found
+
+
+def _contest_moves(
+    entry: Entry,
+    relation: str,
+    current: ValueClass,
+    chain: Sequence[ValueNode],
+    pack: LoadedPack,
+) -> int:
+    """How many moves, up to two, the status could be contested by now."""
+
+    earlier = {node.value for node in chain}
+    # Every move from the current status to one it never held, legal now.
+    moves = [
+        action
+        for action in pack.action_types.values()
+        if isinstance(action, MutateAction)
+        and action.referent_type == entry.type
+        and action.relation == relation
+        and action.fixes is not None
+        and action.fixes not in earlier
+        and action.takes((current, action.fixes))
+        and judge_gate(entry, action.gate) is Verdict.PASS
+    ]
+
+    # The event takes one initiator, so the two moves must share one with a
+    # step the owner doesn't state; and the values differ, so the two moves
+    # end in different statuses.
+    if any(
+        first.fixes != second.fixes
+        and pack.shared_initiators(first.name, second.name)
+        for first, second in combinations(moves, 2)
+    ):
+        return 2
+
+    return min(len(moves), 1)
 
 
 def _first_refusal(

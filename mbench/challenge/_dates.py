@@ -41,23 +41,24 @@ def merged_constraints(
     planned = []
     for injection in injections:
         accepted = injection.accepted
-        mirrored = accepted.intent_step
-        eta = None if mirrored is None else _mirrored.eta(pack, mirrored)
-        if eta is None:
-            continue
         # Only a MUTATE or a conflict is injected yet, each on its referent.
         assert isinstance(
             accepted.command, MutateCommand | ConflictingDoubleDisclosureCommand
         )
         referent = accepted.command.referent
-        planned.append(
-            PlannedStep(
-                eta,
-                _mirrored.made_in(log, referent),
-                injection.point.session,
-                referent,
+        # A status conflict mirrors a step per move, each bound by its ETA.
+        for mirrored in injection.mirrored:
+            eta = _mirrored.eta(pack, mirrored)
+            if eta is None:
+                continue
+            planned.append(
+                PlannedStep(
+                    eta,
+                    _mirrored.made_in(log, referent),
+                    injection.point.session,
+                    referent,
+                )
             )
-        )
 
     return [*log_constraints(log, pack), *planned_constraints(log, planned)]
 
