@@ -28,6 +28,10 @@ near_edits = 3
 lure_update_probability = 0.5
 lure_rebuilds = 1
 restarts = 3
+event_cue_weight = 3
+coarse_cue_weight = 2
+exact_cue_weight = 1
+exact_cue_share = 0.2
 """
 
 

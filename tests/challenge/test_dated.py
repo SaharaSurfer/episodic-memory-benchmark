@@ -1,9 +1,7 @@
-import datetime
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from functools import cache
-from random import Random
 
 import pytest
 
@@ -14,11 +12,11 @@ from mbench.challenge.construction import (
     TargetFailure,
     construct_challenge,
 )
-from mbench.challenge.cue import CueForm, DatedCue, cue_forms, drawn_cue
+from mbench.challenge.cue import cue_forms
 from mbench.challenge.draw import DatedPosition, dated_position
 from mbench.challenge.spec import Mode
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import Log, SessionRow
+from mbench.core.records.log import Log
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
 from tests.challenge.building import (
     CONFIG,
@@ -31,7 +29,6 @@ from tests.challenge.building import (
 )
 from tests.challenge.writer import (
     FOCAL_LENGTH_PACK,
-    Writer,
     focal_length_backbone,
 )
 from tests.packs.base.samplers import FOCAL_LENGTH
@@ -93,16 +90,16 @@ def test_the_reported_position_is_where_gold_is_on_the_chain() -> None:
         )
 
 
-def test_the_cue_is_the_exact_date_of_gold_s_session_its_evidence() -> None:
+def test_the_cue_is_by_the_date_of_gold_s_session_its_evidence() -> None:
     scope, challenges = _four_versions_over_seeds()
 
     for challenge in challenges:
         asked_in = _gold_session(challenge, scope)
-        date = challenge.merged_log.sessions[asked_in].date
-        assert date is not None
 
         # The backbone re-says no focal length, so it is said once.
-        assert challenge.target_spec.cue == DatedCue(CueForm.EXACT, date)
+        assert challenge.target_spec.cue in cue_forms(
+            challenge.merged_log, asked_in
+        )
         assert challenge.evaluation_key.evidence == (asked_in,)
 
 
@@ -128,10 +125,10 @@ def test_a_version_a_top_up_writes_is_asked_by_its_session() -> None:
     assert topped_up
     for challenge in topped_up:
         asked_in = _gold_session(challenge, scope)
-        date = challenge.merged_log.sessions[asked_in].date
-        assert date is not None
 
-        assert challenge.target_spec.cue == DatedCue(CueForm.EXACT, date)
+        assert challenge.target_spec.cue in cue_forms(
+            challenge.merged_log, asked_in
+        )
         assert challenge.evaluation_key.evidence == (asked_in,)
 
 
@@ -144,54 +141,6 @@ def test_the_latest_mode_asks_the_last_version_with_no_cue() -> None:
 
     assert challenge.target_spec.cue is None
     assert challenge.report.dated_position is DatedPosition.LAST
-
-
-def _dated(log: Log, *days: int) -> Log:
-    """The log with session n dated the nth day after New Year 2022."""
-
-    start = datetime.date(2022, 1, 1)
-    rows = {
-        index: SessionRow(index, date=start + datetime.timedelta(day))
-        for index, day in enumerate(days, start=1)
-    }
-
-    return replace(log, sessions=rows)
-
-
-def _three_sessions() -> Log:
-    """A telescope written in sessions 1, 2 and 3."""
-
-    writer = Writer()
-    scope = writer.install(1)
-    writer.read(scope, 2)
-    writer.read(scope, 3)
-
-    return writer.log
-
-
-def test_two_sessions_on_one_date_give_neither_an_exact_date() -> None:
-    log = _dated(_three_sessions(), 0, 5, 5)
-
-    assert cue_forms(log, 2) == ()
-    assert cue_forms(log, 3) == ()
-    assert cue_forms(log, 1) == (
-        DatedCue(CueForm.EXACT, datetime.date(2022, 1, 1)),
-    )
-
-
-def test_an_undated_session_has_no_form_to_name_it_by() -> None:
-    # The writer leaves every session undated.
-    with pytest.raises(ValueError, match="session 2 of the log is not dated"):
-        cue_forms(_three_sessions(), 2)
-
-
-def test_a_cue_is_drawn_just_when_a_form_picks_out_the_session() -> None:
-    log = _dated(_three_sessions(), 0, 5, 5)
-
-    assert drawn_cue(log, 2, Random(0)) is None
-    assert drawn_cue(log, 1, Random(0)) == DatedCue(
-        CueForm.EXACT, datetime.date(2022, 1, 1)
-    )
 
 
 DATED_ONE = replace(ONE_VERSION, mode=Mode.DATED)

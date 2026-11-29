@@ -11,6 +11,7 @@ from mbench.config import (
     BenchmarkConfig,
     Cell,
     ChallengeNumbers,
+    CueWeights,
     DateRange,
     Grid,
     Tiers,
@@ -39,6 +40,10 @@ def _document(
     lure_update_probability: str | None = "0.5",
     lure_rebuilds: str | None = "1",
     restarts: str | None = "3",
+    event_cue_weight: str | None = "3",
+    coarse_cue_weight: str | None = "2",
+    exact_cue_weight: str | None = "1",
+    exact_cue_share: str | None = "0.2",
     **axes: str | None,
 ) -> str:
     # A field given as None is left out of the text.
@@ -55,6 +60,10 @@ def _document(
             ("lure_update_probability", lure_update_probability),
             ("lure_rebuilds", lure_rebuilds),
             ("restarts", restarts),
+            ("event_cue_weight", event_cue_weight),
+            ("coarse_cue_weight", coarse_cue_weight),
+            ("exact_cue_weight", exact_cue_weight),
+            ("exact_cue_share", exact_cue_share),
         )
         if value is not None
     )
@@ -100,6 +109,7 @@ GOOD_CHALLENGE = ChallengeNumbers(
     lure_update_probability=0.5,
     lure_rebuilds=1,
     restarts=3,
+    cue_weights=CueWeights(event=3, coarse=2, exact=1, exact_share=0.2),
 )
 
 # Three levels of num_sessions, and the levels the grid is designed with.
@@ -362,6 +372,10 @@ def test_one_task_per_cell_is_enough() -> None:
         ),
         (_document(lure_rebuilds=None), "challenge.lure_rebuilds"),
         (_document(restarts=None), "challenge.restarts"),
+        (_document(event_cue_weight=None), "challenge.event_cue_weight"),
+        (_document(coarse_cue_weight=None), "challenge.coarse_cue_weight"),
+        (_document(exact_cue_weight=None), "challenge.exact_cue_weight"),
+        (_document(exact_cue_share=None), "challenge.exact_cue_share"),
         (
             _document(
                 first_date=None,
@@ -373,6 +387,10 @@ def test_one_task_per_cell_is_enough() -> None:
                 lure_update_probability=None,
                 lure_rebuilds=None,
                 restarts=None,
+                event_cue_weight=None,
+                coarse_cue_weight=None,
+                exact_cue_weight=None,
+                exact_cue_share=None,
             ).replace("[challenge]\n", ""),
             "challenge",
         ),
@@ -407,6 +425,10 @@ def test_one_task_per_cell_is_enough() -> None:
         "lure_update_probability",
         "lure_rebuilds",
         "restarts",
+        "event_cue_weight",
+        "coarse_cue_weight",
+        "exact_cue_weight",
+        "exact_cue_share",
         "challenge",
         "grid",
         "tiers",
@@ -450,6 +472,8 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         ),
         (_document(lure_rebuilds="1.0"), "challenge.lure_rebuilds"),
         (_document(restarts="3.0"), "challenge.restarts"),
+        (_document(coarse_cue_weight='"2"'), "challenge.coarse_cue_weight"),
+        (_document(exact_cue_share="true"), "challenge.exact_cue_share"),
         (
             GOOD.replace(
                 "[tiers]\nedges = [2, 5, 9]\nmix = [1, 3]\n", "tiers = 3\n"
@@ -480,6 +504,8 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         "lure_update_probability_a_bool",
         "lure_rebuilds_a_float",
         "restarts_a_float",
+        "coarse_cue_weight_text",
+        "exact_cue_share_a_bool",
         "tiers_not_a_table",
         "grid_not_a_table",
     ],
@@ -670,3 +696,47 @@ def test_a_negative_slot_count_is_refused() -> None:
         replace(GOOD_CHALLENGE, init_slots=-1)
 
     assert str(refused.value) == "challenge.init_slots: needs 0 or more slots"
+
+
+@pytest.mark.parametrize(
+    "field", ["event_cue_weight", "coarse_cue_weight", "exact_cue_weight"]
+)
+@pytest.mark.parametrize("weight", ["-1", "-0.5", "nan", "inf"])
+def test_a_cue_weight_off_zero_and_up_is_refused(
+    field: str, weight: str
+) -> None:
+    assert _refusal(_document(**{field: weight})) == (
+        f"challenge.{field}: needs a finite weight of 0 or more"
+    )
+
+
+@pytest.mark.parametrize("share", ["-0.1", "1.5", "nan", "inf"])
+def test_an_exact_cue_share_off_zero_to_one_is_refused(share: str) -> None:
+    assert _refusal(_document(exact_cue_share=share)) == (
+        "challenge.exact_cue_share: needs a share from 0 to 1"
+    )
+
+
+def test_the_cue_weights_and_the_exact_share_load_as_floats() -> None:
+    config = parse_config(
+        _document(
+            event_cue_weight="0",
+            coarse_cue_weight="2.5",
+            exact_cue_weight="1",
+            exact_cue_share="1",
+        )
+    )
+
+    weights = config.challenge.cue_weights
+    assert weights == CueWeights(
+        event=0.0, coarse=2.5, exact=1.0, exact_share=1.0
+    )
+    assert all(
+        isinstance(number, float)
+        for number in (
+            weights.event,
+            weights.coarse,
+            weights.exact,
+            weights.exact_share,
+        )
+    )

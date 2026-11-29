@@ -13,6 +13,7 @@ from mbench.challenge._targets import (
     Lookalike,
     written_pairs,
 )
+from mbench.challenge.cue import CueForm
 from mbench.challenge.draw import DatedPosition, EvidencePosition, position_of
 from mbench.core.folds.graph import Graph, Pair, ValueNode
 from mbench.core.records.commands import ReadCommand
@@ -86,6 +87,11 @@ class ConstructionReport:
     # Per ladder level, how many of the retries were at it; a level never
     # reached is left out.
     ladder_levels: Mapping[Level, int] = field(default_factory=dict)
+    # Under dated mode, the built challenge's cue form, and every form that
+    # named its session, in the order they are listed; None and empty under
+    # latest, or if nothing was built.
+    cue_form: CueForm | None = None
+    cue_forms: tuple[CueForm, ...] = ()
 
     def __post_init__(self) -> None:
         """Hold the counts read-only."""
@@ -109,6 +115,9 @@ class Built:
     g_noisy: Graph
     dated_log: Log
     dated_position: DatedPosition
+    # Under dated mode, the form drawn and the forms it was drawn among.
+    cue_form: CueForm | None
+    cue_forms: tuple[CueForm, ...]
 
 
 class _GivenUp(NamedTuple):
@@ -217,6 +226,8 @@ class Recorder:
             read_gaps=() if built is None else _read_gaps(built),
             lookalikes=() if built is None else built.lookalikes,
             ladder_levels=Counter(retry.level for retry in retries),
+            cue_form=None if built is None else built.cue_form,
+            cue_forms=() if built is None else built.cue_forms,
         )
 
     def _settled_retries(self, *, any_built: bool) -> tuple[Retry, ...]:

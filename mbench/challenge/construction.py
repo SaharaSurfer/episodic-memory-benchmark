@@ -34,7 +34,7 @@ from mbench.challenge._targets import LookalikeOrigin as LookalikeOrigin
 from mbench.challenge._targets import candidates as candidates
 from mbench.challenge._targets import kept as kept
 from mbench.challenge._targets import noisy_lookalikes
-from mbench.challenge.cue import DatedCue, drawn_cue
+from mbench.challenge.cue import CueForm, DatedCue, cue_forms, drawn_cue
 from mbench.challenge.draw import (
     EvidencePosition,
     dated_position,
@@ -201,9 +201,16 @@ def construct_challenge(
         # Drawn on the finished, dated history, so it is checked once. Under
         # absent, it names the session of the source lure's version asked.
         cue = None
+        available: tuple[CueForm, ...] = ()
         if spec.mode is Mode.DATED:
             (asked_in,) = {g_noisy.occurred_in(node.id) for node in gold}
-            cue = drawn_cue(dated_log, asked_in, fork_stream(task_seed, "cue"))
+            cues = cue_forms(dated_log, asked_in)
+            available = tuple(each.form for each in cues)
+            cue = drawn_cue(
+                cues,
+                config.challenge.cue_weights,
+                fork_stream(task_seed, "cue"),
+            )
             if cue is None:
                 recorder.target_given_up(TargetFailure.NO_CUE_FORM)
                 continue
@@ -227,6 +234,8 @@ def construct_challenge(
                     g_noisy,
                     dated_log,
                     dated_position(asked, spec.versions),
+                    None if cue is None else cue.form,
+                    available,
                 )
             ),
         )

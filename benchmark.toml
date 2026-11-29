@@ -56,3 +56,18 @@ lure_rebuilds = 1
 # How many times a target whose placement fails is placed anew, each with
 # fresh draws from the task seed, before the next candidate is drawn.
 restarts = 3
+# The weights a dated cue's form is drawn by, among the forms that name
+# exactly the session of the version asked: an event, a month ("in August
+# 2022"), or the date ("on 4 August 2022"). Placeholders. Exact dates alone
+# would make dated mode close to string matching, so they weigh least. A
+# form weighing 0 is drawn only when every form that names the session does,
+# or, for the exact date, by its share. The event form is not built yet, so
+# its weight is read and unused.
+event_cue_weight = 3
+coarse_cue_weight = 2
+exact_cue_weight = 1
+# The least chance of the exact date, where it names the session: where its
+# weight gives it less, it is raised to this, so that every dated position
+# keeps at least this share of exact cues and the form says nothing of the
+# position.
+exact_cue_share = 0.2

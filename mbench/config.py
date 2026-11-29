@@ -1,4 +1,5 @@
 import datetime
+import math
 import tomllib
 from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass
@@ -173,6 +174,44 @@ class DateRange:
 
 
 @dataclass(frozen=True)
+class CueWeights:
+    """How a dated cue's form is drawn among those that name its session."""
+
+    # Each form's weight in the draw among those that name the session. A
+    # form weighing 0 is drawn only when every such form does, or, for the
+    # exact date, by its share.
+    event: float
+    coarse: float
+    exact: float
+    # The least chance of the exact date, where it names the session: its
+    # weight's share is raised to it where short, so every dated position
+    # keeps that share of exact cues whatever else names its session.
+    exact_share: float
+
+    def __post_init__(self) -> None:
+        """Refuse a weight below zero or past every number, and a bad share."""
+
+        for field, weight in self.weights().items():
+            # Written so that NaN, which compares false to everything, fails.
+            if not (math.isfinite(weight) and weight >= 0):
+                raise BadConfig(field, "needs a finite weight of 0 or more")
+
+        if not 0 <= self.exact_share <= 1:
+            raise BadConfig(
+                "challenge.exact_cue_share", "needs a share from 0 to 1"
+            )
+
+    def weights(self) -> dict[str, float]:
+        """Each form's weight by its dotted field name."""
+
+        return {
+            "challenge.event_cue_weight": self.event,
+            "challenge.coarse_cue_weight": self.coarse,
+            "challenge.exact_cue_weight": self.exact,
+        }
+
+
+@dataclass(frozen=True)
 class ChallengeNumbers:
     """The numbers challenge construction reads."""
 
@@ -199,6 +238,7 @@ class ChallengeNumbers:
     # How many times a target whose placement fails is placed anew, each
     # with fresh draws, before the next candidate is drawn.
     restarts: int
+    cue_weights: CueWeights
 
     def __post_init__(self) -> None:
         """Refuse a cap of no backbone or no edit, and a negative count."""
@@ -310,6 +350,10 @@ def parse_config(text: str) -> BenchmarkConfig:
             "lure_update_probability",
             "lure_rebuilds",
             "restarts",
+            "event_cue_weight",
+            "coarse_cue_weight",
+            "exact_cue_weight",
+            "exact_cue_share",
         },
     )
 
@@ -336,6 +380,10 @@ def parse_config(text: str) -> BenchmarkConfig:
     )
     lure_rebuilds = _integer(challenge, "challenge.lure_rebuilds")
     restarts = _integer(challenge, "challenge.restarts")
+    event_cue_weight = _number(challenge, "challenge.event_cue_weight")
+    coarse_cue_weight = _number(challenge, "challenge.coarse_cue_weight")
+    exact_cue_weight = _number(challenge, "challenge.exact_cue_weight")
+    exact_cue_share = _number(challenge, "challenge.exact_cue_share")
 
     # Every field is read and typed before Tiers and Grid check their rules.
     return BenchmarkConfig(
@@ -360,6 +408,12 @@ def parse_config(text: str) -> BenchmarkConfig:
             lure_update_probability=lure_update_probability,
             lure_rebuilds=lure_rebuilds,
             restarts=restarts,
+            cue_weights=CueWeights(
+                event=event_cue_weight,
+                coarse=coarse_cue_weight,
+                exact=exact_cue_weight,
+                exact_share=exact_cue_share,
+            ),
         ),
     )
 

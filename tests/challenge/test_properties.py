@@ -666,7 +666,9 @@ def the_cue_picks_out_exactly_the_session_of_the_version_asked(
     assert cue is not None
     sessions = case.challenge.merged_log.sessions
     (named,) = [
-        index for index, row in sessions.items() if row.date == cue.date
+        index
+        for index, row in sessions.items()
+        if row.date is not None and cue.fits(row.date)
     ]
 
     # Under absent, the source lure's pair holds the version asked.
