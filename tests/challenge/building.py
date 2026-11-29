@@ -26,6 +26,10 @@ from tests.benchmark_config import SMALL
 from tests.challenge.writer import CONDITION_UNASKED, PACK
 
 CONFIG = parse_config(SMALL)
+# The test config with no lure ever updated, for tests of a lure itself.
+NO_LURE_UPDATES = replace(
+    CONFIG, challenge=replace(CONFIG.challenge, lure_update_probability=0.0)
+)
 
 # The answerable, latest cell at hops 0 with no lures, at one version: every
 # relation of an installed telescope holds one value, so it always finds a
@@ -62,12 +66,13 @@ def built(
 def init_slots(slots: int) -> BenchmarkConfig:
     """The test config with these INIT slots, its grid asking one lure."""
 
-    # A grid of one lure at most needs one INIT slot, but a cell off it may
-    # still be asked for.
-    grid = replace(CONFIG.grid, lures=(0, 1), hops=(0,))
-    challenge = replace(CONFIG.challenge, init_slots=slots)
+    # No lure is updated, so a lure's own slots are all it takes. A grid of
+    # one lure at most needs one INIT slot, but a cell off it may still be
+    # asked for.
+    grid = replace(NO_LURE_UPDATES.grid, lures=(0, 1), hops=(0,))
+    challenge = replace(NO_LURE_UPDATES.challenge, init_slots=slots)
 
-    return replace(CONFIG, grid=grid, challenge=challenge)
+    return replace(NO_LURE_UPDATES, grid=grid, challenge=challenge)
 
 
 def two_versions_over_seeds(

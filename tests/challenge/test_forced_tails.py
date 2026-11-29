@@ -13,7 +13,12 @@ from mbench.core.dates import DateConstraint, log_constraints
 from mbench.core.records.commands import InitCommand, MutateCommand
 from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep
 from mbench.core.regeneration_log import Level
-from tests.challenge.building import ONE_VERSION, built, init_slots
+from tests.challenge.building import (
+    NO_LURE_UPDATES,
+    ONE_VERSION,
+    built,
+    init_slots,
+)
 from tests.challenge.writer import (
     DECIDED_AFTER_INSTALL,
     INSTALL_AND_DECIDE,
@@ -78,7 +83,11 @@ def test_a_lure_whose_install_forces_a_camera_gets_the_camera() -> None:
 
     for task_seed in range(DRAWS):
         challenge = built(
-            base, ONE_LURE, pack=INSTALLED_WITH_A_CAMERA, task_seed=task_seed
+            base,
+            ONE_LURE,
+            pack=INSTALLED_WITH_A_CAMERA,
+            task_seed=task_seed,
+            config=NO_LURE_UPDATES,
         )
 
         lure, *tail = challenge.injection_log
@@ -135,7 +144,11 @@ def test_a_tails_windows_count_each_from_the_group_before() -> None:
 
     for task_seed in range(DRAWS):
         challenge = built(
-            base, ONE_LURE, pack=REPAIRED_AFTER_INSTALL, task_seed=task_seed
+            base,
+            ONE_LURE,
+            pack=REPAIRED_AFTER_INSTALL,
+            task_seed=task_seed,
+            config=NO_LURE_UPDATES,
         )
 
         steps = [
@@ -177,7 +190,11 @@ def test_a_tail_refused_at_every_point_moves_its_lure_on() -> None:
 
     for task_seed in range(DRAWS):
         challenge = built(
-            base, ONE_LURE, pack=RETURNED_AFTER_INSTALL, task_seed=task_seed
+            base,
+            ONE_LURE,
+            pack=RETURNED_AFTER_INSTALL,
+            task_seed=task_seed,
+            config=NO_LURE_UPDATES,
         )
 
         (lure,) = challenge.injection_log
@@ -200,7 +217,11 @@ def test_a_tails_one_of_is_drawn_by_weight_among_alternatives_that_pass() -> (
 
     for task_seed in range(DRAWS):
         challenge = built(
-            base, ONE_LURE, pack=DECIDED_AFTER_INSTALL, task_seed=task_seed
+            base,
+            ONE_LURE,
+            pack=DECIDED_AFTER_INSTALL,
+            task_seed=task_seed,
+            config=NO_LURE_UPDATES,
         )
         if len(challenge.injection_log) == 1:
             continue
@@ -224,7 +245,11 @@ def test_a_tails_refocus_of_its_lure_keeps_off_the_held_values() -> None:
 
     for task_seed in range(DRAWS):
         challenge = built(
-            base, ONE_LURE, pack=DECIDED_AFTER_INSTALL, task_seed=task_seed
+            base,
+            ONE_LURE,
+            pack=DECIDED_AFTER_INSTALL,
+            task_seed=task_seed,
+            config=NO_LURE_UPDATES,
         )
         if len(challenge.injection_log) == 1:
             continue
@@ -305,7 +330,12 @@ def test_a_lure_in_the_last_session_leaves_its_arc_undone() -> None:
     writer.install(1, A1, magnification=LOW)
     writer.install(1, C9, magnification=LOW)
 
-    challenge = built(writer.log, ONE_LURE, pack=INSTALLED_WITH_A_CAMERA)
+    challenge = built(
+        writer.log,
+        ONE_LURE,
+        pack=INSTALLED_WITH_A_CAMERA,
+        config=NO_LURE_UPDATES,
+    )
 
     (lure,) = challenge.injection_log
     assert _action_type(lure.accepted) == INSTALL_TELESCOPE

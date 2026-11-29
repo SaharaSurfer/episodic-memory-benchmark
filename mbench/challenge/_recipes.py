@@ -67,3 +67,10 @@ LURE = Recipe(
     "LURE",
     (RecipeStep(Transition.CREATE, Off(), SlotKind.INIT, anchor=Near()),),
 )
+
+# One more version on an injected lure's end pair, drawn apart from the cell,
+# so that the named entity is not the only lookalike with a chain.
+LURE_UPDATE = Recipe(
+    "LURE_UPDATE",
+    (RecipeStep(Transition.EXTEND, Fresh(), SlotKind.UPDATE),),
+)

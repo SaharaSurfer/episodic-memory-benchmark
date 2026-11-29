@@ -55,6 +55,7 @@ def place_lure(
     most_edits: int,
     task_seed: int,
     recorder: Recorder,
+    build: int = 0,
 ) -> NodeId | None:
     """One more lure of the named entity kept, its id; None if none goes."""
 
@@ -71,7 +72,7 @@ def place_lure(
         return None
 
     slot = partial.next_slot(create.slot)
-    streams = Streams(task_seed, slot, pack)
+    streams = Streams(task_seed, slot, pack, build)
     so_far = partial.placed().merged.log
     of_type = anchors(so_far, fold_trace(so_far.records, pack), pack)[
         target.named_type

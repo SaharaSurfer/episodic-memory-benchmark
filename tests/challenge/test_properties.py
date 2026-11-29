@@ -69,6 +69,7 @@ from mbench.scenario.key import ScenarioKey
 from tests.challenge.building import (
     CONFIG,
     FOUR_VERSIONS,
+    NO_LURE_UPDATES,
     ONE_VERSION,
     TWO_VERSIONS,
     assert_placement_ran_out,
@@ -839,26 +840,31 @@ def _built_twice(
     pack: LoadedPack,
     spec: ChallengeSpec,
     task_seed: int,
+    config: BenchmarkConfig = CONFIG,
 ) -> Challenge | NoCandidateLeft:
     """What the base builds, checked equal to what its copy builds."""
 
-    outcome = construct_challenge(base, pack, CONFIG, spec, task_seed)
+    outcome = construct_challenge(base, pack, config, spec, task_seed)
 
     # Equal inputs give equal outputs, ids included: the copy is made apart,
     # the same way.
-    again = construct_challenge(copy, pack, CONFIG, spec, task_seed)
+    again = construct_challenge(copy, pack, config, spec, task_seed)
     assert outcome == again
 
     return outcome
 
 
 def _check(
-    base: Log, pack: LoadedPack, spec: ChallengeSpec, challenge: Challenge
+    base: Log,
+    pack: LoadedPack,
+    spec: ChallengeSpec,
+    challenge: Challenge,
+    config: BenchmarkConfig = CONFIG,
 ) -> None:
     """Run every property on the one built challenge."""
 
-    # Built by `_built_twice`, under the test config.
-    case = Case(base, pack, spec, challenge, CONFIG)
+    # Built by `_built_twice`, under the config given it.
+    case = Case(base, pack, spec, challenge, config)
     for check in PROPERTIES:
         check(case)
 
@@ -1069,6 +1075,7 @@ class Injected:
     # Steps placed one by one may leave the last no session, so a build of
     # more than one may fail at placement; one step always finds a point.
     may_run_out: bool = False
+    config: BenchmarkConfig = CONFIG
 
 
 # Backbones whose asked pairs are short of the cell, so every build injects
@@ -1127,10 +1134,13 @@ INJECTED: tuple[Injected, ...] = (
         LOOKALIKE_MAGNIFICATION_ASKED,
         replace(ONE_VERSION, lures=2),
     ),
+    # The pair holds two of three magnifications and the lure the third,
+    # so no lure is updated: an update would have no value left for it.
     Injected(
         _no_lookalike,
         LOOKALIKE_MAGNIFICATION_ASKED,
         replace(TWO_VERSIONS, lures=1),
+        config=NO_LURE_UPDATES,
     ),
     Injected(_lures_topped_up, LOOKALIKE_PACK, replace(ONE_VERSION, lures=2)),
     Injected(
@@ -1138,10 +1148,13 @@ INJECTED: tuple[Injected, ...] = (
         LOOKALIKE_MAGNIFICATION_ASKED,
         replace(ONE_VERSION, lures=1, status=Status.ABSENT),
     ),
+    # A lure drawn an update and built, twice, in the last session leaves
+    # the update no session.
     Injected(
         _no_lookalike_installed_with_a_camera,
         INSTALLED_WITH_A_CAMERA,
         replace(ONE_VERSION, lures=2),
+        may_run_out=True,
     ),
     Injected(
         _no_lookalike_decided_after_install,
@@ -1179,6 +1192,7 @@ def test_every_property_holds_on_hand_written_backbones_injected_into(
             injected.pack,
             injected.spec,
             task_seed,
+            injected.config,
         )
         if injected.may_run_out and isinstance(outcome, NoCandidateLeft):
             assert_placement_ran_out(outcome)
@@ -1187,7 +1201,7 @@ def test_every_property_holds_on_hand_written_backbones_injected_into(
         assert outcome.injection_log
         built += 1
 
-        _check(base, injected.pack, injected.spec, outcome)
+        _check(base, injected.pack, injected.spec, outcome, injected.config)
 
     assert built
 

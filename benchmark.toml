@@ -47,3 +47,9 @@ double_disclosure_slots = 2
 # The near edits of the named entity's anchor a lure tries, each replacing
 # one that failed, before the lure fails its target.
 near_edits = 3
+# The chance each injected lure gets one more write on the asked relation,
+# drawn apart from the cell, so a lure's chain says nothing about it.
+lure_update_probability = 0.5
+# How many times a lure whose update finds no point is built anew before
+# it fails its target.
+lure_rebuilds = 1

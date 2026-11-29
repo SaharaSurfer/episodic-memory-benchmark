@@ -22,6 +22,7 @@ from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedInitStep, LoadedPack
 from tests.challenge.building import (
     CONFIG,
+    NO_LURE_UPDATES,
     ONE_VERSION,
     SEEDS,
     TWO_VERSIONS,
@@ -114,6 +115,7 @@ def test_two_lures_are_injected_where_the_backbone_made_none() -> None:
             TWO_LURES,
             pack=UNTAILED_LOOKALIKE_PACK,
             task_seed=task_seed,
+            config=NO_LURE_UPDATES,
         )
 
         graph = challenge.g_noisy
@@ -148,6 +150,7 @@ def test_a_backbone_lure_and_an_injected_one_meet_two_lures() -> None:
             TWO_LURES,
             pack=UNTAILED_LOOKALIKE_PACK,
             task_seed=task_seed,
+            config=NO_LURE_UPDATES,
         )
 
         # A2's one near edit is A1, which is taken, so only A1 is asked.
@@ -176,6 +179,7 @@ def test_a_lure_mirrors_an_install_that_starts_its_intent() -> None:
             ONE_LURE,
             pack=LOOKALIKE_MAGNIFICATION_ASKED,
             task_seed=task_seed,
+            config=NO_LURE_UPDATES,
         )
 
         injection, *tail = challenge.injection_log
@@ -220,6 +224,7 @@ def test_a_lure_takes_no_value_the_pair_holds_after_its_top_up() -> None:
             one_lure_two_versions,
             pack=LOOKALIKE_MAGNIFICATION_ASKED,
             task_seed=task_seed,
+            config=NO_LURE_UPDATES,
         )
 
         graph = challenge.g_noisy
@@ -255,7 +260,8 @@ def _near_edits(edits: int) -> BenchmarkConfig:
     """The test config, a lure trying this many near edits."""
 
     return replace(
-        CONFIG, challenge=replace(CONFIG.challenge, near_edits=edits)
+        NO_LURE_UPDATES,
+        challenge=replace(NO_LURE_UPDATES.challenge, near_edits=edits),
     )
 
 
@@ -277,7 +283,11 @@ def test_a_near_edit_landing_on_a_telescope_is_replaced() -> None:
 
     for task_seed in range(SEEDS):
         challenge = built(
-            base, ONE_LURE, pack=WIDE_LOOKALIKE_PACK, task_seed=task_seed
+            base,
+            ONE_LURE,
+            pack=WIDE_LOOKALIKE_PACK,
+            task_seed=task_seed,
+            config=NO_LURE_UPDATES,
         )
 
         (lure,) = _injected(challenge)

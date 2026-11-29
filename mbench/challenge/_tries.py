@@ -12,10 +12,15 @@ from mbench.packs.spec import LoadedPack
 class Streams:
     """The seeded streams one slot draws from, each of its own."""
 
-    def __init__(self, task_seed: int, slot: Slot, pack: LoadedPack) -> None:
-        """Fork the slot's streams from the task seed."""
+    def __init__(
+        self, task_seed: int, slot: Slot, pack: LoadedPack, build: int = 0
+    ) -> None:
+        """Fork the slot's streams from the task seed, per build of it."""
 
-        labels = (slot.kind.value, slot.index)
+        # A first build draws as one that is never rebuilt; each rebuild
+        # draws anew, or it would make what failed again.
+        rebuilt = () if build == 0 else ("rebuild", build)
+        labels = (slot.kind.value, slot.index, *rebuilt)
         self.sampler = fork_stream(task_seed, "sampler", *labels)
         self.mirror = fork_stream(task_seed, "mirror", *labels)
         self.sources = fork_stream(task_seed, "sources", *labels)

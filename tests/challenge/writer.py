@@ -7,7 +7,7 @@ from mbench.core.records.commands import InitCommand, MutateCommand, ReadCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
 from mbench.core.values.protocol import ValueClass
-from mbench.core.values.samplers import Choice
+from mbench.core.values.samplers import Choice, Range, Step
 from mbench.packs.declared import (
     FORCE,
     Alt,
@@ -624,6 +624,37 @@ LOOKALIKE_MAGNIFICATION_ASKED = load(
 )
 
 
+# Focal lengths from 600 mm to 1100 mm by 100 mm: six, so a pair can hold
+# four versions and leave two for a lure and its update.
+WIDE_FOCAL_LENGTHS = Range(
+    FocalLength, Decimal(600), Decimal(1100), Decimal(100)
+)
+
+
+def _lookalike_focal_lengths() -> Pack:
+    """The near mount codes, with only a focal length asked, of six."""
+
+    stepped = with_step_sampler(
+        TELESCOPE,
+        FOCAL_LENGTH,
+        Step(WIDE_FOCAL_LENGTHS, Decimal(100), Decimal(100)),
+        pack=_near_mounts(_with_focal_length()),
+    )
+    # A lure is installed at any length, so one off the pair's is left.
+    every = tuple(map(WIDE_FOCAL_LENGTHS.at, range(WIDE_FOCAL_LENGTHS.size())))
+    drawn = with_init_sampler(
+        INSTALL_TELESCOPE, FOCAL_LENGTH, Choice(every), stepped
+    )
+
+    return asking_only(drawn, FOCAL_LENGTH)
+
+
+# A telescope's mount code may look like another's, and only its focal
+# length is asked, with room at every versions level for lures and their
+# updates. Write it with `focal_length_lure_backbone`.
+LOOKALIKE_FOCAL_LENGTH_ASKED = load(_lookalike_focal_lengths())
+
+
 # As `LOOKALIKE_MAGNIFICATION_ASKED`, with the wider mount codes, so that
 # telescopes can crowd an anchor's every edit.
 WIDE_LOOKALIKE_PACK = load(
@@ -948,5 +979,22 @@ def condition_backbone(
         writer.read(other, session)
         if session == attached_in:
             writer.attach(scope, session)
+
+    return writer.log, scope
+
+
+def focal_length_lure_backbone(*, last: int = 8) -> tuple[Log, NodeId]:
+    """A telescope at A1 at 600 mm, with no lookalike, to the last session."""
+
+    # A far telescope at C9 is read in each later session, so no top-up of it
+    # fits and no lure of it can be made.
+    writer = Writer(
+        LOOKALIKE_FOCAL_LENGTH_ASKED,
+        installs_with={FOCAL_LENGTH: WIDE_FOCAL_LENGTHS.at(0)},
+    )
+    scope = writer.install(1, A1)
+    far = writer.install(1, C9)
+    for session in range(2, last + 1):
+        writer.read(far, session)
 
     return writer.log, scope

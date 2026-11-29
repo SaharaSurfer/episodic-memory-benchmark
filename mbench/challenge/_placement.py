@@ -1,42 +1,65 @@
 import random
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 
 from mbench.challenge._avoid import held_later
 from mbench.challenge._lures import place_lure
 from mbench.challenge._merge import Slot, SlotKind, SlotPoint
-from mbench.challenge._mirrored import made_in, window_admits
+from mbench.challenge._mirrored import made_in, mirror, using
 from mbench.challenge._partial_log import (
     PartialMergedLog,
     Placed,
     Refused,
     refused_by_predicate,
 )
-from mbench.challenge._recipes import CONFLICT, TOP_UP, Transition
+from mbench.challenge._recipes import (
+    CONFLICT,
+    LURE_UPDATE,
+    TOP_UP,
+    Transition,
+)
 from mbench.challenge._recorder import Recorder
-from mbench.challenge._refusals import PlacementRefusal
-from mbench.challenge._targets import Candidate, HeldPair
+from mbench.challenge._refusals import LureUpdateFailure, PlacementRefusal
+from mbench.challenge._targets import Candidate, HeldPair, written_pairs
 from mbench.challenge._tries import Streams, retried
 from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
+from mbench.core.folds.graph import fold_trace
 from mbench.core.folds.registry import true_value
 from mbench.core.legality.predicate import Refusal
 from mbench.core.records.commands import (
     ConflictingDoubleDisclosureCommand,
     MutateCommand,
 )
+from mbench.core.records.ids import NodeId
 from mbench.core.records.log import IntentStep, Log
+from mbench.core.records.seeds import fork_stream
 from mbench.core.regeneration_log import Level
 from mbench.core.step_groups import boundaries
 from mbench.core.values.factory import ConflictDraft, FillRefusal
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import (
     LoadedMutateStep,
-    LoadedOneOf,
     LoadedPack,
     MutateAction,
     SourceKind,
     owners_speakers,
 )
+
+
+@dataclass(frozen=True)
+class _Extended:
+    """A pair an injected MUTATE moves on, and where the sampler may put it."""
+
+    entity: NodeId
+    type: str
+    relation: str
+    # The sessions it may land in, each after the pair's last write's.
+    sessions: tuple[int, ...]
+    # The slot point just after each base READ disclosing the pair.
+    reads: tuple[SlotPoint, ...]
+    # The session of the INIT that made the entity.
+    made: int
 
 
 def place_injections(
@@ -78,11 +101,11 @@ def place_injections(
     # conflict after them. No step is undone, so one that finds no point
     # fails the target.
     for index in range(missing):
-        value = _place_top_up(
+        value = _place_extension(
             partial,
             base,
             pack,
-            target,
+            _top_up_pair(partial, base, target),
             frozenset(earlier),
             Slot(top_up.slot, index),
             task_seed,
@@ -111,82 +134,248 @@ def place_injections(
         held.update(contested)
 
     # Then the lures the backbone didn't make, each an INIT in a slot of its
-    # own, with its forced tail in slots of theirs. The config holds every
-    # grid cell's INITs, so a cell beyond them is no grid's.
+    # own, with its forced tail in slots of theirs, and the update drawn for
+    # it. The config holds every grid cell's INITs, so a cell beyond them is
+    # no grid's.
     lures = range(spec.lures - len(target.lures))
     if len(lures) > numbers.init_slots:
         return None
-    for _ in lures:
-        lure = place_lure(
+    for ordinal in lures:
+        if not _place_lure_and_update(
             partial,
             base,
             pack,
             target,
             frozenset(held),
-            numbers.near_edits,
+            # A relation no MUTATE writes gives no lure a chain, nor the
+            # named entity, so there is no update to draw.
+            target.holder.writable
+            and lure_updated(task_seed, ordinal, numbers),
+            numbers,
             task_seed,
             recorder,
-        )
-        if lure is None:
+        ):
             return None
 
     return partial.placed()
 
 
-def _place_top_up(
+def lure_updated(
+    task_seed: int, ordinal: int, numbers: ChallengeNumbers
+) -> bool:
+    """Whether the injected lure at the ordinal gets an update."""
+
+    # Read off the task seed and the config alone, never the cell, so a
+    # lure's chain says nothing about the cell. A lure rebuilt keeps it.
+    stream = fork_stream(task_seed, "lure_update", ordinal)
+
+    return stream.random() < numbers.lure_update_probability
+
+
+def _place_lure_and_update(
     partial: PartialMergedLog,
     base: Log,
     pack: LoadedPack,
     target: Candidate,
-    earlier: frozenset[ValueClass],
+    held: frozenset[ValueClass],
+    updated: bool,
+    numbers: ChallengeNumbers,
+    task_seed: int,
+    recorder: Recorder,
+) -> bool:
+    """One more lure kept, with its update if drawn; False if none goes."""
+
+    failed: list[LureUpdateFailure] = []
+
+    # The lure and its update are placed together, on a trial kept only
+    # whole: an update with no point is no reason to keep its lure.
+    for build in range(1 + numbers.lure_rebuilds):
+        trial = partial.trial()
+        lure = place_lure(
+            trial,
+            base,
+            pack,
+            target,
+            held,
+            numbers.near_edits,
+            task_seed,
+            recorder,
+            build,
+        )
+        # A lure out of near edits fails its target, rebuilt or not.
+        if lure is None:
+            break
+
+        failure = (
+            _place_lure_update(
+                trial, base, pack, target, held, lure, task_seed, recorder
+            )
+            if updated
+            else None
+        )
+        if failure is not None:
+            failed.append(failure)
+            continue
+
+        partial.adopt(trial)
+        retried(recorder, Level.BINDING, failed, placed=True)
+        return True
+
+    retried(recorder, Level.BINDING, failed, placed=False)
+
+    return False
+
+
+def _place_lure_update(
+    trial: PartialMergedLog,
+    base: Log,
+    pack: LoadedPack,
+    target: Candidate,
+    held: frozenset[ValueClass],
+    lure: NodeId,
+    task_seed: int,
+    recorder: Recorder,
+) -> LureUpdateFailure | None:
+    """The lure's update kept on the trial; why not, if it isn't."""
+
+    (update,) = LURE_UPDATE.steps
+    # The one transition an update makes: a MUTATE on the lure's end pair.
+    assert update.transition is Transition.EXTEND
+
+    # The lure's tail may take update slots, leaving none for it.
+    if trial.slots_left(update.slot) < 1:
+        return LureUpdateFailure.NO_UPDATE_SLOT
+
+    value = _place_extension(
+        trial,
+        base,
+        pack,
+        _lure_pair(trial, base, target, lure),
+        # `Fresh` and `Off`: no earlier version on the lure's pair, and none
+        # the held pair holds, so the lure stays one.
+        held | _values(trial, pack, target, lure),
+        trial.next_slot(update.slot),
+        task_seed,
+        recorder,
+    )
+    if value is None:
+        return LureUpdateFailure.UPDATE_UNPLACED
+
+    return None
+
+
+def _lure_pair(
+    trial: PartialMergedLog, base: Log, target: Candidate, lure: NodeId
+) -> _Extended:
+    """The lure's end pair, as an update after its last write moves it on."""
+
+    placed = trial.placed()
+    pair = (lure, target.holder.relation)
+    # The lure's INIT writes the pair, so some injection does.
+    last = max(
+        injection.point
+        for injection in placed.injections
+        if pair in written_pairs(injection.accepted)
+    )
+    # Sessions are numbered from 1, so the highest is the scenario's length.
+    sessions = max(base.sessions, default=0)
+
+    # The backbone never reads an injected entity, and legality refuses a
+    # session its lure is no longer live in.
+    return _Extended(
+        lure,
+        target.named_type,
+        target.holder.relation,
+        tuple(range(last.session + 1, sessions + 1)),
+        (),
+        made_in(placed.merged.log, lure),
+    )
+
+
+def _values(
+    trial: PartialMergedLog, pack: LoadedPack, target: Candidate, lure: NodeId
+) -> frozenset[ValueClass]:
+    """Every value the lure's end pair holds on the trial so far."""
+
+    log = trial.placed().merged.log
+    graph = fold_trace(log.records, pack)
+
+    return frozenset(
+        node.value
+        for node in graph.update_chain((lure, target.holder.relation))
+    )
+
+
+def _top_up_pair(
+    partial: PartialMergedLog, base: Log, target: Candidate
+) -> _Extended:
+    """The asked pair, as a top-up after its last write moves it on."""
+
+    holder = target.holder
+    last = partial.after_last_write(target)
+
+    # A pair takes one write a session, and only a live entity is written.
+    return _Extended(
+        holder.entity,
+        holder.type,
+        holder.relation,
+        tuple(s for s in holder.live_sessions if s > last.session),
+        holder.reads,
+        made_in(base, holder.entity),
+    )
+
+
+def _place_extension(
+    partial: PartialMergedLog,
+    base: Log,
+    pack: LoadedPack,
+    pair: _Extended,
+    avoided: frozenset[ValueClass],
     slot: Slot,
     task_seed: int,
     recorder: Recorder,
 ) -> ValueClass | None:
-    """One more version kept on the partial log: its value; None if none."""
+    """One more version of the pair kept off the avoided: its value, or None."""
 
-    holder = target.holder
     streams = Streams(task_seed, slot, pack)
-    last = partial.after_last_write(target)
-    made = made_in(base, holder.entity)
     refused: list[PlacementRefusal] = []
 
-    for point in _points(base, pack, holder, last, streams.sampler):
-        # A top-up is a dry run of one step, so each point opens its own.
+    for point in _shuffled_points(base, pack, pair.sessions, streams.sampler):
+        # A step is a dry run of its own, so each point opens its own.
         run = partial.dry_run()
         registry = run.registry_at(point)
-        entry = registry.entry(holder.entity)
+        entry = registry.entry(pair.entity)
         if entry is None:
             continue
-        current = true_value(entry, holder.relation)
+        current = true_value(entry, pair.relation)
         if current is None:
             continue
 
-        # An injection lands mid-history, so besides what `Fresh` rules out
-        # it avoids every identifier held after it: the registry at the
+        # An injection lands mid-history, so besides what its recipe rules
+        # out it avoids every identifier held after it: the registry at the
         # point sees only those before.
         later = held_later(
-            run.after(point), registry, pack, holder.type, holder.relation
+            run.after(point), registry, pack, pair.type, pair.relation
         )
-        avoid = {holder.relation: earlier | later}
+        avoid = {pair.relation: avoided | later}
 
         # A fill holds only where it was drawn, so each point draws anew.
-        value = streams.factory.next_value(entry, holder.relation, avoid)
+        value = streams.factory.next_value(entry, pair.relation, avoid)
         if value is FillRefusal.EXCLUSION_LIST_EMPTY:
             recorder.placement_refused(PlacementRefusal.EXCLUSION_LIST_EMPTY)
             refused.append(PlacementRefusal.EXCLUSION_LIST_EMPTY)
             continue
         if isinstance(value, FillRefusal):
             continue
-        action = pack.action_for(holder.type, holder.relation, (current, value))
+        action = pack.action_for(pair.type, pair.relation, (current, value))
         if action is None:
             continue
         # A point no step using the action may land at is not offered.
-        mirrored = _mirror(
+        mirrored = mirror(
             pack,
-            _using(action.name),
+            using(action.name),
             run.instance,
-            made,
+            pair.made,
             point.session,
             streams.mirror,
         )
@@ -195,10 +384,10 @@ def _place_top_up(
         intent_step, step = mirrored
 
         # The READ window, read off the base after the step's own
-        # constraints. A top-up follows the pair's last write, so no write
+        # constraints. The step follows the pair's last write, so no write
         # comes between it and a later READ of the pair, whose value it
         # would replace.
-        if any(point < read for read in holder.reads):
+        if any(point < read for read in pair.reads):
             recorder.placement_refused(PlacementRefusal.READ_WINDOW)
             refused.append(PlacementRefusal.READ_WINDOW)
             continue
@@ -207,7 +396,7 @@ def _place_top_up(
             point.session,
             step.initiator,
             action.name,
-            referent=holder.entity,
+            referent=pair.entity,
             # A status action writes the status it fixes, naming none.
             value=None if action.fixes is not None else value,
             source=step.source,
@@ -222,9 +411,9 @@ def _place_top_up(
         retried(recorder, Level.SESSION, refused, placed=True)
         return value
 
-    # The step is bound to the target's pair, so with no point left the
-    # candidate fails. Each try is either refused or kept, so a slot with no
-    # refusal reached no check.
+    # The step is bound to its pair, so with no point left it fails. Each
+    # try is either refused or kept, so a slot with no refusal reached no
+    # check.
     if not refused:
         recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
     retried(recorder, Level.SESSION, refused, placed=False)
@@ -279,7 +468,7 @@ def _place_conflict(
         # step of it is mirrored, and its initiator is the event's. A
         # status's moves are mirrored once their values are drawn, by steps
         # sharing the initiator of the one drawn here.
-        mirrored = _mirror(
+        mirrored = mirror(
             pack,
             mirrorable,
             run.instance,
@@ -387,7 +576,7 @@ def _moves_mirrored(
 
     mirrored = []
     for move in moves:
-        drawn = _mirror(pack, framing(move), instance, made, session, stream)
+        drawn = mirror(pack, framing(move), instance, made, session, stream)
         if drawn is None:
             return None
         mirrored.append(drawn[0])
@@ -395,12 +584,6 @@ def _moves_mirrored(
     first, second = mirrored
 
     return first, second
-
-
-def _using(action: str) -> Callable[[LoadedMutateStep], bool]:
-    """Whether a step uses the action."""
-
-    return lambda step: step.action_type == action
 
 
 def _equally_weighty(pack: LoadedPack) -> list[tuple[str, str]]:
@@ -455,48 +638,25 @@ def _points(
     sessions = [
         session for session in holder.live_sessions if session > last.session
     ]
-    stream.shuffle(sessions)
+
+    return _shuffled_points(base, pack, sessions, stream)
+
+
+def _shuffled_points(
+    base: Log,
+    pack: LoadedPack,
+    sessions: Sequence[int],
+    stream: random.Random,
+) -> Iterator[SlotPoint]:
+    """Every boundary of the sessions, sessions and boundaries shuffled."""
+
+    shuffled = list(sessions)
+    stream.shuffle(shuffled)
     groups = boundaries(base, pack)
 
     # Sessions in shuffled order; within one, its boundaries in shuffled
     # order, so the first legal one is drawn uniformly among the legal.
-    for session in sessions:
+    for session in shuffled:
         points = [SlotPoint(session, after) for after in groups[session]]
         stream.shuffle(points)
         yield from points
-
-
-def _mirror(
-    pack: LoadedPack,
-    accepts: Callable[[LoadedMutateStep], bool],
-    instance: int,
-    made: int,
-    session: int,
-    stream: random.Random,
-) -> tuple[IntentStep, LoadedMutateStep] | None:
-    """A step the injection accepts that may land in the session, drawn."""
-
-    steps = [
-        (intent_step, step)
-        for intent in pack.intents.values()
-        for number, top in enumerate(intent.steps)
-        # A `one_of` is one step, whatever alternative ran.
-        for step in (
-            [s for alt in top.alternatives for s in alt.steps]
-            if isinstance(top, LoadedOneOf)
-            else [top]
-        )
-        # A MUTATE has no links, so its ActionType is its whole shape.
-        if isinstance(step, LoadedMutateStep)
-        and accepts(step)
-        and window_admits(
-            pack,
-            intent_step := IntentStep(intent.name, number, instance),
-            made,
-            session,
-        )
-    ]
-    if not steps:
-        return None
-
-    return stream.choice(steps)

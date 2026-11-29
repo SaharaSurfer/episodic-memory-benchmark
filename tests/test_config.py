@@ -36,6 +36,8 @@ def _document(
     init_slots: str | None = "6",
     double_disclosure_slots: str | None = "2",
     near_edits: str | None = "3",
+    lure_update_probability: str | None = "0.5",
+    lure_rebuilds: str | None = "1",
     **axes: str | None,
 ) -> str:
     # A field given as None is left out of the text.
@@ -49,6 +51,8 @@ def _document(
             ("init_slots", init_slots),
             ("double_disclosure_slots", double_disclosure_slots),
             ("near_edits", near_edits),
+            ("lure_update_probability", lure_update_probability),
+            ("lure_rebuilds", lure_rebuilds),
         )
         if value is not None
     )
@@ -91,6 +95,8 @@ GOOD_CHALLENGE = ChallengeNumbers(
     init_slots=6,
     double_disclosure_slots=2,
     near_edits=3,
+    lure_update_probability=0.5,
+    lure_rebuilds=1,
 )
 
 # Three levels of num_sessions, and the levels the grid is designed with.
@@ -348,6 +354,11 @@ def test_one_task_per_cell_is_enough() -> None:
         ),
         (_document(near_edits=None), "challenge.near_edits"),
         (
+            _document(lure_update_probability=None),
+            "challenge.lure_update_probability",
+        ),
+        (_document(lure_rebuilds=None), "challenge.lure_rebuilds"),
+        (
             _document(
                 first_date=None,
                 backbone_draws=None,
@@ -355,6 +366,8 @@ def test_one_task_per_cell_is_enough() -> None:
                 init_slots=None,
                 double_disclosure_slots=None,
                 near_edits=None,
+                lure_update_probability=None,
+                lure_rebuilds=None,
             ).replace("[challenge]\n", ""),
             "challenge",
         ),
@@ -386,6 +399,8 @@ def test_one_task_per_cell_is_enough() -> None:
         "init_slots",
         "double_disclosure_slots",
         "near_edits",
+        "lure_update_probability",
+        "lure_rebuilds",
         "challenge",
         "grid",
         "tiers",
@@ -420,6 +435,15 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         (_document(backbone_draws="5.0"), "challenge.backbone_draws"),
         (_document(update_slots="[8]"), "challenge.update_slots"),
         (
+            _document(lure_update_probability='"0.5"'),
+            "challenge.lure_update_probability",
+        ),
+        (
+            _document(lure_update_probability="true"),
+            "challenge.lure_update_probability",
+        ),
+        (_document(lure_rebuilds="1.0"), "challenge.lure_rebuilds"),
+        (
             GOOD.replace(
                 "[tiers]\nedges = [2, 5, 9]\nmix = [1, 3]\n", "tiers = 3\n"
             ),
@@ -445,6 +469,9 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         "first_date_a_time",
         "backbone_draws_a_float",
         "update_slots_a_list",
+        "lure_update_probability_text",
+        "lure_update_probability_a_bool",
+        "lure_rebuilds_a_float",
         "tiers_not_a_table",
         "grid_not_a_table",
     ],
@@ -516,6 +543,39 @@ def test_the_near_edits_a_lure_tries_load() -> None:
     config = parse_config(_document(near_edits="1"))
 
     assert config.challenge.near_edits == 1
+
+
+@pytest.mark.parametrize("probability", ["-0.1", "1.5", "nan"])
+def test_a_lure_update_probability_off_zero_to_one_is_refused(
+    probability: str,
+) -> None:
+    assert _refusal(_document(lure_update_probability=probability)) == (
+        "challenge.lure_update_probability: needs a probability from 0 to 1"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "probability"), [("0", 0.0), ("1", 1.0), ("0.25", 0.25)]
+)
+def test_a_lure_update_probability_loads_as_a_float(
+    text: str, probability: float
+) -> None:
+    config = parse_config(_document(lure_update_probability=text))
+
+    assert config.challenge.lure_update_probability == probability
+    assert isinstance(config.challenge.lure_update_probability, float)
+
+
+def test_a_negative_count_of_lure_rebuilds_is_refused() -> None:
+    assert _refusal(_document(lure_rebuilds="-1")) == (
+        "challenge.lure_rebuilds: needs 0 or more rebuilds"
+    )
+
+
+def test_no_lure_rebuild_loads() -> None:
+    config = parse_config(_document(lure_rebuilds="0"))
+
+    assert config.challenge.lure_rebuilds == 0
 
 
 def test_the_slot_counts_load_per_kind() -> None:

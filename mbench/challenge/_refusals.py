@@ -45,3 +45,13 @@ class NearEditFailure(StrEnum):
     # The lure's forced tail, as drawn, needs a slot of a kind the budget has
     # none left of.
     NO_SLOT_LEFT = auto()
+
+
+class LureUpdateFailure(StrEnum):
+    """Why a lure was built anew: the update drawn for it found no point."""
+
+    # No slot point took the update. Named apart from a near edit's
+    # reasons, which share the binding level.
+    UPDATE_UNPLACED = auto()
+    # The lure's forced tail left no update slot for it.
+    NO_UPDATE_SLOT = auto()

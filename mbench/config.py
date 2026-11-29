@@ -190,14 +190,30 @@ class ChallengeNumbers:
     # The most near edits of the named entity's anchor a lure tries before
     # it fails, and its target with it.
     near_edits: int
+    # The chance each injected lure gets one more write on the asked
+    # relation, the same in every cell, so its chain says nothing of the cell.
+    lure_update_probability: float
+    # How many times a lure whose update finds no point is built anew before
+    # it fails its target.
+    lure_rebuilds: int
 
     def __post_init__(self) -> None:
-        """Refuse a cap of no backbone or no edit, and a negative budget."""
+        """Refuse a cap of no backbone or no edit, and a negative count."""
 
         if self.backbone_draws < 1:
             raise BadConfig("challenge.backbone_draws", "needs 1 or more draws")
         if self.near_edits < 1:
             raise BadConfig("challenge.near_edits", "needs 1 or more edits")
+        # Written so that NaN, which compares false to everything, fails.
+        if not 0 <= self.lure_update_probability <= 1:
+            raise BadConfig(
+                "challenge.lure_update_probability",
+                "needs a probability from 0 to 1",
+            )
+        if self.lure_rebuilds < 0:
+            raise BadConfig(
+                "challenge.lure_rebuilds", "needs 0 or more rebuilds"
+            )
 
         for field, slots in self.slots().items():
             if slots < 0:
@@ -286,6 +302,8 @@ def parse_config(text: str) -> BenchmarkConfig:
             "init_slots",
             "double_disclosure_slots",
             "near_edits",
+            "lure_update_probability",
+            "lure_rebuilds",
         },
     )
 
@@ -307,6 +325,10 @@ def parse_config(text: str) -> BenchmarkConfig:
         challenge, "challenge.double_disclosure_slots"
     )
     near_edits = _integer(challenge, "challenge.near_edits")
+    lure_update_probability = _number(
+        challenge, "challenge.lure_update_probability"
+    )
+    lure_rebuilds = _integer(challenge, "challenge.lure_rebuilds")
 
     # Every field is read and typed before Tiers and Grid check their rules.
     return BenchmarkConfig(
@@ -328,6 +350,8 @@ def parse_config(text: str) -> BenchmarkConfig:
             init_slots=init_slots,
             double_disclosure_slots=double_disclosure_slots,
             near_edits=near_edits,
+            lure_update_probability=lure_update_probability,
+            lure_rebuilds=lure_rebuilds,
         ),
     )
 
@@ -408,6 +432,16 @@ def _integer(table: Mapping[str, Any], field: str) -> int:
         raise BadConfig(field, "must be an integer")
 
     return int(value)
+
+
+def _number(table: Mapping[str, Any], field: str) -> float:
+    """A field holding one number, an integer or a float."""
+
+    value = _value(table, field)
+    if not (_is_integer(value) or isinstance(value, float)):
+        raise BadConfig(field, "must be a number")
+
+    return float(value)
 
 
 def _dates(

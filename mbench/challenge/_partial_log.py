@@ -125,6 +125,32 @@ class PartialMergedLog:
         self._runs_kept += 1
         self._allocator = run._allocator
 
+    def trial(self) -> "PartialMergedLog":
+        """A copy to place several recipes on, adopted back only whole."""
+
+        # Nothing it holds is changed in place: keeping a run replaces it.
+        return copy.copy(self)
+
+    def adopt(self, trial: "PartialMergedLog") -> None:
+        """Take what the trial kept as kept here."""
+
+        # A trial of another log, or of this one before it kept more, would
+        # lose what was kept since.
+        kept = len(self._kept)
+        if (
+            trial._base is not self._base
+            or len(trial._kept) < kept
+            or any(
+                mine is not theirs
+                for mine, theirs in zip(self._kept, trial._kept, strict=False)
+            )
+        ):
+            raise ValueError("this trial was opened on another state")
+
+        self._kept = trial._kept
+        self._runs_kept = trial._runs_kept
+        self._allocator = trial._allocator
+
     def next_slot(self, kind: SlotKind) -> Slot:
         """The kind's next slot no kept injection fills."""
 
