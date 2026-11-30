@@ -375,7 +375,7 @@ def _placed_on_far_binding(
             recorder,
             streams=streams,
         )
-        return DecoyFailure.UNPLACED if contested is None else None
+        return DecoyFailure.DECOY_UNPLACED if contested is None else None
 
     if entry is RecipeName.AGREEING_DECOY:
         # Any two sources the pack declares, whatever their authority: the
@@ -389,7 +389,7 @@ def _placed_on_far_binding(
             streams=streams,
             agreeing=_two_sources(trial.pack),
         )
-        return DecoyFailure.UNPLACED if value is None else None
+        return DecoyFailure.DECOY_UNPLACED if value is None else None
 
     if entry in (RecipeName.TOP_UP, RecipeName.LURE_UPDATE):
         # `Fresh`: no earlier version on the pair, injected ones included;
@@ -405,13 +405,13 @@ def _placed_on_far_binding(
             recorder,
             streams=streams,
         )
-        return DecoyFailure.UNPLACED if value is None else None
+        return DecoyFailure.DECOY_UNPLACED if value is None else None
 
     end = place_decoy_lure(
         trial, binding, entry, held, placing.numbers, streams, recorder
     )
 
-    return DecoyFailure.UNPLACED if end is None else None
+    return DecoyFailure.DECOY_UNPLACED if end is None else None
 
 
 def _two_sources(pack: LoadedPack) -> list[tuple[str, str]]:
@@ -530,7 +530,7 @@ def _placed_alone(
         trial.keep(kept.run)
     level.settle(recorder, kept)
 
-    return None if isinstance(kept, Kept) else DecoyFailure.UNPLACED
+    return None if isinstance(kept, Kept) else DecoyFailure.DECOY_UNPLACED
 
 
 def _tried(

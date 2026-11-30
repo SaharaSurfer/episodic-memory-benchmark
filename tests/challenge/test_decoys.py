@@ -4,6 +4,7 @@ from dataclasses import replace
 from mbench.challenge.construction import (
     Challenge,
     DecoyFailure,
+    NearEditFailure,
     SlotKind,
     construct_challenge,
 )
@@ -253,7 +254,7 @@ def test_a_failed_decoy_tries_each_far_binding_once() -> None:
         failed = unplaced + agreeing
         retries = retries_at(challenge, Level.BINDING)[-failed * tries :]
         assert [retry.reason for retry in retries] == (
-            [DecoyFailure.UNPLACED]
+            [DecoyFailure.DECOY_UNPLACED]
             + [DecoyFailure.NO_FAR_BINDING] * (tries - 1)
         ) * failed
 
@@ -429,3 +430,12 @@ def test_the_decoy_draw_reads_no_challenge_spec() -> None:
         shorter, longer = sorted((lured, topped_up), key=len)
 
         assert shorter == longer[: len(shorter)]
+
+
+def test_a_decoys_reasons_count_apart_from_a_near_edits() -> None:
+    # Both are binding retries, and the regeneration log refuses two
+    # reasons of one value at one level.
+    decoy = {reason.value for reason in DecoyFailure}
+    near = {reason.value for reason in NearEditFailure}
+
+    assert decoy.isdisjoint(near)

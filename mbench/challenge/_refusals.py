@@ -90,8 +90,9 @@ class DecoyFailure(StrEnum):
     # No far entity holds a pair the decoy's entry may be placed on.
     NO_FAR_BINDING = auto()
     # No slot point took the decoy on the binding: the factory could make
-    # none, or a check refused each, its own or its forced tail's.
-    UNPLACED = auto()
+    # none, or a check refused each, its own or its forced tail's. Named
+    # apart from a near edit's reasons, which share the binding level.
+    DECOY_UNPLACED = auto()
     # It would touch an entity within one structural hop of the named
     # entity's path or a lookalike's.
     NEAR_A_PATH = auto()
