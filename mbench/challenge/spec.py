@@ -42,3 +42,19 @@ class ChallengeSpec:
     status: Status
     # Structural links from the named entity to the one holding the value.
     hops: int
+
+
+def slots_needed(spec: ChallengeSpec) -> dict[str, int]:
+    """The most slots of each kind the cell may use, by the count's field."""
+
+    # The backbone gives the pair one version at least, and each lure may
+    # take an update on its end pair; a lure is an INIT, and so is the
+    # holder at the end of each hop of its path. A conflict is one double
+    # disclosure. Forced tails are left out: they hang on the binding drawn.
+    return {
+        "challenge.update_slots": spec.versions - 1 + spec.lures,
+        "challenge.init_slots": spec.lures * (1 + spec.hops),
+        "challenge.double_disclosure_slots": int(
+            spec.status is Status.CONFLICTING
+        ),
+    }

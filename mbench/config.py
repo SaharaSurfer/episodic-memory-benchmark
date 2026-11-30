@@ -14,6 +14,7 @@ from mbench.challenge.spec import (
     ChallengeSpec,
     Mode,
     Status,
+    slots_needed,
 )
 from mbench.packs.lookup import UnknownPack, check_pack_name
 
@@ -311,29 +312,13 @@ class BenchmarkConfig:
                 f"every level must be a positive multiple of {shares}",
             )
 
-        needed = [_slots_needed(cell.spec) for cell in self.grid.cells()]
+        needed = [slots_needed(cell.spec) for cell in self.grid.cells()]
         for field, slots in self.challenge.slots().items():
             least = max(need[field] for need in needed)
             if slots < least:
                 raise BadConfig(
                     field, f"the grid's cells need {least} or more slots"
                 )
-
-
-def _slots_needed(spec: ChallengeSpec) -> dict[str, int]:
-    """The most slots of each kind the cell may use, by the count's field."""
-
-    # The backbone gives the pair one version at least, and each lure may
-    # take an update on its end pair; a lure is an INIT, and so is the
-    # holder at the end of each hop of its path. A conflict is one double
-    # disclosure. Forced tails are left out: they hang on the binding drawn.
-    return {
-        "challenge.update_slots": spec.versions - 1 + spec.lures,
-        "challenge.init_slots": spec.lures * (1 + spec.hops),
-        "challenge.double_disclosure_slots": int(
-            spec.status is Status.CONFLICTING
-        ),
-    }
 
 
 def load_config(path: Path) -> BenchmarkConfig:

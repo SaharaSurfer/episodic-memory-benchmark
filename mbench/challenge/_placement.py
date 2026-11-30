@@ -79,9 +79,11 @@ def place_injections(
     conflicting = spec.status is Status.CONFLICTING
     writes = missing + int(conflicting)
     for index in range(missing):
-        pair = top_up_pair(partial, target, later=writes - index - 1)
-        # The filter counted the room for every write, and each top-up kept
-        # back the rest of it, so none runs out of later sessions.
+        pair = top_up_pair(
+            partial, target, later=writes - index - 1, conflict=conflicting
+        )
+        # What the pair's room guarantees: the filter found it for the first
+        # write, and room for the first is room for each.
         assert pair.sessions, target
         value = place_extension(
             partial,
@@ -98,10 +100,10 @@ def place_injections(
     if conflicting:
         (contest,) = CONFLICT.steps
         assert contest.transition is Transition.CONTEST
-        # The last top-up left the latest live session, after the last touch.
-        touched = max(partial.last_write(asked), target.holder.last_touch)
-        assert any(
-            session > touched.session for session in target.holder.live_sessions
+        # What the pair's room guarantees: the last top-up left a live
+        # session after the last touch.
+        assert target.holder.room.sessions(
+            partial.last_write(asked), later=0, conflict=True
         ), target
         contested = place_conflict(
             partial, target, frozenset(earlier), Slot(contest.slot, 0), recorder
@@ -112,12 +114,8 @@ def place_injections(
 
     # Then the lures the backbone didn't make, each an INIT in a slot of its
     # own, with its forced tail in slots of theirs, and the update drawn for
-    # it. The config holds every grid cell's INITs, so a cell beyond them is
-    # no grid's.
-    lures = range(spec.lures - len(target.lures))
-    if len(lures) > numbers.init_slots:
-        return None
-    for ordinal in lures:
+    # it. The config holds every grid cell's INITs.
+    for ordinal in range(spec.lures - len(target.lures)):
         if not _place_lure_and_update(
             partial,
             target,

@@ -83,8 +83,10 @@ def test_a_candidate_carries_the_point_after_its_pairs_last_base_write() -> (
     # An install makes seven records, its event and six disclosures, so
     # session 2's refocus takes seqs 7 and 8 after the second install's.
     # The read in session 3 re-states the magnification but writes nothing.
-    assert listed[scope, MAGNIFICATION].holder.last_write == SlotPoint(2, 8)
-    assert listed[scope, MIRROR_SIZE].holder.last_write == SlotPoint(1, 6)
+    assert listed[scope, MAGNIFICATION].holder.room.last_write == SlotPoint(
+        2, 8
+    )
+    assert listed[scope, MIRROR_SIZE].holder.room.last_write == SlotPoint(1, 6)
 
 
 def test_a_candidate_carries_the_base_sessions_after_its_last_write() -> None:
@@ -96,8 +98,8 @@ def test_a_candidate_carries_the_base_sessions_after_its_last_write() -> None:
 
     listed = _listed(writer)
 
-    assert listed[scope, MAGNIFICATION].holder.live_sessions == (3, 4)
-    assert listed[scope, CONDITION].holder.live_sessions == (2, 3, 4)
+    assert listed[scope, MAGNIFICATION].holder.room.live_sessions == (3, 4)
+    assert listed[scope, CONDITION].holder.room.live_sessions == (2, 3, 4)
 
 
 def test_a_candidate_counts_only_the_sessions_its_holder_starts_live() -> None:
@@ -112,8 +114,47 @@ def test_a_candidate_counts_only_the_sessions_its_holder_starts_live() -> None:
 
     listed = _listed(writer)
 
-    assert listed[scope, MAGNIFICATION].holder.live_sessions == (2, 3)
-    assert listed[scope, CONDITION].holder.live_sessions == ()
+    assert listed[scope, MAGNIFICATION].holder.room.live_sessions == (2, 3)
+    assert listed[scope, CONDITION].holder.room.live_sessions == ()
+
+
+def test_a_candidate_last_touched_by_its_last_write_has_it_as_last_touch() -> (
+    None
+):
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+
+    room = _listed(writer)[scope, MAGNIFICATION].holder.room
+
+    assert room.last_touch == room.last_write
+
+
+def test_a_candidates_last_touch_follows_a_later_read_of_its_pair() -> None:
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.read(scope, 3)
+
+    room = _listed(writer)[scope, MAGNIFICATION].holder.room
+
+    # A READ makes six records, its disclosures.
+    assert room.last_touch == SlotPoint(3, 5)
+
+
+def test_a_candidates_last_touch_follows_the_entity_if_legality_reads_it() -> (
+    None
+):
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.refocus(scope, 2, HIGH)
+
+    listed = _listed(writer)
+    refocused = listed[scope, MAGNIFICATION].holder.room.last_write
+
+    # Legality reads the condition, which a conflict would seal, so the
+    # refocus touching the telescope binds it; not the mirror size.
+    assert listed[scope, CONDITION].holder.room.last_touch == refocused
+    mirror_size = listed[scope, MIRROR_SIZE].holder.room
+    assert mirror_size.last_touch == mirror_size.last_write
 
 
 def test_a_candidate_knows_whether_a_mutate_can_write_its_pair() -> None:

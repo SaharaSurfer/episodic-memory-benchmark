@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import cached_property
@@ -670,6 +670,10 @@ class LoadedPack:
     _writers: Mapping[tuple[str, str], tuple[MutateAction, ...]] = field(
         init=False, repr=False, compare=False
     )
+    # The owner rule, which framings a conflict may contest.
+    _contestable: Callable[[Framing], bool] = field(
+        init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         """Hold every table read-only, refuse bad names, derive the queries."""
@@ -729,9 +733,8 @@ class LoadedPack:
             derivation_reads,
             filter_reads.values(),
         )
-        contestable = _contestable_initiators(
-            self.framings, self.speakers, self.owner
-        )
+        rule = owner_rule(self.speakers.values(), self.owner)
+        contestable = _contestable_initiators(self.framings, rule)
         defaults = _default_sources(self.actors, self.speakers, self.sources)
 
         set_table = object.__setattr__
@@ -743,6 +746,7 @@ class LoadedPack:
         set_table(self, "contestable_initiators", freeze_nested(contestable))
         set_table(self, "default_sources", freeze_nested(defaults))
         set_table(self, "_writers", freeze_nested(_writers(self.action_types)))
+        set_table(self, "_contestable", rule)
 
     def action_for(
         self, entity_type: str, relation: str, transition: Transition
@@ -755,6 +759,35 @@ class LoadedPack:
             (action for action in candidates if action.takes(transition)),
             None,
         )
+
+    def writers(
+        self, entity_type: str, relation: str, *, injectable: bool = False
+    ) -> tuple[MutateAction, ...]:
+        """The MUTATEs writing the pair, in declaration order."""
+
+        # Injectable, only those an injected MUTATE may mirror: the ones the
+        # shape check leaves.
+        writers = self._writers.get((entity_type, relation), ())
+        if not injectable:
+            return writers
+
+        return tuple(
+            action
+            for action in writers
+            if action.name not in self.disabled_mutates
+        )
+
+    def framing(self, step: LoadedMutateStep) -> Framing:
+        """The step's framing: its initiator, and the source stating it."""
+
+        source = step.source or self.default_sources[step.initiator]
+
+        return Framing(step.initiator, source)
+
+    def contestable(self, framing: Framing) -> bool:
+        """Whether a conflict may contest the framing, by the owner rule."""
+
+        return self._contestable(framing)
 
     def passes_owner_rule(self, action: str) -> bool:
         """Whether someone other than the owner's speaker states the action."""
@@ -916,21 +949,47 @@ def owners_speakers(speakers: Iterable[Speaker], owner: str) -> set[str]:
     return {speaker.id for speaker in speakers if speaker.represents == owner}
 
 
+def owner_rule(
+    speakers: Iterable[Speaker], owner: str
+) -> Callable[[Framing], bool]:
+    """The test of a framing a conflict may contest: the owner rule."""
+
+    # The owner can't be unsure of a change it stated itself.
+    owners = owners_speakers(speakers, owner)
+
+    def contestable(framing: Framing) -> bool:
+        """Whether someone other than the owner's speaker states it."""
+
+        return framing.source not in owners
+
+    return contestable
+
+
+def equally_weighty(sources: Iterable[Source]) -> tuple[tuple[str, str], ...]:
+    """Every ordered pair of sources a conflict may cite, in a fixed order."""
+
+    # One document may state both values, as two messages; one speaker
+    # giving two figures reads as a self-correction.
+    sources = tuple(sources)
+
+    return tuple(
+        (first.id, second.id)
+        for first in sources
+        for second in sources
+        if first.authority == second.authority
+        and not (first.id == second.id and first.kind is SourceKind.SPEAKER)
+    )
+
+
 def _contestable_initiators(
     framings: Mapping[str, tuple[Framing, ...]],
-    speakers: Mapping[str, Speaker],
-    owner: str,
+    contestable: Callable[[Framing], bool],
 ) -> Mapping[str, frozenset[str]]:
     """Per action, the initiators of its framings the owner does not state."""
 
-    # The owner can't be unsure of a change it stated itself.
-    owners = owners_speakers(speakers.values(), owner)
-
     return {
         action: frozenset(
-            framing.initiator
-            for framing in group
-            if framing.source not in owners
+            framing.initiator for framing in group if contestable(framing)
         )
         for action, group in framings.items()
     }

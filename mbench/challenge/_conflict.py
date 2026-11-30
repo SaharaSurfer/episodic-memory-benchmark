@@ -32,10 +32,8 @@ from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import (
     LoadedMutateStep,
     LoadedPack,
-    MutateAction,
-    SourceKind,
     counts_from,
-    owners_speakers,
+    equally_weighty,
 )
 
 
@@ -48,7 +46,7 @@ class _Contesting:
     earlier: frozenset[ValueClass]
     slot: Slot
     streams: Streams
-    sources: list[tuple[str, str]]
+    sources: tuple[tuple[str, str], ...]
     mirrorable: Callable[[LoadedMutateStep], bool]
     # The session of each write on the pair's entity before the conflict.
     writes: tuple[int, ...]
@@ -72,20 +70,19 @@ def place_conflict(
     pack, holder = partial.pack, target.holder
     probe = partial.dry_run()
     # A later statement would resolve the conflict, so it follows every
-    # write of the pair, injected ones included, and every READ of it; and
-    # where it seals the entity, every base act on the entity. A pair takes
-    # one write a session, and only a live entity is written.
-    touched = max(
-        partial.last_write((holder.entity, holder.relation)), holder.last_touch
+    # write of the pair, injected ones included, and the base's last touch.
+    sessions = holder.room.sessions(
+        partial.last_write((holder.entity, holder.relation)),
+        later=0,
+        conflict=True,
     )
-    sessions = tuple(s for s in holder.live_sessions if s > touched.session)
     contesting = _Contesting(
         partial,
         holder,
         earlier,
         slot,
         partial.streams(slot) if streams is None else streams,
-        _equally_weighty(pack),
+        equally_weighty(pack.sources.values()),
         _contestable_step(pack, holder),
         written_in(partial.merged().log, holder.entity),
     )
@@ -322,40 +319,22 @@ def _moves_mirrored(
     return first, second
 
 
-def _equally_weighty(pack: LoadedPack) -> list[tuple[str, str]]:
-    """Every ordered pair of sources a conflict may cite, in a fixed order."""
-
-    # One document may state both values, as two messages; one speaker
-    # giving two figures reads as a self-correction.
-    return [
-        (first.id, second.id)
-        for first in pack.sources.values()
-        for second in pack.sources.values()
-        if first.authority == second.authority
-        and not (first.id == second.id and first.kind is SourceKind.SPEAKER)
-    ]
-
-
 def _contestable_step(
     pack: LoadedPack, holder: HeldPair
 ) -> Callable[[LoadedMutateStep], bool]:
     """The test of a step a conflict on the pair may mirror."""
 
-    # The owner can't be unsure of a change it stated itself.
-    owners = owners_speakers(pack.speakers.values(), pack.owner)
     writers = {
-        action.name
-        for action in pack.action_types.values()
-        if isinstance(action, MutateAction)
-        and action.referent_type == holder.type
-        and action.relation == holder.relation
+        action.name for action in pack.writers(holder.type, holder.relation)
     }
 
     def contestable(step: LoadedMutateStep) -> bool:
         """Whether the step is one a conflict on the pair may mirror."""
 
-        source = step.source or pack.default_sources[step.initiator]
-
-        return step.action_type in writers and source not in owners
+        # The owner rule read per step, as the load check reads it per
+        # framing.
+        return step.action_type in writers and pack.contestable(
+            pack.framing(step)
+        )
 
     return contestable

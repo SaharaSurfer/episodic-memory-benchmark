@@ -51,30 +51,29 @@ class Extended:
 
 
 def top_up_pair(
-    partial: PartialMergedLog, target: Candidate, *, later: int = 0
+    partial: PartialMergedLog,
+    target: Candidate,
+    *,
+    later: int = 0,
+    conflict: bool = False,
 ) -> Extended:
     """A top-up uniform among sessions leaving room: its sets aren't uniform."""
 
-    # `later` counts the target's writes still to follow this one, a
-    # conflict the last of them; a decoy writes once and keeps none back.
-    # Each top-up is offered only the sessions that leave that many later
-    # live sessions, and its point is drawn uniformly among those offered:
-    # so each is uniform among the sessions left to it, but the set of
-    # sessions the top-ups take is not uniform, an early first leaving the
-    # next more to draw from.
+    # `later` counts the target's writes still to follow this one, and
+    # `conflict` whether a conflict is the last of them; a decoy writes once
+    # and keeps none back. Each top-up is offered only the sessions its
+    # pair's room leaves it, and its point is drawn uniformly among those
+    # offered: so each is uniform among the sessions left to it, but the
+    # set of sessions the top-ups take is not uniform, an early first
+    # leaving the next more to draw from.
     holder = target.holder
     last = partial.last_write((holder.entity, holder.relation))
-
-    # A pair takes one write a session, and only a live entity is written.
-    # The reserve counts live sessions only: a window or a READ that rules
-    # out a reserved one still refuses the later write at placement.
-    live = tuple(s for s in holder.live_sessions if s > last.session)
 
     return Extended(
         holder.entity,
         holder.type,
         holder.relation,
-        live[: max(len(live) - later, 0)],
+        holder.room.sessions(last, later=later, conflict=conflict),
         holder.reads,
     )
 
@@ -187,15 +186,15 @@ def _extends(
 ) -> Callable[[LoadedMutateStep], bool]:
     """The test of a step that may move the pair on from its current value."""
 
+    writers = {
+        action.name: action for action in pack.writers(pair.type, pair.relation)
+    }
+
     def extends(step: LoadedMutateStep) -> bool:
         """Whether the step's action moves the pair on from its value."""
 
-        action = pack.action_types[step.action_type]
-        if not (
-            isinstance(action, MutateAction)
-            and (action.referent_type, action.relation)
-            == (pair.type, pair.relation)
-        ):
+        action = writers.get(step.action_type)
+        if action is None:
             return False
 
         # An action fixing nothing takes any value its gate lets it start

@@ -34,8 +34,8 @@ from mbench.packs.spec import (
     ActionType,
     InitAction,
     MutateAction,
-    SourceKind,
-    owners_speakers,
+    equally_weighty,
+    owner_rule,
 )
 
 
@@ -380,21 +380,18 @@ def grid_cell_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     if pack.behaviour is None:
         return
 
-    sources = pack.dialogue.sources
-    authorities = [source.authority for source in sources]
-    has_document = any(source.kind is SourceKind.DOCUMENT for source in sources)
-    # One document twice is two messages, so it pairs with itself.
-    if not has_document and len(set(authorities)) == len(authorities):
+    # The pairs placement draws a conflict's sources from: none, no conflict.
+    if not equally_weighty(pack.dialogue.sources):
         yield Failure(
             Check.EVERY_GRID_CELL_BUILDABLE,
             ("no pair of sources has equal authority",),
         )
 
-    owners = owners_speakers(resolved.speakers, pack.dialogue.owner)
+    rule = owner_rule(resolved.speakers, pack.dialogue.owner)
     # A conflict is drawn between two writers of one value relation, and
     # every MUTATE writes one, a status move included.
     contestable = any(
-        framing.source not in owners
+        rule(framing)
         for action in resolved.action_types.values()
         if isinstance(action, MutateAction)
         for framing in resolved.framings[action.name]

@@ -34,6 +34,7 @@ from mbench.challenge._refusals import FarHolderFailure as FarHolderFailure
 from mbench.challenge._refusals import NearEditFailure as NearEditFailure
 from mbench.challenge._refusals import PlacementRefusal as PlacementRefusal
 from mbench.challenge._refusals import TargetFailure as TargetFailure
+from mbench.challenge._room import Room as Room
 from mbench.challenge._targets import Candidate as Candidate
 from mbench.challenge._targets import FilterReason as FilterReason
 from mbench.challenge._targets import HeldPair as HeldPair

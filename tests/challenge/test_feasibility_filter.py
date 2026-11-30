@@ -8,11 +8,11 @@ from mbench.challenge.construction import (
     Lookalike,
     LookalikeOrigin,
     Recorder,
+    Room,
     SlotPoint,
     kept,
 )
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
-from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import ValueNode
 from mbench.core.records.ids import NodeId
 from mbench.core.values.protocol import ValueClass
@@ -21,6 +21,11 @@ from tests.packs.base.pack import MAGNIFICATION, TELESCOPE
 from tests.packs.base.values import EXTREME, HIGH, LOW
 
 SCOPE = NodeId("scope")
+# The backbone's last write on the pair, in its first session.
+LAST_WRITE = SlotPoint(1, 0)
+# A touch in the last of the default live sessions, 2 to 4, which leaves a
+# conflict no untouched live session.
+LAST_SESSION_TOUCH = SlotPoint(4, 0)
 
 
 def _cell(
@@ -48,10 +53,14 @@ def _dated(versions: int, status: Status = Status.ANSWERABLE) -> ChallengeSpec:
 
 def _candidate(
     *values: ValueClass,
-    # The live sessions after the pair's last write, which a top-up may take.
-    later_sessions: int = 3,
-    # The live sessions after its last write or READ, which a conflict may.
-    sessions_untouched: int = 3,
+    # How many sessions after the pair's last write the holder starts live,
+    # from session 2 on: the ones a top-up may take.
+    live_sessions: int = 3,
+    # The slot point just after the base's last act on the entity, which a
+    # conflict must follow where legality reads the relation.
+    entity_touch: SlotPoint = LAST_WRITE,
+    # The slot point just after each base READ of the pair, in order.
+    reads: Sequence[SlotPoint] = (),
     contest_values: int = 2,
     writable: bool = True,
     # Whether a MUTATE writing it may be injected; as writable if unset.
@@ -69,21 +78,26 @@ def _candidate(
         ValueNode(NodeId(f"value{number}"), value)
         for number, value in enumerate(values)
     )
-    # The facts the rows read are set by hand, so the rest is arbitrary.
+    # The facts the rows read are set by hand, so the rest is arbitrary;
+    # the room is one a backbone can leave, its last touch the latest of
+    # the last write, the READs and the entity's.
+    room = Room(
+        LAST_WRITE,
+        max((LAST_WRITE, entity_touch, *reads)),
+        tuple(range(2, 2 + live_sessions)),
+    )
     holder = HeldPair(
         SCOPE,
         TELESCOPE,
         MAGNIFICATION,
         chain,
-        last_write=SlotPoint(1, 0),
-        live_sessions=tuple(range(2, 2 + later_sessions)),
+        room=room,
         writable=writable,
         extendable=writable if extendable is None else extendable,
         askable=askable,
-        reads=(),
-        read_windows=0,
-        last_touch=SlotPoint(1, 0),
-        conflict_sessions=tuple(range(2, 2 + sessions_untouched)),
+        reads=tuple(reads),
+        # Every READ follows the one write, so closes the one window.
+        read_windows=1 if reads else 0,
         contest_values=contest_values,
     )
 
@@ -102,7 +116,6 @@ def _candidate(
 def _judged(
     listed: Sequence[Candidate],
     spec: ChallengeSpec,
-    numbers: ChallengeNumbers = CONFIG.challenge,
     asked: int | None = None,
 ) -> tuple[tuple[Candidate, ...], Mapping[FilterReason, int]]:
     """The candidates the filter keeps, and its refusals above 0 by reason."""
@@ -112,7 +125,7 @@ def _judged(
     passed = kept(
         listed,
         spec,
-        numbers,
+        CONFIG.challenge,
         spec.versions - 1 if asked is None else asked,
         recorder,
     )
@@ -123,12 +136,11 @@ def _judged(
 def _refusal(
     candidate: Candidate,
     spec: ChallengeSpec,
-    numbers: ChallengeNumbers = CONFIG.challenge,
     asked: int | None = None,
 ) -> FilterReason | None:
     """The one candidate's reason, or None if the filter keeps it."""
 
-    passed, refusals = _judged([candidate], spec, numbers, asked)
+    passed, refusals = _judged([candidate], spec, asked)
     if passed:
         return None
     (reason,) = refusals
@@ -181,7 +193,7 @@ def test_a_short_pair_with_fewer_later_sessions_than_missing_has_no_room() -> (
     None
 ):
     # Three versions are missing, and the core writes a pair once a session.
-    candidate = _candidate(LOW, later_sessions=2)
+    candidate = _candidate(LOW, live_sessions=2)
 
     assert _refusal(candidate, _cell(4)) is FilterReason.NO_ROOM_FOR_VERSIONS
 
@@ -189,33 +201,13 @@ def test_a_short_pair_with_fewer_later_sessions_than_missing_has_no_room() -> (
 def test_a_short_pair_with_a_later_session_per_missing_version_is_kept() -> (
     None
 ):
-    candidate = _candidate(LOW, later_sessions=3)
+    candidate = _candidate(LOW, live_sessions=3)
 
     assert _refusal(candidate, _cell(4)) is None
 
 
-def test_a_short_pair_missing_more_versions_than_update_slots_has_no_room() -> (
-    None
-):
-    candidate = _candidate(LOW, later_sessions=5)
-    two_slots = replace(CONFIG.challenge, update_slots=2)
-
-    assert _refusal(candidate, _cell(4), two_slots) is (
-        FilterReason.NO_ROOM_FOR_VERSIONS
-    )
-
-
-def test_a_short_pair_missing_as_many_versions_as_update_slots_is_kept() -> (
-    None
-):
-    candidate = _candidate(LOW, later_sessions=5)
-    three_slots = replace(CONFIG.challenge, update_slots=3)
-
-    assert _refusal(candidate, _cell(4), three_slots) is None
-
-
 def test_a_pair_meeting_the_cell_is_kept_with_nothing_to_write_it() -> None:
-    candidate = _candidate(LOW, HIGH, later_sessions=0, writable=False)
+    candidate = _candidate(LOW, HIGH, live_sessions=0, writable=False)
 
     assert _refusal(candidate, _cell(2)) is None
 
@@ -297,7 +289,8 @@ def test_a_conflict_with_two_values_and_a_session_left_is_kept() -> None:
 
 
 def test_a_conflict_with_no_untouched_live_session_has_no_room() -> None:
-    candidate = _candidate(LOW, sessions_untouched=0)
+    # A READ of the pair in the last live session, sessions 2 to 4.
+    candidate = _candidate(LOW, reads=(SlotPoint(4, 3),))
 
     assert _refusal(candidate, _cell(1, Status.CONFLICTING)) is (
         FilterReason.NO_ROOM_FOR_CONFLICT
@@ -309,7 +302,7 @@ def test_a_conflict_after_top_ups_filling_the_later_sessions_has_no_room() -> (
 ):
     # Two top-ups take the two later sessions, leaving none for the
     # conflict after them, though a top-up alone would have its room.
-    candidate = _candidate(LOW, later_sessions=2)
+    candidate = _candidate(LOW, live_sessions=2)
 
     assert _refusal(candidate, _cell(3)) is None
     assert _refusal(candidate, _cell(3, Status.CONFLICTING)) is (
@@ -318,7 +311,7 @@ def test_a_conflict_after_top_ups_filling_the_later_sessions_has_no_room() -> (
 
 
 def test_a_conflict_with_a_session_after_its_top_ups_is_kept() -> None:
-    candidate = _candidate(LOW, later_sessions=3)
+    candidate = _candidate(LOW, live_sessions=3)
 
     assert _refusal(candidate, _cell(3, Status.CONFLICTING)) is None
 
@@ -341,7 +334,9 @@ def test_a_conflict_on_a_pair_no_mutate_writes_has_no_room() -> None:
 
 
 def test_the_conflict_row_ignores_an_answerable_cell() -> None:
-    candidate = _candidate(LOW, sessions_untouched=0, contest_values=0)
+    candidate = _candidate(
+        LOW, entity_touch=LAST_SESSION_TOUCH, contest_values=0
+    )
 
     assert _refusal(candidate, _cell(1)) is None
 
@@ -406,7 +401,7 @@ def test_a_cell_the_backbones_lures_meet_needs_no_lure_recipe() -> None:
 
 def test_no_lure_recipe_is_judged_before_room_for_a_conflict() -> None:
     candidate = replace(
-        _candidate(LOW, sessions_untouched=0), lures_injectable=False
+        _candidate(LOW, entity_touch=LAST_SESSION_TOUCH), lures_injectable=False
     )
 
     assert _refusal(candidate, _cell(1, Status.CONFLICTING, lures=1)) is (
@@ -421,7 +416,9 @@ def test_too_many_lures_is_judged_after_room_for_versions() -> None:
 
 
 def test_too_many_lures_is_judged_before_room_for_a_conflict() -> None:
-    candidate = _candidate(LOW, sessions_untouched=0, lookalikes=(True,))
+    candidate = _candidate(
+        LOW, entity_touch=LAST_SESSION_TOUCH, lookalikes=(True,)
+    )
 
     assert _refusal(candidate, _cell(1, Status.CONFLICTING)) is (
         FilterReason.TOO_MANY_LURES

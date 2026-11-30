@@ -18,6 +18,7 @@ from mbench.challenge._recipes import (
     LURE_FAR_HOLDER,
     LURE_FRESH_HOLDER,
 )
+from mbench.challenge._room import Room
 from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import Graph, Pair, ValueNode
@@ -49,7 +50,6 @@ from mbench.packs.spec import (
     BindingType,
     HopType,
     LoadedPack,
-    MutateAction,
 )
 
 # Imported for types alone: the recorder reads this module's reasons.
@@ -92,11 +92,8 @@ class HeldPair:
     relation: str
     # The backbone's value nodes on the pair, oldest first.
     chain: tuple[ValueNode, ...]
-    # The slot point just after the base command last writing the pair.
-    last_write: SlotPoint
-    # The base's sessions after the last write's that the entity starts
-    # live, in order: the ones a top-up may take.
-    live_sessions: tuple[int, ...]
+    # Where the backbone leaves the pair room for top-ups and a conflict.
+    room: Room
     # Whether some MUTATE of the pack writes the pair.
     writable: bool
     # Whether one of them may be injected alone, as a top-up, a lure's
@@ -110,17 +107,10 @@ class HeldPair:
     # READ of it before the next write, where a write would make that READ
     # untrue. One per write a READ follows.
     read_windows: int
-    # The slot point just after the base's last touch a conflict must
-    # follow: the pair's, a write or a READ, or, where legality reads the
-    # relation, the whole entity's, which a conflict seals.
-    last_touch: SlotPoint
-    # The live sessions after the last touch: the ones a conflict may take,
-    # if no top-up comes first.
-    conflict_sessions: tuple[int, ...]
     # How many values, up to two, the pair could be contested to at the
     # base's end: off its chain, each a step from its latest value written
     # by an ActionType the owner doesn't state; for a status, two only if
-    # two such moves share an initiator.
+    # two such moves share an initiator. An estimate before any draw.
     contest_values: int
 
 
@@ -416,19 +406,18 @@ class _PairFacts:
             entity_type,
             relation,
             chain,
-            last,
-            tuple(session for session in starts_live if session > last.session),
-            _writable(pack, entity_type, relation),
-            _writable(pack, entity_type, relation, pack.disabled_mutates),
+            Room(
+                last,
+                touched,
+                tuple(s for s in starts_live if s > last.session),
+            ),
+            bool(pack.writers(entity_type, relation)),
+            bool(pack.writers(entity_type, relation, injectable=True)),
             relation in pack.entity_types[entity_type].askable,
             read.points,
             read.windows,
-            touched,
-            tuple(
-                session for session in starts_live if session > touched.session
-            ),
             # A conflict's two values are kept off the lures' too.
-            _contest_values(
+            _estimated_contest_values(
                 entry, relation, chain_values(chain) | lure_values, pack
             ),
         )
@@ -675,31 +664,20 @@ def _starts_live(base: Log, pack: LoadedPack) -> Mapping[NodeId, list[int]]:
     return live
 
 
-def _writable(
-    pack: LoadedPack,
-    entity_type: str,
-    relation: str,
-    left_out: tuple[str, ...] = (),
-) -> bool:
-    """Whether a MUTATE of the pack, bar those left out, writes the pair."""
-
-    return any(
-        isinstance(action, MutateAction)
-        and action.referent_type == entity_type
-        and action.relation == relation
-        and name not in left_out
-        for name, action in pack.action_types.items()
-    )
-
-
-def _contest_values(
+def _estimated_contest_values(
     entry: Entry,
     relation: str,
     avoided: frozenset[ValueClass],
     pack: LoadedPack,
 ) -> int:
-    """How many values, up to two, the pair could be contested to now."""
+    """How many values, up to two, the pair could be contested to: a guess."""
 
+    # An estimate before any draw, from the backbone's latest value: a
+    # conflict after top-ups starts from another, and placement draws its
+    # values from streams of its own, so the count is neither necessary nor
+    # sufficient. Placement's failure there is a refusal, not an assert.
+    # The rules it reads are placement's: the pack's writers and its owner
+    # rule.
     current = true_value(entry, relation)
     if current is None:
         return 0
@@ -737,11 +715,8 @@ def _contest_moves(
     # Every move from the current status to one avoided by none, legal now.
     moves = [
         action
-        for action in pack.action_types.values()
-        if isinstance(action, MutateAction)
-        and action.referent_type == entry.type
-        and action.relation == relation
-        and action.fixes is not None
+        for action in pack.writers(entry.type, relation)
+        if action.fixes is not None
         and action.fixes not in avoided
         and action.takes((current, action.fixes))
         and judge_gate(entry, action.gate) is Verdict.PASS
@@ -827,15 +802,14 @@ def _room_for_versions(
     if missing <= 0:
         return None
 
-    # Each missing version is a top-up filling an update slot. The core
-    # refuses a second write on a pair in one session, and any write on a
-    # terminal entity, so each also needs a session of its own after the
-    # last write that the holder starts live. A once relation takes none,
-    # nor a pair whose MUTATEs no injection may mirror.
-    if (
-        not holder.extendable
-        or missing > numbers.update_slots
-        or len(holder.live_sessions) < missing
+    # Each missing version is a top-up, in a session of its own that the
+    # holder starts live: room for the first is room for each, as each keeps
+    # the later ones back. A once relation takes none, nor a pair whose
+    # MUTATEs no injection may mirror. The update slots they fill are the
+    # config's, which holds every grid cell's.
+    room = holder.room
+    if not holder.extendable or not room.sessions(
+        room.last_write, later=missing - 1, conflict=False
     ):
         return FilterReason.NO_ROOM_FOR_VERSIONS
 
@@ -884,16 +858,16 @@ def _room_for_conflict(
 
     # The conflict changes the pair, so a once relation takes none; it goes
     # after the pair's last touch, which a later statement would resolve,
-    # on a holder still live; and its two values are both new.
+    # on a holder still live; and its two values are both new, as far as
+    # the estimate before any draw can tell.
     holder = candidate.holder
-    # It also follows the top-ups, so their room is counted with its own:
-    # a live session for each, then the latest, after the last touch, for
-    # it. Each top-up keeps that much back.
+    # It also follows the top-ups, the last of their writes: room for the
+    # first is room for each, the conflict's included.
     missing = max(spec.versions - len(holder.chain), 0)
+    room = holder.room
     if (
         not holder.writable
-        or not holder.conflict_sessions
-        or len(holder.live_sessions) < missing + 1
+        or not room.sessions(room.last_write, later=missing, conflict=True)
         or holder.contest_values < 2
     ):
         return FilterReason.NO_ROOM_FOR_CONFLICT
