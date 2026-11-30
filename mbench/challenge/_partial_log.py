@@ -2,6 +2,7 @@ import copy
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from enum import StrEnum, auto
 
 from mbench.challenge._dates import datable
 from mbench.challenge._merge import (
@@ -32,6 +33,17 @@ from mbench.core.records.seeds import fork_seed
 from mbench.packs.spec import DecoyEntry, LoadedPack
 
 
+class ConflictStep(StrEnum):
+    """The step of its binding ladder a decoy conflict was placed at."""
+
+    # A far entity of the asked type, on the asked relation.
+    ASKED_RELATION = auto()
+    # Any far pair that isn't a once relation.
+    ANY_FAR_PAIR = auto()
+    # No conflict: an agreeing double disclosure in its slot.
+    AGREEING = auto()
+
+
 @dataclass(frozen=True)
 class Decoy:
     """A decoy drawn for a slot the cell left: its entry, and its fate."""
@@ -40,6 +52,9 @@ class Decoy:
     kind: SlotKind
     # False if no far binding took it, which left its slot empty.
     placed: bool
+    # For a conflict's decoy form, the ladder step it was placed at; None
+    # for any other entry, or one left empty.
+    step: ConflictStep | None = None
 
 
 @dataclass(frozen=True)

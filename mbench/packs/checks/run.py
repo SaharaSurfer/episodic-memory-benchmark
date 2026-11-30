@@ -41,6 +41,7 @@ from mbench.packs.checks._samplers import (
     step_only_failures,
 )
 from mbench.packs.checks._shapes import (
+    conflict_weight_failures,
     decoy_weight_failures,
     missing_shape_failures,
     unweighted_multi_step_failures,
@@ -97,7 +98,9 @@ def check(resolved: ResolvedPack, personas: PersonasBySpeaker) -> None:
 
 
 def judge_shapes(
-    loaded: LoadedPack, decoy_weights: Mapping[str, float] | None
+    loaded: LoadedPack,
+    decoy_weights: Mapping[str, float] | None,
+    conflict_weight: float | None,
 ) -> LoadedPack:
     """The pack with the recipes its intents shape and its decoy mix."""
 
@@ -118,10 +121,13 @@ def judge_shapes(
         chain(
             decoy_weight_failures(judged, decoy_weights),
             unweighted_multi_step_failures(judged, decoy_weights),
+            conflict_weight_failures(conflict_weight),
         )
     )
 
-    return replace(judged, decoy_mix=mix(judged, decoy_weights))
+    return replace(
+        judged, decoy_mix=mix(judged, decoy_weights, conflict_weight or 0)
+    )
 
 
 def _run_checks(resolved: ResolvedPack, personas: PersonasBySpeaker) -> None:

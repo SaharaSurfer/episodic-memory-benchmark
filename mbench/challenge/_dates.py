@@ -16,6 +16,7 @@ from mbench.core.dates import (
     planned_constraints,
 )
 from mbench.core.records.commands import (
+    AgreeingDoubleDisclosureCommand,
     ConflictingDoubleDisclosureCommand,
     MutateCommand,
 )
@@ -57,10 +58,13 @@ def merged_constraints(
             eta = _mirrored.eta(pack, mirrored)
             if eta is None:
                 continue
-            # Only a MUTATE or a conflict mirrors a later step alone, each
-            # on its referent.
+            # Only a MUTATE or a double disclosure mirrors a later step
+            # alone, each on its referent.
             assert isinstance(
-                command, MutateCommand | ConflictingDoubleDisclosureCommand
+                command,
+                MutateCommand
+                | AgreeingDoubleDisclosureCommand
+                | ConflictingDoubleDisclosureCommand,
             )
             referent = command.referent
             planned.append(

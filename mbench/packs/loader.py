@@ -83,7 +83,7 @@ def load(pack: Pack) -> LoadedPack:
     if pack.behaviour is None:
         return loaded
 
-    return judge_shapes(loaded, pack.decoy_weights)
+    return judge_shapes(loaded, pack.decoy_weights, pack.conflict_weight)
 
 
 def _live_cap_range(bounds: LiveCapBounds) -> LiveCapRange:

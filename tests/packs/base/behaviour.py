@@ -203,6 +203,8 @@ DECOY_WEIGHTS: Mapping[str, float] = {
     INSTALL_TELESCOPE: 5,
     ATTACH_CAMERA: 6,
 }
+# The share of double-disclosure decoys drawn as conflicts, the rest agreeing.
+CONFLICT_WEIGHT = 0.5
 
 BEHAVIOUR = Behaviour(
     intents=(
@@ -220,6 +222,7 @@ BEHAVIOUR = Behaviour(
     # Above a day, so a gap the date bounds squeeze to one shows.
     idle_range=(2, 6),
     decoy_weights=DECOY_WEIGHTS,
+    conflict_weight=CONFLICT_WEIGHT,
 )
 
 SYNTHETIC_PACK = replace(BASE_PACK, behaviour=BEHAVIOUR)
@@ -275,6 +278,18 @@ def with_decoy_weights(
 
     return replace(
         base, behaviour=replace(base.behaviour, decoy_weights=weights)
+    )
+
+
+def with_conflict_weight(
+    weight: float | None, base: Pack = SYNTHETIC_PACK
+) -> Pack:
+    """`base`, the synthetic pack by default, with this conflict weight."""
+
+    assert base.behaviour is not None
+
+    return replace(
+        base, behaviour=replace(base.behaviour, conflict_weight=weight)
     )
 
 

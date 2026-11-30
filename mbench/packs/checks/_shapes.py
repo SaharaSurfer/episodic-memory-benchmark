@@ -9,6 +9,8 @@ from mbench.packs.spec import LoadedPack
 
 # Where a pack writes its decoy weights, which a failure names first.
 _DECOY_WEIGHTS = "decoy_weights"
+# Where a pack writes its conflict weight, beside them.
+_CONFLICT_WEIGHT = "conflict_weight"
 
 
 def missing_shape_failures(pack: LoadedPack) -> Iterator[Failure]:
@@ -48,3 +50,11 @@ def unweighted_multi_step_failures(
     for recipe in sorted(MULTI_STEP):
         if recipe in mixed and weights.get(recipe, 0) == 0:
             yield Failure(Check.MULTI_STEP_RECIPE_WEIGHTED, (recipe,))
+
+
+def conflict_weight_failures(weight: float | None) -> Iterator[Failure]:
+    """The conflict weight, if it is no share between 0 and 1."""
+
+    # None weighs 0, an agreeing double disclosure in every decoy slot.
+    if weight is not None and not (isfinite(weight) and 0 <= weight <= 1):
+        yield Failure(Check.CONFLICT_WEIGHT_WELL_FORMED, (_CONFLICT_WEIGHT,))

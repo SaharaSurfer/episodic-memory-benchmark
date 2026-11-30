@@ -36,7 +36,9 @@ from mbench.core.folds.graph import Graph, Pair, fold_trace
 from mbench.core.folds.registry import Registry, fold_world
 from mbench.core.legality.predicate import refuse_untrue_disclosure
 from mbench.core.legality.replay import replay
+from mbench.core.recipes import RecipeName
 from mbench.core.records.commands import (
+    AgreeingDoubleDisclosureCommand,
     ConflictingDoubleDisclosureCommand,
     MutateCommand,
     ReadCommand,
@@ -81,8 +83,10 @@ from tests.challenge.building import (
     touches,
 )
 from tests.challenge.writer import (
+    CONDITION_CONFLICT_DECOYS,
     CONDITION_CONTESTABLE,
     CONDITION_UNASKED,
+    CONFLICT_DECOYS,
     CONTESTABLE_SERIAL_PACK,
     DECIDED_AFTER_INSTALL,
     DECOY_LOOKALIKE_PACK,
@@ -94,9 +98,12 @@ from tests.challenge.writer import (
     MAGNIFICATION_ASKED,
     REPAIRED_AFTER_INSTALL,
     SERIAL_PACK,
+    STATUS_CONFLICT_DECOYS,
     TOP_UP_DECOYS,
+    UNCONTESTABLE_CONFLICT_DECOYS,
     Writer,
     condition_backbone,
+    contestable_scopes,
     focal_length_backbone,
     magnification_backbone,
     no_lookalike_backbone,
@@ -290,25 +297,11 @@ def the_pair_holds_exactly_the_cells_versions(case: Case) -> None:
     )
 
 
-def a_conflict_is_the_pairs_one_contest_and_its_last_touch(case: Case) -> None:
-    pair = _held_pair(case)
-    found = contests(case.challenge, pair)
-    if case.spec.status is not Status.CONFLICTING:
-        assert not found
-        return
+def a_conflict_is_the_pairs_one_contest(case: Case) -> None:
+    found = contests(case.challenge, _held_pair(case))
 
-    (contest,) = found
-    records = case.challenge.merged_log.records
-    *before, event, first, second = [
-        record for record in records if touches(record, pair)
-    ]
-
-    # The event, then its two disclosures; nothing after them touches the
-    # pair, which is sealed.
-    assert (event, first, second) == records[contest : contest + 3]
-    # A later READ in the same session would resolve it, so the conflict
-    # takes a session after the pair's every other touch.
-    assert all(record.session < event.session for record in before)
+    # Sealing it is every conflict's, checked for each below.
+    assert len(found) == (1 if case.spec.status is Status.CONFLICTING else 0)
 
 
 def a_conflicts_values_are_new_and_gold_is_their_set(case: Case) -> None:
@@ -368,32 +361,6 @@ def _acts_on(record: Record, entity: NodeId) -> bool:
             return record.entity == entity
 
     return False
-
-
-def a_conflict_where_legality_reads_it_seals_its_entity(case: Case) -> None:
-    if case.spec.status is not Status.CONFLICTING:
-        return
-
-    pair = _held_pair(case)
-    entity, relation = pair
-    entity_type = _type_of(case, entity)
-    if relation not in case.pack.relations_legality_reads[entity_type]:
-        return
-
-    records = case.challenge.merged_log.records
-    (contest,) = contests(case.challenge, pair)
-    event = records[contest]
-
-    # Past the event and its two disclosures, nothing acts on the entity,
-    # and nothing before it in its session or later does: the conflict
-    # takes a session after the entity's last touch.
-    after = records[contest + 3 :]
-    assert not any(_acts_on(record, entity) for record in after)
-    assert all(
-        record.session < event.session
-        for record in records[:contest]
-        if _acts_on(record, entity)
-    )
 
 
 def a_status_conflicts_moves_are_unstated_and_share_an_initiator(
@@ -566,7 +533,10 @@ def _mirrored_later_steps(case: Case) -> Iterator[_LaterStep]:
                 continue
             # A step mirrored alone counts from the INIT of its entity.
             assert isinstance(
-                command, MutateCommand | ConflictingDoubleDisclosureCommand
+                command,
+                MutateCommand
+                | AgreeingDoubleDisclosureCommand
+                | ConflictingDoubleDisclosureCommand,
             )
             referent = command.referent
             yield _LaterStep(session, made[referent], step, referent)
@@ -668,11 +638,12 @@ def used_and_empty_slots_fill_the_budget(case: Case) -> None:
     numbers = case.config.challenge
     report = case.challenge.report
 
-    # Every update and INIT slot the cell doesn't need holds a decoy, or is
-    # left empty, so volume doesn't vary with the cell.
+    # Every slot the cell doesn't need holds a decoy, or is left empty, so
+    # volume doesn't vary with the cell.
     for kind, slots in (
         (SlotKind.UPDATE, numbers.update_slots),
         (SlotKind.INIT, numbers.init_slots),
+        (SlotKind.DOUBLE_DISCLOSURE, numbers.double_disclosure_slots),
     ):
         used = report.used_slots.get(kind, 0)
         assert used + report.empty_slots.get(kind, 0) == slots, kind
@@ -752,12 +723,85 @@ def every_decoy_is_far(case: Case) -> None:
             assert not all(zone is Zone.SAME for zone in zones), (entity, other)
 
 
-def decoys_fill_the_init_slots_before_the_update_slots(case: Case) -> None:
+def decoys_fill_the_init_then_update_then_double_disclosure_slots(
+    case: Case,
+) -> None:
     kinds = [decoy.kind for decoy in case.challenge.report.decoys]
+    order = (SlotKind.INIT, SlotKind.UPDATE, SlotKind.DOUBLE_DISCLOSURE)
 
     # An INIT decoy's forced tail may take update slots, which the update
-    # decoys then leave it.
-    assert kinds == sorted(kinds, key=lambda kind: kind is SlotKind.UPDATE)
+    # decoys then leave it; a decoy conflict seals what it touches.
+    assert kinds == sorted(kinds, key=order.index)
+
+
+def _double_disclosed(injection: Injection) -> tuple[Disclosure, Disclosure]:
+    """The double disclosure's two disclosures, in order."""
+
+    _, first, second = injection.accepted.records
+    assert isinstance(first, Disclosure)
+    assert isinstance(second, Disclosure)
+
+    return first, second
+
+
+def an_agreeing_double_disclosure_states_one_fresh_value_on_no_status(
+    case: Case,
+) -> None:
+    for injection in case.challenge.injection_log:
+        command = injection.accepted.command
+        if not isinstance(command, AgreeingDoubleDisclosureCommand):
+            continue
+        first, second = _double_disclosed(injection)
+        pair = (command.referent, first.relation)
+        entity_type = _type_of(case, command.referent)
+        chain = case.challenge.g_noisy.update_chain(pair)
+
+        # Only ever a decoy, in a double-disclosure slot: two sources state
+        # the one value it writes, fresh on its pair, which is no status.
+        assert injection.decoy is RecipeName.AGREEING_DECOY
+        assert injection.slot.kind is SlotKind.DOUBLE_DISCLOSURE
+        assert first.value == second.value == command.value
+        assert first.source != second.source
+        assert first.relation != case.pack.entity_types[entity_type].status
+        assert [node.value for node in chain].count(command.value) == 1
+
+
+def _seals(record: Record, pair: Pair, whole: bool) -> bool:
+    """Whether a conflict on the pair keeps the record off: any act on its
+    entity, if the conflict seals it whole, else any touch of the pair."""
+
+    return _acts_on(record, pair[0]) if whole else touches(record, pair)
+
+
+def every_conflict_seals_its_pair_or_entity(case: Case) -> None:
+    records = case.challenge.merged_log.records
+
+    for injection in case.challenge.injection_log:
+        command = injection.accepted.command
+        if not isinstance(command, ConflictingDoubleDisclosureCommand):
+            continue
+        assert injection.decoy in (None, RecipeName.CONFLICT)
+        pair = (command.referent, command.relation)
+        entity_type = _type_of(case, command.referent)
+        placed = injection.accepted.records
+        event = placed[0]
+        at = next(i for i, record in enumerate(records) if record is event)
+        end = at + len(placed)
+        whole = (
+            command.relation in case.pack.relations_legality_reads[entity_type]
+        )
+
+        # The event, then its two disclosures, together. Nothing after them
+        # touches the pair, or acts on the entity where legality reads the
+        # relation; and a later READ in the event's session would resolve
+        # it, so it takes a session after every earlier one.
+        assert tuple(records[at:end]) == tuple(placed)
+        assert not any(_seals(record, pair, whole) for record in records[end:])
+        assert all(
+            record.session < event.session
+            for record in records[:at]
+            if _seals(record, pair, whole)
+        )
 
 
 def the_dates_meet_every_constraint(case: Case) -> None:
@@ -1069,9 +1113,8 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_merged_log_replays_clean,
     the_base_graph_is_contained_in_g_noisy,
     the_pair_holds_exactly_the_cells_versions,
-    a_conflict_is_the_pairs_one_contest_and_its_last_touch,
+    a_conflict_is_the_pairs_one_contest,
     a_conflicts_values_are_new_and_gold_is_their_set,
-    a_conflict_where_legality_reads_it_seals_its_entity,
     a_status_conflicts_moves_are_unstated_and_share_an_initiator,
     every_injected_record_sits_at_a_step_group_boundary,
     the_injections_at_a_point_follow_its_base_records_in_placement_order,
@@ -1081,7 +1124,9 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_slots_used_stay_within_the_budget,
     used_and_empty_slots_fill_the_budget,
     every_decoy_is_far,
-    decoys_fill_the_init_slots_before_the_update_slots,
+    decoys_fill_the_init_then_update_then_double_disclosure_slots,
+    an_agreeing_double_disclosure_states_one_fresh_value_on_no_status,
+    every_conflict_seals_its_pair_or_entity,
     the_dates_meet_every_constraint,
     every_read_discloses_its_pairs_current_value,
     the_target_spec_holds_no_field_of_the_evaluation_key,
@@ -1331,6 +1376,30 @@ def _no_lookalike_repaired_after_install() -> Log:
     return no_lookalike_backbone(REPAIRED_AFTER_INSTALL, last=8)[0]
 
 
+def _magnifications_contested() -> Log:
+    """Three telescopes far apart, whose far magnifications may be contested."""
+
+    return contestable_scopes(CONFLICT_DECOYS)
+
+
+def _conditions_contested() -> Log:
+    """As `_magnifications_contested`, their conditions instead."""
+
+    return contestable_scopes(STATUS_CONFLICT_DECOYS)
+
+
+def _condition_asked_magnifications_contested() -> Log:
+    """As `_magnifications_contested`, asking the condition."""
+
+    return contestable_scopes(CONDITION_CONFLICT_DECOYS)
+
+
+def _nothing_contested() -> Log:
+    """As `_magnifications_contested`, the owner stating every change."""
+
+    return contestable_scopes(UNCONTESTABLE_CONFLICT_DECOYS)
+
+
 @dataclass(frozen=True)
 class Injected:
     """A hand-written backbone every build of the cell injects into."""
@@ -1358,7 +1427,10 @@ class Injected:
 # forced tails: a camera each, a drawn decision each after a top-up, and a
 # repair then its return. The next three fill the slots the cell leaves with
 # decoys: beside a top-up, beside two lures, and where one decoy is placed
-# and every later one fails. The last three are asked dated.
+# and every later one fails. The next five fill double-disclosure slots:
+# with conflicts on the asked relation, beside the cell's own conflict, on
+# an asked status, which seals the entity, on another far pair, and with
+# agreeing double disclosures. The last three are asked dated.
 INJECTED: tuple[Injected, ...] = (
     Injected(_repaired, CONDITION_UNASKED, TWO_VERSIONS),
     Injected(_read_later, CONDITION_UNASKED, TWO_VERSIONS),
@@ -1440,6 +1512,19 @@ INJECTED: tuple[Injected, ...] = (
         _lures_topped_up, DECOY_LOOKALIKE_PACK, replace(ONE_VERSION, lures=2)
     ),
     Injected(two_of_three, TOP_UP_DECOYS, TWO_VERSIONS),
+    Injected(_magnifications_contested, CONFLICT_DECOYS, ONE_VERSION),
+    Injected(
+        _magnifications_contested,
+        CONFLICT_DECOYS,
+        replace(ONE_VERSION, status=Status.CONFLICTING),
+    ),
+    Injected(_conditions_contested, STATUS_CONFLICT_DECOYS, ONE_VERSION),
+    Injected(
+        _condition_asked_magnifications_contested,
+        CONDITION_CONFLICT_DECOYS,
+        ONE_VERSION,
+    ),
+    Injected(_nothing_contested, UNCONTESTABLE_CONFLICT_DECOYS, ONE_VERSION),
     # Asked dated: a version topped up, a conflict's session, and the
     # source lure's version under absent.
     Injected(

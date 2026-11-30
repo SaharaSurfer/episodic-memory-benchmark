@@ -51,6 +51,7 @@ from tests.packs.base.behaviour import (
     SCOPE,
     SYNTHETIC_PACK,
     unweighted,
+    with_conflict_weight,
     with_decoy_weights,
     with_intents,
 )
@@ -1246,15 +1247,100 @@ def twin_backbone(*, room: bool = False) -> tuple[Log, NodeId, NodeId]:
 def _update_decoys(entry: RecipeName) -> LoadedPack:
     """The synthetic pack asking only magnifications, with one update decoy."""
 
+    # Every double-disclosure decoy agrees: a fresh value, like a top-up's.
     # A weighted mix weighs every multi-step recipe, and a fresh holder's
     # INITs take no update slot.
     weights: dict[str, float] = {entry: 1, RecipeName.LURE_FRESH_HOLDER: 1}
 
     return load(
-        with_decoy_weights(
-            weights, base=asking_only(SYNTHETIC_PACK, MAGNIFICATION)
+        with_conflict_weight(
+            0,
+            base=with_decoy_weights(
+                weights, base=asking_only(SYNTHETIC_PACK, MAGNIFICATION)
+            ),
         )
     )
+
+
+def _double_disclosure_decoys(
+    relation: str, conflict_weight: float, contested: Pack | None
+) -> LoadedPack:
+    """The pack asking a relation, its decoys double disclosures."""
+
+    # Conflicts are drawn by the weight, on what `contested` lets be
+    # contested; None leaves the synthetic pack, where the owner states every
+    # change. A fresh holder's lure is weighed, as every weighted mix must,
+    # but no camera is named, so it finds no binding.
+
+    weights: dict[str, float] = {RecipeName.LURE_FRESH_HOLDER: 1}
+    base = SYNTHETIC_PACK if contested is None else contested
+
+    return load(
+        with_conflict_weight(
+            conflict_weight,
+            base=with_decoy_weights(weights, base=asking_only(base, relation)),
+        )
+    )
+
+
+# A telescope's magnification may be contested.
+_MAGNIFICATION_CONTESTED = _contestable(SYNTHETIC_PACK, REFOCUS_TELESCOPE)
+# A telescope's condition may be contested: from observing, the observatory
+# may send it for repair or retire it, neither of which the owner states.
+_CONDITION_CONTESTED = _contestable(
+    with_intents(RETIRE_LIVE, base=SYNTHETIC_PACK), REPAIR_TELESCOPE
+)
+
+# Every double-disclosure decoy a conflict, asking a magnification, which a
+# far telescope's may take too. Write with `contestable_scopes`.
+CONFLICT_DECOYS = _double_disclosure_decoys(
+    MAGNIFICATION, 1, _MAGNIFICATION_CONTESTED
+)
+# As above, a quarter of them conflicts, the rest agreeing: a share apart
+# from its complement, so the two are never mistaken for each other.
+QUARTER_CONFLICT_DECOYS = _double_disclosure_decoys(
+    MAGNIFICATION, 0.25, _MAGNIFICATION_CONTESTED
+)
+# Every double-disclosure decoy a conflict, asking a condition: from
+# observing, the owner states a repair, so no far telescope's condition has
+# two moves left to contest, but its magnification does.
+CONDITION_CONFLICT_DECOYS = _double_disclosure_decoys(
+    CONDITION, 1, _MAGNIFICATION_CONTESTED
+)
+# Every double-disclosure decoy a conflict, asking a condition, which a far
+# telescope's may take too: a status, so the conflict seals its entity.
+STATUS_CONFLICT_DECOYS = _double_disclosure_decoys(
+    CONDITION, 1, _CONDITION_CONTESTED
+)
+# Every double-disclosure decoy drawn a conflict, which no pair may take.
+UNCONTESTABLE_CONFLICT_DECOYS = _double_disclosure_decoys(
+    MAGNIFICATION, 1, None
+)
+# Every double-disclosure decoy agreeing, asking a condition.
+AGREEING_CONDITION_DECOYS = _double_disclosure_decoys(
+    CONDITION, 0, _MAGNIFICATION_CONTESTED
+)
+
+
+def contestable_scopes(pack: LoadedPack, *, magnified: bool = True) -> Log:
+    """Three telescopes far apart, then sessions to contest them in."""
+
+    # Whichever is asked, the other two are far. The last two are installed
+    # each in a session of its own, and read in it. A camera on the first,
+    # read in each later session, runs the log on with no telescope read, so
+    # a decoy has sessions. Unmagnified, none holds a magnification.
+
+    writer = Writer(pack)
+    magnification = LOW if magnified else None
+    scope = writer.install(1, magnification=magnification)
+    for session, mount in ((2, SOUTH), (3, EAST)):
+        far = writer.install(session, mount, magnification=magnification)
+        writer.read(far, session)
+    camera = writer.attach(scope, 4)
+    for session in range(5, 8):
+        writer.read(camera, session)
+
+    return writer.log
 
 
 # Each update decoy a top-up, or a lure's update. Write with `two_of_three`.

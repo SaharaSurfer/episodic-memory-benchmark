@@ -183,6 +183,11 @@ class Check(Enum):
         "every decoy weight is a finite number of at least 0, so the decoy"
         " mix can be drawn by weight"
     )
+    CONFLICT_WEIGHT_WELL_FORMED = (
+        "the conflict weight is a share between 0 and 1, so the double"
+        " disclosure decoy slots can be split between conflicts and agreeing"
+        " double disclosures by it; judged only in a pack with decoy weights"
+    )
     MULTI_STEP_RECIPE_WEIGHTED = (
         "every multi-step recipe in the decoy mix has a nonzero weight, a"
         " missing one weighing 0, so no shape of several injected commands"

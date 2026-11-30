@@ -10,8 +10,9 @@ from mbench.packs.spec import (
     SingleInit,
 )
 
-# The recipes whose decoy forms fill update and INIT slots. A conflict's
-# decoy fills a double-disclosure slot, drawn by the conflict weight instead.
+# The recipes whose decoy forms fill update and INIT slots, each weighed by
+# the pack. A double-disclosure slot draws a conflict's decoy form or an
+# agreeing double disclosure, by the conflict weight instead.
 _MIXED = (
     RecipeName.TOP_UP,
     RecipeName.LURE,
@@ -41,12 +42,18 @@ def weight_name(entry: DecoyEntry) -> str:
 
 
 def mix(
-    pack: LoadedPack, weights: Mapping[str, float]
+    pack: LoadedPack, weights: Mapping[str, float], conflict_weight: float
 ) -> dict[DecoyEntry, float]:
     """Per entry of the pack's decoy mix, its weight, 0 for one left out."""
 
+    # The double-disclosure entries share their slots: the conflict weight
+    # is the conflict's share, a share of 1 leaving nothing to agree.
     return {
-        entry: weights.get(weight_name(entry), 0) for entry in entries(pack)
+        **{
+            entry: weights.get(weight_name(entry), 0) for entry in entries(pack)
+        },
+        RecipeName.CONFLICT: conflict_weight,
+        RecipeName.AGREEING_DECOY: 1 - conflict_weight,
     }
 
 

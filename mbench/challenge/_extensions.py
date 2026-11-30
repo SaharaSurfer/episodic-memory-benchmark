@@ -11,7 +11,10 @@ from mbench.challenge._refusals import PlacementRefusal
 from mbench.challenge._targets import Candidate
 from mbench.challenge._tries import Streams, retried
 from mbench.core.folds.registry import true_value
-from mbench.core.records.commands import MutateCommand
+from mbench.core.records.commands import (
+    AgreeingDoubleDisclosureCommand,
+    MutateCommand,
+)
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import Level
@@ -64,9 +67,12 @@ def place_extension(
     slot: Slot,
     task_seed: int,
     recorder: Recorder,
+    agreeing: Sequence[tuple[str, str]] | None = None,
 ) -> ValueClass | None:
     """One more version of the pair kept off the avoided: its value, or None."""
 
+    # Given the ordered pairs of sources it may cite, the version is an
+    # agreeing double disclosure: both sources of a pair drawn state it.
     streams = Streams(task_seed, slot, pack)
     refused: list[PlacementRefusal] = []
 
@@ -100,6 +106,9 @@ def place_extension(
         action = pack.action_for(pair.type, pair.relation, (current, value))
         if action is None:
             continue
+        # A double disclosure names its value, which a status action fixes.
+        if agreeing is not None and action.fixes is not None:
+            continue
         # A point no step using the action may land at is not offered.
         mirrored = mirror(
             pack,
@@ -122,15 +131,26 @@ def place_extension(
             refused.append(PlacementRefusal.READ_WINDOW)
             continue
 
-        command = MutateCommand(
-            point.session,
-            step.initiator,
-            action.name,
-            referent=pair.entity,
-            # A status action writes the status it fixes, naming none.
-            value=None if action.fixes is not None else value,
-            source=step.source,
-        )
+        command: MutateCommand | AgreeingDoubleDisclosureCommand
+        if agreeing is None:
+            command = MutateCommand(
+                point.session,
+                step.initiator,
+                action.name,
+                referent=pair.entity,
+                # A status action writes the status it fixes, naming none.
+                value=None if action.fixes is not None else value,
+                source=step.source,
+            )
+        else:
+            command = AgreeingDoubleDisclosureCommand(
+                point.session,
+                step.initiator,
+                action.name,
+                pair.entity,
+                value,
+                streams.sources.choice(agreeing),
+            )
         outcome = run.step(point, slot, command, intent_step)
         if isinstance(outcome, Refused):
             recorder.placement_refused(outcome.reason)

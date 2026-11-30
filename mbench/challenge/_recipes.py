@@ -71,6 +71,14 @@ CONFLICT = Recipe(
     (RecipeStep(Transition.CONTEST, Fresh(), SlotKind.DOUBLE_DISCLOSURE),),
 )
 
+# A far pair moved on to a fresh value, which two sources both state: what
+# fills a double-disclosure decoy slot that draws no conflict. Only a value
+# relation's MUTATE names the value it writes, so it is never a status.
+AGREEING_DECOY = Recipe(
+    RecipeName.AGREEING_DECOY,
+    (RecipeStep(Transition.EXTEND, Fresh(), SlotKind.DOUBLE_DISCLOSURE),),
+)
+
 # A lookalike of the named entity at hops 0, holding none of the held
 # pair's values on the asked relation.
 LURE = Recipe(

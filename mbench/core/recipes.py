@@ -10,6 +10,8 @@ class RecipeName(StrEnum):
     LURE_FAR_HOLDER = auto()
     LURE_FRESH_HOLDER = auto()
     LURE_UPDATE = auto()
+    # Only ever a decoy: one fresh value two sources both disclose.
+    AGREEING_DECOY = auto()
 
 
 # The recipes injecting more than one command, each mirroring its own step.

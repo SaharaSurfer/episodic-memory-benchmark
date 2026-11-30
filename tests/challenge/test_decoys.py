@@ -1,5 +1,4 @@
 from collections import Counter
-from collections.abc import Mapping
 from dataclasses import replace
 
 from mbench.challenge.construction import (
@@ -20,6 +19,7 @@ from tests.challenge.building import (
     CONFIG,
     ONE_VERSION,
     TWO_VERSIONS,
+    assert_shares,
     built,
     retries_at,
 )
@@ -46,10 +46,11 @@ NO_LONE_INSTALL = load(
 )
 
 NUMBERS = CONFIG.challenge
-# The update and INIT slots every task has, whatever its cell.
+# The slots every task has, whatever its cell.
 BUDGET = {
     SlotKind.UPDATE: NUMBERS.update_slots,
     SlotKind.INIT: NUMBERS.init_slots,
+    SlotKind.DOUBLE_DISCLOSURE: NUMBERS.double_disclosure_slots,
 }
 # The update decoys, each one MUTATE.
 UPDATE_ENTRIES = (RecipeName.TOP_UP, RecipeName.LURE_UPDATE)
@@ -123,10 +124,18 @@ def test_with_no_far_entity_every_decoy_slot_is_left_empty_and_logged() -> None:
     decoys = challenge.report.decoys
     assert len(decoys) == sum(BUDGET.values())
     assert not any(decoy.placed for decoy in decoys)
+    # Each tried the config's far bindings, and a decoy conflict each step
+    # of its ladder, which the double-disclosure tests follow.
     retries = retries_at(challenge, Level.BINDING)
-    assert [retry.reason for retry in retries] == [
-        DecoyFailure.NO_FAR_BINDING
-    ] * (NUMBERS.decoy_bindings * len(decoys))
+    reasons = Counter(retry.reason for retry in retries)
+    assert set(reasons) <= {
+        DecoyFailure.NO_FAR_BINDING,
+        DecoyFailure.FELL_TO_ANY_FAR_PAIR,
+        DecoyFailure.FELL_BACK_TO_AGREEING,
+    }
+    assert reasons[DecoyFailure.NO_FAR_BINDING] >= NUMBERS.decoy_bindings * len(
+        decoys
+    )
     assert all(retry.outcome is Outcome.FAILED for retry in retries)
     assert all(retry.changes_content for retry in retries)
 
@@ -146,6 +155,8 @@ def test_with_no_binding_to_try_every_decoy_slot_is_left_empty() -> None:
 def test_a_failed_decoy_tries_each_far_binding_once() -> None:
     base = two_of_three()
     unplaced = NUMBERS.update_slots - 1
+    # The double-disclosure decoys all agree, and need a fresh value too.
+    agreeing = NUMBERS.double_disclosure_slots
 
     for seed in range(3):
         challenge = built(
@@ -158,13 +169,19 @@ def test_a_failed_decoy_tries_each_far_binding_once() -> None:
             _placed(challenge, SlotKind.UPDATE) == [True] + [False] * unplaced
         )
         assert challenge.report.empty_slots[SlotKind.UPDATE] == unplaced
+        assert (
+            _drawn(challenge, SlotKind.DOUBLE_DISCLOSURE)
+            == [RecipeName.AGREEING_DECOY] * agreeing
+        )
+        assert not any(_placed(challenge, SlotKind.DOUBLE_DISCLOSURE))
         # Each tries the one far binding, then has none left to draw.
         tries = NUMBERS.decoy_bindings
-        retries = retries_at(challenge, Level.BINDING)[-unplaced * tries :]
+        failed = unplaced + agreeing
+        retries = retries_at(challenge, Level.BINDING)[-failed * tries :]
         assert [retry.reason for retry in retries] == (
             [DecoyFailure.UNPLACED]
             + [DecoyFailure.NO_FAR_BINDING] * (tries - 1)
-        ) * unplaced
+        ) * failed
 
 
 def test_a_lure_update_decoy_stays_off_the_held_pairs_values() -> None:
@@ -249,20 +266,6 @@ def test_with_no_disclosure_there_is_no_injected_share() -> None:
     assert empty.injected_share is None
 
 
-def _assert_shares(
-    drawn: Counter[DecoyEntry], weights: Mapping[DecoyEntry, float]
-) -> None:
-    """Each entry's share of the draws within three standard deviations."""
-
-    total = drawn.total()
-    assert total > 30, drawn
-    assert set(drawn) == set(weights), drawn
-    for entry, weight in weights.items():
-        expected = weight / sum(weights.values())
-        spread = 3 * (expected * (1 - expected) / total) ** 0.5
-        assert abs(drawn[entry] / total - expected) < spread, (entry, drawn)
-
-
 def test_decoys_follow_the_mixs_weights_over_seeds() -> None:
     updates: Counter[DecoyEntry] = Counter()
     inits: Counter[DecoyEntry] = Counter()
@@ -278,12 +281,12 @@ def test_decoys_follow_the_mixs_weights_over_seeds() -> None:
             inits.update(_drawn(outcome, SlotKind.INIT))
 
     mix = DECOY_PACK.decoy_mix
-    _assert_shares(updates, {entry: mix[entry] for entry in UPDATE_ENTRIES})
+    assert_shares(updates, {entry: mix[entry] for entry in UPDATE_ENTRIES})
     # A fresh holder's two INITs don't fit the last slot, so its draws are
     # left out; the one-slot entries keep their weights among themselves.
     fresh = RecipeName.LURE_FRESH_HOLDER
     assert inits.pop(fresh)
-    _assert_shares(
+    assert_shares(
         inits,
         {
             entry: mix[entry]

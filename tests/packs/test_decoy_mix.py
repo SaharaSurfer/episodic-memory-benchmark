@@ -18,11 +18,13 @@ from mbench.packs.loader import load
 from mbench.packs.spec import SingleInit, Then
 from tests.packs.base.behaviour import (
     BEHAVIOUR,
+    CONFLICT_WEIGHT,
     DECOY_WEIGHTS,
     INSTALL,
     INSTALL_AND_ATTACH,
     INSTALL_AND_REFOCUS,
     SYNTHETIC_PACK,
+    with_conflict_weight,
     with_decoy_weights,
     without_intent,
 )
@@ -51,9 +53,10 @@ def _without(name: str) -> dict[str, float]:
 def test_the_synthetic_pack_derives_its_mix_and_takes_its_weights() -> None:
     loaded = load(SYNTHETIC_PACK)
 
-    # Every recipe whose shape the pack enables, the double-disclosure ones
-    # aside, and the two INITs an intent runs alone. No far holder: the
-    # camera isn't nameable, so no lure of it is ever checked.
+    # Every recipe whose shape the pack enables, the two INITs an intent
+    # runs alone, and the two double-disclosure decoys, which share their
+    # slots by the conflict weight. No far holder: the camera isn't
+    # nameable, so no lure of it is ever checked.
     assert loaded.decoy_mix == {
         RecipeName.TOP_UP: 1,
         RecipeName.LURE: 2,
@@ -61,7 +64,37 @@ def test_the_synthetic_pack_derives_its_mix_and_takes_its_weights() -> None:
         RecipeName.LURE_UPDATE: 4,
         SingleInit(INSTALL_TELESCOPE): 5,
         SingleInit(ATTACH_CAMERA): 6,
+        RecipeName.CONFLICT: CONFLICT_WEIGHT,
+        RecipeName.AGREEING_DECOY: 1 - CONFLICT_WEIGHT,
     }
+
+
+@pytest.mark.parametrize(
+    ("weight", "conflict", "agreeing"),
+    [
+        # No weight is a weight of 0: every double-disclosure decoy agrees.
+        pytest.param(None, 0, 1, id="none"),
+        pytest.param(0, 0, 1, id="0"),
+        pytest.param(0.25, 0.25, 0.75, id="a quarter"),
+        pytest.param(1, 1, 0, id="1"),
+    ],
+)
+def test_the_conflict_weight_splits_the_double_disclosure_draws(
+    weight: float | None, conflict: float, agreeing: float
+) -> None:
+    mix = load(with_conflict_weight(weight)).decoy_mix
+
+    assert mix[RecipeName.CONFLICT] == conflict
+    assert mix[RecipeName.AGREEING_DECOY] == agreeing
+
+
+@pytest.mark.parametrize("weight", [-0.5, 1.5, inf, nan])
+def test_a_conflict_weight_that_is_no_share_is_refused(weight: float) -> None:
+    error = load_error(with_conflict_weight(weight))
+
+    assert error.failures == (
+        Failure(Check.CONFLICT_WEIGHT_WELL_FORMED, ("conflict_weight",)),
+    )
 
 
 @pytest.mark.parametrize(
@@ -106,8 +139,10 @@ def test_an_unweighted_multi_step_recipe_is_refused_naming_it(
         pytest.param("POLISH_MIRROR", id="no such ActionType"),
         # A MUTATE is never a single INIT.
         pytest.param(REFOCUS_TELESCOPE, id="a MUTATE"),
-        # Double-disclosure slots draw by the conflict weight, not the mix.
+        # Double-disclosure slots draw by the conflict weight, not by a
+        # weight of their own.
         pytest.param(RecipeName.CONFLICT, id="the conflict"),
+        pytest.param(RecipeName.AGREEING_DECOY, id="the agreeing decoy"),
     ],
 )
 def test_a_weight_naming_no_entry_is_refused_naming_it(name: str) -> None:
@@ -213,4 +248,12 @@ def test_the_finance_pack_derives_its_single_inits() -> None:
     ],
 )
 def test_a_pack_with_no_weights_loads_with_an_empty_mix(pack: Pack) -> None:
+    assert load(pack).decoy_mix == {}
+
+
+def test_a_conflict_weight_alone_gives_no_mix() -> None:
+    # With no decoy weights, the pack weights no decoys at all: its
+    # double-disclosure slots are left empty like the others.
+    pack = with_conflict_weight(CONFLICT_WEIGHT, base=with_decoy_weights(None))
+
     assert load(pack).decoy_mix == {}

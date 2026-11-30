@@ -96,3 +96,9 @@ class DecoyFailure(StrEnum):
     # An entity it makes has an anchor in the near or same zone of the named
     # entity's, the holder's or a lookalike's.
     ANCHOR_TOO_CLOSE = auto()
+    # No far entity of the asked type took a conflict on the asked relation,
+    # so the decoy conflict tries any far pair that isn't a once relation.
+    FELL_TO_ANY_FAR_PAIR = auto()
+    # No far pair took the decoy conflict, so its slot holds an agreeing
+    # double disclosure.
+    FELL_BACK_TO_AGREEING = auto()

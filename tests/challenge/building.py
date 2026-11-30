@@ -1,3 +1,5 @@
+from collections import Counter
+from collections.abc import Mapping
 from dataclasses import replace
 from enum import Enum
 
@@ -31,7 +33,12 @@ from mbench.core.records.log import (
 )
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
 from mbench.core.step_groups import boundaries
-from mbench.packs.spec import LoadedMutateStep, LoadedOneOf, LoadedPack
+from mbench.packs.spec import (
+    DecoyEntry,
+    LoadedMutateStep,
+    LoadedOneOf,
+    LoadedPack,
+)
 from tests.benchmark_config import SMALL
 from tests.challenge.writer import (
     CONDITION_UNASKED,
@@ -173,6 +180,20 @@ def retries_at(
     return tuple(
         retry for retry in outcome.report.retries if retry.level is level
     )
+
+
+def assert_shares(
+    drawn: Counter[DecoyEntry], weights: Mapping[DecoyEntry, float]
+) -> None:
+    """Each entry's share of the draws within three standard deviations."""
+
+    total = drawn.total()
+    assert total > 30, drawn
+    assert set(drawn) == set(weights), drawn
+    for entry, weight in weights.items():
+        expected = weight / sum(weights.values())
+        spread = 3 * (expected * (1 - expected) / total) ** 0.5
+        assert abs(drawn[entry] / total - expected) < spread, (entry, drawn)
 
 
 def failed_edits(

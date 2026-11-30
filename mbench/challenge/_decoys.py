@@ -1,5 +1,6 @@
 import random
-from collections.abc import Iterable, Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from mbench.challenge._anchors import (
@@ -9,6 +10,7 @@ from mbench.challenge._anchors import (
     in_same_zone,
 )
 from mbench.challenge._avoid import held_later_per_relation
+from mbench.challenge._conflict import place_conflict
 from mbench.challenge._extensions import (
     place_extension,
     shuffled_points,
@@ -17,6 +19,7 @@ from mbench.challenge._extensions import (
 from mbench.challenge._lures import place_decoy_lure
 from mbench.challenge._merge import Injection, Slot, SlotKind
 from mbench.challenge._partial_log import (
+    ConflictStep,
     Decoy,
     PartialMergedLog,
     Refused,
@@ -24,6 +27,8 @@ from mbench.challenge._partial_log import (
 )
 from mbench.challenge._paths import Paths
 from mbench.challenge._recipes import (
+    AGREEING_DECOY,
+    CONFLICT,
     LURE,
     LURE_FAR_HOLDER,
     LURE_FRESH_HOLDER,
@@ -48,7 +53,7 @@ from mbench.core.records.log import (
     MutateEvent,
 )
 from mbench.core.records.seeds import fork_seed, fork_stream
-from mbench.core.regeneration_log import Level
+from mbench.core.regeneration_log import Level, Outcome
 from mbench.core.step_groups import boundaries
 from mbench.core.values.factory import FillRefusal
 from mbench.core.values.protocol import ValueClass
@@ -60,21 +65,40 @@ from mbench.packs.spec import (
     SingleInit,
 )
 
-# The recipes whose decoy forms fill update and INIT slots, by name.
+# The recipes whose decoy forms fill slots, by name.
 _RECIPES: Mapping[RecipeName, Recipe] = {
     recipe.name: recipe
     for recipe in (
         TOP_UP,
+        CONFLICT,
         LURE,
         LURE_FAR_HOLDER,
         LURE_FRESH_HOLDER,
         LURE_UPDATE,
+        AGREEING_DECOY,
     )
 }
 
 # Least flexible first: an INIT's forced tail may take update slots, which
-# the update decoys then leave it.
-_KINDS = (SlotKind.INIT, SlotKind.UPDATE)
+# the update decoys then leave it. A double disclosure comes last: a
+# conflict seals its pair, or its entity, which no later decoy could touch.
+_KINDS = (SlotKind.INIT, SlotKind.UPDATE, SlotKind.DOUBLE_DISCLOSURE)
+
+# Per step of a decoy conflict's ladder, the entry its slot is placed for.
+_LADDER = (
+    (ConflictStep.ASKED_RELATION, RecipeName.CONFLICT),
+    (ConflictStep.ANY_FAR_PAIR, RecipeName.CONFLICT),
+    (ConflictStep.AGREEING, RecipeName.AGREEING_DECOY),
+)
+
+# Why a decoy conflict climbs past a step, by the step it climbs to.
+_CLIMBED = {
+    ConflictStep.ANY_FAR_PAIR: DecoyFailure.FELL_TO_ANY_FAR_PAIR,
+    ConflictStep.AGREEING: DecoyFailure.FELL_BACK_TO_AGREEING,
+}
+
+# Whether a far binding may take a decoy.
+type Fits = Callable[[Candidate], bool]
 
 
 @dataclass(frozen=True)
@@ -131,21 +155,19 @@ def place_decoys(
                 break
 
             far = far or _far(partial, base, pack, target, numbers.decoy_radius)
-            placed = _place_decoy(
-                partial,
-                base,
-                pack,
-                far,
-                entry,
-                held,
-                numbers,
-                attempt_seed,
-                recorder,
-            )
+            placing = _Placing(base, pack, far, held, numbers, attempt_seed)
+            step: ConflictStep | None = None
+            if entry is RecipeName.CONFLICT:
+                step = _place_decoy_conflict(partial, placing, target, recorder)
+                placed = step is not None
+            else:
+                placed = _place_decoy(
+                    partial, placing, entry, _fitting(pack, entry), recorder
+                )
             # A decoy never fails its target: its slot is left empty.
             if not placed:
                 partial.leave_empty(kind)
-            drawn.append(Decoy(entry, kind, placed))
+            drawn.append(Decoy(entry, kind, placed, step))
 
     return tuple(drawn)
 
@@ -190,47 +212,131 @@ def _slots_taken(entry: DecoyEntry) -> int:
     return len(_RECIPES[entry].steps)
 
 
+@dataclass(frozen=True)
+class _Placing:
+    """What every decoy of one placement is placed with."""
+
+    base: Log
+    pack: LoadedPack
+    far: _Far
+    # Every value the held pair holds, which `Off` keeps a decoy off.
+    held: frozenset[ValueClass]
+    numbers: ChallengeNumbers
+    attempt_seed: int
+
+
+def _place_decoy_conflict(
+    partial: PartialMergedLog,
+    placing: _Placing,
+    target: Candidate,
+    recorder: Recorder,
+) -> ConflictStep | None:
+    """The conflict's decoy form kept down its ladder: the step; or None."""
+
+    # The asked type on the asked relation first, so a conflict there says
+    # nothing of the entity asked; then any far pair a conflict may take;
+    # then, so the slots still sum to A, an agreeing double disclosure.
+    # Each step tries the config's far bindings; a conflict's second step
+    # none its first tried, while a pair no conflict took may still agree.
+    holder = target.holder
+    asked = (holder.type, holder.relation)
+    pack = placing.pack
+    fits: Mapping[ConflictStep, Fits] = {
+        ConflictStep.ASKED_RELATION: lambda binding: (
+            _contestable(binding)
+            and (binding.holder.type, binding.holder.relation) == asked
+        ),
+        ConflictStep.ANY_FAR_PAIR: _contestable,
+        ConflictStep.AGREEING: _fitting(pack, RecipeName.AGREEING_DECOY),
+    }
+    # Per entry, the bindings its steps tried.
+    tried: dict[DecoyEntry, set[Candidate]] = defaultdict(set)
+
+    for step, entry in _LADDER:
+        placed = _place_decoy(
+            partial, placing, entry, fits[step], recorder, tried[entry], step
+        )
+        climbed = _CLIMBED.get(step)
+        if climbed is not None:
+            recorder.retried(
+                Level.BINDING,
+                climbed,
+                Outcome.SUCCEEDED if placed else Outcome.FAILED,
+                # Another pair, or recipe, changes the injection.
+                changes_content=True,
+            )
+        if placed:
+            return step
+
+    return None
+
+
+def _contestable(binding: Candidate) -> bool:
+    """Whether a conflict may take the binding: a pair that isn't once."""
+
+    # A conflict is never on a once relation: no MUTATE writes it.
+    # Any such far pair, asked or not: a double disclosure is haystack.
+    return not binding.path and binding.holder.writable
+
+
+def _agreeable(pack: LoadedPack, binding: Candidate) -> bool:
+    """Whether an agreeing double disclosure may take the binding."""
+
+    holder = binding.holder
+
+    # It names the fresh value it writes, which a status action fixes, so
+    # it is never on a status.
+    return (
+        _contestable(binding)
+        and holder.relation != pack.entity_types[holder.type].status
+    )
+
+
 def _place_decoy(
     partial: PartialMergedLog,
-    base: Log,
-    pack: LoadedPack,
-    far: _Far,
+    placing: _Placing,
     entry: DecoyEntry,
-    held: frozenset[ValueClass],
-    numbers: ChallengeNumbers,
-    attempt_seed: int,
+    fits: Fits,
     recorder: Recorder,
+    tried: set[Candidate] | None = None,
+    step: ConflictStep | None = None,
 ) -> bool:
     """The entry kept on one of its far bindings; False if none took it."""
 
+    # `tried` holds the bindings tried before, which a ladder step shares
+    # with the steps after it; each step's draws are its own.
     kind = _kind(entry)
     failed: list[DecoyFailure] = []
     # Each binding replaces one that failed, so none is drawn twice.
-    tried: set[Candidate] = set()
+    tried = set() if tried is None else tried
 
-    for attempt in range(numbers.decoy_bindings):
+    for attempt in range(placing.numbers.decoy_bindings):
         # Each binding draws anew, keyed by the slot it would fill.
         slot = partial.next_slot(kind)
-        seed = fork_seed(attempt_seed, "decoy", slot.kind.value, slot.index)
+        seed = fork_seed(
+            placing.attempt_seed, "decoy", slot.kind.value, slot.index
+        )
+        seed = seed if step is None else fork_seed(seed, "ladder", step.value)
         seed = seed if attempt == 0 else fork_seed(seed, "binding", attempt)
         stream = fork_stream(seed, "far binding")
 
         trial = partial.trial()
-        outcome = _placed_on_far_binding(
-            trial,
-            base,
-            pack,
-            far,
-            entry,
-            held,
-            numbers,
-            seed,
-            recorder,
-            stream,
-            tried,
+        # A single INIT binds its roles itself, so it draws no binding.
+        binding = (
+            None
+            if isinstance(entry, SingleInit)
+            else _drawn_binding(placing.far, fits, stream, tried)
         )
+        if binding is None and not isinstance(entry, SingleInit):
+            outcome: DecoyFailure | None = DecoyFailure.NO_FAR_BINDING
+        else:
+            if binding is not None:
+                tried.add(binding)
+            outcome = _placed_on_far_binding(
+                trial, placing, entry, binding, seed, recorder
+            )
         if outcome is None:
-            outcome = _why_not_far(trial, partial, pack, far)
+            outcome = _why_not_far(trial, partial, placing.pack, placing.far)
         if outcome is not None:
             if outcome is DecoyFailure.ANCHOR_TOO_CLOSE:
                 recorder.placement_refused(PlacementRefusal.ANCHOR_TOO_CLOSE)
@@ -248,28 +354,51 @@ def _place_decoy(
 
 def _placed_on_far_binding(
     trial: PartialMergedLog,
-    base: Log,
-    pack: LoadedPack,
-    far: _Far,
+    placing: _Placing,
     entry: DecoyEntry,
-    held: frozenset[ValueClass],
-    numbers: ChallengeNumbers,
+    binding: Candidate | None,
     seed: int,
     recorder: Recorder,
-    stream: random.Random,
-    tried: set[Candidate],
 ) -> DecoyFailure | None:
-    """The entry placed on the trial on a far binding drawn; why not, if not."""
+    """The entry placed on the trial on the far binding; why not, if not."""
 
-    # `tried` holds the bindings drawn before, which this adds its own to.
+    base, pack, held = placing.base, placing.pack, placing.held
 
     if isinstance(entry, SingleInit):
-        return _placed_alone(trial, base, pack, far, entry, seed, recorder)
+        return _placed_alone(
+            trial, base, pack, placing.far, entry, seed, recorder
+        )
+    assert binding is not None
 
-    binding = _drawn_binding(far, pack, entry, stream, tried)
-    if binding is None:
-        return DecoyFailure.NO_FAR_BINDING
-    tried.add(binding)
+    if entry is RecipeName.CONFLICT:
+        # `Fresh`: both values off every earlier version on the pair.
+        contested = place_conflict(
+            trial,
+            base,
+            pack,
+            binding,
+            _values(trial, pack, binding),
+            trial.next_slot(SlotKind.DOUBLE_DISCLOSURE),
+            seed,
+            recorder,
+        )
+        return DecoyFailure.UNPLACED if contested is None else None
+
+    if entry is RecipeName.AGREEING_DECOY:
+        # Any two sources the pack declares, whatever their authority: the
+        # one value they both state already says it is no conflict.
+        value = place_extension(
+            trial,
+            base,
+            pack,
+            top_up_pair(trial, base, binding),
+            _values(trial, pack, binding),
+            trial.next_slot(SlotKind.DOUBLE_DISCLOSURE),
+            seed,
+            recorder,
+            agreeing=_two_sources(pack),
+        )
+        return DecoyFailure.UNPLACED if value is None else None
 
     if entry in (RecipeName.TOP_UP, RecipeName.LURE_UPDATE):
         pair = top_up_pair(trial, base, binding)
@@ -291,25 +420,44 @@ def _placed_on_far_binding(
         return DecoyFailure.UNPLACED if value is None else None
 
     end = place_decoy_lure(
-        trial, base, pack, binding, entry, held, numbers, seed, recorder, 0
+        trial,
+        base,
+        pack,
+        binding,
+        entry,
+        held,
+        placing.numbers,
+        seed,
+        recorder,
+        0,
     )
 
     return DecoyFailure.UNPLACED if end is None else None
 
 
+def _two_sources(pack: LoadedPack) -> list[tuple[str, str]]:
+    """Every ordered pair of two sources the pack declares, in a fixed order."""
+
+    return [
+        (first, second)
+        for first in pack.sources
+        for second in pack.sources
+        if first != second
+    ]
+
+
 def _drawn_binding(
     far: _Far,
-    pack: LoadedPack,
-    recipe: RecipeName,
+    fits: Fits,
     stream: random.Random,
     tried: set[Candidate],
 ) -> Candidate | None:
-    """A far entity drawn uniformly, then the recipe's pair on it; or None."""
+    """A far entity drawn uniformly, then a pair on it that fits; or None."""
 
     fitting = [
         binding
         for binding in far.bindings
-        if binding not in tried and _fits(pack, recipe, binding)
+        if binding not in tried and fits(binding)
     ]
     entities = list(dict.fromkeys(binding.named for binding in fitting))
     if not entities:
@@ -320,6 +468,17 @@ def _drawn_binding(
     return stream.choice(
         [binding for binding in fitting if binding.named == entity]
     )
+
+
+def _fitting(pack: LoadedPack, entry: DecoyEntry) -> Fits:
+    """The test of a far binding the entry's decoy may take."""
+
+    if isinstance(entry, SingleInit):
+        return lambda _: False
+    if entry is RecipeName.AGREEING_DECOY:
+        return lambda binding: _agreeable(pack, binding)
+
+    return lambda binding: _fits(pack, entry, binding)
 
 
 def _fits(pack: LoadedPack, recipe: RecipeName, binding: Candidate) -> bool:

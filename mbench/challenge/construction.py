@@ -15,6 +15,7 @@ from mbench.challenge._merge import Origin as Origin
 from mbench.challenge._merge import Slot as Slot
 from mbench.challenge._merge import SlotKind as SlotKind
 from mbench.challenge._merge import SlotPoint as SlotPoint
+from mbench.challenge._partial_log import ConflictStep as ConflictStep
 from mbench.challenge._partial_log import Decoy as Decoy
 from mbench.challenge._partial_log import Placed
 from mbench.challenge._paths import Hop as Hop
@@ -49,7 +50,10 @@ from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig
 from mbench.core.folds.graph import Graph, ValueNode, fold_trace
 from mbench.core.recipes import RecipeName as RecipeName
-from mbench.core.records.commands import MutateCommand
+from mbench.core.records.commands import (
+    AgreeingDoubleDisclosureCommand,
+    MutateCommand,
+)
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import InitEvent, IntentStep, Log
@@ -324,10 +328,14 @@ def _unfinished_arcs(
 
     # A MUTATE recipe carries no forced tail, which would write the pair
     # again, so an arc with steps after the one mirrored stays unfinished.
+    # An agreeing double disclosure is one MUTATE, stated twice.
     return tuple(
         step
         for injection in injections
-        if isinstance(injection.accepted.command, MutateCommand)
+        if isinstance(
+            injection.accepted.command,
+            MutateCommand | AgreeingDoubleDisclosureCommand,
+        )
         and (step := injection.accepted.intent_step) is not None
         and step.step < len(pack.intents[step.intent].steps) - 1
     )

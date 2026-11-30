@@ -575,6 +575,10 @@ class Behaviour:
     # a single INIT by its ActionType's name. An entry left out weighs 0.
     # None loads an empty mix.
     decoy_weights: Mapping[str, float] | None = None
+    # The share of the double-disclosure decoy slots that draw a conflict's
+    # decoy form, between 0 and 1; the rest draw an agreeing double
+    # disclosure. None weighs 0. Read only beside decoy weights.
+    conflict_weight: float | None = None
 
     def __post_init__(self) -> None:
         """Hold the live-cap ranges and decoy weights read-only."""
@@ -618,3 +622,12 @@ class Pack:
         """The pack's decoy weights, none with no behaviour or no weights."""
 
         return None if self.behaviour is None else self.behaviour.decoy_weights
+
+    @property
+    def conflict_weight(self) -> float | None:
+        """The pack's conflict weight, none with no behaviour or no weight."""
+
+        if self.behaviour is None:
+            return None
+
+        return self.behaviour.conflict_weight
