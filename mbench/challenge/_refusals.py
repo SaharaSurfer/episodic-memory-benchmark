@@ -37,7 +37,8 @@ class TargetFailure(StrEnum):
     # The target's placement failed on its last restart too.
     NO_RESTART_LEFT = auto()
     # Under absent, every near edit of the named entity's anchor names an
-    # entity or has a lookalike that is no counted lure.
+    # entity or has a lookalike that is no counted lure, on G_noisy: one was
+    # legal on G_base, or the filter would have refused the candidate.
     NO_LEGAL_PERTURBATION = auto()
     # Under dated mode, no form of the cue picks out exactly the session of
     # the version asked.

@@ -6,6 +6,7 @@ from mbench.challenge.construction import (
     Challenge,
     Edit,
     FalseAnchorRelation,
+    FilterReason,
     LureRelation,
     NoCandidateLeft,
     TargetFailure,
@@ -15,7 +16,7 @@ from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.core.folds.graph import Graph
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
-from mbench.core.regeneration_log import Level, Outcome, Retry
+from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack
 from tests.challenge.building import (
@@ -24,6 +25,7 @@ from tests.challenge.building import (
     SEEDS,
     TWO_VERSIONS,
     built,
+    refused,
 )
 from tests.challenge.writer import (
     LOOKALIKE_MAGNIFICATION_ASKED,
@@ -97,6 +99,41 @@ def _target_retries(outcome: Challenge | NoCandidateLeft) -> list[Retry]:
     return [
         retry for retry in outcome.report.retries if retry.level is Level.TARGET
     ]
+
+
+def _failed_perturbations(
+    outcome: Challenge | NoCandidateLeft,
+) -> list[Retry]:
+    """The target-level retries of an anchor left no legal edit, in order."""
+
+    return [
+        retry
+        for retry in _target_retries(outcome)
+        if retry.reason is TargetFailure.NO_LEGAL_PERTURBATION
+    ]
+
+
+def _perturbation_failed() -> Retry:
+    """The record of a target given up for want of a legal edit."""
+
+    return Retry(
+        Stage.CHALLENGE_CONSTRUCTION,
+        Level.TARGET,
+        TargetFailure.NO_LEGAL_PERTURBATION,
+        Outcome.FAILED,
+        changes_content=True,
+    )
+
+
+def _asked_refusals(
+    outcome: Challenge | NoCandidateLeft,
+) -> dict[FilterReason, int]:
+    """The filter's refusals of the asked relation: all but `not_askable`."""
+
+    refusals = refused(outcome.report)
+    refusals.pop(FilterReason.NOT_ASKABLE, None)
+
+    return refusals
 
 
 def _room_for_a_top_up() -> Log:
@@ -188,7 +225,7 @@ def test_an_edit_whose_near_zone_holds_an_uncounted_telescope_is_not_used() -> (
         assert _asked_mount(challenge) == WIDE_C1
 
 
-def test_a_crowded_anchor_fails_and_the_next_candidate_is_drawn() -> None:
+def test_a_crowded_anchor_is_refused_by_the_filter_and_never_built() -> None:
     # A1, A2 and B1 crowd each other: every edit of one is held, or near a
     # telescope that is no lure of it. D9's edit, D8, is near nothing.
     base, (*_, far) = _telescopes(
@@ -198,7 +235,6 @@ def test_a_crowded_anchor_fails_and_the_next_candidate_is_drawn() -> None:
         (WIDE_B1, LOW),
         (WIDE_D9, LOW),
     )
-    crowded_first = []
 
     for task_seed in range(SEEDS):
         challenge = built(
@@ -207,34 +243,75 @@ def test_a_crowded_anchor_fails_and_the_next_candidate_is_drawn() -> None:
 
         assert _source_lure(challenge) == far
         assert _asked_mount(challenge) == WIDE_D8
-        retries = _target_retries(challenge)
-        assert {retry.reason for retry in retries} <= {
-            TargetFailure.NO_LEGAL_PERTURBATION
+        assert _asked_refusals(challenge) == {
+            FilterReason.NO_LEGAL_NEAR_EDIT: 3
         }
-        assert all(retry.changes_content for retry in retries)
-        # Each candidate given up is retried by the next one drawn, and only
-        # the last of them is built.
-        assert [retry.outcome for retry in retries] == [Outcome.FAILED] * (
-            len(retries) - 1
-        ) + [Outcome.SUCCEEDED] * bool(retries)
-        crowded_first.append(bool(retries))
-
-    assert any(crowded_first)
+        assert _failed_perturbations(challenge) == []
 
 
-def test_no_candidate_is_left_where_no_mount_code_has_a_lookalike() -> None:
+def test_no_candidate_is_kept_where_no_mount_code_has_a_lookalike() -> None:
     base, _ = magnification_backbone()
 
     outcome = construct_challenge(base, PACK, CONFIG, ABSENT, 0)
 
     assert isinstance(outcome, NoCandidateLeft)
-    retries = _target_retries(outcome)
-    assert retries
-    assert all(
-        retry.reason is TargetFailure.NO_LEGAL_PERTURBATION
-        and retry.outcome is Outcome.FAILED
-        for retry in retries
+    refusals = refused(outcome.report)
+    assert FilterReason.NO_LEGAL_NEAR_EDIT in refusals, refusals
+    assert sum(refusals.values()) == outcome.report.candidates
+    assert _failed_perturbations(outcome) == []
+
+
+def test_a_backbone_lure_near_the_only_free_edit_leaves_it_legal() -> None:
+    # A1's edits are A2, B1 and C1: B1 is taken, A2 is near B2, which is no
+    # lookalike of A1, and C1 is near B1, A1's one lookalike. B1 holds
+    # another magnification, so it is A1's lure, and C1 is legal only
+    # because the lure is counted.
+    base, (scope, *_) = _telescopes(
+        WIDE_LOOKALIKE_PACK, (WIDE_A1, LOW), (WIDE_B1, HIGH), (WIDE_B2, LOW)
     )
+    one_lure = replace(ABSENT, lures=1)
+
+    for task_seed in range(SEEDS):
+        challenge = built(
+            base, one_lure, pack=WIDE_LOOKALIKE_PACK, task_seed=task_seed
+        )
+
+        assert _source_lure(challenge) == scope
+        assert _asked_mount(challenge) == WIDE_C1
+
+
+def test_an_anchor_with_a_legal_edit_only_on_the_base_still_fails_late() -> (
+    None
+):
+    # Only C1 of A1's edits is legal on the base, B2 being near the others;
+    # an injected lure of A1 made at C1 leaves it none on G_noisy.
+    base, (scope, _) = _telescopes(
+        WIDE_LOOKALIKE_PACK, (WIDE_A1, LOW), (WIDE_B2, LOW)
+    )
+    one_lure = replace(ABSENT, lures=1)
+    failed = 0
+
+    for task_seed in range(SEEDS):
+        outcome = construct_challenge(
+            base, WIDE_LOOKALIKE_PACK, CONFIG, one_lure, task_seed
+        )
+
+        # B2's edits, A2 and B1, are both near A1, which is no lure of it.
+        assert _asked_refusals(outcome) == {FilterReason.NO_LEGAL_NEAR_EDIT: 1}
+        failures = _failed_perturbations(outcome)
+
+        # A1 is the one candidate kept, so with its edit gone none is left.
+        if failures:
+            assert isinstance(outcome, NoCandidateLeft), outcome
+            assert failures == [_perturbation_failed()]
+            failed += 1
+        else:
+            assert isinstance(outcome, Challenge), outcome
+            assert _source_lure(outcome) == scope
+            assert _asked_mount(outcome) == WIDE_C1
+
+    # A lure is made at C1 on some draws, and elsewhere on others.
+    assert 0 < failed < SEEDS
 
 
 def test_the_key_records_the_source_lure_and_each_lures_relation() -> None:

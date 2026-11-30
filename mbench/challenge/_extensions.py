@@ -227,6 +227,15 @@ def _placed(
     for point in shuffled_points(
         extending.base, extending.pack, sessions, streams.sampler
     ):
+        # The READ window, read off the base before the factory fills the
+        # step, so its count doesn't rest on whether the fill fails. The
+        # step follows the pair's last write, so no write comes between it
+        # and a later READ of the pair, whose value it would replace.
+        if any(point < read for read in pair.reads):
+            recorder.placement_refused(PlacementRefusal.READ_WINDOW)
+            refused.append(PlacementRefusal.READ_WINDOW)
+            continue
+
         # A step is a dry run of its own, so each point opens its own.
         run = extending.partial.dry_run()
         value = _drawn_value(extending, step, run, point)
@@ -235,15 +244,6 @@ def _placed(
         if isinstance(value, PlacementRefusal):
             recorder.placement_refused(value)
             refused.append(value)
-            continue
-
-        # The READ window, read off the base after the step's own
-        # constraints. The step follows the pair's last write, so no write
-        # comes between it and a later READ of the pair, whose value it
-        # would replace.
-        if any(point < read for read in pair.reads):
-            recorder.placement_refused(PlacementRefusal.READ_WINDOW)
-            refused.append(PlacementRefusal.READ_WINDOW)
             continue
 
         outcome = run.step(

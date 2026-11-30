@@ -1,3 +1,5 @@
+import pytest
+
 from mbench.challenge.construction import (
     PlacementRefusal,
     ReadWindows,
@@ -5,17 +7,19 @@ from mbench.challenge.construction import (
     construct_challenge,
 )
 from mbench.core.records.log import Log
-from mbench.core.step_groups import record_seqs
+from mbench.core.step_groups import boundaries, record_seqs
 from tests.challenge.building import (
     CONFIG,
+    FOUR_VERSIONS,
+    NO_RESTARTS,
     SEEDS,
     TWO_VERSIONS,
     top_up_points,
     two_versions_over_seeds,
 )
-from tests.challenge.writer import CONDITION_UNASKED, Writer
+from tests.challenge.writer import CONDITION_UNASKED, PACK, Writer
 from tests.packs.base.pack import MAGNIFICATION
-from tests.packs.base.values import HIGH, LOW, REFLEX, SOUTH
+from tests.packs.base.values import EXTREME, HIGH, LOW, REFLEX, SOUTH
 
 
 def _after_each(base: Log) -> list[SlotPoint]:
@@ -124,3 +128,46 @@ def test_the_report_holds_every_tried_candidates_reads_in_draw_order() -> None:
     # other builds; drawn second, it is never tried. The pairs the filter
     # refuses, every other relation, are never tried at all.
     assert orders == {(failed, built), (built,)}
+
+
+def _no_value_left(*, read: bool) -> Log:
+    """A telescope holding every magnification, its window maybe read after."""
+
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.refocus(scope, 2, HIGH)
+    # Every magnification is on the pair, so no top-up has a value left.
+    writer.refocus(scope, 3, EXTREME)
+    # Neither writes on it, so the window counts from the last refocus.
+    writer.attach(scope, 4)
+    writer.attach(scope, 5, model=REFLEX)
+    # After the window's last session, so it holds every point of it.
+    if read:
+        writer.read(scope, 6)
+
+    return writer.log
+
+
+@pytest.mark.parametrize(
+    ("read", "reason"),
+    [
+        (False, PlacementRefusal.EXCLUSION_LIST_EMPTY),
+        (True, PlacementRefusal.READ_WINDOW),
+    ],
+    ids=["fill-alone", "read-first"],
+)
+def test_a_point_in_a_read_window_is_refused_there_before_any_fill(
+    read: bool, reason: PlacementRefusal
+) -> None:
+    # With no READ the fill refuses each point, so with one the READ
+    # refuses it first.
+    base = _no_value_left(read=read)
+    groups = boundaries(base, PACK)
+    points = len(groups[4]) + len(groups[5])
+
+    for seed in range(SEEDS):
+        outcome = construct_challenge(
+            base, CONDITION_UNASKED, NO_RESTARTS, FOUR_VERSIONS, seed
+        )
+
+        assert outcome.report.placement_refusals == {reason: points}, seed

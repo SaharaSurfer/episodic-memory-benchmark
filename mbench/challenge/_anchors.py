@@ -107,6 +107,41 @@ def _zones(mine: AnchorValues, theirs: AnchorValues) -> list[Zone] | None:
     ]
 
 
+def legal_false_anchor(
+    false_anchor: AnchorValues,
+    of_type: Anchors,
+    named: NodeId,
+    counted: frozenset[NodeId],
+) -> bool:
+    """Whether the anchor names no entity and has no uncounted lookalike."""
+
+    # The counted are the lures the cell counts, the only entities besides
+    # the named one that the anchor may be near.
+    return all(
+        not in_same_zone(false_anchor, theirs)
+        and (
+            entity == named
+            or entity in counted
+            or not in_near_zone(false_anchor, theirs)
+        )
+        for entity, theirs in of_type.items()
+    )
+
+
+def some_near_edit_legal(
+    named: NodeId, of_type: Anchors, counted: frozenset[NodeId]
+) -> bool:
+    """Whether some near edit of the named entity's anchor is legal."""
+
+    # Asks whether any is, not which, so it draws nothing.
+    anchor = of_type[named]
+
+    return any(
+        legal_false_anchor(edited(anchor, edit), of_type, named, counted)
+        for edit in _every_near_edit(anchor)
+    )
+
+
 def near_edits(anchor: AnchorValues, rng: random.Random) -> Iterator[Edit]:
     """Every near edit of the anchor, in a seeded order."""
 
@@ -116,13 +151,26 @@ def near_edits(anchor: AnchorValues, rng: random.Random) -> Iterator[Edit]:
     rng.shuffle(parts)
 
     for part in parts:
-        values = list(cast(ZonedValueClass, anchor[part]).near())
-        rng.shuffle(values)
-        for value in values:
-            yield Edit(part, value)
+        edits = list(_edits_of(anchor, part))
+        rng.shuffle(edits)
+        yield from edits
 
 
 def edited(anchor: AnchorValues, edit: Edit) -> AnchorValues:
     """The anchor with the edit's part set to its value."""
 
     return {**anchor, edit.part: edit.value}
+
+
+def _every_near_edit(anchor: AnchorValues) -> Iterator[Edit]:
+    """Every near edit of the anchor, part by part."""
+
+    for part in anchor:
+        yield from _edits_of(anchor, part)
+
+
+def _edits_of(anchor: AnchorValues, part: str) -> Iterator[Edit]:
+    """Every near edit of the anchor's part, in its value class's order."""
+
+    for value in cast(ZonedValueClass, anchor[part]).near():
+        yield Edit(part, value)

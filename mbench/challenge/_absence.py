@@ -3,13 +3,12 @@ from dataclasses import dataclass
 from enum import StrEnum, auto
 
 from mbench.challenge._anchors import (
-    Anchors,
     AnchorValues,
     Edit,
     anchors,
     edited,
     in_near_zone,
-    in_same_zone,
+    legal_false_anchor,
     near_edits,
     parts_apart,
 )
@@ -67,7 +66,7 @@ def absence(
 
     for edit in near_edits(named, rng):
         false_anchor = edited(named, edit)
-        if _legal(false_anchor, of_type, target.named, counted):
+        if legal_false_anchor(false_anchor, of_type, target.named, counted):
             relations = tuple(
                 LureRelation(lure, _relation(false_anchor, of_type[lure]))
                 for lure in of_type
@@ -76,25 +75,6 @@ def absence(
             return Absence(target.named, edit, relations)
 
     return None
-
-
-def _legal(
-    false_anchor: AnchorValues,
-    of_type: Anchors,
-    named: NodeId,
-    counted: frozenset[NodeId],
-) -> bool:
-    """Whether the anchor names no entity and has no uncounted lookalike."""
-
-    return all(
-        not in_same_zone(false_anchor, theirs)
-        and (
-            entity == named
-            or entity in counted
-            or not in_near_zone(false_anchor, theirs)
-        )
-        for entity, theirs in of_type.items()
-    )
 
 
 def _relation(

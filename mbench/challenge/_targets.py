@@ -5,7 +5,12 @@ from enum import StrEnum, auto
 from itertools import combinations
 from typing import TYPE_CHECKING, NamedTuple
 
-from mbench.challenge._anchors import anchors, near_entities
+from mbench.challenge._anchors import (
+    Anchors,
+    anchors,
+    near_entities,
+    some_near_edit_legal,
+)
 from mbench.challenge._merge import SlotPoint
 from mbench.challenge._paths import Hop, Paths
 from mbench.challenge._recipes import (
@@ -54,21 +59,26 @@ if TYPE_CHECKING:
 class FilterReason(StrEnum):
     """Why the feasibility filter refuses a candidate: its first failing row."""
 
+    # In the order the rows judge a candidate, which the report prints.
+
     NOT_ASKABLE = auto()
     NOT_NAMEABLE = auto()
     TOO_MANY_VERSIONS = auto()
     NO_ROOM_FOR_VERSIONS = auto()
     TOO_MANY_LURES = auto()
+    # The cell needs lures injected, and the pack enables no recipe that
+    # injects one for the candidate's binding type.
+    NO_LURE_RECIPE = auto()
     # The answer fixed by a gate on the path. No rule computes it yet, so it
     # refuses nothing, but it is counted like every other reason.
     GATE_FIXED = auto()
     NO_ROOM_FOR_CONFLICT = auto()
+    # Under absent, no near edit of the named entity's anchor is legal on
+    # G_base, where injection could only make one illegal.
+    NO_LEGAL_NEAR_EDIT = auto()
     GOLD_REPEATS_VERSION = auto()
     # A hop of the path reaches more than one entity, or none.
     PATH_FORKS = auto()
-    # The cell needs lures injected, and the pack enables no recipe that
-    # injects one for the candidate's binding type.
-    NO_LURE_RECIPE = auto()
 
 
 @dataclass(frozen=True)
@@ -162,6 +172,9 @@ class Candidate:
     # Whether the pack enables a recipe injecting a lure of the named entity
     # with the path.
     lures_injectable: bool = True
+    # Whether some near edit of the named entity's anchor is legal on
+    # G_base, its backbone lures the counted ones: what absent re-binds to.
+    legal_near_edit: bool = True
 
     @property
     def binding_type(self) -> BindingType:
@@ -189,6 +202,7 @@ def candidates(
     by_type = anchors(base, g_base, pack)
     paths = Paths(g_base)
     filters = _link_filters(base)
+    edits = _NearEdits(by_type)
 
     # The log's order is fixed before any draw, unlike the ids it allocated.
     for named, named_type in _created(base, pack):
@@ -222,6 +236,9 @@ def candidates(
                         lures_injectable=_lures_injectable(
                             pack, _binding_type(named_type, path, end_type)
                         ),
+                        legal_near_edit=edits.some_legal(
+                            named, named_type, lookalikes
+                        ),
                     )
                 )
 
@@ -254,6 +271,41 @@ def _lures_injectable(pack: LoadedPack, binding: BindingType) -> bool:
     return any(
         (recipe.name, binding) in pack.enabled_recipes for recipe in recipes
     )
+
+
+class _NearEdits:
+    """Whether some near edit of an anchor is legal, read once per lures."""
+
+    def __init__(self, by_type: Mapping[str, Anchors]) -> None:
+        """Read the anchors of G_base, per nameable type."""
+
+        self._by_type = by_type
+        self._legal: dict[tuple[NodeId, frozenset[NodeId]], bool] = {}
+
+    def some_legal(
+        self,
+        named: NodeId,
+        named_type: str,
+        lookalikes: Sequence[Lookalike],
+    ) -> bool:
+        """Whether some near edit is legal, the backbone lures counted."""
+
+        # An entity of a type no question names has no anchor to edit.
+        of_type = self._by_type.get(named_type, {})
+        if named not in of_type:
+            return False
+
+        # Base entities and their anchors stay in G_noisy, and a lookalike
+        # no lure here stays uncounted, so injection only makes edits
+        # illegal. Lures differ by path and relation, anchors don't.
+        counted = frozenset(
+            lookalike.entity for lookalike in lookalikes if lookalike.lure
+        )
+        key = (named, counted)
+        if key not in self._legal:
+            self._legal[key] = some_near_edit_legal(named, of_type, counted)
+
+        return self._legal[key]
 
 
 def _created(base: Log, pack: LoadedPack) -> Iterator[tuple[NodeId, str]]:
@@ -858,6 +910,22 @@ def _room_for_conflict(
     return None
 
 
+def _legal_near_edit(
+    candidate: Candidate,
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
+    asked: int,
+) -> FilterReason | None:
+    """Refuse, under absent, an anchor with no near edit legal on G_base."""
+
+    # Injection can only make an edit illegal, so one illegal here is
+    # illegal on G_noisy too; one legal here may still fail there.
+    if spec.status is Status.ABSENT and not candidate.legal_near_edit:
+        return FilterReason.NO_LEGAL_NEAR_EDIT
+
+    return None
+
+
 def _gold_fresh(
     candidate: Candidate,
     spec: ChallengeSpec,
@@ -912,6 +980,7 @@ type _Row = Callable[
 ]
 
 # In the order a candidate is judged: its reason is the first row it fails.
+# One per reason, in `FilterReason`'s order.
 _ROWS: tuple[_Row, ...] = (
     _askable,
     _nameable,
@@ -921,6 +990,7 @@ _ROWS: tuple[_Row, ...] = (
     _room_for_lures,
     _gate_fixed,
     _room_for_conflict,
+    _legal_near_edit,
     _gold_fresh,
     _single_valued,
 )
