@@ -1,4 +1,4 @@
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Never
 
@@ -29,8 +29,6 @@ from mbench.core.records.commands import (
     MutateCommand,
 )
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import Log
-from mbench.core.step_groups import boundaries
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import (
     LoadedMutateStep,
@@ -66,7 +64,7 @@ def top_up_pair(
     # sessions the top-ups take is not uniform, an early first leaving the
     # next more to draw from.
     holder = target.holder
-    last = partial.after_last_write(target)
+    last = partial.last_write((holder.entity, holder.relation))
 
     # A pair takes one write a session, and only a live entity is written.
     # The reserve counts live sessions only: a window or a READ that rules
@@ -87,9 +85,6 @@ class _Extending:
     """One extension of a pair being placed: what each point it tries reads."""
 
     partial: PartialMergedLog
-    # Per session of the base, the sequence numbers a new record may follow.
-    groups: Mapping[int, tuple[int, ...]]
-    pack: LoadedPack
     pair: Extended
     avoided: frozenset[ValueClass]
     slot: Slot
@@ -101,29 +96,28 @@ class _Extending:
 
 def place_extension(
     partial: PartialMergedLog,
-    base: Log,
-    pack: LoadedPack,
     pair: Extended,
     avoided: frozenset[ValueClass],
     slot: Slot,
-    task_seed: int,
     recorder: Recorder,
+    *,
+    streams: Streams | None = None,
     agreeing: Sequence[tuple[str, str]] | None = None,
 ) -> ValueClass | None:
     """One more version of the pair kept off the avoided: its value, or None."""
 
-    # Given the ordered pairs of sources it may cite, the version is an
+    # The slot's streams are the log's unless a decoy's binding draws its
+    # own. Given the ordered pairs of sources it may cite, the version is an
     # agreeing double disclosure: both sources of a pair drawn state it.
+    pack = partial.pack
     probe = partial.dry_run()
     extending = _Extending(
         partial,
-        boundaries(base, pack),
-        pack,
         pair,
         avoided,
         slot,
-        Streams(task_seed, slot, pack),
-        written_in(probe.merged().log, pair.entity),
+        partial.streams(slot) if streams is None else streams,
+        written_in(partial.merged().log, pair.entity),
         agreeing,
     )
     level = SessionLevel()
@@ -168,7 +162,7 @@ def place_extension(
 
         kept = level.walk(
             shuffled_points(
-                extending.groups, sessions, extending.streams.sampler
+                partial.boundaries, sessions, extending.streams.sampler
             ),
             partial.dry_run,
             _at(extending, mirrored),
@@ -273,13 +267,14 @@ def _drawn_value(
     # An injection lands mid-history, so besides what its recipe rules out
     # it avoids every identifier held after it: the registry at the point
     # sees only those before.
+    pack = extending.partial.pack
     later = held_later(
-        run.after(point), registry, extending.pack, pair.type, pair.relation
+        run.after(point), registry, pack, pair.type, pair.relation
     )
     avoided = extending.avoided | later
 
     # A status action writes the status it fixes.
-    action = extending.pack.action_types[step.action_type]
+    action = pack.action_types[step.action_type]
     assert isinstance(action, MutateAction)
     if action.fixes is not None:
         if action.fixes in avoided:
@@ -303,7 +298,7 @@ def _command(
     """The step's command writing the value at the point."""
 
     pair = extending.pair
-    action = extending.pack.action_types[step.action_type]
+    action = extending.partial.pack.action_types[step.action_type]
     assert isinstance(action, MutateAction)
 
     if extending.agreeing is None:

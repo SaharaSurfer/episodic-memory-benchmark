@@ -17,10 +17,10 @@ from mbench.challenge._merge import Slot as Slot
 from mbench.challenge._merge import SlotKind as SlotKind
 from mbench.challenge._merge import SlotPoint as SlotPoint
 from mbench.challenge._merge import made
-from mbench.challenge._partial_log import ConflictStep as ConflictStep
-from mbench.challenge._partial_log import Decoy as Decoy
-from mbench.challenge._partial_log import Placed
 from mbench.challenge._paths import Hop as Hop
+from mbench.challenge._placed import ConflictStep as ConflictStep
+from mbench.challenge._placed import Decoy as Decoy
+from mbench.challenge._placed import Placed
 from mbench.challenge._placement import place_injections
 from mbench.challenge._recorder import Built
 from mbench.challenge._recorder import ConstructionReport as ConstructionReport

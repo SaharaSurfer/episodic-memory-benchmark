@@ -52,7 +52,6 @@ from mbench.core.records.commands import InitCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
 from mbench.core.regeneration_log import Level, Outcome
-from mbench.core.step_groups import boundaries
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.shapes import Arc, arcs
 from mbench.packs.spec import InitAction, LoadedPack
@@ -63,8 +62,6 @@ class _Lure:
     """What every try of one lure reads: its target and its slot's draws."""
 
     partial: PartialMergedLog
-    base: Log
-    pack: LoadedPack
     target: Candidate
     held: frozenset[ValueClass]
     named: AnchorValues
@@ -76,48 +73,37 @@ class _Lure:
     keep_far: bool
     slot: Slot
     streams: Streams
-    recorder: Recorder
 
 
 def place_lure(
     partial: PartialMergedLog,
-    base: Log,
-    pack: LoadedPack,
     target: Candidate,
     held: frozenset[ValueClass],
     numbers: ChallengeNumbers,
-    task_seed: int,
     recorder: Recorder,
     build: int = 0,
 ) -> NodeId | None:
     """One more lure kept: the end of its path; None if none goes."""
 
-    lure = _lure(
-        partial,
-        base,
-        pack,
-        target,
-        held,
-        task_seed,
-        recorder,
-        build,
-        keep_far=True,
-    )
+    lure = _lure(partial, target, held, build=build, keep_far=True)
     if lure is None:
         return None
 
     # Preferred at hops 1 where the pack enables it; a holder that fails is
     # replaced, and with none left the lure takes a fresh one.
     on_far_holder = LURE_FAR_HOLDER.name, target.binding_type
-    if on_far_holder not in pack.enabled_recipes:
-        return _placed_on_near_edits(lure, numbers.near_edits)
+    if on_far_holder not in partial.pack.enabled_recipes:
+        return _placed_on_near_edits(lure, numbers.near_edits, recorder)
     end = _placed_on_far_holder(
-        lure, arcs(pack, *on_far_holder), numbers.far_holders
+        lure,
+        arcs(partial.pack, *on_far_holder),
+        numbers.far_holders,
+        recorder,
     )
     if end is not None:
         return end
 
-    end = _placed_on_near_edits(lure, numbers.near_edits)
+    end = _placed_on_near_edits(lure, numbers.near_edits, recorder)
     recorder.retried(
         Level.BINDING,
         FarHolderFailure.FELL_BACK_TO_FRESH_HOLDER,
@@ -131,62 +117,49 @@ def place_lure(
 
 def place_decoy_lure(
     partial: PartialMergedLog,
-    base: Log,
-    pack: LoadedPack,
     binding: Candidate,
     recipe: RecipeName,
     held: frozenset[ValueClass],
     numbers: ChallengeNumbers,
-    task_seed: int,
+    streams: Streams,
     recorder: Recorder,
-    build: int,
 ) -> NodeId | None:
     """A lookalike of the binding's named entity by the recipe; None if none."""
 
     # The binding is a far one, so the lookalike is a decoy: the recipe on
-    # it, with no fallback to another, and `held` the target's values it
-    # stays off.
+    # it, with no fallback to another, `held` the target's values it stays
+    # off, and `streams` its binding's draws for the slot it fills.
 
-    lure = _lure(
-        partial,
-        base,
-        pack,
-        binding,
-        held,
-        task_seed,
-        recorder,
-        build,
-        keep_far=False,
-    )
+    lure = _lure(partial, binding, held, streams=streams, keep_far=False)
     if lure is None:
         return None
 
     if recipe is RecipeName.LURE_FAR_HOLDER:
-        mirrorable = arcs(pack, recipe, binding.binding_type)
-        return _placed_on_far_holder(lure, mirrorable, numbers.far_holders)
+        mirrorable = arcs(partial.pack, recipe, binding.binding_type)
+        return _placed_on_far_holder(
+            lure, mirrorable, numbers.far_holders, recorder
+        )
 
     # At hops 0 `LURE`, at hops 1 `LURE_FRESH_HOLDER`.
     assert recipe is (LURE if not binding.path else LURE_FRESH_HOLDER).name
 
-    return _placed_on_near_edits(lure, numbers.near_edits)
+    return _placed_on_near_edits(lure, numbers.near_edits, recorder)
 
 
 def _lure(
     partial: PartialMergedLog,
-    base: Log,
-    pack: LoadedPack,
     target: Candidate,
     held: frozenset[ValueClass],
-    task_seed: int,
-    recorder: Recorder,
-    build: int,
     *,
     keep_far: bool,
+    streams: Streams | None = None,
+    build: int = 0,
 ) -> _Lure | None:
     """What every try of a lure of the target reads; None with no slot left."""
 
     # The lure's end holds none of the held values on the asked relation.
-    # Every recipe a lure may follow makes it in one INIT slot first.
+    # Every recipe a lure may follow makes it in one INIT slot first, and
+    # draws from the log's streams for it unless given a decoy's.
     recipes = (LURE, LURE_FAR_HOLDER, LURE_FRESH_HOLDER)
     assert all(
         step.transition is Transition.CREATE
@@ -198,34 +171,29 @@ def _lure(
         return None
 
     slot = partial.next_slot(kind)
-    placed = partial.placed()
-    so_far = placed.merged.log
-    graph = fold_trace(so_far.records, pack)
-    of_type = anchors(so_far, graph, pack)[target.named_type]
-    # Read anew for each lure, so a later one stays far from an earlier
-    # one's holder.
-    paths = on_paths(target, so_far, graph, pack, made(placed.injections))
+    of_type = partial.anchors()[target.named_type]
 
     return _Lure(
         partial,
-        base,
-        pack,
         target,
         held,
         of_type[target.named],
         of_type,
-        paths,
+        # Read anew for each lure, so a later one stays far from an earlier
+        # one's holder.
+        on_paths(target, partial),
         keep_far,
         slot,
-        Streams(task_seed, slot, pack, build),
-        recorder,
+        partial.streams(slot, build) if streams is None else streams,
     )
 
 
-def _placed_on_near_edits(lure: _Lure, most_edits: int) -> NodeId | None:
+def _placed_on_near_edits(
+    lure: _Lure, most_edits: int, recorder: Recorder
+) -> NodeId | None:
     """The lure made with its own end, `LURE` or `LURE_FRESH_HOLDER`."""
 
-    target, pack = lure.target, lure.pack
+    target, pack = lure.target, lure.partial.pack
     recipe = LURE if not target.path else LURE_FRESH_HOLDER
     # A binding type no intent has the recipe's shape for takes no lure.
     made_with_end = recipe.name, target.binding_type
@@ -242,20 +210,23 @@ def _placed_on_near_edits(lure: _Lure, most_edits: int) -> NodeId | None:
             failed.append(anchor)
             continue
 
-        end = _placed(lure, anchor, arc, {})
+        end = _placed(lure, anchor, arc, {}, recorder)
         if not isinstance(end, NearEditFailure):
-            retried(lure.recorder, Level.BINDING, failed, placed=True)
+            retried(recorder, Level.BINDING, failed, placed=True)
             return end
         failed.append(end)
 
     # No edit left to try, so the lure, and its target, fail.
-    retried(lure.recorder, Level.BINDING, failed, placed=False)
+    retried(recorder, Level.BINDING, failed, placed=False)
 
     return None
 
 
 def _placed_on_far_holder(
-    lure: _Lure, mirrorable: Sequence[Arc], most_holders: int
+    lure: _Lure,
+    mirrorable: Sequence[Arc],
+    most_holders: int,
+    recorder: Recorder,
 ) -> NodeId | None:
     """The lure linked to a far holder, `LURE_FAR_HOLDER`; None if none took."""
 
@@ -272,13 +243,13 @@ def _placed_on_far_holder(
         if anchor is None:
             continue
 
-        end = _placed(lure, anchor, arc, {arc.end: holder})
+        end = _placed(lure, anchor, arc, {arc.end: holder}, recorder)
         if not isinstance(end, NearEditFailure):
-            retried(lure.recorder, Level.BINDING, failed, placed=True)
+            retried(recorder, Level.BINDING, failed, placed=True)
             return end
         failed.append(_FAR_FAILURES[end])
 
-    retried(lure.recorder, Level.BINDING, failed, placed=False)
+    retried(recorder, Level.BINDING, failed, placed=False)
 
     return None
 
@@ -309,9 +280,12 @@ def _untaken(lure: _Lure, stream: random.Random) -> Iterator[Edit]:
 
     # An anchor part is written once, by the INIT, so an identifier held
     # anywhere in the history is held after any point.
-    so_far = lure.partial.placed().merged.log
+    partial = lure.partial
     taken = _identifiers_held(
-        so_far.accepted, lure.pack, lure.target.named_type, lure.named
+        partial.merged().log.accepted,
+        partial.pack,
+        lure.target.named_type,
+        lure.named,
     )
 
     return (
@@ -327,7 +301,7 @@ def _anchor(
     """The anchor the lure is given for the edit; why none, if none."""
 
     named = lure.named
-    action = lure.pack.action_types[arc.lure.action_type]
+    action = lure.partial.pack.action_types[arc.lure.action_type]
     assert isinstance(action, InitAction)
     # A value the INIT fixes is kept over the edit's. One it derives is
     # chosen by the type of the lure's end, the held entity's, and so is
@@ -356,12 +330,13 @@ def _placed(
     anchor: AnchorValues,
     arc: Arc,
     bound: Mapping[str, NodeId],
+    recorder: Recorder,
 ) -> NodeId | NearEditFailure:
     """The lure's end, the lure given the anchor, kept at the first point."""
 
     # A far holder is bound up front, so its role is filled before the
     # first step and its tail run.
-    groups = boundaries(lure.base, lure.pack)
+    groups = lure.partial.boundaries
     level = SessionLevel()
 
     # An INIT that names no entity needs nothing live, so any session will
@@ -369,11 +344,11 @@ def _placed(
     kept = level.walk(
         shuffled_points(groups, sorted(groups), lure.streams.sampler),
         lure.partial.dry_run,
-        lambda point, run: _tried(lure, anchor, arc, bound, groups, point, run),
+        lambda point, run: _tried(lure, anchor, arc, bound, point, run),
     )
     if isinstance(kept, Kept):
         lure.partial.keep(kept.run)
-    level.settle(lure.recorder, kept)
+    level.settle(recorder, kept)
 
     if isinstance(kept, Kept):
         return kept.value
@@ -387,13 +362,12 @@ def _tried(
     anchor: AnchorValues,
     arc: Arc,
     bound: Mapping[str, NodeId],
-    groups: Mapping[int, tuple[int, ...]],
     point: SlotPoint,
     run: DryRun,
 ) -> Tried[NodeId, NearEditFailure]:
     """The lure and its tail tried at the point: the lure's end, if kept."""
 
-    pack, streams, held = lure.pack, lure.streams, lure.held
+    pack, streams, held = lure.partial.pack, lure.streams, lure.held
     relation = lure.target.holder.relation
     step = arc.step
     # At hops 0 the first step makes the lure, which is its own end; at
@@ -442,7 +416,7 @@ def _tried(
         run,
         pack,
         pack.intents[mirrored.intent],
-        groups,
+        lure.partial.boundaries,
         (point, event.new_id),
         Off(arc.end, relation, held),
         streams.tail,
@@ -464,8 +438,7 @@ def _tried(
     # Any other entity it makes near a path would be a lookalike the cell
     # doesn't count: the factory draws it anew at the next point.
     if lure.keep_far and too_close(
-        tailed.run.merged().log,
-        pack,
+        _anchors_of(tailed.run.merged().log, pack),
         made(tailed.run.injections) - {lure_made},
         lure.paths.anchors,
     ):
@@ -477,19 +450,16 @@ def _tried(
 def _far_holders(lure: _Lure) -> list[NodeId]:
     """The backbone's entities a lure may link to as its far holder."""
 
-    target, pack = lure.target, lure.pack
-    holder = target.holder
-    so_far = lure.partial.placed().merged.log
-    graph = fold_trace(so_far.records, pack)
-    paths = Paths(graph)
+    partial, holder = lure.partial, lure.target.holder
+    paths = Paths(partial.graph())
     # A far holder is on no path, the named entity's nor a lookalike's, and
     # in no near or same zone of any of them of its type.
-    of_holder_type = anchors(so_far, graph, pack).get(holder.type, {})
+    of_holder_type = partial.anchors().get(holder.type, {})
     close = lure.paths.anchors.get(holder.type, ())
     found: list[NodeId] = []
 
     # The backbone's, by creation: the base's order is fixed before any draw.
-    for record in lure.base.records:
+    for record in partial.base.records:
         if not isinstance(record, InitEvent):
             continue
         entity = record.new_id
@@ -500,9 +470,7 @@ def _far_holders(lure: _Lure) -> list[NodeId]:
         if not far_from(of_holder_type.get(entity, {}), close):
             continue
         # A value the held pair holds, or none at all, would make no lure.
-        values = {
-            node.value for node in graph.update_chain((entity, holder.relation))
-        }
+        values = partial.values_on((entity, holder.relation))
         if not values or not values.isdisjoint(lure.held):
             continue
         found.append(entity)
@@ -523,3 +491,9 @@ def _identifiers_held(
         part: held_later(history, Registry(), pack, entity_type, part)
         for part in anchor
     }
+
+
+def _anchors_of(log: Log, pack: LoadedPack) -> Mapping[str, Anchors]:
+    """Per nameable type, each entity's anchor in a run's merged log."""
+
+    return anchors(log, fold_trace(log.records, pack), pack)

@@ -101,10 +101,13 @@ def _reads(monkeypatch: pytest.MonkeyPatch, base: Log) -> _Reads:
     def decoys(*_: object, **__: object) -> None:
         reads.decoy_runs += 1
 
-    # A lure's placement folds the partial merged log, which before any
-    # injection is placed holds the base's own records: a fold that stays.
+    # The partial merged log folds what it holds, which before any
+    # injection is kept is the base's own records: a fold that stays.
     _watched(
-        monkeypatch, fold_trace, fold, frozenset({"mbench.challenge._lures"})
+        monkeypatch,
+        fold_trace,
+        fold,
+        frozenset({"mbench.challenge._partial_log"}),
     )
     _watched(monkeypatch, candidates, listing)
     _watched(monkeypatch, place_decoys, decoys)

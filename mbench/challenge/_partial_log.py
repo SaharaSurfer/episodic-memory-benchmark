@@ -1,9 +1,9 @@
 import copy
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
-from enum import StrEnum, auto
+from dataclasses import dataclass, replace
 
+from mbench.challenge._anchors import Anchors, anchors
 from mbench.challenge._dates import datable
 from mbench.challenge._merge import (
     Injection,
@@ -15,8 +15,11 @@ from mbench.challenge._merge import (
     merged_after,
     merged_before,
 )
+from mbench.challenge._placed import Placed
 from mbench.challenge._refusals import PlacementRefusal
-from mbench.challenge._targets import Candidate, written_pairs
+from mbench.challenge._targets import chain_values, last_writes
+from mbench.challenge._tries import Streams
+from mbench.core.folds.graph import Graph, Pair, fold_trace
 from mbench.core.folds.registry import Registry, fold_world
 from mbench.core.legality.predicate import Refusal, decide
 from mbench.core.legality.replay import IllegalPosition, replay
@@ -28,46 +31,12 @@ from mbench.core.records.log import (
     InitEvent,
     IntentStep,
     Log,
+    written_pairs,
 )
 from mbench.core.records.seeds import fork_seed
+from mbench.core.step_groups import boundaries
+from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import DecoyEntry, LoadedPack
-
-
-class ConflictStep(StrEnum):
-    """The step of its binding ladder a decoy conflict was placed at."""
-
-    # A far entity of the asked type, on the asked relation.
-    ASKED_RELATION = auto()
-    # Any far pair that isn't a once relation.
-    ANY_FAR_PAIR = auto()
-    # No conflict: an agreeing double disclosure in its slot.
-    AGREEING = auto()
-
-
-@dataclass(frozen=True)
-class Decoy:
-    """A decoy drawn for a slot the cell left: its entry, and its fate."""
-
-    entry: DecoyEntry
-    kind: SlotKind
-    # False if no far binding took it, which left its slot empty.
-    placed: bool
-    # For a conflict's decoy form, the ladder step it was placed at; None
-    # for any other entry, or one left empty.
-    step: ConflictStep | None = None
-
-
-@dataclass(frozen=True)
-class Placed:
-    """The injections a target took, and the merged log they make."""
-
-    injections: tuple[Injection, ...]
-    merged: Merged
-    # Per kind, the slots left empty: decoys no far binding took, and
-    # slots no entry of the decoy mix fit.
-    empty: Mapping[SlotKind, int] = field(default_factory=dict)
-    # Every decoy drawn, in the order drawn.
-    decoys: tuple[Decoy, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -95,20 +64,42 @@ def refused_by_predicate(refusal: Refusal) -> Refused:
     )
 
 
+class _KeptCache:
+    """What the kept state answers, each read once: replaced on a keep."""
+
+    def __init__(self) -> None:
+        """Open with nothing read."""
+
+        # Every answer is immutable, so only a keep or an adopt, which
+        # change what is kept, can make one stale.
+        self.merged: Merged | None = None
+        self.graph: Graph | None = None
+        self.anchors: Mapping[str, Anchors] | None = None
+        # Per slot point, as a run with no steps yet sees it.
+        self.registries: dict[SlotPoint, Registry] = {}
+        self.after: dict[SlotPoint, tuple[AcceptedCommand, ...]] = {}
+
+
 class PartialMergedLog:
-    """The base log with the dry runs kept so far, and their ids."""
+    """The base log with the dry runs kept so far, and what they hold."""
 
     def __init__(
         self,
         base: Log,
         pack: LoadedPack,
-        task_seed: int,
+        attempt_seed: int,
         slots: Mapping[SlotKind, int],
     ) -> None:
         """Start from the base with nothing kept, and every slot free."""
 
         self._base = base
         self._pack = pack
+        # Every stream a placement on it draws from is forked from this.
+        self._attempt_seed = attempt_seed
+        # Per session of the base, the sequence numbers a new record may
+        # follow; per pair the base writes, the point after its last write.
+        self._boundaries = boundaries(base, pack)
+        self._last_writes = last_writes(base)
         # Per kind, the slots the budget holds.
         self._slots = dict(slots)
         self._kept: tuple[Injection, ...] = ()
@@ -116,23 +107,89 @@ class PartialMergedLog:
         self._runs_kept = 0
         self._highest_instance = _highest_instance(base)
         self._allocator = IdAllocator(
-            fork_seed(task_seed, "ids"), used=_allocated_ids(base)
+            fork_seed(attempt_seed, "ids"), used=_allocated_ids(base)
         )
+        self._cache = _KeptCache()
 
-    def after_last_write(self, target: Candidate) -> SlotPoint:
+    @property
+    def base(self) -> Log:
+        """The base log the injections are merged into."""
+
+        return self._base
+
+    @property
+    def pack(self) -> LoadedPack:
+        """The pack the base was written with."""
+
+        return self._pack
+
+    @property
+    def attempt_seed(self) -> int:
+        """The seed of the attempt the log is placed for."""
+
+        return self._attempt_seed
+
+    @property
+    def boundaries(self) -> Mapping[int, tuple[int, ...]]:
+        """Per session of the base, the sequence numbers a record may follow."""
+
+        return self._boundaries
+
+    def streams(self, slot: Slot, build: int = 0) -> Streams:
+        """The streams the slot draws from in this attempt, per build of it."""
+
+        return Streams(self._attempt_seed, slot, self._pack, build)
+
+    def merged(self) -> Merged:
+        """The base with the kept injections merged in."""
+
+        if self._cache.merged is None:
+            self._cache.merged = merge(self._base, self._kept)
+
+        return self._cache.merged
+
+    def graph(self) -> Graph:
+        """The kept merged log, folded."""
+
+        if self._cache.graph is None:
+            self._cache.graph = fold_trace(
+                self.merged().log.records, self._pack
+            )
+
+        return self._cache.graph
+
+    def anchors(self) -> Mapping[str, Anchors]:
+        """Per nameable type, each kept entity's anchor, by creation."""
+
+        if self._cache.anchors is None:
+            self._cache.anchors = anchors(
+                self.merged().log, self.graph(), self._pack
+            )
+
+        return self._cache.anchors
+
+    def values_on(self, pair: Pair) -> frozenset[ValueClass]:
+        """Every value the pair holds as kept, either side of a conflict."""
+
+        return chain_values(self.graph().update_chain(pair))
+
+    def last_write(self, pair: Pair) -> SlotPoint:
         """The slot point just after the last command writing the pair."""
-
-        holder = target.holder
-        pair = (holder.entity, holder.relation)
-        last = holder.last_write
 
         # A new injection at an injection's point goes after it, so that
         # point is the one just after its write.
-        for injection in self._kept:
-            if pair in written_pairs(injection.accepted):
-                last = max(last, injection.point)
+        written = [
+            injection.point
+            for injection in self._kept
+            if pair in written_pairs(injection.accepted)
+        ]
+        base = self._last_writes.get(pair)
+        if base is not None:
+            written.append(base)
+        # Asked only of a pair the base or a kept injection writes.
+        assert written, pair
 
-        return last
+        return max(written)
 
     def dry_run(self) -> "DryRun":
         """A recipe instance at slot points, on its own copy of the ids."""
@@ -155,12 +212,18 @@ class PartialMergedLog:
         self._kept += run._injections
         self._runs_kept += 1
         self._allocator = run._allocator
+        self._cache = _KeptCache()
 
     def trial(self) -> "PartialMergedLog":
         """A copy to place several recipes on, adopted back only whole."""
 
         # Nothing it holds is changed in place: keeping a run replaces it.
-        return copy.copy(self)
+        # Its cache is its own, so what it reads once it keeps more is
+        # never read here.
+        trial = copy.copy(self)
+        trial._cache = _KeptCache()
+
+        return trial
 
     def adopt(
         self, trial: "PartialMergedLog", decoy: DecoyEntry | None = None
@@ -185,6 +248,7 @@ class PartialMergedLog:
         )
         self._runs_kept = trial._runs_kept
         self._allocator = trial._allocator
+        self._cache = _KeptCache()
 
     def leave_empty(self, kind: SlotKind) -> None:
         """Leave the kind's next slot empty: no decoy took it."""
@@ -204,9 +268,7 @@ class PartialMergedLog:
     def placed(self) -> Placed:
         """The kept injections in placement order, and their merged log."""
 
-        return Placed(
-            self._kept, merge(self._base, self._kept), Counter(self._empty)
-        )
+        return Placed(self._kept, self.merged(), Counter(self._empty))
 
     def _next_instance(self) -> int:
         """The number the next kept run takes: above the base's and the kept."""
@@ -235,19 +297,35 @@ class PartialMergedLog:
     ) -> Registry:
         """The registry at the point, with the kept and the run's in place."""
 
-        before = merged_before(self._base, self._kept + run, point)
+        # Between two keeps, every point of every placement is asked again.
+        cached = self._cache.registries.get(point) if not run else None
+        if cached is not None:
+            return cached
 
-        return fold_world(
+        before = merged_before(self._base, self._kept + run, point)
+        registry = fold_world(
             (record for accepted in before for record in accepted.records),
             self._pack,
         )
+        if not run:
+            self._cache.registries[point] = registry
+
+        return registry
 
     def _after(
         self, run: tuple[Injection, ...], point: SlotPoint
     ) -> tuple[AcceptedCommand, ...]:
         """The merged commands after the point, kept and the run's in place."""
 
-        return merged_after(self._base, self._kept + run, point)
+        cached = self._cache.after.get(point) if not run else None
+        if cached is not None:
+            return cached
+
+        after = merged_after(self._base, self._kept + run, point)
+        if not run:
+            self._cache.after[point] = after
+
+        return after
 
     def _decide(
         self, command: Command, registry: Registry, allocator: IdAllocator

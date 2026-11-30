@@ -10,10 +10,8 @@ from mbench.challenge._extensions import (
 )
 from mbench.challenge._lures import place_lure
 from mbench.challenge._merge import Slot, SlotKind
-from mbench.challenge._partial_log import (
-    PartialMergedLog,
-    Placed,
-)
+from mbench.challenge._partial_log import PartialMergedLog
+from mbench.challenge._placed import Placed
 from mbench.challenge._recipes import (
     CONFLICT,
     LURE_UPDATE,
@@ -22,23 +20,14 @@ from mbench.challenge._recipes import (
 )
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import LureUpdateFailure
-from mbench.challenge._targets import (
-    Candidate,
-    base_touches,
-    written_pairs,
-)
+from mbench.challenge._targets import Candidate, base_touches
 from mbench.challenge._tries import retried
 from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
-from mbench.core.folds.graph import fold_trace
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import Log
 from mbench.core.records.seeds import fork_seed, fork_stream
 from mbench.core.regeneration_log import Level
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.spec import (
-    LoadedPack,
-)
 
 
 def place_injections(
@@ -52,7 +41,6 @@ def place_injections(
 ) -> Placed | None:
     """The cell's injections on the target, in order; None if one won't go."""
 
-    base, pack = backbone.log, backbone.pack
     # A first attempt draws as one never restarted; each restart draws
     # anew, every stream of it, or it would make what failed again.
     attempt_seed = (
@@ -60,8 +48,8 @@ def place_injections(
     )
 
     partial = PartialMergedLog(
-        base,
-        pack,
+        backbone.log,
+        backbone.pack,
         attempt_seed,
         {
             SlotKind.UPDATE: numbers.update_slots,
@@ -71,7 +59,8 @@ def place_injections(
     )
     # Every value the held pair holds, the injected ones included, which an
     # injected lure's value is kept off.
-    held = {node.value for node in target.holder.chain}
+    asked = (target.holder.entity, target.holder.relation)
+    held = set(partial.values_on(asked))
     # `Fresh`: no earlier version on the pair; and no value a lure's end
     # pair holds, so each lure stays one.
     earlier = held | target.lure_values
@@ -95,12 +84,9 @@ def place_injections(
         assert pair.sessions, target
         value = place_extension(
             partial,
-            base,
-            pack,
             pair,
             frozenset(earlier),
             Slot(top_up.slot, index),
-            attempt_seed,
             recorder,
         )
         if value is None:
@@ -112,21 +98,12 @@ def place_injections(
         (contest,) = CONFLICT.steps
         assert contest.transition is Transition.CONTEST
         # The last top-up left the latest live session, after the last touch.
-        touched = max(
-            partial.after_last_write(target), target.holder.last_touch
-        )
+        touched = max(partial.last_write(asked), target.holder.last_touch)
         assert any(
             session > touched.session for session in target.holder.live_sessions
         ), target
         contested = place_conflict(
-            partial,
-            base,
-            pack,
-            target,
-            frozenset(earlier),
-            Slot(contest.slot, 0),
-            attempt_seed,
-            recorder,
+            partial, target, frozenset(earlier), Slot(contest.slot, 0), recorder
         )
         if contested is None:
             return None
@@ -142,8 +119,6 @@ def place_injections(
     for ordinal in lures:
         if not _place_lure_and_update(
             partial,
-            base,
-            pack,
             target,
             frozenset(held),
             # A relation no MUTATE writes gives no lure a chain, nor the
@@ -154,21 +129,13 @@ def place_injections(
             # a cell fails says nothing of lure chains.
             and lure_updated(task_seed, ordinal, numbers),
             numbers,
-            attempt_seed,
             recorder,
         ):
             return None
 
     # Last, every slot the cell left: decoys, which never fail the target.
     decoys = place_decoys(
-        partial,
-        backbone,
-        target,
-        frozenset(held),
-        numbers,
-        task_seed,
-        attempt_seed,
-        recorder,
+        partial, backbone, target, frozenset(held), numbers, task_seed, recorder
     )
 
     return replace(partial.placed(), decoys=decoys)
@@ -188,13 +155,10 @@ def lure_updated(
 
 def _place_lure_and_update(
     partial: PartialMergedLog,
-    base: Log,
-    pack: LoadedPack,
     target: Candidate,
     held: frozenset[ValueClass],
     updated: bool,
     numbers: ChallengeNumbers,
-    task_seed: int,
     recorder: Recorder,
 ) -> bool:
     """One more lure kept, with its update if drawn; False if none goes."""
@@ -205,25 +169,13 @@ def _place_lure_and_update(
     # whole: an update with no point is no reason to keep its lure.
     for build in range(1 + numbers.lure_rebuilds):
         trial = partial.trial()
-        end = place_lure(
-            trial,
-            base,
-            pack,
-            target,
-            held,
-            numbers,
-            task_seed,
-            recorder,
-            build,
-        )
+        end = place_lure(trial, target, held, numbers, recorder, build)
         # A lure out of near edits fails its target, rebuilt or not.
         if end is None:
             break
 
         failure = (
-            _place_lure_update(
-                trial, base, pack, target, held, end, task_seed, recorder
-            )
+            _place_lure_update(trial, target, held, end, recorder)
             if updated
             else None
         )
@@ -242,12 +194,9 @@ def _place_lure_and_update(
 
 def _place_lure_update(
     trial: PartialMergedLog,
-    base: Log,
-    pack: LoadedPack,
     target: Candidate,
     held: frozenset[ValueClass],
     end: NodeId,
-    task_seed: int,
     recorder: Recorder,
 ) -> LureUpdateFailure | None:
     """The update of the lure's end pair kept on the trial; why not, if not."""
@@ -262,14 +211,11 @@ def _place_lure_update(
 
     value = place_extension(
         trial,
-        base,
-        pack,
-        _lure_pair(trial, base, target, end),
+        _lure_pair(trial, target, end),
         # `Fresh` and `Off`: no earlier version on the lure's pair, and none
         # the held pair holds, so the lure stays one.
-        held | _values(trial, pack, target, end),
+        held | trial.values_on((end, target.holder.relation)),
         trial.next_slot(update.slot),
-        task_seed,
         recorder,
     )
     if value is None:
@@ -279,25 +225,16 @@ def _place_lure_update(
 
 
 def _lure_pair(
-    trial: PartialMergedLog, base: Log, target: Candidate, end: NodeId
+    trial: PartialMergedLog, target: Candidate, end: NodeId
 ) -> Extended:
     """The lure's end pair, as an update after its last write moves it on."""
 
-    placed = trial.placed()
+    base = trial.base
     pair = (end, target.holder.relation)
     # A fresh end's INIT writes the pair, so some injection does; a far
     # holder's, the backbone did, which may READ it too.
-    base_write, reads = base_touches(base, pair)
-    last = max(
-        (
-            *(() if base_write is None else (base_write,)),
-            *(
-                injection.point
-                for injection in placed.injections
-                if pair in written_pairs(injection.accepted)
-            ),
-        )
-    )
+    last = trial.last_write(pair)
+    _, reads = base_touches(base, pair)
     # Sessions are numbered from 1, so the highest is the scenario's length.
     sessions = max(base.sessions, default=0)
 
@@ -309,17 +246,4 @@ def _lure_pair(
         target.holder.relation,
         tuple(range(last.session + 1, sessions + 1)),
         reads,
-    )
-
-
-def _values(
-    trial: PartialMergedLog, pack: LoadedPack, target: Candidate, end: NodeId
-) -> frozenset[ValueClass]:
-    """Every value the lure's end pair holds on the trial so far."""
-
-    log = trial.placed().merged.log
-    graph = fold_trace(log.records, pack)
-
-    return frozenset(
-        node.value for node in graph.update_chain((end, target.holder.relation))
     )

@@ -6,20 +6,19 @@ from typing import NamedTuple
 
 from mbench.challenge._dates import span
 from mbench.challenge._merge import Injection, SlotKind
-from mbench.challenge._partial_log import Decoy
+from mbench.challenge._placed import Decoy
 from mbench.challenge._refusals import PlacementRefusal, TargetFailure
 from mbench.challenge._targets import (
     Candidate,
     FilterReason,
     Lookalike,
-    written_pairs,
 )
 from mbench.challenge.cue import CueForm
 from mbench.challenge.draw import DatedPosition, EvidencePosition, position_of
 from mbench.core.folds.graph import Graph, Pair, ValueNode
 from mbench.core.records.commands import ReadCommand
 from mbench.core.records.frozen import freeze_fields
-from mbench.core.records.log import Disclosure, IntentStep, Log
+from mbench.core.records.log import Disclosure, IntentStep, Log, written_pairs
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
 
 

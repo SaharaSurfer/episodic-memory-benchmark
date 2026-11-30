@@ -1,5 +1,5 @@
 import datetime
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import chain
 
@@ -103,6 +103,16 @@ class AcceptedCommand:
     # Beside the records, never on one, so no fold or twin can read it;
     # absent for a command no intent produced.
     intent_step: IntentStep | None = None
+
+
+def written_pairs(accepted: AcceptedCommand) -> Iterator[tuple[NodeId, str]]:
+    """Every pair, entity and relation, the command's events write."""
+
+    for record in accepted.records:
+        match record:
+            case InitEvent(new_id=entity) | MutateEvent(referent=entity):
+                for relation in record.writes:
+                    yield entity, relation
 
 
 @dataclass(frozen=True)

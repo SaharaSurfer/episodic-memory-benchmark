@@ -1,5 +1,5 @@
 import random
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Never
 
@@ -28,8 +28,7 @@ from mbench.challenge._targets import Candidate, HeldPair
 from mbench.challenge._tries import Streams
 from mbench.core.folds.registry import true_value
 from mbench.core.records.commands import ConflictingDoubleDisclosureCommand
-from mbench.core.records.log import IntentStep, Log
-from mbench.core.step_groups import boundaries
+from mbench.core.records.log import IntentStep
 from mbench.core.values.factory import ConflictDraft
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import (
@@ -47,9 +46,6 @@ class _Contesting:
     """One conflict being placed: what each point it tries reads."""
 
     partial: PartialMergedLog
-    # Per session of the base, the sequence numbers a new record may follow.
-    groups: Mapping[int, tuple[int, ...]]
-    pack: LoadedPack
     holder: HeldPair
     earlier: frozenset[ValueClass]
     slot: Slot
@@ -62,38 +58,38 @@ class _Contesting:
 
 def place_conflict(
     partial: PartialMergedLog,
-    base: Log,
-    pack: LoadedPack,
     target: Candidate,
     earlier: frozenset[ValueClass],
     slot: Slot,
-    task_seed: int,
     recorder: Recorder,
+    *,
+    streams: Streams | None = None,
 ) -> tuple[ValueClass, ValueClass] | None:
     """The conflict kept after the pair's last touch, its two values."""
 
     # None if it finds no point. The target is the cell's, or a decoy's far
-    # binding: a conflict's decoy form keeps every constraint of its own.
+    # binding: a conflict's decoy form keeps every constraint of its own,
+    # and draws from its binding's streams rather than the log's.
 
-    holder = target.holder
+    pack, holder = partial.pack, target.holder
     probe = partial.dry_run()
     # A later statement would resolve the conflict, so it follows every
     # write of the pair, injected ones included, and every READ of it; and
     # where it seals the entity, every base act on the entity. A pair takes
     # one write a session, and only a live entity is written.
-    touched = max(partial.after_last_write(target), holder.last_touch)
+    touched = max(
+        partial.last_write((holder.entity, holder.relation)), holder.last_touch
+    )
     sessions = tuple(s for s in holder.live_sessions if s > touched.session)
     contesting = _Contesting(
         partial,
-        boundaries(base, pack),
-        pack,
         holder,
         earlier,
         slot,
-        Streams(task_seed, slot, pack),
+        partial.streams(slot) if streams is None else streams,
         _equally_weighty(pack),
         _contestable_step(pack, holder),
-        written_in(probe.merged().log, holder.entity),
+        written_in(partial.merged().log, holder.entity),
     )
     level = SessionLevel()
 
@@ -125,7 +121,7 @@ def _value_placed(
 ) -> Kept[tuple[ValueClass, ValueClass]] | Stopped[Never] | None:
     """A value relation's conflict, its step drawn before its point."""
 
-    pack, holder = contesting.pack, contesting.holder
+    pack, holder = contesting.partial.pack, contesting.holder
     if not sessions:
         return None
 
@@ -180,7 +176,7 @@ def _walked(
     # for a status, whose steps are drawn at each point.
     return level.walk(
         shuffled_points(
-            contesting.groups, sessions, contesting.streams.sampler
+            contesting.partial.boundaries, sessions, contesting.streams.sampler
         ),
         contesting.partial.dry_run,
         lambda point, run: _tried(contesting, mirrored, point, run),
@@ -196,7 +192,7 @@ def _tried(
     """The conflict tried at the point, on the run opened for it."""
 
     pack, holder, streams = (
-        contesting.pack,
+        contesting.partial.pack,
         contesting.holder,
         contesting.streams,
     )

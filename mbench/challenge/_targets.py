@@ -39,6 +39,7 @@ from mbench.core.records.log import (
     InitEvent,
     Log,
     MutateEvent,
+    written_pairs,
 )
 from mbench.core.step_groups import record_seqs
 from mbench.core.values.contested import Contested
@@ -214,7 +215,7 @@ def candidates(
                 chain = g_base.update_chain((end, relation))
                 if not chain:
                     continue
-                held = _values(chain)
+                held = chain_values(chain)
                 lookalikes, lure_values = _lookalikes(
                     near, path, end_type, relation, held, g_base, paths
                 )
@@ -382,7 +383,7 @@ class _PairFacts:
         """Read the base's writes, touches, READs and liveness."""
 
         self._pack = pack
-        self._last_writes = _last_writes(base)
+        self._last_writes = last_writes(base)
         self._entity_touches = _last_entity_touches(base)
         self._starts_live = _starts_live(base, pack)
         self._reads = _reads(base)
@@ -428,7 +429,7 @@ class _PairFacts:
             ),
             # A conflict's two values are kept off the lures' too.
             _contest_values(
-                entry, relation, _values(chain) | lure_values, pack
+                entry, relation, chain_values(chain) | lure_values, pack
             ),
         )
 
@@ -447,7 +448,7 @@ def noisy_lookalikes(
     near = near_entities(
         target.named, anchors(merged, g_noisy, pack)[target.named_type]
     )
-    held = _values(g_noisy.update_chain((holder.entity, holder.relation)))
+    held = chain_values(g_noisy.update_chain((holder.entity, holder.relation)))
 
     lookalikes, _ = _lookalikes(
         near,
@@ -485,7 +486,7 @@ def _lookalikes(
     for entity in near:
         end = paths.end(entity, path)
         values = (
-            _values(graph.update_chain((end, relation)))
+            chain_values(graph.update_chain((end, relation)))
             if end is not None and paths.type_of(end) == held_type
             else frozenset()
         )
@@ -525,7 +526,7 @@ def _recipe(
     return None
 
 
-def _values(chain: Sequence[ValueNode]) -> frozenset[ValueClass]:
+def chain_values(chain: Sequence[ValueNode]) -> frozenset[ValueClass]:
     """Every value the chain holds, either side of a conflict."""
 
     # The backbone never writes a conflict, but G_noisy may hold one.
@@ -538,16 +539,6 @@ def _values(chain: Sequence[ValueNode]) -> frozenset[ValueClass]:
             else (node.value,)
         )
     )
-
-
-def written_pairs(accepted: AcceptedCommand) -> Iterator[Pair]:
-    """Every pair the command's events write."""
-
-    for record in accepted.records:
-        match record:
-            case InitEvent(new_id=entity) | MutateEvent(referent=entity):
-                for relation in record.writes:
-                    yield entity, relation
 
 
 def kept(
@@ -580,10 +571,10 @@ def base_touches(
     # Each the point just after; the write's None for a pair never written.
     read = _reads(base).get(pair, _PairReads((), 0))
 
-    return _last_writes(base).get(pair), read.points
+    return last_writes(base).get(pair), read.points
 
 
-def _last_writes(base: Log) -> Mapping[Pair, SlotPoint]:
+def last_writes(base: Log) -> Mapping[Pair, SlotPoint]:
     """Per pair the base writes, the point just after its last write."""
 
     last: dict[Pair, SlotPoint] = {}
