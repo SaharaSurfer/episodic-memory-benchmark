@@ -52,8 +52,10 @@ in {
     before = ["devenv:enterShell" "devenv:git-hooks:run"];
   };
 
+  # Across all cores in the gate only: a run on one file would spend more
+  # starting workers than it saves.
   tasks."tests:pytest" = {
-    exec = pytestExe;
+    exec = "${pytestExe} -n auto";
     after = ["devenv:git-hooks:run"];
     before = ["devenv:enterTest"];
   };
