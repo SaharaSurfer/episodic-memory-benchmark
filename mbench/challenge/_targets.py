@@ -88,6 +88,9 @@ class HeldPair:
     live_sessions: tuple[int, ...]
     # Whether some MUTATE of the pack writes the pair.
     writable: bool
+    # Whether one of them may be injected alone, as a top-up, a lure's
+    # update or an agreeing double disclosure: one the shape check leaves.
+    extendable: bool
     # Whether a question may ask the relation.
     askable: bool
     # The slot point just after each base READ disclosing the pair, in order.
@@ -363,6 +366,7 @@ class _PairFacts:
             last,
             tuple(session for session in starts_live if session > last.session),
             _writable(pack, entity_type, relation),
+            _writable(pack, entity_type, relation, pack.disabled_mutates),
             relation in pack.entity_types[entity_type].askable,
             read.points,
             read.windows,
@@ -628,14 +632,20 @@ def _starts_live(base: Log, pack: LoadedPack) -> Mapping[NodeId, list[int]]:
     return live
 
 
-def _writable(pack: LoadedPack, entity_type: str, relation: str) -> bool:
-    """Whether any MUTATE of the pack writes the relation of the type."""
+def _writable(
+    pack: LoadedPack,
+    entity_type: str,
+    relation: str,
+    left_out: tuple[str, ...] = (),
+) -> bool:
+    """Whether a MUTATE of the pack, bar those left out, writes the pair."""
 
     return any(
         isinstance(action, MutateAction)
         and action.referent_type == entity_type
         and action.relation == relation
-        for action in pack.action_types.values()
+        and name not in left_out
+        for name, action in pack.action_types.items()
     )
 
 
@@ -777,9 +787,10 @@ def _room_for_versions(
     # Each missing version is a top-up filling an update slot. The core
     # refuses a second write on a pair in one session, and any write on a
     # terminal entity, so each also needs a session of its own after the
-    # last write that the holder starts live. A once relation takes none.
+    # last write that the holder starts live. A once relation takes none,
+    # nor a pair whose MUTATEs no injection may mirror.
     if (
-        not holder.writable
+        not holder.extendable
         or missing > numbers.update_slots
         or len(holder.live_sessions) < missing
     ):

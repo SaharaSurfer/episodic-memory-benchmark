@@ -8,10 +8,11 @@ from mbench.challenge.construction import (
     construct_challenge,
 )
 from mbench.core.recipes import RecipeName
+from mbench.core.records.commands import MutateCommand
 from mbench.core.records.log import Disclosure, Log
 from mbench.core.regeneration_log import Level, Outcome
 from mbench.packs.loader import load
-from mbench.packs.spec import DecoyEntry, SingleInit
+from mbench.packs.spec import DecoyEntry, LoadedPack, SingleInit
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
@@ -28,6 +29,7 @@ from tests.challenge.writer import (
     DECOY_PACK,
     LURE_UPDATE_DECOYS,
     PACK,
+    REFOCUSED_AFTER_ATTACHING,
     TOP_UP_DECOYS,
     Writer,
     one_version_backbone,
@@ -35,7 +37,11 @@ from tests.challenge.writer import (
     two_of_three,
 )
 from tests.packs.base.behaviour import DECOY_WEIGHTS, with_decoy_weights
-from tests.packs.base.pack import ATTACH_CAMERA, INSTALL_TELESCOPE
+from tests.packs.base.pack import (
+    ATTACH_CAMERA,
+    INSTALL_TELESCOPE,
+    REFOCUS_TELESCOPE,
+)
 from tests.packs.base.values import EAST, HIGH, SOUTH
 from tests.scenario.scripted import UNIFORM_TIERS
 
@@ -197,6 +203,28 @@ def test_a_lure_update_decoy_stays_off_the_held_pairs_values() -> None:
 
         assert any(_placed(top_up, SlotKind.UPDATE))
         assert not any(_placed(lure_update, SlotKind.UPDATE))
+
+
+def test_no_update_decoy_injects_a_mutate_the_shape_check_disabled() -> None:
+    def decoyed(pack: LoadedPack) -> set[str]:
+        """Every MUTATE ActionType the pack's update decoys inject."""
+
+        return {
+            injection.accepted.command.action_type
+            for seed in range(3)
+            for injection in built(
+                _three_scopes(), TWO_VERSIONS, pack=pack, task_seed=seed
+            ).injection_log
+            if injection.decoy is not None
+            and isinstance(injection.accepted.command, MutateCommand)
+        }
+
+    assert REFOCUS_TELESCOPE in decoyed(DECOY_PACK)
+    # Refocused only after a camera is mounted, a telescope takes no
+    # injected refocus: its decoys move the condition on instead.
+    refocused_after_attaching = decoyed(REFOCUSED_AFTER_ATTACHING)
+    assert refocused_after_attaching
+    assert REFOCUS_TELESCOPE not in refocused_after_attaching
 
 
 def test_two_cells_apart_in_versions_and_lures_take_as_many_slots() -> None:

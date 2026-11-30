@@ -85,6 +85,8 @@ def place_conflict(
             made,
             point.session,
             streams.mirror,
+            # A contest is the core's own shape, which no intent writes.
+            shaped=False,
         )
         if mirrored is None:
             continue
@@ -185,7 +187,9 @@ def _moves_mirrored(
 
     mirrored = []
     for move in moves:
-        drawn = mirror(pack, framing(move), instance, made, session, stream)
+        drawn = mirror(
+            pack, framing(move), instance, made, session, stream, shaped=False
+        )
         if drawn is None:
             return None
         mirrored.append(drawn[0])

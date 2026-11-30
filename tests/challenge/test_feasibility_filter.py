@@ -54,6 +54,8 @@ def _candidate(
     sessions_untouched: int = 3,
     contest_values: int = 2,
     writable: bool = True,
+    # Whether a MUTATE writing it may be injected; as writable if unset.
+    extendable: bool | None = None,
     askable: bool = True,
     nameable: bool = True,
     # Whether each of the backbone's lookalikes of the telescope is a lure.
@@ -76,6 +78,7 @@ def _candidate(
         last_write=SlotPoint(1, 0),
         live_sessions=tuple(range(2, 2 + later_sessions)),
         writable=writable,
+        extendable=writable if extendable is None else extendable,
         askable=askable,
         reads=(),
         read_windows=0,
@@ -163,6 +166,13 @@ def test_a_pair_holding_more_values_than_the_cell_is_refused() -> None:
 
 def test_a_short_pair_no_mutate_writes_has_no_room() -> None:
     candidate = _candidate(LOW, writable=False)
+
+    assert _refusal(candidate, _cell(2)) is FilterReason.NO_ROOM_FOR_VERSIONS
+
+
+def test_a_short_pair_whose_mutates_are_never_injected_has_no_room() -> None:
+    # Written in the backbone, but by no step an injection may mirror.
+    candidate = _candidate(LOW, extendable=False)
 
     assert _refusal(candidate, _cell(2)) is FilterReason.NO_ROOM_FOR_VERSIONS
 

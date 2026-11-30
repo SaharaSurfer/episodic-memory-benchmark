@@ -7,7 +7,7 @@ from statistics import median
 from mbench.core.folds.graph import EdgeKind, fold_trace
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.log import Log
-from mbench.packs.shapes import disabled
+from mbench.packs.shapes import MUTATE_RECIPES, disabled
 from mbench.packs.spec import LoadedIntent, LoadedPack, RecipeBinding
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import (
@@ -94,6 +94,9 @@ class CatalogueReport:
     # The injection recipes the pack disables per binding type, as no intent
     # makes their shape, in the order the pack's types are declared.
     disabled_recipes: tuple[RecipeBinding, ...] = ()
+    # The MUTATE ActionTypes no top-up, lure update or agreeing double
+    # disclosure injects, as no intent has a step one may mirror.
+    disabled_mutates: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Hold the lines read-only."""
@@ -108,7 +111,11 @@ def catalogue(batch: Iterable[Scenario], pack: LoadedPack) -> CatalogueReport:
     if not scenarios:
         # With nothing tried, no intent can be judged dead; the pack's
         # recipes are judged without a backbone.
-        return CatalogueReport(scenarios=0, disabled_recipes=disabled(pack))
+        return CatalogueReport(
+            scenarios=0,
+            disabled_recipes=disabled(pack),
+            disabled_mutates=pack.disabled_mutates,
+        )
 
     reports = [report for _, _, report in scenarios]
     tallies = _summed_tallies(reports)
@@ -136,6 +143,7 @@ def catalogue(batch: Iterable[Scenario], pack: LoadedPack) -> CatalogueReport:
         scenario_ended=_scenario_ended(reports),
         chain_lengths=_chain_lengths(scenarios, pack),
         disabled_recipes=disabled(pack),
+        disabled_mutates=pack.disabled_mutates,
     )
 
 
@@ -389,10 +397,16 @@ def render(report: CatalogueReport) -> str:
             ],
         ),
         (
-            "Injection recipes disabled per binding type",
+            "Injection recipes disabled per binding type or MUTATE",
             [
-                f"{recipe}: {' '.join(binding.names)}"
-                for recipe, binding in report.disabled_recipes
+                *(
+                    f"{recipe}: {' '.join(binding.names)}"
+                    for recipe, binding in report.disabled_recipes
+                ),
+                *(
+                    f"{', '.join(MUTATE_RECIPES)}: {action}"
+                    for action in report.disabled_mutates
+                ),
             ],
         ),
     ]

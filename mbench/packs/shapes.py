@@ -13,19 +13,30 @@ from mbench.packs.spec import (
     LoadedInitStep,
     LoadedIntent,
     LoadedIntentStep,
+    LoadedMutateStep,
     LoadedOneOf,
     LoadedPack,
     LoadedStep,
+    MutateAction,
     RecipeBinding,
 )
 
-# The recipes the shape check judges against the intents.
+# The recipes the shape check judges per binding type.
 JUDGED = frozenset(
     {
         RecipeName.LURE,
         RecipeName.LURE_FAR_HOLDER,
         RecipeName.LURE_FRESH_HOLDER,
     }
+)
+
+
+# The recipes injecting a MUTATE alone, which a MUTATE ActionType the
+# check disables is lost to.
+MUTATE_RECIPES = (
+    RecipeName.TOP_UP,
+    RecipeName.LURE_UPDATE,
+    RecipeName.AGREEING_DECOY,
 )
 
 
@@ -46,13 +57,10 @@ class Arc:
 def checked(pack: LoadedPack) -> tuple[RecipeBinding, ...]:
     """Every (recipe, binding type) a target of the pack could need filled."""
 
-    # Only the lure recipes: each makes an entity, whose INIT has links and
-    # an arc around it that the recipe may leave out. A top-up or a lure's
-    # update is a MUTATE alone, which has no links and is drawn among every
-    # step using its ActionType, which some intent has: a pack with an
-    # unused ActionType doesn't load. The two double-disclosure recipes are
-    # the core's own: no intent writes a contested value, nor states one
-    # pair twice in a session.
+    # Only the lure recipes: each makes an entity, whose INIT has links. A
+    # MUTATE has none, so its ActionType is its whole shape, judged by
+    # `disabled_mutates`. A conflict's contest is the core's own: no intent
+    # writes a contested value.
     found: list[RecipeBinding] = []
 
     # A lure is a lookalike of the named entity, so of a nameable type, and
@@ -88,6 +96,39 @@ def disabled(pack: LoadedPack) -> tuple[RecipeBinding, ...]:
 
     return tuple(
         pair for pair in checked(pack) if pair not in pack.enabled_recipes
+    )
+
+
+def mutate_steps(
+    pack: LoadedPack, *, shaped: bool
+) -> Iterator[tuple[LoadedIntent, int, LoadedMutateStep]]:
+    """Each MUTATE step and its number; if shaped, the ones injectable alone."""
+
+    # An injected MUTATE carries nothing with it, so it may mirror only a
+    # step whose arc it leaves no step out of: else the step would appear
+    # without what always comes with it in the backbone.
+    for intent in pack.intents.values():
+        for number, top in enumerate(intent.steps):
+            # A `one_of` is one step, whatever alternative ran.
+            for run in _branches(top):
+                for step in run:
+                    if isinstance(step, LoadedMutateStep) and (
+                        not shaped or _alone(intent, number, run, step.referent)
+                    ):
+                        yield intent, number, step
+
+
+def disabled_mutates(pack: LoadedPack) -> tuple[str, ...]:
+    """The MUTATE ActionTypes with no shaped step, in declaration order."""
+
+    shaped = {
+        step.action_type for _, _, step in mutate_steps(pack, shaped=True)
+    }
+
+    return tuple(
+        name
+        for name, action in pack.action_types.items()
+        if isinstance(action, MutateAction) and name not in shaped
     )
 
 
@@ -234,6 +275,39 @@ def _on_existing_holder(
         ):
             continue
         yield Arc(IntentStep(intent.name, 0, 0), step, step, role)
+
+
+def _alone(
+    intent: LoadedIntent,
+    number: int,
+    run: tuple[LoadedStep, ...],
+    role: str,
+) -> bool:
+    """Whether every step the MUTATE needs acts on its role's entity."""
+
+    # The run is the step's own alternative, all landing with it, or the
+    # step itself. A step on the same entity counts as present, as its
+    # existence or state shows it happened; one on another is left out. A
+    # step on an `Each` role is needed, though the role may bind nothing.
+    (group,) = (g for g in intent.step_groups if number in g)
+    needed = sorted({*range(number), *group} - {number})
+
+    # Every alternative of a `one_of` is a path the backbone takes, so one
+    # whose steps are all on the entity will do.
+    return _on(run, role) and all(
+        any(_on(branch, role) for branch in _branches(intent.steps[other]))
+        for other in needed
+    )
+
+
+def _on(steps: tuple[LoadedStep, ...], role: str) -> bool:
+    """Whether every step acts on the role's entity, an INIT by making it."""
+
+    return all(
+        (step.creates if isinstance(step, LoadedInitStep) else step.acts_on)
+        == role
+        for step in steps
+    )
 
 
 def _made_type(pack: LoadedPack, step: LoadedInitStep) -> str:

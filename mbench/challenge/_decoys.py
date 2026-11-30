@@ -281,9 +281,10 @@ def _agreeable(pack: LoadedPack, binding: Candidate) -> bool:
     holder = binding.holder
 
     # It names the fresh value it writes, which a status action fixes, so
-    # it is never on a status.
+    # it is never on a status; its MUTATE is injected like a top-up.
     return (
         _contestable(binding)
+        and holder.extendable
         and holder.relation != pack.entity_types[holder.type].status
     )
 
@@ -487,7 +488,7 @@ def _fits(pack: LoadedPack, recipe: RecipeName, binding: Candidate) -> bool:
 
     # A MUTATE moving a pair on, at hops 0, where the entity holds it.
     if recipe in (RecipeName.TOP_UP, RecipeName.LURE_UPDATE):
-        return not binding.path and holder.writable
+        return not binding.path and holder.extendable
 
     # A lookalike of the named entity, so of a nameable type, made by the
     # recipe at its hops wherever the pack enables it for the binding type.

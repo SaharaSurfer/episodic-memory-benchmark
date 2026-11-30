@@ -117,6 +117,7 @@ def place_extension(
             pair.made,
             point.session,
             streams.mirror,
+            shaped=True,
         )
         if mirrored is None:
             continue

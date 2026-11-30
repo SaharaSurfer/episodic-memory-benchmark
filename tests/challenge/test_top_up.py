@@ -4,9 +4,12 @@ import pytest
 
 from mbench.challenge.construction import (
     Challenge,
+    FilterReason,
+    NoCandidateLeft,
     Slot,
     SlotKind,
     SlotPoint,
+    construct_challenge,
 )
 from mbench.core.records.commands import MutateCommand
 from mbench.core.records.ids import NodeId
@@ -23,17 +26,22 @@ from mbench.core.values.protocol import ValueClass
 from mbench.packs.declared import Existing, Intent, MutateStep
 from mbench.packs.spec import LoadedMutateStep, LoadedPack
 from tests.challenge.building import (
+    CONFIG,
     FOUR_VERSIONS,
+    ONE_VERSION,
     SEEDS,
     THREE_VERSIONS,
     TWO_VERSIONS,
     built,
     built_unless_placement_ran_out,
+    refused,
 )
 from tests.challenge.writer import (
     CONDITION_UNASKED,
     FOCAL_LENGTH_PACK,
+    MAGNIFICATION_ASKED,
     PACK,
+    REFOCUSED_AFTER_ATTACHING_MAGNIFICATION_ASKED,
     Writer,
     condition_unasked,
     focal_length_backbone,
@@ -46,6 +54,8 @@ from tests.packs.base.behaviour import (
     REPAIR_OR_RETIRE,
     SCOPE,
     SEND_FOR_REPAIR,
+    refocused_after_attaching,
+    unweighted,
 )
 from tests.packs.base.pack import (
     ASTRONOMER,
@@ -66,6 +76,7 @@ from tests.packs.base.values import (
     NORTH,
     REPAIRING,
     RETIRED,
+    SOUTH,
     FocalLength,
 )
 
@@ -426,3 +437,44 @@ def test_a_top_up_mirroring_a_step_with_steps_after_it_is_unfinished() -> None:
         seen.add(unfinished)
 
     assert seen == {True, False}
+
+
+def test_a_top_up_never_mirrors_a_step_after_one_on_another_entity() -> None:
+    # The astronomer refocuses a telescope only after mounting a camera on
+    # it; the observatory refocuses one on its own.
+    pack = condition_unasked(
+        unweighted(refocused_after_attaching(OBSERVATORY_REFOCUS))
+    )
+    base, _ = one_version_backbone()
+
+    mirrored = set()
+    for seed in range(SEEDS):
+        challenge = built(base, TWO_VERSIONS, pack=pack, task_seed=seed)
+        intent_step = _injected(challenge).intent_step
+        assert intent_step is not None
+        mirrored.add(intent_step.intent)
+
+    # Injected alone, the astronomer's refocus would come with no camera.
+    assert mirrored == {OBSERVATORY_REFOCUS.name}
+
+
+def test_a_pair_no_injected_mutate_may_write_has_no_candidate() -> None:
+    pack = REFOCUSED_AFTER_ATTACHING_MAGNIFICATION_ASKED
+    writer = Writer()
+    writer.install(1)
+    other = writer.install(1, SOUTH)
+    # Later sessions read the other telescope, so they pin no top-up.
+    for session in range(2, 6):
+        writer.read(other, session)
+
+    outcome = construct_challenge(writer.log, pack, CONFIG, TWO_VERSIONS, 0)
+
+    # Only a refocus writes the magnification, and the backbone refocuses
+    # only a telescope just given a camera: no top-up may mirror it.
+    assert isinstance(outcome, NoCandidateLeft)
+    # Both telescopes' magnifications, each one version short.
+    assert refused(outcome.report)[FilterReason.NO_ROOM_FOR_VERSIONS] == 2
+    # The pair meeting the cell needs no top-up, and with the refocus
+    # injectable the same log takes one.
+    built(writer.log, ONE_VERSION, pack=pack)
+    built(writer.log, TWO_VERSIONS, pack=MAGNIFICATION_ASKED)

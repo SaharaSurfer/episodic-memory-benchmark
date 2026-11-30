@@ -134,8 +134,9 @@ def place_injections(
             target,
             frozenset(held),
             # A relation no MUTATE writes gives no lure a chain, nor the
-            # named entity, so there is no update to draw.
-            target.holder.writable
+            # named entity, so there is no update to draw; nor is there one
+            # where no MUTATE writing it may be injected.
+            target.holder.extendable
             # Read off the task seed, never the attempt's, so that how often
             # a cell fails says nothing of lure chains.
             and lure_updated(task_seed, ordinal, numbers),

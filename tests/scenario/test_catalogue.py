@@ -22,6 +22,7 @@ from mbench.scenario.report import (
     SkipReason,
     StepRefusal,
 )
+from tests.challenge.writer import REFOCUSED_AFTER_ATTACHING
 from tests.packs.base.behaviour import (
     ATTACH,
     INSTALL,
@@ -38,6 +39,7 @@ from tests.packs.base.behaviour import (
 from tests.packs.base.pack import (
     CONDITION,
     MOUNT_CODE,
+    REFOCUS_TELESCOPE,
     TELESCOPE,
 )
 from tests.packs.base.shapes import TELESCOPE_WITH_FRESH_CAMERA, load_disabling
@@ -167,7 +169,7 @@ HEADINGS = (
     "Sessions that ended short per tier",
     "Arcs ended scenario_ended per intent and step",
     "Chain lengths per num_sessions level, type and relation",
-    "Injection recipes disabled per binding type",
+    "Injection recipes disabled per binding type or MUTATE",
 )
 
 
@@ -381,7 +383,7 @@ Chain lengths per num_sessions level, type and relation
   3 sessions, TELESCOPE.mirrorSize: 1 pairs, min 1, median 1, max 1
   3 sessions, TELESCOPE.mountCode: 1 pairs, min 1, median 1, max 1
 
-Injection recipes disabled per binding type
+Injection recipes disabled per binding type or MUTATE
   (none)
 """
 
@@ -405,8 +407,22 @@ def test_the_recipes_the_pack_disables_are_listed_per_binding_type() -> None:
         report = catalogue(batch, pack)
         assert report.disabled_recipes == (TELESCOPE_WITH_FRESH_CAMERA,)
         assert (
-            "\nInjection recipes disabled per binding type\n"
+            "\nInjection recipes disabled per binding type or MUTATE\n"
             "  lure_fresh_holder: TELESCOPE mountedOn backward CAMERA\n"
+        ) in render(report)
+
+
+def test_the_mutates_the_pack_never_injects_are_listed() -> None:
+    # The one refocus follows a camera mounted on the telescope.
+    pack = REFOCUSED_AFTER_ATTACHING
+
+    for batch in ([], [_scenario(3, 1, _repaired_and_returned(3))]):
+        report = catalogue(batch, pack)
+        assert report.disabled_recipes == ()
+        assert report.disabled_mutates == (REFOCUS_TELESCOPE,)
+        assert (
+            "\nInjection recipes disabled per binding type or MUTATE\n"
+            "  top_up, lure_update, agreeing_decoy: REFOCUS_TELESCOPE\n"
         ) in render(report)
 
 

@@ -194,6 +194,34 @@ INSTALL_AND_ATTACH = Intent(
     ),
 )
 
+# An arc refocusing a telescope after mounting a new camera on it: a
+# refocus injected alone would come with no camera, so no MUTATE recipe may
+# mirror it.
+ATTACH_AND_REFOCUS = Intent(
+    "attach_and_refocus",
+    roles={
+        SCOPE: Existing(
+            TELESCOPE, where=live & no_live_linked(CAMERA, MOUNTED_ON)
+        )
+    },
+    steps=(
+        InitStep(
+            ATTACH_CAMERA,
+            creates=CAMERA_ROLE,
+            links={MOUNTED_ON: SCOPE},
+            initiator=ASTRONOMER.name,
+        ),
+        MutateStep(
+            REFOCUS_TELESCOPE,
+            referent=SCOPE,
+            initiator=ASTRONOMER.name,
+            after=(1, 2),
+            then=DROP,
+            eta=(2, None),
+        ),
+    ),
+)
+
 # Distinct, so each weight shows it lands on its own entry.
 DECOY_WEIGHTS: Mapping[str, float] = {
     RecipeName.TOP_UP: 1,
@@ -238,6 +266,23 @@ def with_intents(*intents: Intent, base: Pack = BASE_PACK) -> Pack:
     )
 
     return replace(base, behaviour=replace(BEHAVIOUR, intents=kept + intents))
+
+
+def refocused_after_attaching(*extra: Intent) -> Pack:
+    """The synthetic pack refocusing only after a new camera, plus `extra`."""
+
+    # Each intent keeps its place, so the others draw as before.
+    intents = (
+        tuple(
+            ATTACH_AND_REFOCUS if intent is INSTALL_AND_REFOCUS else intent
+            for intent in BEHAVIOUR.intents
+        )
+        + extra
+    )
+
+    return replace(
+        SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, intents=intents)
+    )
 
 
 def without_intent(name: str) -> Pack:

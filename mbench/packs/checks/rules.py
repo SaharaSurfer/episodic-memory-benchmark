@@ -200,14 +200,17 @@ class Check(Enum):
         "every type has an INIT; one with none never exists in an empty world"
     )
     # A warning: the pack still loads, and challenge construction never
-    # fills the recipe for the binding type.
+    # fills the recipe for the binding type, nor injects the MUTATE.
     INJECTION_SHAPE_OCCURS = (
         "every lure recipe's shape for a binding type, its INIT steps with"
         " their links, occurs in some intent as the start of an arc, with no"
         " other step of its step group and with a forced tail the recipe can"
-        " carry, so no injection has a shape the backbone never makes; a"
-        " recipe with none is disabled for the binding type; judged only in a"
-        " pack with a behaviour block"
+        " carry; and every MUTATE ActionType has a step whose earlier and"
+        " same-group steps all act on its entity, one alternative of a"
+        " `one_of` sufficing; so no injection has a shape the backbone never"
+        " makes; a recipe with none is disabled for the binding type, and a"
+        " MUTATE with none is never injected; judged only in a pack with a"
+        " behaviour block"
     )
     # A warning: a pack may keep a live status with no way out on purpose.
     STATUS_REACHES_TERMINAL = (

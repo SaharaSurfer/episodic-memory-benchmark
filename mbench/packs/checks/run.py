@@ -65,7 +65,7 @@ from mbench.packs.checks.rules import (
 from mbench.packs.declared import Pack
 from mbench.packs.decoys import mix
 from mbench.packs.resolved import ResolvedPack
-from mbench.packs.shapes import enabled
+from mbench.packs.shapes import disabled_mutates, enabled
 from mbench.packs.spec import LoadedPack
 
 
@@ -106,7 +106,11 @@ def judge_shapes(
 
     # Warns of each recipe disabled, and refuses weights the mix can't take.
 
-    judged = replace(loaded, enabled_recipes=enabled(loaded))
+    judged = replace(
+        loaded,
+        enabled_recipes=enabled(loaded),
+        disabled_mutates=disabled_mutates(loaded),
+    )
 
     for failure in missing_shape_failures(judged):
         # Past this function and the loader, so the warning points at the

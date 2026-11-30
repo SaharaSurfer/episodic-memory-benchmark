@@ -3,11 +3,11 @@ from collections.abc import Callable
 
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import InitEvent, IntentStep, Log
+from mbench.packs.shapes import mutate_steps
 from mbench.packs.spec import (
     Eta,
     LoadedIntentStep,
     LoadedMutateStep,
-    LoadedOneOf,
     LoadedPack,
 )
 
@@ -48,22 +48,18 @@ def mirror(
     made: int,
     session: int,
     stream: random.Random,
+    *,
+    shaped: bool,
 ) -> tuple[IntentStep, LoadedMutateStep] | None:
     """A step the injection accepts that may land in the session, drawn."""
 
+    # Shaped, as the shape check judges a MUTATE injected alone: only a step
+    # whose arc it leaves no step out of.
     steps = [
         (intent_step, step)
-        for intent in pack.intents.values()
-        for number, top in enumerate(intent.steps)
-        # A `one_of` is one step, whatever alternative ran.
-        for step in (
-            [s for alt in top.alternatives for s in alt.steps]
-            if isinstance(top, LoadedOneOf)
-            else [top]
-        )
+        for intent, number, step in mutate_steps(pack, shaped=shaped)
         # A MUTATE has no links, so its ActionType is its whole shape.
-        if isinstance(step, LoadedMutateStep)
-        and accepts(step)
+        if accepts(step)
         and window_admits(
             pack,
             intent_step := IntentStep(intent.name, number, instance),

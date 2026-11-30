@@ -3,11 +3,15 @@ from mbench.packs.finance import PACK
 from mbench.packs.finance.world import (
     APPLIES_TO_ACCOUNT,
     CARD_ACCOUNT,
+    CLOSE_CARD,
+    CLOSE_CARD_ACCOUNT,
+    CLOSE_DEPOSIT_ACCOUNT,
     DEPOSIT_ACCOUNT,
     HAS_CORRESPONDING_ACCOUNT,
     IS_ABOUT,
     PAYMENT_CARD,
     REPLACES,
+    REVERSE_TRANSACTION,
     SERVICE_CASE,
     TRANSACTION,
 )
@@ -90,7 +94,22 @@ DISABLED: frozenset[RecipeBinding] = frozenset(
 )
 
 
-def load_finance() -> LoadedPack:
-    """The finance pack loaded, warning of exactly its disabled pairs."""
+# Every MUTATE ActionType the finance pack never injects, as each of its
+# steps comes with one on another entity, in the order the pack declares.
+DISABLED_MUTATES: tuple[str, ...] = (
+    # An account closes with its cards, an `Each` role, in one step group,
+    # though the role may bind none.
+    CLOSE_DEPOSIT_ACCOUNT,
+    CLOSE_CARD_ACCOUNT,
+    # A card closes with its account, or as its replacement is issued.
+    CLOSE_CARD,
+    # A reversal follows the dispute case opened about the transaction, and
+    # lands with the case's approval.
+    REVERSE_TRANSACTION,
+)
 
-    return load_disabling(PACK, *DISABLED)
+
+def load_finance() -> LoadedPack:
+    """The finance pack loaded, warning of exactly what it disables."""
+
+    return load_disabling(PACK, *DISABLED, mutates=DISABLED_MUTATES)

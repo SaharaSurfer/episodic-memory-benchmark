@@ -615,6 +615,11 @@ class LoadedPack:
     # challenge construction may fill, as the injection-shape check finds
     # them. Empty for a pack built by hand.
     enabled_recipes: frozenset[RecipeBinding] = frozenset()
+    # The MUTATE ActionTypes with no step an injected MUTATE may mirror, as
+    # the same check finds them, in declaration order: no top-up, lure
+    # update or agreeing double disclosure uses them. Empty for a pack built
+    # by hand.
+    disabled_mutates: tuple[str, ...] = ()
     # Per entry a decoy slot may draw, its weight, derived from the intents
     # and the enabled recipes. Empty for a pack that weights no decoys.
     decoy_mix: Mapping[DecoyEntry, float] = field(default_factory=dict)

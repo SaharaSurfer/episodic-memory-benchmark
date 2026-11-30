@@ -28,6 +28,7 @@ from tests.challenge.building import (
 )
 from tests.challenge.writer import (
     AGREEING_CONDITION_DECOYS,
+    AGREEING_REFOCUSED_AFTER_ATTACHING,
     CONDITION_CONFLICT_DECOYS,
     CONFLICT_DECOYS,
     QUARTER_CONFLICT_DECOYS,
@@ -35,7 +36,12 @@ from tests.challenge.writer import (
     UNCONTESTABLE_CONFLICT_DECOYS,
     contestable_scopes,
 )
-from tests.packs.base.pack import CONDITION, MAGNIFICATION, MOUNT_CODE
+from tests.packs.base.pack import (
+    CONDITION,
+    MAGNIFICATION,
+    MOUNT_CODE,
+    REFOCUS_TELESCOPE,
+)
 
 NUMBERS = CONFIG.challenge
 SEEDS = range(4)
@@ -280,3 +286,32 @@ def test_decoy_conflicts_are_drawn_by_the_conflict_weight_over_seeds() -> None:
             for entry in (RecipeName.CONFLICT, RecipeName.AGREEING_DECOY)
         },
     )
+
+
+def test_no_agreeing_decoy_mirrors_a_mutate_the_shape_check_disabled() -> None:
+    pack = AGREEING_REFOCUSED_AFTER_ATTACHING
+
+    for seed in SEEDS:
+        # A far magnification takes each agreeing decoy, by a refocus.
+        agreed = built(
+            contestable_scopes(AGREEING_CONDITION_DECOYS),
+            ONE_VERSION,
+            pack=AGREEING_CONDITION_DECOYS,
+            task_seed=seed,
+        )
+        commands = [injection.accepted.command for injection in _placed(agreed)]
+        assert len(commands) == NUMBERS.double_disclosure_slots
+        for command in commands:
+            assert isinstance(command, AgreeingDoubleDisclosureCommand)
+            assert command.action_type == REFOCUS_TELESCOPE
+
+        # Refocused only after a camera is mounted, a magnification takes
+        # none, and a condition, a status, never does: the slots are empty.
+        unagreed = built(
+            contestable_scopes(pack), ONE_VERSION, pack=pack, task_seed=seed
+        )
+        assert not _placed(unagreed)
+        assert (
+            unagreed.report.empty_slots[SlotKind.DOUBLE_DISCLOSURE]
+            == NUMBERS.double_disclosure_slots
+        )

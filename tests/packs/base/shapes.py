@@ -1,5 +1,6 @@
 import warnings
 from collections import Counter
+from collections.abc import Iterable
 
 from mbench.core.recipes import RecipeName
 from mbench.packs.checks.rules import Check, Failure, PackLoadWarning
@@ -44,8 +45,16 @@ def shape_failure(pair: RecipeBinding) -> Failure:
     return Failure(Check.INJECTION_SHAPE_OCCURS, (recipe, *binding.names))
 
 
-def load_disabling(pack: Pack, *pairs: RecipeBinding) -> LoadedPack:
-    """The pack loaded, once it warns of disabling exactly these pairs."""
+def mutate_failure(action: str) -> Failure:
+    """The failure the load check gives for a MUTATE never injected."""
+
+    return Failure(Check.INJECTION_SHAPE_OCCURS, (action,))
+
+
+def load_disabling(
+    pack: Pack, *pairs: RecipeBinding, mutates: Iterable[str] = ()
+) -> LoadedPack:
+    """The pack loaded, once it warns of disabling exactly these."""
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -58,6 +67,11 @@ def load_disabling(pack: Pack, *pairs: RecipeBinding) -> LoadedPack:
         else str(warning.message)
         for warning in caught
     )
-    assert given == Counter(shape_failure(pair) for pair in pairs)
+    assert given == Counter(
+        [
+            *(shape_failure(pair) for pair in pairs),
+            *(mutate_failure(action) for action in mutates),
+        ]
+    )
 
     return loaded

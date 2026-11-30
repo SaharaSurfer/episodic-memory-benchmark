@@ -1,4 +1,4 @@
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from decimal import Decimal
 
@@ -50,6 +50,7 @@ from tests.packs.base.behaviour import (
     RETIRE_LIVE,
     SCOPE,
     SYNTHETIC_PACK,
+    refocused_after_attaching,
     unweighted,
     with_conflict_weight,
     with_decoy_weights,
@@ -879,6 +880,16 @@ def one_version_backbone() -> tuple[Log, NodeId]:
 
 # Only a telescope's magnification is asked, so it is every target.
 MAGNIFICATION_ASKED = load(asking_only(CONTESTABLE, MAGNIFICATION))
+# The decoy pack refocusing a telescope only after a new camera is mounted
+# on it, so no injection may refocus one.
+REFOCUSED_AFTER_ATTACHING = load_disabling(
+    refocused_after_attaching(), mutates=(REFOCUS_TELESCOPE,)
+)
+# As it, with no decoys, asking only the magnification a refocus writes.
+REFOCUSED_AFTER_ATTACHING_MAGNIFICATION_ASKED = load_disabling(
+    asking_only(unweighted(refocused_after_attaching()), MAGNIFICATION),
+    mutates=(REFOCUS_TELESCOPE,),
+)
 # As `MAGNIFICATION_ASKED`, with the mount codes of `LOOKALIKE_PACK`.
 LOOKALIKE_MAGNIFICATION_ASKED = load(
     asking_only(_near_mounts(CONTESTABLE), MAGNIFICATION)
@@ -1268,7 +1279,11 @@ def _update_decoys(entry: RecipeName) -> LoadedPack:
 
 
 def _double_disclosure_decoys(
-    relation: str, conflict_weight: float, contested: Pack | None
+    relation: str,
+    conflict_weight: float,
+    contested: Pack | None,
+    *,
+    disabled: Iterable[str] = (),
 ) -> LoadedPack:
     """The pack asking a relation, its decoys double disclosures."""
 
@@ -1280,11 +1295,13 @@ def _double_disclosure_decoys(
     weights: dict[str, float] = {RecipeName.LURE_FRESH_HOLDER: 1}
     base = SYNTHETIC_PACK if contested is None else contested
 
-    return load(
+    # Warning of disabling exactly the MUTATEs named.
+    return load_disabling(
         with_conflict_weight(
             conflict_weight,
             base=with_decoy_weights(weights, base=asking_only(base, relation)),
-        )
+        ),
+        mutates=disabled,
     )
 
 
@@ -1324,6 +1341,11 @@ UNCONTESTABLE_CONFLICT_DECOYS = _double_disclosure_decoys(
 # Every double-disclosure decoy agreeing, asking a condition.
 AGREEING_CONDITION_DECOYS = _double_disclosure_decoys(
     CONDITION, 0, _MAGNIFICATION_CONTESTED
+)
+# As above, with nothing contestable and a telescope refocused only after a
+# new camera is mounted on it, so no injection may refocus one.
+AGREEING_REFOCUSED_AFTER_ATTACHING = _double_disclosure_decoys(
+    CONDITION, 0, refocused_after_attaching(), disabled=(REFOCUS_TELESCOPE,)
 )
 
 

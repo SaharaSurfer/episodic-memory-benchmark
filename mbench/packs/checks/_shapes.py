@@ -14,10 +14,12 @@ _CONFLICT_WEIGHT = "conflict_weight"
 
 
 def missing_shape_failures(pack: LoadedPack) -> Iterator[Failure]:
-    """Each (recipe, binding type) checked whose shape no intent makes."""
+    """Each (recipe, binding type) and MUTATE whose shape no intent makes."""
 
     for recipe, binding in disabled(pack):
         yield Failure(Check.INJECTION_SHAPE_OCCURS, (recipe, *binding.names))
+    for action in pack.disabled_mutates:
+        yield Failure(Check.INJECTION_SHAPE_OCCURS, (action,))
 
 
 def decoy_weight_failures(
