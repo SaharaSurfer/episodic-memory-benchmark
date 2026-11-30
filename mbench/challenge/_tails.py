@@ -4,13 +4,11 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 from mbench.challenge._avoid import held_later, held_later_per_relation
+from mbench.challenge._ladder import Kept, Skipped, Stopped
 from mbench.challenge._merge import SlotKind, SlotPoint
 from mbench.challenge._partial_log import DryRun, Refused
 from mbench.challenge._session_level import (
-    Kept,
     SessionLevel,
-    Skipped,
-    Stopped,
     Tried,
     Unplaced,
     init_command,

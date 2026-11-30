@@ -1,10 +1,5 @@
-from collections.abc import Sequence
-from enum import Enum
-
 from mbench.challenge._merge import Slot
-from mbench.challenge._recorder import Recorder
 from mbench.core.records.seeds import fork_seed, fork_stream
-from mbench.core.regeneration_log import Level, Outcome
 from mbench.core.values.factory import Factory
 from mbench.packs.spec import LoadedPack
 
@@ -30,21 +25,3 @@ class Streams:
         self.far_edits = fork_stream(task_seed, "far_edits", *labels)
         self.tail = fork_stream(task_seed, "tail", *labels)
         self.factory = Factory(fork_seed(task_seed, "factory", *labels), pack)
-
-
-def retried(
-    recorder: Recorder, level: Level, refused: Sequence[Enum], placed: bool
-) -> None:
-    """Each refused try as a retry at the level, the last settled by placed."""
-
-    for index, reason in enumerate(refused):
-        # A retry succeeds if the try after it is kept: only the last can.
-        succeeded = placed and index == len(refused) - 1
-        recorder.retried(
-            level,
-            reason,
-            Outcome.SUCCEEDED if succeeded else Outcome.FAILED,
-            # Another point or binding moves or changes the injection, which
-            # the challenge holds.
-            changes_content=True,
-        )

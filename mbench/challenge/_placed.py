@@ -7,7 +7,7 @@ from mbench.packs.spec import DecoyEntry
 
 
 class ConflictStep(StrEnum):
-    """The step of its binding ladder a decoy conflict was placed at."""
+    """The step of its fallbacks a decoy conflict was placed at."""
 
     # A far entity of the asked type, on the asked relation.
     ASKED_RELATION = auto()
@@ -25,7 +25,7 @@ class Decoy:
     kind: SlotKind
     # False if no far binding took it, which left its slot empty.
     placed: bool
-    # For a conflict's decoy form, the ladder step it was placed at; None
+    # For a conflict's decoy form, the fallback step it was placed at; None
     # for any other entry, or one left empty.
     step: ConflictStep | None = None
 

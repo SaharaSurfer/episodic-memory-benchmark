@@ -1,3 +1,4 @@
+import functools
 import random
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -15,6 +16,14 @@ from mbench.challenge._anchors import (
 )
 from mbench.challenge._avoid import held_later, held_later_per_relation
 from mbench.challenge._far import OnPaths, far_from, on_paths, too_close
+from mbench.challenge._ladder import (
+    FAR_FAILURES,
+    Kept,
+    Skipped,
+    Stopped,
+    alternatives,
+    fall_back,
+)
 from mbench.challenge._merge import Slot, SlotPoint, made
 from mbench.challenge._partial_log import DryRun, PartialMergedLog, Refused
 from mbench.challenge._paths import Paths
@@ -31,19 +40,16 @@ from mbench.challenge._refusals import (
     PlacementRefusal,
 )
 from mbench.challenge._session_level import (
-    Kept,
     SessionLevel,
-    Skipped,
-    Stopped,
     Tried,
     Unplaced,
     init_command,
     shuffled_points,
     triaged,
 )
+from mbench.challenge._streams import Streams
 from mbench.challenge._tails import Off, SlotsShort, place_tail
 from mbench.challenge._targets import Candidate
-from mbench.challenge._tries import Streams, retried
 from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import fold_trace
 from mbench.core.folds.registry import Registry
@@ -51,7 +57,7 @@ from mbench.core.recipes import RecipeName
 from mbench.core.records.commands import InitCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
-from mbench.core.regeneration_log import Level, Outcome
+from mbench.core.regeneration_log import Level
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.shapes import Arc, arcs
 from mbench.packs.spec import InitAction, LoadedPack
@@ -103,16 +109,12 @@ def place_lure(
     if end is not None:
         return end
 
-    end = _placed_on_near_edits(lure, numbers.near_edits, recorder)
-    recorder.retried(
+    return fall_back(
+        recorder,
         Level.BINDING,
         FarHolderFailure.FELL_BACK_TO_FRESH_HOLDER,
-        Outcome.FAILED if end is None else Outcome.SUCCEEDED,
-        # Another recipe changes the injection, which the challenge holds.
-        changes_content=True,
+        lambda: _placed_on_near_edits(lure, numbers.near_edits, recorder),
     )
-
-    return end
 
 
 def place_decoy_lure(
@@ -201,25 +203,28 @@ def _placed_on_near_edits(
         return None
     mirrorable = arcs(pack, *made_with_end)
 
-    failed: list[NearEditFailure] = []
+    # No edit left to try fails the lure, and its target.
+    return alternatives(
+        recorder,
+        Level.BINDING,
+        (
+            functools.partial(_on_near_edit, lure, mirrorable, edit, recorder)
+            for edit in islice(_untaken(lure, lure.streams.near), most_edits)
+        ),
+    )
 
-    for edit in islice(_untaken(lure, lure.streams.near), most_edits):
-        arc = lure.streams.mirror.choice(mirrorable)
-        anchor = _anchor(lure, arc, edit)
-        if isinstance(anchor, NearEditFailure):
-            failed.append(anchor)
-            continue
 
-        end = _placed(lure, anchor, arc, {}, recorder)
-        if not isinstance(end, NearEditFailure):
-            retried(recorder, Level.BINDING, failed, placed=True)
-            return end
-        failed.append(end)
+def _on_near_edit(
+    lure: _Lure, mirrorable: Sequence[Arc], edit: Edit, recorder: Recorder
+) -> NodeId | NearEditFailure:
+    """The lure tried on the near edit: its end, or why not."""
 
-    # No edit left to try, so the lure, and its target, fail.
-    retried(recorder, Level.BINDING, failed, placed=False)
+    arc = lure.streams.mirror.choice(mirrorable)
+    anchor = _anchor(lure, arc, edit)
+    if isinstance(anchor, NearEditFailure):
+        return anchor
 
-    return None
+    return _placed(lure, anchor, arc, {}, recorder)
 
 
 def _placed_on_far_holder(
@@ -235,23 +240,41 @@ def _placed_on_far_holder(
     # A holder that fails is no fault of its edit's, so each holder takes
     # the next edit, and the first again once all are taken.
     edits = list(_untaken(lure, lure.streams.far_edits))
-    failed: list[FarHolderFailure] = []
 
-    for index, holder in enumerate(holders[:most_holders]):
-        arc = lure.streams.mirror.choice(mirrorable)
-        anchor = _first_anchor(lure, arc, edits[index:] + edits[:index])
-        if anchor is None:
-            continue
+    return alternatives(
+        recorder,
+        Level.BINDING,
+        (
+            functools.partial(
+                _on_far_holder,
+                lure,
+                mirrorable,
+                (holder, edits[index:] + edits[:index]),
+                recorder,
+            )
+            for index, holder in enumerate(holders[:most_holders])
+        ),
+    )
 
-        end = _placed(lure, anchor, arc, {arc.end: holder}, recorder)
-        if not isinstance(end, NearEditFailure):
-            retried(recorder, Level.BINDING, failed, placed=True)
-            return end
-        failed.append(_FAR_FAILURES[end])
 
-    retried(recorder, Level.BINDING, failed, placed=False)
+def _on_far_holder(
+    lure: _Lure,
+    mirrorable: Sequence[Arc],
+    holding: tuple[NodeId, Sequence[Edit]],
+    recorder: Recorder,
+) -> NodeId | FarHolderFailure | Skipped:
+    """The lure tried on the far holder: its end, or why not."""
 
-    return None
+    # `holding` is the holder, and the edits it tries in order.
+    holder, edits = holding
+    arc = lure.streams.mirror.choice(mirrorable)
+    anchor = _first_anchor(lure, arc, edits)
+    if anchor is None:
+        return Skipped.SKIPPED
+
+    end = _placed(lure, anchor, arc, {arc.end: holder}, recorder)
+
+    return FAR_FAILURES[end] if isinstance(end, NearEditFailure) else end
 
 
 def _first_anchor(
@@ -266,13 +289,6 @@ def _first_anchor(
             return anchor
 
     return None
-
-
-# A far holder's tries fail as a near edit's do, under reasons of their own.
-_FAR_FAILURES = {
-    NearEditFailure.UNPLACED: FarHolderFailure.HOLDER_UNPLACED,
-    NearEditFailure.NO_SLOT_LEFT: FarHolderFailure.HOLDER_NO_SLOT_LEFT,
-}
 
 
 def _untaken(lure: _Lure, stream: random.Random) -> Iterator[Edit]:

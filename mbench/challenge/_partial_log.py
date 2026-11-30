@@ -17,8 +17,8 @@ from mbench.challenge._merge import (
 )
 from mbench.challenge._placed import Placed
 from mbench.challenge._refusals import PlacementRefusal
+from mbench.challenge._streams import Streams
 from mbench.challenge._targets import chain_values, last_writes
-from mbench.challenge._tries import Streams
 from mbench.core.folds.graph import Graph, Pair, fold_trace
 from mbench.core.folds.registry import Registry, fold_world
 from mbench.core.legality.predicate import Refusal, decide

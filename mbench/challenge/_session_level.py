@@ -1,14 +1,13 @@
 import random
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from enum import Enum, auto
 from typing import Any
 
+from mbench.challenge._ladder import Kept, Skipped, Stopped, settled
 from mbench.challenge._merge import SlotPoint
 from mbench.challenge._partial_log import DryRun, Refused, refused_by_predicate
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import PlacementRefusal
-from mbench.challenge._tries import retried
 from mbench.core.legality.predicate import Refusal
 from mbench.core.records.commands import InitCommand
 from mbench.core.records.ids import NodeId
@@ -18,33 +17,10 @@ from mbench.packs.spec import LoadedInitStep
 
 
 @dataclass(frozen=True)
-class Kept[T]:
-    """A point that took the step: the run to keep, and what it placed."""
-
-    # A fork of the run the point was tried on, when the kind went on past
-    # the step on a copy of its own.
-    run: DryRun
-    value: T
-
-
-@dataclass(frozen=True)
 class Unplaced:
     """A step no slot point took, and why each point refused it."""
 
     refused: tuple[PlacementRefusal, ...]
-
-
-class Skipped(Enum):
-    """A point no check saw: the step had nothing to draw there."""
-
-    SKIPPED = auto()
-
-
-@dataclass(frozen=True)
-class Stopped[W]:
-    """A point that ends the walk at once, for the kind's own reason."""
-
-    why: W
 
 
 # What a kind's function makes of one slot point.
@@ -104,7 +80,7 @@ class SessionLevel:
         if outcome is None and not self._refused:
             recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
 
-        retried(
+        settled(
             recorder,
             Level.SESSION,
             self._refused,

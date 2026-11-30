@@ -1,3 +1,4 @@
+import functools
 import random
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -10,6 +11,13 @@ from mbench.challenge._backbone import Backbone
 from mbench.challenge._conflict import place_conflict
 from mbench.challenge._extensions import place_extension, top_up_pair
 from mbench.challenge._far import far_from, on_paths, too_close
+from mbench.challenge._ladder import (
+    CLIMBED,
+    Kept,
+    Skipped,
+    alternatives,
+    fall_back,
+)
 from mbench.challenge._lures import place_decoy_lure
 from mbench.challenge._merge import Injection, Slot, SlotKind, SlotPoint, made
 from mbench.challenge._partial_log import DryRun, PartialMergedLog, Refused
@@ -28,16 +36,14 @@ from mbench.challenge._recipes import (
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import DecoyFailure, PlacementRefusal
 from mbench.challenge._session_level import (
-    Kept,
     SessionLevel,
-    Skipped,
     Tried,
     init_command,
     shuffled_points,
     triaged,
 )
+from mbench.challenge._streams import Streams
 from mbench.challenge._targets import Candidate
-from mbench.challenge._tries import Streams, retried
 from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import Graph
 from mbench.core.recipes import RecipeName
@@ -49,7 +55,7 @@ from mbench.core.records.log import (
     MutateEvent,
 )
 from mbench.core.records.seeds import fork_seed, fork_stream
-from mbench.core.regeneration_log import Level, Outcome
+from mbench.core.regeneration_log import Level
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.decoys import alone
 from mbench.packs.spec import (
@@ -78,18 +84,12 @@ _RECIPES: Mapping[RecipeName, Recipe] = {
 # conflict seals its pair, or its entity, which no later decoy could touch.
 _KINDS = (SlotKind.INIT, SlotKind.UPDATE, SlotKind.DOUBLE_DISCLOSURE)
 
-# Per step of a decoy conflict's ladder, the entry its slot is placed for.
-_LADDER = (
+# Per step of a decoy conflict's fallbacks, the entry its slot is placed for.
+_FALLBACKS = (
     (ConflictStep.ASKED_RELATION, RecipeName.CONFLICT),
     (ConflictStep.ANY_FAR_PAIR, RecipeName.CONFLICT),
     (ConflictStep.AGREEING, RecipeName.AGREEING_DECOY),
 )
-
-# Why a decoy conflict climbs past a step, by the step it climbs to.
-_CLIMBED = {
-    ConflictStep.ANY_FAR_PAIR: DecoyFailure.FELL_TO_ANY_FAR_PAIR,
-    ConflictStep.AGREEING: DecoyFailure.FELL_BACK_TO_AGREEING,
-}
 
 # Whether a far binding may take a decoy.
 type Fits = Callable[[Candidate], bool]
@@ -221,7 +221,7 @@ def _place_decoy_conflict(
     target: Candidate,
     recorder: Recorder,
 ) -> ConflictStep | None:
-    """The conflict's decoy form kept down its ladder: the step; or None."""
+    """The conflict's decoy form kept down its fallbacks: the step; or None."""
 
     # The asked type on the asked relation first, so a conflict there says
     # nothing of the entity asked; then any far pair a conflict may take;
@@ -242,21 +242,26 @@ def _place_decoy_conflict(
     # Per entry, the bindings its steps tried.
     tried: dict[DecoyEntry, set[Candidate]] = defaultdict(set)
 
-    for step, entry in _LADDER:
-        placed = _place_decoy(
+    def placed_at(step: ConflictStep, entry: DecoyEntry) -> ConflictStep | None:
+        """The step, if the entry was kept on one of its far bindings."""
+
+        kept = _place_decoy(
             partial, placing, entry, fits[step], recorder, tried[entry], step
         )
-        climbed = _CLIMBED.get(step)
-        if climbed is not None:
-            recorder.retried(
-                Level.BINDING,
-                climbed,
-                Outcome.SUCCEEDED if placed else Outcome.FAILED,
-                # Another pair, or recipe, changes the injection.
-                changes_content=True,
-            )
-        if placed:
-            return step
+
+        return step if kept else None
+
+    for step, entry in _FALLBACKS:
+        attempt = functools.partial(placed_at, step, entry)
+        # The first step is no fallback: only each after it records one.
+        fell_back = CLIMBED.get(step)
+        kept = (
+            attempt()
+            if fell_back is None
+            else fall_back(recorder, Level.BINDING, fell_back, attempt)
+        )
+        if kept is not None:
+            return kept
 
     return None
 
@@ -294,14 +299,15 @@ def _place_decoy(
 ) -> bool:
     """The entry kept on one of its far bindings; False if none took it."""
 
-    # `tried` holds the bindings tried before, which a ladder step shares
+    # `tried` holds the bindings tried before, which a fallback step shares
     # with the steps after it; each step's draws are its own.
     kind = _kind(entry)
-    failed: list[DecoyFailure] = []
     # Each binding replaces one that failed, so none is drawn twice.
     tried = set() if tried is None else tried
 
-    for attempt in range(placing.numbers.decoy_bindings):
+    def on_binding(attempt: int) -> PartialMergedLog | DecoyFailure:
+        """The entry tried on a trial of its own: the trial, or why not."""
+
         # Each binding draws anew, keyed by the slot it would fill: its
         # streams are its own, not the log's for the slot.
         slot = partial.next_slot(kind)
@@ -321,28 +327,35 @@ def _place_decoy(
             else _drawn_binding(placing.far, fits, stream, tried)
         )
         if binding is None and not isinstance(entry, SingleInit):
-            outcome: DecoyFailure | None = DecoyFailure.NO_FAR_BINDING
-        else:
-            if binding is not None:
-                tried.add(binding)
-            outcome = _placed_on_far_binding(
-                trial, placing, entry, binding, (slot, streams), recorder
-            )
+            return DecoyFailure.NO_FAR_BINDING
+        if binding is not None:
+            tried.add(binding)
+        outcome = _placed_on_far_binding(
+            trial, placing, entry, binding, (slot, streams), recorder
+        )
         if outcome is None:
             outcome = _why_not_far(trial, partial, placing.far)
-        if outcome is not None:
-            if outcome is DecoyFailure.ANCHOR_TOO_CLOSE:
-                recorder.placement_refused(PlacementRefusal.ANCHOR_TOO_CLOSE)
-            failed.append(outcome)
-            continue
+        if outcome is DecoyFailure.ANCHOR_TOO_CLOSE:
+            recorder.placement_refused(PlacementRefusal.ANCHOR_TOO_CLOSE)
 
-        partial.adopt(trial, entry)
-        retried(recorder, Level.BINDING, failed, placed=True)
-        return True
+        return trial if outcome is None else outcome
 
-    retried(recorder, Level.BINDING, failed, placed=False)
+    # Out of bindings, the decoy leaves its slot empty: its caller's exit,
+    # not a level climbed.
+    kept = alternatives(
+        recorder,
+        Level.BINDING,
+        (
+            functools.partial(on_binding, attempt)
+            for attempt in range(placing.numbers.decoy_bindings)
+        ),
+    )
+    if kept is None:
+        return False
 
-    return False
+    partial.adopt(kept, entry)
+
+    return True
 
 
 def _placed_on_far_binding(

@@ -1,3 +1,4 @@
+import functools
 from collections.abc import Mapping
 from dataclasses import dataclass
 from random import Random
@@ -11,6 +12,7 @@ from mbench.challenge._anchors import edited
 from mbench.challenge._backbone import Backbone
 from mbench.challenge._dates import UndatableLog as UndatableLog
 from mbench.challenge._dates import dated
+from mbench.challenge._ladder import fall_back
 from mbench.challenge._merge import Injection as Injection
 from mbench.challenge._merge import Origin as Origin
 from mbench.challenge._merge import Slot as Slot
@@ -60,7 +62,7 @@ from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import IntentStep, Log
 from mbench.core.records.seeds import fork_stream
-from mbench.core.regeneration_log import Level, Outcome
+from mbench.core.regeneration_log import Level
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack
 
@@ -287,8 +289,10 @@ def _injected(
     # A target that needs nothing still takes its decoys, in every slot.
     # Nothing placed is undone step by step: a failed placement is thrown
     # away whole and rerun with fresh draws, up to the config's restarts.
-    for restart in range(1 + config.challenge.restarts):
-        placed = place_injections(
+    def attempt(restart: int) -> Placed | None:
+        """The target's placement, drawn as the restart's."""
+
+        return place_injections(
             backbone,
             target,
             spec,
@@ -297,19 +301,23 @@ def _injected(
             restart,
             recorder,
         )
-        if restart > 0:
-            recorder.retried(
-                Level.TARGET,
-                TargetFailure.PLACEMENT_FAILED,
-                Outcome.FAILED if placed is None else Outcome.SUCCEEDED,
-                changes_content=True,
-            )
+
+    # Each restart falls back from the attempt before it.
+    placed = attempt(0)
+    for restart in range(1, 1 + config.challenge.restarts):
         if placed is not None:
-            return placed
+            break
+        placed = fall_back(
+            recorder,
+            Level.TARGET,
+            TargetFailure.PLACEMENT_FAILED,
+            functools.partial(attempt, restart),
+        )
 
-    recorder.target_given_up(TargetFailure.NO_RESTART_LEFT)
+    if placed is None:
+        recorder.target_given_up(TargetFailure.NO_RESTART_LEFT)
 
-    return None
+    return placed
 
 
 def _unfinished_arcs(

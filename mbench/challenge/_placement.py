@@ -1,3 +1,4 @@
+import functools
 from dataclasses import replace
 
 from mbench.challenge._backbone import Backbone
@@ -8,6 +9,7 @@ from mbench.challenge._extensions import (
     place_extension,
     top_up_pair,
 )
+from mbench.challenge._ladder import Stopped, alternatives
 from mbench.challenge._lures import place_lure
 from mbench.challenge._merge import Slot, SlotKind
 from mbench.challenge._partial_log import PartialMergedLog
@@ -21,7 +23,6 @@ from mbench.challenge._recipes import (
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import LureUpdateFailure
 from mbench.challenge._targets import Candidate, base_touches
-from mbench.challenge._tries import retried
 from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
 from mbench.core.records.ids import NodeId
@@ -163,33 +164,41 @@ def _place_lure_and_update(
 ) -> bool:
     """One more lure kept, with its update if drawn; False if none goes."""
 
-    failed: list[LureUpdateFailure] = []
+    def built(
+        build: int,
+    ) -> PartialMergedLog | LureUpdateFailure | Stopped[None]:
+        """The build tried on a trial of its own: the trial, or why not."""
 
-    # The lure and its update are placed together, on a trial kept only
-    # whole: an update with no point is no reason to keep its lure.
-    for build in range(1 + numbers.lure_rebuilds):
         trial = partial.trial()
         end = place_lure(trial, target, held, numbers, recorder, build)
         # A lure out of near edits fails its target, rebuilt or not.
         if end is None:
-            break
+            return Stopped(None)
 
         failure = (
             _place_lure_update(trial, target, held, end, recorder)
             if updated
             else None
         )
-        if failure is not None:
-            failed.append(failure)
-            continue
 
-        partial.adopt(trial)
-        retried(recorder, Level.BINDING, failed, placed=True)
-        return True
+        return trial if failure is None else failure
 
-    retried(recorder, Level.BINDING, failed, placed=False)
+    # The lure and its update are placed together, on a trial kept only
+    # whole: an update with no point is no reason to keep its lure.
+    kept = alternatives(
+        recorder,
+        Level.BINDING,
+        (
+            functools.partial(built, build)
+            for build in range(1 + numbers.lure_rebuilds)
+        ),
+    )
+    if kept is None:
+        return False
 
-    return False
+    partial.adopt(kept)
+
+    return True
 
 
 def _place_lure_update(
