@@ -14,8 +14,9 @@ from mbench.challenge._anchors import (
     near_edits,
 )
 from mbench.challenge._avoid import held_later, held_later_per_relation
-from mbench.challenge._far import OnPaths, far_from, made, on_paths, too_close
-from mbench.challenge._merge import Slot, SlotPoint
+from mbench.challenge._extensions import shuffled_points
+from mbench.challenge._far import OnPaths, far_from, on_paths, too_close
+from mbench.challenge._merge import Slot, made
 from mbench.challenge._partial_log import (
     PartialMergedLog,
     Refused,
@@ -373,7 +374,9 @@ def _placed(
     groups = boundaries(lure.base, pack)
     refused: list[PlacementRefusal] = []
 
-    for point in _points(groups, streams.sampler):
+    # An INIT that names no entity needs nothing live, so any session will
+    # do, and any boundary in it.
+    for point in shuffled_points(groups, sorted(groups), streams.sampler):
         run = partial.dry_run()
         registry = run.registry_at(point)
         entity_type = pack.action_types[step.action_type].referent_type
@@ -530,19 +533,3 @@ def _identifiers_held(
         part: held_later(history, Registry(), pack, entity_type, part)
         for part in anchor
     }
-
-
-def _points(
-    groups: Mapping[int, tuple[int, ...]], stream: random.Random
-) -> Iterator[SlotPoint]:
-    """Every slot point of the base, sessions and boundaries shuffled."""
-
-    # An INIT that names no entity needs nothing live, so any session will
-    # do, and any boundary in it.
-    sessions = sorted(groups)
-    stream.shuffle(sessions)
-
-    for session in sessions:
-        points = [SlotPoint(session, after) for after in groups[session]]
-        stream.shuffle(points)
-        yield from points

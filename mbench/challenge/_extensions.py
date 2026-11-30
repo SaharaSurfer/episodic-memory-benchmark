@@ -1,5 +1,5 @@
 import random
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from mbench.challenge._avoid import held_later
@@ -81,7 +81,8 @@ class _Extending:
     """One extension of a pair being placed: what each point it tries reads."""
 
     partial: PartialMergedLog
-    base: Log
+    # Per session of the base, the sequence numbers a new record may follow.
+    groups: Mapping[int, tuple[int, ...]]
     pack: LoadedPack
     pair: Extended
     avoided: frozenset[ValueClass]
@@ -110,7 +111,7 @@ def place_extension(
     probe = partial.dry_run()
     extending = _Extending(
         partial,
-        base,
+        boundaries(base, pack),
         pack,
         pair,
         avoided,
@@ -224,9 +225,7 @@ def _placed(
     pair, streams = extending.pair, extending.streams
     intent_step, step = mirrored
 
-    for point in shuffled_points(
-        extending.base, extending.pack, sessions, streams.sampler
-    ):
+    for point in shuffled_points(extending.groups, sessions, streams.sampler):
         # The READ window, read off the base before the factory fills the
         # step, so its count doesn't rest on whether the fill fails. The
         # step follows the pair's last write, so no write comes between it
@@ -337,20 +336,21 @@ def _command(
 
 
 def shuffled_points(
-    base: Log,
-    pack: LoadedPack,
+    groups: Mapping[int, tuple[int, ...]],
     sessions: Sequence[int],
     stream: random.Random,
 ) -> Iterator[SlotPoint]:
     """Every boundary of the sessions, sessions and boundaries shuffled."""
 
+    # A session with no boundary listed offers only its start.
     shuffled = list(sessions)
     stream.shuffle(shuffled)
-    groups = boundaries(base, pack)
 
     # Sessions in shuffled order; within one, its boundaries in shuffled
     # order, so the first legal one is drawn uniformly among the legal.
     for session in shuffled:
-        points = [SlotPoint(session, after) for after in groups[session]]
+        points = [
+            SlotPoint(session, after) for after in groups.get(session, (-1,))
+        ]
         stream.shuffle(points)
         yield from points

@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from mbench.challenge._anchors import (
@@ -7,11 +7,10 @@ from mbench.challenge._anchors import (
     in_near_zone,
     in_same_zone,
 )
-from mbench.challenge._merge import Injection
 from mbench.challenge._targets import Candidate, noisy_lookalikes
 from mbench.core.folds.graph import Graph, fold_trace
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import InitEvent, Log
+from mbench.core.records.log import Log
 from mbench.packs.spec import LoadedPack
 
 
@@ -81,15 +80,4 @@ def too_close(
         not far_from(of_type[entity], close.get(entity_type, ()))
         for entity_type, of_type in by_type.items()
         for entity in entities & of_type.keys()
-    )
-
-
-def made(injections: Iterable[Injection]) -> frozenset[NodeId]:
-    """Every entity the injections made."""
-
-    return frozenset(
-        record.new_id
-        for injection in injections
-        for record in injection.accepted.records
-        if isinstance(record, InitEvent)
     )

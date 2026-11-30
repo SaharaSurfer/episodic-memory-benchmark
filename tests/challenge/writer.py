@@ -984,6 +984,21 @@ LOOKALIKE_FOCAL_LENGTH_ASKED = load(_lookalike_focal_lengths())
 WIDE_LOOKALIKE_PACK = load(
     asking_only(_near_mounts(CONTESTABLE, WideMountCode), MAGNIFICATION)
 )
+# As `WIDE_LOOKALIKE_PACK`, drawing top-ups as decoys, so a task that
+# places them reads the far bindings. Fresh-holder lures are weighted too
+# only because a pack weighting decoys must weight every multi-step recipe.
+WIDE_DECOY_PACK = load(
+    asking_only(
+        _near_mounts(
+            with_decoy_weights(
+                {RecipeName.TOP_UP: 1, RecipeName.LURE_FRESH_HOLDER: 1},
+                CONTESTABLE,
+            ),
+            WideMountCode,
+        ),
+        MAGNIFICATION,
+    )
+)
 # As `FOCAL_LENGTH_PACK`, asking only a telescope's focal length, with nine
 # mount codes no two of which look alike, so as many telescopes can each be
 # a target with no lure. Write it with `focal_length_writer`.

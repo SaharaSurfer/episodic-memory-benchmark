@@ -5,15 +5,16 @@ from dataclasses import dataclass
 
 from mbench.challenge._anchors import AnchorValues, anchors
 from mbench.challenge._avoid import held_later_per_relation
+from mbench.challenge._backbone import Backbone
 from mbench.challenge._conflict import place_conflict
 from mbench.challenge._extensions import (
     place_extension,
     shuffled_points,
     top_up_pair,
 )
-from mbench.challenge._far import far_from, made, on_paths, too_close
+from mbench.challenge._far import far_from, on_paths, too_close
 from mbench.challenge._lures import place_decoy_lure
-from mbench.challenge._merge import Injection, Slot, SlotKind
+from mbench.challenge._merge import Injection, Slot, SlotKind, made
 from mbench.challenge._partial_log import (
     ConflictStep,
     Decoy,
@@ -34,7 +35,7 @@ from mbench.challenge._recipes import (
 )
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import DecoyFailure, PlacementRefusal
-from mbench.challenge._targets import Candidate, candidates
+from mbench.challenge._targets import Candidate
 from mbench.challenge._tries import Streams, retried
 from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import Graph, fold_trace
@@ -116,8 +117,7 @@ class _Far:
 
 def place_decoys(
     partial: PartialMergedLog,
-    base: Log,
-    pack: LoadedPack,
+    backbone: Backbone,
     target: Candidate,
     held: frozenset[ValueClass],
     numbers: ChallengeNumbers,
@@ -133,6 +133,7 @@ def place_decoys(
     # where it goes, from the attempt's, as every placement. What decoys
     # keep away from is read once, at the first draw: a decoy touches no
     # path, so it changes none, and a pack with no mix needs none of it.
+    base, pack = backbone.log, backbone.pack
     far: _Far | None = None
     drawn: list[Decoy] = []
 
@@ -150,7 +151,7 @@ def place_decoys(
                     partial.leave_empty(kind)
                 break
 
-            far = far or _far(partial, base, pack, target, numbers.decoy_radius)
+            far = far or _far(partial, backbone, target, numbers.decoy_radius)
             placing = _Placing(base, pack, far, held, numbers, attempt_seed)
             step: ConflictStep | None = None
             if entry is RecipeName.CONFLICT:
@@ -566,9 +567,9 @@ def _first_point(
     entity_type = pack.action_types[step.action_type].referent_type
     # An INIT needs only what it links to live, so any session the base
     # has will do, and any boundary in it.
-    sessions = sorted(boundaries(base, pack))
+    groups = boundaries(base, pack)
 
-    for point in shuffled_points(base, pack, sessions, streams.sampler):
+    for point in shuffled_points(groups, sorted(groups), streams.sampler):
         run = trial.dry_run()
         registry = run.registry_at(point)
         avoid = held_later_per_relation(
@@ -636,13 +637,13 @@ def _why_not_far(
 
 def _far(
     partial: PartialMergedLog,
-    base: Log,
-    pack: LoadedPack,
+    backbone: Backbone,
     target: Candidate,
     radius: int,
 ) -> _Far:
     """The entities and anchors decoys keep away from, and the far ones."""
 
+    pack = backbone.pack
     placed = partial.placed()
     log = placed.merged.log
     graph = fold_trace(log.records, pack)
@@ -660,7 +661,7 @@ def _far(
     paths = Paths(graph)
     entities = tuple(
         entity
-        for record in base.records
+        for record in backbone.log.records
         if isinstance(record, InitEvent)
         and (entity := record.new_id) not in near_paths
         and far_from(
@@ -668,12 +669,12 @@ def _far(
             path_anchors.get(paths.type_of(entity), ()),
         )
     )
-    g_base = fold_trace(base.records, pack)
     far_entities = frozenset(entities)
+    # The backbone lists each hops once, for every attempt.
     bindings = tuple(
         binding
         for hops in (0, 1)
-        for binding in candidates(base, g_base, pack, hops)
+        for binding in backbone.listed(hops)
         if binding.named in far_entities
     )
 

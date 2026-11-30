@@ -8,6 +8,7 @@ from mbench.challenge._absence import LureRelation as LureRelation
 from mbench.challenge._absence import absence
 from mbench.challenge._anchors import Edit as Edit
 from mbench.challenge._anchors import edited
+from mbench.challenge._backbone import Backbone
 from mbench.challenge._dates import UndatableLog as UndatableLog
 from mbench.challenge._dates import dated
 from mbench.challenge._merge import Injection as Injection
@@ -15,6 +16,7 @@ from mbench.challenge._merge import Origin as Origin
 from mbench.challenge._merge import Slot as Slot
 from mbench.challenge._merge import SlotKind as SlotKind
 from mbench.challenge._merge import SlotPoint as SlotPoint
+from mbench.challenge._merge import made
 from mbench.challenge._partial_log import ConflictStep as ConflictStep
 from mbench.challenge._partial_log import Decoy as Decoy
 from mbench.challenge._partial_log import Placed
@@ -56,7 +58,7 @@ from mbench.core.records.commands import (
 )
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import InitEvent, IntentStep, Log
+from mbench.core.records.log import IntentStep, Log
 from mbench.core.records.seeds import fork_stream
 from mbench.core.regeneration_log import Level, Outcome
 from mbench.core.values.protocol import ValueClass
@@ -148,12 +150,14 @@ def construct_challenge(
     # Told what happens as it happens, and read once, below.
     recorder = Recorder()
 
-    g_base = fold_trace(base.records, pack)
+    # Folded and listed once, for the filter and for every placement on it.
+    backbone = Backbone.of(base, pack)
+    g_base = backbone.graph
     # Drawn before placement, by position, so dated position is balanced;
     # and before the filter, whose gold row reads it.
     asked = _version_asked(spec, fork_stream(task_seed, "version asked"))
     drawable = kept(
-        candidates(base, g_base, pack, spec.hops),
+        backbone.listed(spec.hops),
         spec,
         config.challenge,
         asked,
@@ -179,9 +183,7 @@ def construct_challenge(
 
         # A candidate that can't take the cell's versions fails, and the
         # draw goes on.
-        placed = _injected(
-            base, pack, target, spec, config, task_seed, recorder
-        )
+        placed = _injected(backbone, target, spec, config, task_seed, recorder)
         if placed is None:
             continue
         injections, merged = placed.injections, placed.merged
@@ -189,7 +191,7 @@ def construct_challenge(
         g_noisy = fold_trace(merged.log.records, pack)
         gold = _gold(target, g_noisy, spec, asked)
         lookalikes = noisy_lookalikes(
-            target, merged.log, g_noisy, pack, _made(injections)
+            target, merged.log, g_noisy, pack, made(injections)
         )
 
         # Under absent, the history stays the answerable one's, and only
@@ -273,8 +275,7 @@ def construct_challenge(
 
 
 def _injected(
-    base: Log,
-    pack: LoadedPack,
+    backbone: Backbone,
     target: Candidate,
     spec: ChallengeSpec,
     config: BenchmarkConfig,
@@ -288,8 +289,7 @@ def _injected(
     # away whole and rerun with fresh draws, up to the config's restarts.
     for restart in range(1 + config.challenge.restarts):
         placed = place_injections(
-            base,
-            pack,
+            backbone,
             target,
             spec,
             config.challenge,
@@ -310,17 +310,6 @@ def _injected(
     recorder.target_given_up(TargetFailure.NO_RESTART_LEFT)
 
     return None
-
-
-def _made(injections: tuple[Injection, ...]) -> frozenset[NodeId]:
-    """Every entity the injections made."""
-
-    return frozenset(
-        record.new_id
-        for injection in injections
-        for record in injection.accepted.records
-        if isinstance(record, InitEvent)
-    )
 
 
 def _unfinished_arcs(

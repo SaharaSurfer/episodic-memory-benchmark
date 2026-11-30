@@ -1,9 +1,10 @@
 import random
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum, auto
 
 from mbench.challenge._avoid import held_later, held_later_per_relation
+from mbench.challenge._extensions import shuffled_points
 from mbench.challenge._merge import SlotKind, SlotPoint
 from mbench.challenge._partial_log import DryRun, Refused, refused_by_predicate
 from mbench.challenge._refusals import PlacementRefusal
@@ -106,7 +107,7 @@ def place_tail(
         refused: list[PlacementRefusal] = []
         placed: tuple[DryRun, dict[str, NodeId], SlotPoint] | None = None
 
-        for at in _points(groups, sessions, stream):
+        for at in shuffled_points(groups, sessions, stream):
             # Each point on its own copy, so a refused one leaves nothing.
             outcome = _run_group(
                 _Tried(
@@ -331,21 +332,3 @@ def _run_step(
         roles[step.creates] = event.new_id
 
     return None
-
-
-def _points(
-    groups: Mapping[int, tuple[int, ...]],
-    sessions: list[int],
-    stream: random.Random,
-) -> Iterator[SlotPoint]:
-    """The slot points of the sessions, sessions and boundaries shuffled."""
-
-    sessions = list(sessions)
-    stream.shuffle(sessions)
-
-    for session in sessions:
-        points = [
-            SlotPoint(session, after) for after in groups.get(session, (-1,))
-        ]
-        stream.shuffle(points)
-        yield from points

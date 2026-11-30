@@ -1,5 +1,5 @@
 import random
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from mbench.challenge._avoid import held_later
@@ -27,6 +27,7 @@ from mbench.core.legality.predicate import Refusal
 from mbench.core.records.commands import ConflictingDoubleDisclosureCommand
 from mbench.core.records.log import IntentStep, Log
 from mbench.core.regeneration_log import Level
+from mbench.core.step_groups import boundaries
 from mbench.core.values.factory import ConflictDraft, FillRefusal
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import (
@@ -44,7 +45,8 @@ class _Contesting:
     """One conflict being placed: what each point it tries reads."""
 
     partial: PartialMergedLog
-    base: Log
+    # Per session of the base, the sequence numbers a new record may follow.
+    groups: Mapping[int, tuple[int, ...]]
     pack: LoadedPack
     holder: HeldPair
     earlier: frozenset[ValueClass]
@@ -81,7 +83,7 @@ def place_conflict(
     sessions = tuple(s for s in holder.live_sessions if s > touched.session)
     contesting = _Contesting(
         partial,
-        base,
+        boundaries(base, pack),
         pack,
         holder,
         earlier,
@@ -187,9 +189,7 @@ def _placed(
         contesting.streams,
     )
 
-    for point in shuffled_points(
-        contesting.base, pack, sessions, streams.sampler
-    ):
+    for point in shuffled_points(contesting.groups, sessions, streams.sampler):
         run = contesting.partial.dry_run()
         registry = run.registry_at(point)
         entry = registry.entry(holder.entity)

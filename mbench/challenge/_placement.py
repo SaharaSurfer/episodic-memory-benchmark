@@ -1,5 +1,6 @@
 from dataclasses import replace
 
+from mbench.challenge._backbone import Backbone
 from mbench.challenge._conflict import place_conflict
 from mbench.challenge._decoys import place_decoys
 from mbench.challenge._extensions import (
@@ -41,8 +42,7 @@ from mbench.packs.spec import (
 
 
 def place_injections(
-    base: Log,
-    pack: LoadedPack,
+    backbone: Backbone,
     target: Candidate,
     spec: ChallengeSpec,
     numbers: ChallengeNumbers,
@@ -52,6 +52,7 @@ def place_injections(
 ) -> Placed | None:
     """The cell's injections on the target, in order; None if one won't go."""
 
+    base, pack = backbone.log, backbone.pack
     # A first attempt draws as one never restarted; each restart draws
     # anew, every stream of it, or it would make what failed again.
     attempt_seed = (
@@ -161,8 +162,7 @@ def place_injections(
     # Last, every slot the cell left: decoys, which never fail the target.
     decoys = place_decoys(
         partial,
-        base,
-        pack,
+        backbone,
         target,
         frozenset(held),
         numbers,

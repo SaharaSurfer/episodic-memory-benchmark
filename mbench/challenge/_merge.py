@@ -1,9 +1,10 @@
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum, auto
 from typing import NamedTuple
 
-from mbench.core.records.log import AcceptedCommand, IntentStep, Log
+from mbench.core.records.ids import NodeId
+from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
 from mbench.core.step_groups import record_seqs
 from mbench.packs.spec import DecoyEntry
 
@@ -65,6 +66,17 @@ class Injection:
             for step in (self.accepted.intent_step, self.second_mirrored)
             if step is not None
         )
+
+
+def made(injections: Iterable[Injection]) -> frozenset[NodeId]:
+    """Every entity the injections made."""
+
+    return frozenset(
+        record.new_id
+        for injection in injections
+        for record in injection.accepted.records
+        if isinstance(record, InitEvent)
+    )
 
 
 @dataclass(frozen=True)
