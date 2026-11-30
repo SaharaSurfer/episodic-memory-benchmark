@@ -3,10 +3,8 @@ from dataclasses import replace
 
 import pytest
 
-from mbench.packs.finance import PACK as FINANCE_PACK
 from mbench.packs.finance.world import DEPOSIT_ACCOUNT as FINANCE_DEPOSIT
 from mbench.packs.finance.world import KIND
-from mbench.packs.loader import load
 from mbench.packs.spec import EntityType, InitAction, LoadedPack, RoleFilter
 from tests.core.world import (
     FEE,
@@ -18,6 +16,7 @@ from tests.core.world import (
     with_issue_gate,
     with_role_filter,
 )
+from tests.packs.finance.shapes import load_finance
 from tests.testpack.pack import (
     CHECKING_ACCOUNT,
     DEPOSIT_ACCOUNT,
@@ -70,7 +69,7 @@ def test_the_relations_role_filters_read_are_listed_on_their_types() -> None:
 def test_a_finance_filter_lists_the_kind_it_reads() -> None:
     # `request_debit_card` binds a checking account, and no gate reads the
     # kind, so the debit-card filters are what put `kind` on the list.
-    pack = load(FINANCE_PACK)
+    pack = load_finance()
 
     assert KIND in pack.filter_reads["request_debit_card.acct"][FINANCE_DEPOSIT]
     assert KIND in pack.relations_legality_reads[FINANCE_DEPOSIT]

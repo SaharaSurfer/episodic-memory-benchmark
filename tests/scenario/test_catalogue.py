@@ -32,8 +32,14 @@ from tests.packs.base.behaviour import (
     RETURN_FROM_REPAIR,
     SEND_FOR_REPAIR,
     SYNTHETIC_PACK,
+    without_intent,
 )
-from tests.packs.base.pack import CONDITION, MOUNT_CODE, TELESCOPE
+from tests.packs.base.pack import (
+    CONDITION,
+    MOUNT_CODE,
+    TELESCOPE,
+)
+from tests.packs.base.shapes import TELESCOPE_WITH_FRESH_CAMERA, load_disabling
 from tests.scenario.scripted import (
     WIDE,
     Due,
@@ -160,6 +166,7 @@ HEADINGS = (
     "Sessions that ended short per tier",
     "Arcs ended scenario_ended per intent and step",
     "Chain lengths per num_sessions level, type and relation",
+    "Injection recipes disabled per binding type",
 )
 
 
@@ -372,6 +379,9 @@ Chain lengths per num_sessions level, type and relation
   3 sessions, TELESCOPE.magnification: 1 pairs, min 1, median 1, max 1
   3 sessions, TELESCOPE.mirrorSize: 1 pairs, min 1, median 1, max 1
   3 sessions, TELESCOPE.mountCode: 1 pairs, min 1, median 1, max 1
+
+Injection recipes disabled per binding type
+  (none)
 """
 
 
@@ -379,6 +389,23 @@ def test_the_rendering_holds_every_line_under_its_heading() -> None:
     batch = [*BATCH, _scenario(3, 1, _repaired_and_returned(3))]
 
     assert render(catalogue(batch, PACK)) == RENDERED
+
+
+def test_the_recipes_the_pack_disables_are_listed_per_binding_type() -> None:
+    # The one arc making a telescope and then a camera on it, the shape of a
+    # telescope lure with a fresh camera, is left out.
+    pack = load_disabling(
+        without_intent(INSTALL_AND_ATTACH.name), TELESCOPE_WITH_FRESH_CAMERA
+    )
+
+    # A fact of the pack's, so an empty batch lists it too.
+    for batch in ([], [_scenario(3, 1, _repaired_and_returned(3))]):
+        report = catalogue(batch, pack)
+        assert report.disabled_recipes == (TELESCOPE_WITH_FRESH_CAMERA,)
+        assert (
+            "\nInjection recipes disabled per binding type\n"
+            "  lure_fresh_holder: TELESCOPE mountedOn backward CAMERA\n"
+        ) in render(report)
 
 
 def test_the_rendering_is_the_same_for_the_batch_in_any_order() -> None:

@@ -2,17 +2,7 @@ from dataclasses import dataclass
 from enum import StrEnum, auto
 
 from mbench.challenge._merge import SlotKind
-
-
-class RecipeName(StrEnum):
-    """Which recipe an injection follows, as the evaluation key records it."""
-
-    TOP_UP = auto()
-    CONFLICT = auto()
-    LURE = auto()
-    LURE_FAR_HOLDER = auto()
-    LURE_FRESH_HOLDER = auto()
-    LURE_UPDATE = auto()
+from mbench.core.recipes import RecipeName
 
 
 class Transition(StrEnum):

@@ -58,10 +58,8 @@ from mbench.core.values.protocol import (
     Zone,
     ZonedValueClass,
 )
-from mbench.packs.declared import Direction
-from mbench.packs.finance import PACK as FINANCE_PACK
-from mbench.packs.loader import load
 from mbench.packs.spec import (
+    Direction,
     LoadedIntent,
     LoadedIntentStep,
     LoadedPack,
@@ -107,6 +105,7 @@ from tests.challenge.writer import (
 from tests.core.datings import meets
 from tests.packs.base.behaviour import REPAIR_OR_RETIRE
 from tests.packs.base.values import SERIALS
+from tests.packs.finance.shapes import load_finance
 from tests.scenario.scripted import SEEDS, UNIFORM_TIERS
 
 SWEPT: tuple[Cell, ...] = tuple(CONFIG.grid.cells())
@@ -1067,7 +1066,7 @@ def test_every_property_holds_on_synthetic_backbones(
 def finance() -> LoadedPack:
     """The finance pack, loaded once."""
 
-    return load(FINANCE_PACK)
+    return load_finance()
 
 
 @pytest.fixture(scope="module")

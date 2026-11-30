@@ -3,7 +3,6 @@ from pathlib import Path
 from mbench.core.values.samplers import ByValue, Choice
 from mbench.packs.declared import (
     Dialogue,
-    Direction,
     Draw,
     Fixed,
     Init,
@@ -16,7 +15,7 @@ from mbench.packs.declared import (
     Values,
     Wording,
 )
-from mbench.packs.spec import Actor, Copy, Pool, Source, SourceKind
+from mbench.packs.spec import Actor, Copy, Direction, Pool, Source, SourceKind
 from tests.packs.base.values import (
     EAST,
     EXTREME,

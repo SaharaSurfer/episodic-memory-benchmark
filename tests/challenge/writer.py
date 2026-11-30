@@ -34,6 +34,7 @@ from mbench.packs.spec import (
     Copy,
     InitAction,
     LoadedPack,
+    RecipeBinding,
     Source,
     SourceKind,
 )
@@ -78,6 +79,13 @@ from tests.packs.base.samplers import (
     drawing_a_telescope_relation,
     with_init_sampler,
     with_step_sampler,
+)
+from tests.packs.base.shapes import (
+    CAMERA_ON_FAR_TELESCOPE,
+    CAMERA_ON_FRESH_TELESCOPE,
+    TELESCOPE_LURE,
+    TELESCOPE_WITH_FRESH_CAMERA,
+    load_disabling,
 )
 from tests.packs.base.values import (
     A1,
@@ -398,15 +406,18 @@ def _camera_models_copied(pack: Pack) -> Pack:
 # As `NAMED_CAMERA_MAGNIFICATION_ASKED`, its cameras named by models with
 # lookalikes, so a lure of a named camera is a new one on a new telescope.
 # Write it naming each camera's model.
-_NEAR_NAMED_CAMERAS = asking_only(
+NEAR_NAMED_CAMERAS = asking_only(
     _cameras_named(SYNTHETIC_PACK, (P1, P2, R1, Z9)), MAGNIFICATION
 )
-NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED = load(_NEAR_NAMED_CAMERAS)
+NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED = load(NEAR_NAMED_CAMERAS)
 # As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but each camera copies its
 # model from its telescope, so no new camera's is an edit of another's.
 # Write it installing each telescope fitted for its camera's model.
-COPIED_MODEL_MAGNIFICATION_ASKED = load(
-    _camera_models_copied(_NEAR_NAMED_CAMERAS)
+COPIED_MODEL_NAMED_CAMERAS = _camera_models_copied(NEAR_NAMED_CAMERAS)
+COPIED_MODEL_MAGNIFICATION_ASKED = load_disabling(
+    COPIED_MODEL_NAMED_CAMERAS,
+    CAMERA_ON_FAR_TELESCOPE,
+    CAMERA_ON_FRESH_TELESCOPE,
 )
 
 
@@ -442,12 +453,12 @@ LOOKALIKE_CAMERA_MODEL_ASKED = load(
 # As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, its telescopes' mount codes
 # with lookalikes, so a telescope may be near the held one.
 NEAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
-    _near_mounts(_NEAR_NAMED_CAMERAS)
+    _near_mounts(NEAR_NAMED_CAMERAS)
 )
 # As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, from nine mount codes none
 # near another, so many telescopes may be far from the held one.
 FAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
-    _near_mounts(_NEAR_NAMED_CAMERAS, FarMountCode)
+    _near_mounts(NEAR_NAMED_CAMERAS, FarMountCode)
 )
 
 
@@ -467,24 +478,23 @@ def _attached_where(pack: Pack, where: Where) -> Pack:
 # As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but a camera may be attached
 # to a telescope that has one already: two cameras may share a telescope.
 SHARED_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
-    _attached_where(_NEAR_NAMED_CAMERAS, live)
+    _attached_where(NEAR_NAMED_CAMERAS, live)
 )
 # As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but no question names a
 # telescope, so a telescope has no anchor to be near another's by.
 UNNAMED_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
     _telescope_changed(
-        _NEAR_NAMED_CAMERAS, lambda block: replace(block, nameable=False)
+        NEAR_NAMED_CAMERAS, lambda block: replace(block, nameable=False)
     )
 )
 # As `FAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED`, but a camera is attached
 # only to a telescope at low magnification, so none is attached to a
 # telescope holding any other.
-LOW_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
-    _attached_where(
-        _near_mounts(_NEAR_NAMED_CAMERAS, FarMountCode),
-        live & no_live_linked(CAMERA, MOUNTED_ON) & value(MAGNIFICATION, LOW),
-    )
+_LOW_SCOPE_NAMED_CAMERAS = _attached_where(
+    _near_mounts(NEAR_NAMED_CAMERAS, FarMountCode),
+    live & no_live_linked(CAMERA, MOUNTED_ON) & value(MAGNIFICATION, LOW),
 )
+LOW_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED = load(_LOW_SCOPE_NAMED_CAMERAS)
 
 
 # A telescope's magnification may be contested: from one version, to its two
@@ -969,8 +979,11 @@ def _without_intents(pack: Pack, *names: str) -> Pack:
     return replace(pack, behaviour=replace(behaviour, intents=kept))
 
 
-def _installed_only_by(intent: Intent) -> LoadedPack:
-    """As `LOOKALIKE_MAGNIFICATION_ASKED`, a telescope installed only so."""
+def _installed_only_by(intent: Intent, *disabled: RecipeBinding) -> LoadedPack:
+    """As `LOOKALIKE_MAGNIFICATION_ASKED`, a telescope installed only so.
+
+    The pack disables the pairs given, whose shapes no other install makes.
+    """
 
     lookalikes = _near_mounts(CONTESTABLE)
     behaviour = lookalikes.behaviour
@@ -983,16 +996,17 @@ def _installed_only_by(intent: Intent) -> LoadedPack:
         lookalikes, behaviour=replace(behaviour, intents=(*kept, intent))
     )
 
-    return load(asking_only(pack, MAGNIFICATION))
+    return load_disabling(asking_only(pack, MAGNIFICATION), *disabled)
 
 
 # As `LOOKALIKE_MAGNIFICATION_ASKED`, but no install forces a step after it:
 # a lure is injected alone.
-UNTAILED_LOOKALIKE_PACK = load(
+UNTAILED_LOOKALIKE_PACK = load_disabling(
     asking_only(
         _without_intents(_near_mounts(CONTESTABLE), INSTALL_AND_ATTACH.name),
         MAGNIFICATION,
-    )
+    ),
+    TELESCOPE_WITH_FRESH_CAMERA,
 )
 
 # A telescope is installed only with a camera, whose arc forces it: no INIT
@@ -1029,10 +1043,11 @@ WIDE_LOOKALIKE_CAMERA_MODEL_ASKED = load(
 )
 # As `LOOKALIKE_CAMERA_MODEL_ASKED`, but no install forces a camera, so no
 # arc makes a telescope and then a camera on it.
-UNTAILED_CAMERA_MODEL_ASKED = load(
+UNTAILED_CAMERA_MODEL_ASKED = load_disabling(
     _camera_models_asked(
         _without_intents(_near_mounts(SYNTHETIC_PACK), INSTALL_AND_ATTACH.name)
-    )
+    ),
+    TELESCOPE_WITH_FRESH_CAMERA,
 )
 
 
@@ -1086,7 +1101,9 @@ INSTALL_AND_DECIDE = Intent(
         ),
     ),
 )
-DECIDED_AFTER_INSTALL = _installed_only_by(INSTALL_AND_DECIDE)
+DECIDED_AFTER_INSTALL = _installed_only_by(
+    INSTALL_AND_DECIDE, TELESCOPE_WITH_FRESH_CAMERA
+)
 
 # A telescope's install forces a repair, a few sessions on, of another
 # telescope the arc binds: a tail no lure binds.
@@ -1104,7 +1121,9 @@ INSTALL_AND_REPAIR_ANOTHER = Intent(
         ),
     ),
 )
-INSTALLED_BY_ANOTHERS_REPAIR = _installed_only_by(INSTALL_AND_REPAIR_ANOTHER)
+INSTALLED_BY_ANOTHERS_REPAIR = _installed_only_by(
+    INSTALL_AND_REPAIR_ANOTHER, TELESCOPE_LURE, TELESCOPE_WITH_FRESH_CAMERA
+)
 
 # A telescope's install forces a READ of it a few sessions on: a step that
 # fills no slot, so no lure carries it.
@@ -1122,7 +1141,9 @@ INSTALL_AND_READ = Intent(
         ),
     ),
 )
-INSTALLED_THEN_READ = _installed_only_by(INSTALL_AND_READ)
+INSTALLED_THEN_READ = _installed_only_by(
+    INSTALL_AND_READ, TELESCOPE_LURE, TELESCOPE_WITH_FRESH_CAMERA
+)
 
 # A telescope's install forces its repair a few sessions on, and the repair
 # its return a few more on: a tail of two step groups.
@@ -1148,7 +1169,9 @@ INSTALL_REPAIR_AND_RETURN = Intent(
         ),
     ),
 )
-REPAIRED_AFTER_INSTALL = _installed_only_by(INSTALL_REPAIR_AND_RETURN)
+REPAIRED_AFTER_INSTALL = _installed_only_by(
+    INSTALL_REPAIR_AND_RETURN, TELESCOPE_WITH_FRESH_CAMERA
+)
 
 
 # A telescope's install forces its return, a few sessions on, from a repair
@@ -1168,7 +1191,9 @@ INSTALL_AND_RETURN = Intent(
         ),
     ),
 )
-RETURNED_AFTER_INSTALL = _installed_only_by(INSTALL_AND_RETURN)
+RETURNED_AFTER_INSTALL = _installed_only_by(
+    INSTALL_AND_RETURN, TELESCOPE_WITH_FRESH_CAMERA
+)
 
 
 def twin_backbone(*, room: bool = False) -> tuple[Log, NodeId, NodeId]:
@@ -1284,3 +1309,19 @@ def focal_length_lure_backbone(*, last: int = 8) -> tuple[Log, NodeId]:
         writer.read(far, session)
 
     return writer.log, scope
+
+
+# As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but no arc starts by mounting a
+# camera on a telescope that exists, so a lure of a camera never links to a
+# far holder and always comes with a new telescope.
+UNMOUNTABLE_NAMED_CAMERA_MAGNIFICATION_ASKED = load_disabling(
+    _without_intents(NEAR_NAMED_CAMERAS, ATTACH.name),
+    CAMERA_ON_FAR_TELESCOPE,
+)
+# As `LOW_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED`, but no install forces a
+# camera, so a camera's lure that no far telescope takes has no new one to
+# fall back on.
+UNTAILED_LOW_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED = load_disabling(
+    _without_intents(_LOW_SCOPE_NAMED_CAMERAS, INSTALL_AND_ATTACH.name),
+    CAMERA_ON_FRESH_TELESCOPE,
+)

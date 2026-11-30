@@ -12,7 +12,6 @@ from mbench.challenge._recipes import (
     LURE,
     LURE_FAR_HOLDER,
     LURE_FRESH_HOLDER,
-    RecipeName,
 )
 from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
@@ -26,6 +25,7 @@ from mbench.core.folds.registry import (
     true_value,
 )
 from mbench.core.legality.role_filters import Verdict, judge_gate
+from mbench.core.recipes import RecipeName
 from mbench.core.records.commands import InitCommand, ReadCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
@@ -39,7 +39,12 @@ from mbench.core.step_groups import record_seqs
 from mbench.core.values.contested import Contested
 from mbench.core.values.factory import Factory, FillRefusal
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.spec import LoadedPack, MutateAction
+from mbench.packs.spec import (
+    BindingType,
+    HopType,
+    LoadedPack,
+    MutateAction,
+)
 
 # Imported for types alone: the recorder reads this module's reasons.
 if TYPE_CHECKING:
@@ -61,6 +66,9 @@ class FilterReason(StrEnum):
     GOLD_REPEATS_VERSION = auto()
     # A hop of the path reaches more than one entity, or none.
     PATH_FORKS = auto()
+    # The cell needs lures injected, and the pack enables no recipe that
+    # injects one for the candidate's binding type.
+    NO_LURE_RECIPE = auto()
 
 
 @dataclass(frozen=True)
@@ -148,6 +156,15 @@ class Candidate:
     # Whether the hop link's role filter reads the asked relation, which can
     # skew the answers its holders take; None at hops 0.
     hop_filter_reads: bool | None = None
+    # Whether the pack enables a recipe injecting a lure of the named entity
+    # with the path.
+    lures_injectable: bool = True
+
+    @property
+    def binding_type(self) -> BindingType:
+        """The named entity's type and its hop, which a lure's shape reads."""
+
+        return _binding_type(self.named_type, self.path, self.holder.type)
 
     @property
     def lures(self) -> tuple[Lookalike, ...]:
@@ -199,10 +216,41 @@ def candidates(
                         hop_filter_reads=_hop_filter_reads(
                             named, path, end, end_type, relation, filters, pack
                         ),
+                        lures_injectable=_lures_injectable(
+                            pack, _binding_type(named_type, path, end_type)
+                        ),
                     )
                 )
 
     return tuple(listed)
+
+
+def _binding_type(
+    named_type: str, path: Sequence[Hop], holder_type: str
+) -> BindingType:
+    """The named type and the path's hop to the holder's type, if any."""
+
+    if not path:
+        return BindingType(named_type)
+    (hop,) = path
+
+    return BindingType(
+        named_type, HopType(hop.link, hop.direction, holder_type)
+    )
+
+
+def _lures_injectable(pack: LoadedPack, binding: BindingType) -> bool:
+    """Whether the pack enables some recipe making a lure for the binding."""
+
+    # A far holder that no placement takes falls back on a fresh one, so
+    # either recipe enabled may inject a lure.
+    recipes = (
+        (LURE,) if binding.hop is None else (LURE_FAR_HOLDER, LURE_FRESH_HOLDER)
+    )
+
+    return any(
+        (recipe.name, binding) in pack.enabled_recipes for recipe in recipes
+    )
 
 
 def _created(base: Log, pack: LoadedPack) -> Iterator[tuple[NodeId, str]]:
@@ -734,6 +782,17 @@ def _lures_fit(
     return None
 
 
+def _room_for_lures(
+    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+) -> FilterReason | None:
+    """Refuse a named entity short of lures that no enabled recipe injects."""
+
+    if len(candidate.lures) < spec.lures and not candidate.lures_injectable:
+        return FilterReason.NO_LURE_RECIPE
+
+    return None
+
+
 def _room_for_conflict(
     candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
 ) -> FilterReason | None:
@@ -805,6 +864,7 @@ _ROWS: tuple[_Row, ...] = (
     _versions_fit,
     _room_for_versions,
     _lures_fit,
+    _room_for_lures,
     _gate_fixed,
     _room_for_conflict,
     _gold_fresh,

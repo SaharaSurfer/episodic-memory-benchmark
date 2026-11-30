@@ -17,8 +17,7 @@ from mbench.core.folds.graph import fold_trace
 from mbench.core.records.commands import MutateCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import InitEvent, Log
-from mbench.packs.declared import Direction
-from mbench.packs.spec import LoadedPack
+from mbench.packs.spec import Direction, LoadedPack
 from tests.challenge.building import (
     CONFIG,
     ONE_VERSION,

@@ -6,11 +6,14 @@ import pytest
 from mbench.challenge.construction import (
     Challenge,
     FarHolderFailure,
+    FilterReason,
     LookalikeOrigin,
     NearEditFailure,
+    NoCandidateLeft,
     PlacementRefusal,
     RecipeName,
     SlotKind,
+    construct_challenge,
 )
 from mbench.challenge.spec import ChallengeSpec
 from mbench.config import BenchmarkConfig
@@ -27,6 +30,7 @@ from tests.challenge.building import (
     TWO_VERSIONS,
     built,
     failed_edits,
+    refused,
     retries_at,
 )
 from tests.challenge.writer import (
@@ -36,7 +40,9 @@ from tests.challenge.writer import (
     NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED,
     REFOCUSED_NAMED_CAMERA_MAGNIFICATION_ASKED,
     SHARED_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED,
+    UNMOUNTABLE_NAMED_CAMERA_MAGNIFICATION_ASKED,
     UNNAMED_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED,
+    UNTAILED_LOW_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED,
     Writer,
 )
 from tests.packs.base.behaviour import ATTACH
@@ -45,6 +51,10 @@ from tests.packs.base.pack import (
     MAGNIFICATION,
     MODEL,
     MOUNTED_ON,
+)
+from tests.packs.base.shapes import (
+    CAMERA_ON_FAR_TELESCOPE,
+    CAMERA_ON_FRESH_TELESCOPE,
 )
 from tests.packs.base.values import (
     A1,
@@ -181,6 +191,23 @@ def test_a_hops_1_lure_links_to_a_far_holder_the_backbone_made() -> None:
         assert _far_tries(challenge) == []
 
 
+def test_a_lure_takes_a_fresh_holder_where_no_arc_mounts_on_a_far_one() -> None:
+    # The far telescope would take the lure, but no intent starts by
+    # mounting a camera on a telescope that exists.
+    pack = UNMOUNTABLE_NAMED_CAMERA_MAGNIFICATION_ASKED
+    assert CAMERA_ON_FAR_TELESCOPE not in pack.enabled_recipes
+    writer, held, others = _installed(pack, ((SOUTH, HIGH),))
+    base = _named_on(writer, held)
+
+    for challenge in _built_over_seeds(base, pack):
+        (lookalike,) = challenge.evaluation_key.lookalikes
+        assert lookalike.recipe is RecipeName.LURE_FRESH_HOLDER
+        assert lookalike.end not in {held, others[SOUTH]}
+        # The camera and a new telescope, and no far holder tried.
+        assert len(challenge.injection_log) == 2
+        assert _far_tries(challenge) == []
+
+
 def test_a_holder_near_the_held_one_is_never_chosen() -> None:
     pack = NEAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED
     # A2 and B1 look like the held A1; C9 is far from it. No other may be
@@ -272,6 +299,7 @@ def test_a_holder_whose_value_is_an_older_version_of_the_held_is_skipped() -> (
 
 def _unattachable_beside(
     codes: tuple[str, ...],
+    pack: LoadedPack = LOW_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED,
 ) -> tuple[Log, dict[MountCode, NodeId]]:
     """The named camera's log, with far telescopes at high beside it.
 
@@ -280,7 +308,7 @@ def _unattachable_beside(
     """
 
     writer, held, others = _installed(
-        LOW_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED,
+        pack,
         tuple((FarMountCode(code), HIGH) for code in codes),
         mount=FarMountCode("A1"),
     )
@@ -318,6 +346,31 @@ def test_a_lure_tries_the_configs_far_holders_then_falls_back(
         ] * holders + [
             (FarHolderFailure.FELL_BACK_TO_FRESH_HOLDER, Outcome.SUCCEEDED)
         ]
+
+
+@pytest.mark.parametrize("holders", [0, 1, 3])
+def test_a_lure_no_far_holder_takes_has_no_fresh_one_to_fall_back_on(
+    holders: int,
+) -> None:
+    pack = UNTAILED_LOW_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED
+    assert CAMERA_ON_FAR_TELESCOPE in pack.enabled_recipes
+    assert CAMERA_ON_FRESH_TELESCOPE not in pack.enabled_recipes
+    base, _ = _unattachable_beside(UNATTACHABLE_CODES, pack)
+
+    # In one attempt, so each try is listed once.
+    config = _far_holders(holders)
+    config = replace(config, challenge=replace(config.challenge, restarts=0))
+
+    outcome = construct_challenge(base, pack, config, ONE_HOP_LURE, 0)
+
+    # A far holder may take the lure, so the filter keeps the named camera.
+    assert isinstance(outcome, NoCandidateLeft)
+    assert FilterReason.NO_LURE_RECIPE not in refused(outcome.report)
+    assert len(outcome.report.read_windows) == 1
+    # Each holder fails, and the fallback fails with no near edit tried.
+    assert failed_edits(outcome) == [
+        (FarHolderFailure.HOLDER_UNPLACED, Outcome.FAILED)
+    ] * holders + [(FarHolderFailure.FELL_BACK_TO_FRESH_HOLDER, Outcome.FAILED)]
 
 
 def test_a_far_holders_reasons_count_apart_from_a_near_edits() -> None:

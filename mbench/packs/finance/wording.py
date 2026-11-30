@@ -1,4 +1,4 @@
-from mbench.packs.declared import Direction, Wording
+from mbench.packs.declared import Wording
 from mbench.packs.finance.dialogue import BANK, CLIENT
 from mbench.packs.finance.world import (
     ACTIVATE_CARD,
@@ -53,6 +53,7 @@ from mbench.packs.finance.world import (
     UNFREEZE_DEPOSIT_ACCOUNT,
     UNLOCK_CARD,
 )
+from mbench.packs.spec import Direction
 
 # Every string is a placeholder until the broker is tried on it.
 WORDING = Wording(

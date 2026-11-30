@@ -13,6 +13,7 @@ from mbench.packs.spec import (
     ByType,
     Copy,
     CopyLink,
+    Direction,
     FromValue,
     Gate,
     Linker,
@@ -178,15 +179,6 @@ class Dialogue:
     # In declaration order, which decides the document a default falls to.
     sources: tuple[Source, ...]
     owner: str
-
-
-class Direction(Enum):
-    """Which way a question's hop walks a link."""
-
-    # From the type declaring the link to the type it points at.
-    FORWARD = auto()
-    # From the type pointed at back to the type declaring the link.
-    BACKWARD = auto()
 
 
 @dataclass(frozen=True)

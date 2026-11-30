@@ -4,6 +4,7 @@ from enum import Enum, auto
 from functools import cached_property
 from typing import Any
 
+from mbench.core.recipes import RecipeName
 from mbench.core.records.frozen import freeze, freeze_fields, freeze_nested
 from mbench.core.values.protocol import ValueClass, has_zones
 from mbench.core.values.samplers import Block
@@ -504,6 +505,48 @@ class LoadedIntent:
         return tuple(tail)
 
 
+class Direction(Enum):
+    """Which way a question's hop walks a link."""
+
+    # From the type declaring the link to the type it points at.
+    FORWARD = auto()
+    # From the type pointed at back to the type declaring the link.
+    BACKWARD = auto()
+
+
+@dataclass(frozen=True)
+class HopType:
+    """A hop of a question's path by its link and the type it lands on."""
+
+    link: str
+    direction: Direction
+    # The type of the holder, at the hop's far end.
+    holder: str
+
+
+@dataclass(frozen=True)
+class BindingType:
+    """What an injection's shape depends on: the named type, and its hop."""
+
+    named: str
+    # None at hops 0, where the named entity holds the pair.
+    hop: HopType | None = None
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The named type, then at hops 1 the hop's link, way and holder."""
+
+        hop = self.hop
+        if hop is None:
+            return (self.named,)
+
+        return (self.named, hop.link, hop.direction.name.lower(), hop.holder)
+
+
+# A recipe and the binding type it is filled for.
+type RecipeBinding = tuple[RecipeName, BindingType]
+
+
 @dataclass(frozen=True)
 class LiveCapRange:
     """The fewest and most live entities a type's cap is drawn between."""
@@ -557,6 +600,10 @@ class LoadedPack:
     step_samplers: Mapping[tuple[str, str], Block[Any]] = field(
         default_factory=dict
     )
+    # The (recipe, binding type) pairs whose shape some intent makes, which
+    # challenge construction may fill, as the injection-shape check finds
+    # them. Empty for a pack built by hand.
+    enabled_recipes: frozenset[RecipeBinding] = frozenset()
 
     # The tables below are derived from the declarations on construction, so
     # a pack made by `replace` holds its own, never those of its original.

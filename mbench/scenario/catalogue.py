@@ -7,7 +7,8 @@ from statistics import median
 from mbench.core.folds.graph import EdgeKind, fold_trace
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.log import Log
-from mbench.packs.spec import LoadedIntent, LoadedPack
+from mbench.packs.shapes import disabled
+from mbench.packs.spec import LoadedIntent, LoadedPack, RecipeBinding
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import (
     ArcOutcome,
@@ -90,6 +91,9 @@ class CatalogueReport:
     chain_lengths: Mapping[tuple[int, str, str], Spread] = field(
         default_factory=dict
     )
+    # The injection recipes the pack disables per binding type, as no intent
+    # makes their shape, in the order the pack's types are declared.
+    disabled_recipes: tuple[RecipeBinding, ...] = ()
 
     def __post_init__(self) -> None:
         """Hold the lines read-only."""
@@ -102,8 +106,9 @@ def catalogue(batch: Iterable[Scenario], pack: LoadedPack) -> CatalogueReport:
 
     scenarios = list(batch)
     if not scenarios:
-        # With nothing tried, no intent can be judged dead.
-        return CatalogueReport(scenarios=0)
+        # With nothing tried, no intent can be judged dead; the pack's
+        # recipes are judged without a backbone.
+        return CatalogueReport(scenarios=0, disabled_recipes=disabled(pack))
 
     reports = [report for _, _, report in scenarios]
     tallies = _summed_tallies(reports)
@@ -130,6 +135,7 @@ def catalogue(batch: Iterable[Scenario], pack: LoadedPack) -> CatalogueReport:
         ),
         scenario_ended=_scenario_ended(reports),
         chain_lengths=_chain_lengths(scenarios, pack),
+        disabled_recipes=disabled(pack),
     )
 
 
@@ -380,6 +386,13 @@ def render(report: CatalogueReport) -> str:
                     entity_type,
                     relation,
                 ), spread in report.chain_lengths.items()
+            ],
+        ),
+        (
+            "Injection recipes disabled per binding type",
+            [
+                f"{recipe}: {' '.join(binding.names)}"
+                for recipe, binding in report.disabled_recipes
             ],
         ),
     ]

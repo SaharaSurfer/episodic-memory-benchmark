@@ -37,9 +37,7 @@ from mbench.challenge._tails import (
     Off,
     SlotsShort,
     Unplaced,
-    carriable,
     place_tail,
-    tail_groups,
 )
 from mbench.challenge._targets import Candidate, noisy_lookalikes
 from mbench.challenge._tries import Streams, retried
@@ -54,28 +52,8 @@ from mbench.core.regeneration_log import Level, Outcome
 from mbench.core.step_groups import boundaries
 from mbench.core.values.factory import FillRefusal
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.declared import Direction
-from mbench.packs.spec import (
-    Copy,
-    InitAction,
-    LoadedInitStep,
-    LoadedIntent,
-    LoadedPack,
-)
-
-
-@dataclass(frozen=True)
-class _Arc:
-    """An arc a lure may mirror, and its steps making the lure and its end."""
-
-    # The first step, numbered as instance 0: a run numbers it as its own.
-    mirrored: IntentStep
-    step: LoadedInitStep
-    # The step making the lure: the first, or a step of its forced tail.
-    lure: LoadedInitStep
-    # The role of the lure's path's end, whose pair it holds: the lure's own
-    # at hops 0, and an existing role's for a far holder.
-    end: str
+from mbench.packs.shapes import Arc, arcs
+from mbench.packs.spec import InitAction, LoadedPack
 
 
 @dataclass(frozen=True)
@@ -137,12 +115,14 @@ def place_lure(
         recorder,
     )
 
-    # Preferred at hops 1 where the pack has an arc to mirror; a holder
-    # that fails is replaced, and with none left the lure takes a fresh one.
-    far = _far_mirrorable(pack, target)
-    if not far:
+    # Preferred at hops 1 where the pack enables it; a holder that fails is
+    # replaced, and with none left the lure takes a fresh one.
+    on_far_holder = LURE_FAR_HOLDER.name, target.binding_type
+    if on_far_holder not in pack.enabled_recipes:
         return _placed_on_near_edits(lure, numbers.near_edits)
-    end = _placed_on_far_holder(lure, far, numbers.far_holders)
+    end = _placed_on_far_holder(
+        lure, arcs(pack, *on_far_holder), numbers.far_holders
+    )
     if end is not None:
         return end
 
@@ -161,16 +141,18 @@ def place_lure(
 def _placed_on_near_edits(lure: _Lure, most_edits: int) -> NodeId | None:
     """The lure made with its own end, `LURE` or `LURE_FRESH_HOLDER`."""
 
-    arcs = _mirrorable(lure.pack, lure.target)
-    # A type no arc makes a lure of, or whose tail no lure can carry, takes
-    # no lure.
-    if not arcs:
+    target, pack = lure.target, lure.pack
+    recipe = LURE if not target.path else LURE_FRESH_HOLDER
+    # A binding type no intent has the recipe's shape for takes no lure.
+    made_with_end = recipe.name, target.binding_type
+    if made_with_end not in pack.enabled_recipes:
         return None
+    mirrorable = arcs(pack, *made_with_end)
 
     failed: list[NearEditFailure] = []
 
     for edit in islice(_untaken(lure, lure.streams.near), most_edits):
-        arc = lure.streams.mirror.choice(arcs)
+        arc = lure.streams.mirror.choice(mirrorable)
         anchor = _anchor(lure, arc, edit)
         if isinstance(anchor, NearEditFailure):
             failed.append(anchor)
@@ -189,7 +171,7 @@ def _placed_on_near_edits(lure: _Lure, most_edits: int) -> NodeId | None:
 
 
 def _placed_on_far_holder(
-    lure: _Lure, arcs: Sequence[_Arc], most_holders: int
+    lure: _Lure, mirrorable: Sequence[Arc], most_holders: int
 ) -> NodeId | None:
     """The lure linked to a far holder, `LURE_FAR_HOLDER`; None if none took."""
 
@@ -201,7 +183,7 @@ def _placed_on_far_holder(
     failed: list[FarHolderFailure] = []
 
     for index, holder in enumerate(holders[:most_holders]):
-        arc = lure.streams.mirror.choice(arcs)
+        arc = lure.streams.mirror.choice(mirrorable)
         anchor = _first_anchor(lure, arc, edits[index:] + edits[:index])
         if anchor is None:
             continue
@@ -218,7 +200,7 @@ def _placed_on_far_holder(
 
 
 def _first_anchor(
-    lure: _Lure, arc: _Arc, edits: Sequence[Edit]
+    lure: _Lure, arc: Arc, edits: Sequence[Edit]
 ) -> AnchorValues | None:
     """The first edit's anchor that names a lookalike; None if none does."""
 
@@ -256,7 +238,7 @@ def _untaken(lure: _Lure, stream: random.Random) -> Iterator[Edit]:
 
 
 def _anchor(
-    lure: _Lure, arc: _Arc, edit: Edit
+    lure: _Lure, arc: Arc, edit: Edit
 ) -> AnchorValues | NearEditFailure:
     """The anchor the lure is given for the edit; why none, if none."""
 
@@ -288,7 +270,7 @@ def _anchor(
 def _placed(
     lure: _Lure,
     anchor: AnchorValues,
-    arc: _Arc,
+    arc: Arc,
     bound: Mapping[str, NodeId],
 ) -> NodeId | NearEditFailure:
     """The lure's end, the lure given the anchor, kept at the first point."""
@@ -460,150 +442,6 @@ def _injected(partial: PartialMergedLog) -> frozenset[NodeId]:
         for record in injection.accepted.records
         if isinstance(record, InitEvent)
     )
-
-
-def _far_mirrorable(pack: LoadedPack, target: Candidate) -> list[_Arc]:
-    """The arcs a lure on a far holder may mirror, in a fixed order."""
-
-    # Only a hop whose link leaves the lure: an existing holder's links are
-    # written, and no new entity can be linked to by one. So the source the
-    # lure adds to its holder is on no backward hop a path walks, and every
-    # hop stays single-valued.
-    if not target.path:
-        return []
-    (hop,) = target.path
-    if hop.direction is not Direction.FORWARD:
-        return []
-
-    found: list[_Arc] = []
-    holder_type = target.holder.type
-
-    # The lure's INIT links to the holder alone, bound up front by a role of
-    # the holder's type. Nothing is injected with it but its forced tail,
-    # so the step is first in its arc and alone in its step group.
-    for intent in pack.intents.values():
-        step = intent.steps[0]
-        if not (
-            isinstance(step, LoadedInitStep)
-            and pack.action_types[step.action_type].referent_type
-            == target.named_type
-            and intent.step_groups[0] == (0,)
-        ):
-            continue
-        role = step.links.get(hop.link)
-        bound = None if role is None else intent.roles.get(role)
-        if (
-            role is None
-            or dict(step.links) != {hop.link: role}
-            or bound is None
-            or bound.entity_type != holder_type
-            or bound.each
-            or not carriable(intent, frozenset({role}))
-            # An anchor part the lure copies from its holder would be no
-            # edit of the named entity's.
-            or _copies_anchor(pack, target, step)
-        ):
-            continue
-        found.append(_Arc(IntentStep(intent.name, 0, 0), step, step, role))
-
-    return found
-
-
-def _mirrorable(pack: LoadedPack, target: Candidate) -> list[_Arc]:
-    """The arcs a lure of the target may mirror, in a fixed order."""
-
-    # The lure and, at hops 1, its new end are bound to no other entity, so
-    # the arc's first step names no link. Nothing is injected with it but
-    # its forced tail, so the step is alone in its step group.
-    found: list[_Arc] = []
-    first_type = _first_type(target)
-
-    for intent in pack.intents.values():
-        step = intent.steps[0]
-        if not (
-            isinstance(step, LoadedInitStep)
-            and pack.action_types[step.action_type].referent_type == first_type
-            and not step.links
-            and intent.step_groups[0] == (0,)
-            and carriable(intent)
-        ):
-            continue
-        mirrored = IntentStep(intent.name, 0, 0)
-        if not target.path:
-            found.append(_Arc(mirrored, step, step, step.creates))
-            continue
-        other = _other(pack, target, intent, step)
-        if other is None:
-            continue
-        # Forward, the lure's link leaves it for its end; backward, its
-        # end's link leaves the end for it.
-        (hop,) = target.path
-        arc = (
-            _Arc(mirrored, step, other, step.creates)
-            if hop.direction is Direction.FORWARD
-            else _Arc(mirrored, step, step, other.creates)
-        )
-        # An anchor part the lure copies from its new end would be no edit
-        # of the named entity's.
-        if not _copies_anchor(pack, target, arc.lure):
-            found.append(arc)
-
-    return found
-
-
-def _first_type(target: Candidate) -> str:
-    """The type of the entity a lure's recipe makes first."""
-
-    # The entity the hop's link leaves is made on the other, so second.
-    if target.path:
-        (hop,) = target.path
-        if hop.direction is Direction.FORWARD:
-            return target.holder.type
-
-    return target.named_type
-
-
-def _other(
-    pack: LoadedPack,
-    target: Candidate,
-    intent: LoadedIntent,
-    first: LoadedInitStep,
-) -> LoadedInitStep | None:
-    """The forced tail's INIT making the lure's other entity, on the first."""
-
-    (hop,) = target.path
-    other_type = (
-        target.named_type
-        if hop.direction is Direction.FORWARD
-        else target.holder.type
-    )
-
-    # Linked to the first by the hop's link alone, so it needs no other
-    # binding; a `one_of` might not make it.
-    for group in tail_groups(intent):
-        for number in intent.step_groups[group]:
-            step = intent.steps[number]
-            if (
-                isinstance(step, LoadedInitStep)
-                and pack.action_types[step.action_type].referent_type
-                == other_type
-                and dict(step.links) == {hop.link: first.creates}
-            ):
-                return step
-
-    return None
-
-
-def _copies_anchor(
-    pack: LoadedPack, target: Candidate, step: LoadedInitStep
-) -> bool:
-    """Whether the INIT copies a part of the named type's anchor."""
-
-    action = pack.action_types[step.action_type]
-    assert isinstance(action, InitAction)
-    anchor = pack.entity_types[target.named_type].anchor
-
-    return any(isinstance(action.derives.get(part), Copy) for part in anchor)
 
 
 def _identifiers_held(

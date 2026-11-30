@@ -6,7 +6,6 @@ import pytest
 from mbench.packs.checks.rules import Check, PackLoadError
 from mbench.packs.declared import (
     Dialogue,
-    Direction,
     Fixed,
     Pack,
     Provenance,
@@ -14,7 +13,7 @@ from mbench.packs.declared import (
     TypeBlock,
 )
 from mbench.packs.loader import load
-from mbench.packs.spec import ByType, Copy, CopyLink, Gate
+from mbench.packs.spec import ByType, Copy, CopyLink, Direction, Gate
 from tests.packs.base.errors import load_error
 from tests.packs.base.pack import (
     ATTACH_GATE,

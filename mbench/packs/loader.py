@@ -1,6 +1,6 @@
 from collections.abc import Iterator, Mapping
 
-from mbench.packs.checks.run import check, resolve_names
+from mbench.packs.checks.run import check, judge_shapes, resolve_names
 from mbench.packs.declared import (
     ANY,
     AnyType,
@@ -45,7 +45,7 @@ def load(pack: Pack) -> LoadedPack:
 
     dialogue = pack.dialogue
 
-    return LoadedPack(
+    loaded = LoadedPack(
         entity_types={
             block.name: _entity_type(block, resolved) for block in pack.types
         },
@@ -76,6 +76,13 @@ def load(pack: Pack) -> LoadedPack:
         init_samplers=pack.values.init_samplers,
         step_samplers=pack.values.step_samplers,
     )
+
+    # The recipes are judged against the intents as loaded, which a pack
+    # with no behaviour block, such as a test fixture, has none of.
+    if pack.behaviour is None:
+        return loaded
+
+    return judge_shapes(loaded)
 
 
 def _live_cap_range(bounds: LiveCapBounds) -> LiveCapRange:

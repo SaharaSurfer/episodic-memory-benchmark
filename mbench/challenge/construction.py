@@ -19,7 +19,6 @@ from mbench.challenge._merge import merge
 from mbench.challenge._partial_log import Placed
 from mbench.challenge._paths import Hop as Hop
 from mbench.challenge._placement import place_injections
-from mbench.challenge._recipes import RecipeName as RecipeName
 from mbench.challenge._recorder import Built
 from mbench.challenge._recorder import ConstructionReport as ConstructionReport
 from mbench.challenge._recorder import ReadWindows as ReadWindows
@@ -48,6 +47,7 @@ from mbench.challenge.draw import (
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig
 from mbench.core.folds.graph import Graph, ValueNode, fold_trace
+from mbench.core.recipes import RecipeName as RecipeName
 from mbench.core.records.commands import MutateCommand
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId

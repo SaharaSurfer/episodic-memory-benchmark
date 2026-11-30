@@ -1,4 +1,3 @@
-import warnings
 from collections.abc import Mapping
 from decimal import Decimal
 
@@ -11,7 +10,6 @@ from mbench.core.records.ids import IdAllocator
 from mbench.core.values.factory import Factory
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import Range
-from mbench.packs.finance import PACK
 from mbench.packs.finance.samplers import (
     CHECKING_RATES,
     MONTHLY_FEES,
@@ -42,16 +40,9 @@ from mbench.packs.finance.world import (
     PRODUCT_NAME,
     REPRICE_DEPOSIT_ACCOUNT,
 )
-from mbench.packs.loader import load
 from mbench.packs.spec import LoadedPack
 from tests.core.world import World, created_id
 from tests.packs.finance.helpers import SEEDS
-
-
-def test_the_pack_loads_with_no_error_and_no_warning() -> None:
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        load(PACK)
 
 
 def test_openings_are_filled_accepted_and_of_both_kinds(

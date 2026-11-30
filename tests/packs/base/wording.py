@@ -1,6 +1,7 @@
 from dataclasses import replace
 
-from mbench.packs.declared import Direction, Pack, Wording
+from mbench.packs.declared import Pack, Wording
+from mbench.packs.spec import Direction
 from tests.packs.base.pack import BASE_PACK, WORDING
 
 # Said of an ActionType, relation or actor a fixture adds, so a fixture

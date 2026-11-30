@@ -4,7 +4,6 @@ import pytest
 
 from mbench.core.values.day_offset import DayOffset
 from mbench.packs.finance import PACK as FINANCE_PACK
-from mbench.packs.loader import load
 from mbench.packs.spec import (
     Actor,
     EntityType,
@@ -38,6 +37,7 @@ from tests.packs.base.values import (
     MirrorSize,
     MountCode,
 )
+from tests.packs.finance.shapes import load_finance
 from tests.testpack.pack import LOADED_PACK as FINANCE_SUBSET
 from tests.valuegate.pack import LOADED_PACK as VALUE_GATE_FIXTURE
 from tests.valuegate.pack import WickLength
@@ -438,7 +438,7 @@ def _distinctive_pack_names() -> set[str]:
     names = (
         declared_names(FINANCE_SUBSET)
         | declared_names(VALUE_GATE_FIXTURE)
-        | declared_names(load(FINANCE_PACK))
+        | declared_names(load_finance())
         | declared_only_names(FINANCE_PACK)
     )
 

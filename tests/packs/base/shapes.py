@@ -1,0 +1,63 @@
+import warnings
+from collections import Counter
+
+from mbench.core.recipes import RecipeName
+from mbench.packs.checks.rules import Check, Failure, PackLoadWarning
+from mbench.packs.declared import Pack
+from mbench.packs.loader import load
+from mbench.packs.spec import (
+    BindingType,
+    Direction,
+    HopType,
+    LoadedPack,
+    RecipeBinding,
+)
+from tests.packs.base.pack import CAMERA, MOUNTED_ON, TELESCOPE
+
+# A telescope's lure, its path ending on the lure itself.
+TELESCOPE_LURE: RecipeBinding = (RecipeName.LURE, BindingType(TELESCOPE))
+# A telescope's lure with a new camera mounted on it.
+TELESCOPE_WITH_FRESH_CAMERA: RecipeBinding = (
+    RecipeName.LURE_FRESH_HOLDER,
+    BindingType(TELESCOPE, HopType(MOUNTED_ON, Direction.BACKWARD, CAMERA)),
+)
+_CAMERA_ON_TELESCOPE = BindingType(
+    CAMERA, HopType(MOUNTED_ON, Direction.FORWARD, TELESCOPE)
+)
+# A camera's lure mounted on a telescope the backbone made.
+CAMERA_ON_FAR_TELESCOPE: RecipeBinding = (
+    RecipeName.LURE_FAR_HOLDER,
+    _CAMERA_ON_TELESCOPE,
+)
+# A camera's lure mounted on a new telescope.
+CAMERA_ON_FRESH_TELESCOPE: RecipeBinding = (
+    RecipeName.LURE_FRESH_HOLDER,
+    _CAMERA_ON_TELESCOPE,
+)
+
+
+def shape_failure(pair: RecipeBinding) -> Failure:
+    """The failure the load check gives for a disabled pair."""
+
+    recipe, binding = pair
+
+    return Failure(Check.INJECTION_SHAPE_OCCURS, (recipe, *binding.names))
+
+
+def load_disabling(pack: Pack, *pairs: RecipeBinding) -> LoadedPack:
+    """The pack loaded, once it warns of disabling exactly these pairs."""
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        loaded = load(pack)
+
+    # Any other warning is kept as itself, so it fails the comparison.
+    given = Counter(
+        warning.message.failure
+        if isinstance(warning.message, PackLoadWarning)
+        else str(warning.message)
+        for warning in caught
+    )
+    assert given == Counter(shape_failure(pair) for pair in pairs)
+
+    return loaded

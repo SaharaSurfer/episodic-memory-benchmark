@@ -3,6 +3,7 @@ from functools import cache
 
 from mbench.challenge.construction import (
     Challenge,
+    FilterReason,
     LookalikeOrigin,
     NearEditFailure,
     NoCandidateLeft,
@@ -24,6 +25,7 @@ from tests.challenge.building import (
     built,
     failed_edits,
     near_edits,
+    refused,
 )
 from tests.challenge.writer import (
     COPIED_MODEL_MAGNIFICATION_ASKED,
@@ -216,18 +218,19 @@ def test_a_hops_1_lure_fails_its_target_after_the_configs_near_edits() -> None:
     ] * (edits * tried)
 
 
-def test_a_hops_1_lure_with_no_arc_to_mirror_fails_untried() -> None:
+def test_a_hops_1_cell_short_of_a_lure_no_arc_makes_has_no_candidate() -> None:
     base = _one_camera(UNTAILED_CAMERA_MODEL_ASKED)
 
     outcome = construct_challenge(
         base, UNTAILED_CAMERA_MODEL_ASKED, NO_LURE_UPDATES, ONE_HOP_LURE, 0
     )
 
-    # No install forces a camera: tried, not passed over, and failed with no
-    # edit tried.
+    # No install forces a camera, so the pack makes no lure of a telescope
+    # with a camera of its own: the filter keeps no telescope, and nothing
+    # is tried.
     assert isinstance(outcome, NoCandidateLeft)
-    assert len(outcome.report.read_windows) == 2
-    assert failed_edits(outcome) == []
+    assert refused(outcome.report)[FilterReason.NO_LURE_RECIPE] == 2
+    assert outcome.report.read_windows == ()
     # With no lure to make, the same backbone builds.
     built(base, ONE_HOP, pack=UNTAILED_CAMERA_MODEL_ASKED)
 
@@ -286,7 +289,7 @@ def test_a_holder_whose_lure_falls_past_the_last_session_is_dropped() -> None:
         assert len(_made(challenge)) == 2
 
 
-def test_a_lure_whose_init_copies_its_anchor_takes_no_edit() -> None:
+def test_a_camera_whose_lures_would_copy_its_anchor_has_no_candidate() -> None:
     # A camera's model, its anchor, is copied from its telescope, so a new
     # camera's is no edit of the named one's.
     base = _named_camera(COPIED_MODEL_MAGNIFICATION_ASKED)
@@ -295,10 +298,11 @@ def test_a_lure_whose_init_copies_its_anchor_takes_no_edit() -> None:
         base, COPIED_MODEL_MAGNIFICATION_ASKED, NO_LURE_UPDATES, ONE_HOP_LURE, 0
     )
 
-    # Failed with no edit tried.
+    # The pack makes no lure of a camera, far holder or fresh one: the
+    # filter keeps no camera, and nothing is tried.
     assert isinstance(outcome, NoCandidateLeft)
-    assert outcome.report.read_windows
-    assert failed_edits(outcome) == []
+    assert refused(outcome.report)[FilterReason.NO_LURE_RECIPE] == 1
+    assert outcome.report.read_windows == ()
     # With no lure to make, the same backbone builds.
     built(base, ONE_HOP, pack=COPIED_MODEL_MAGNIFICATION_ASKED)
 

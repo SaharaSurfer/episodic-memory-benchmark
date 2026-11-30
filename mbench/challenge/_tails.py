@@ -14,11 +14,11 @@ from mbench.core.records.log import InitEvent, IntentStep
 from mbench.core.records.seeds import fork_seed, fork_stream
 from mbench.core.values.factory import Factory, FillRefusal
 from mbench.core.values.protocol import ValueClass
+from mbench.packs.shapes import tail_groups
 from mbench.packs.spec import (
     LoadedDisclosureStep,
     LoadedInitStep,
     LoadedIntent,
-    LoadedIntentStep,
     LoadedMutateStep,
     LoadedOneOf,
     LoadedPack,
@@ -62,46 +62,6 @@ class Tailed:
 
     run: DryRun
     roles: Mapping[str, NodeId]
-
-
-def carriable(
-    intent: LoadedIntent, bound: frozenset[str] = frozenset()
-) -> bool:
-    """Whether a lure mirroring the intent's first step can carry its tail."""
-
-    # `bound` holds the roles bound to existing entities: a far holder's.
-    # The roles the recipe makes: the lure, then what the tail creates.
-    first = intent.steps[0]
-    assert isinstance(first, LoadedInitStep)
-    made = {first.creates, *bound}
-
-    # A tail step on a role the arc binds up front would need a binding the
-    # lure has none of, and a READ fills no slot.
-    for group in tail_groups(intent):
-        for number in intent.step_groups[group]:
-            created: set[str] = set()
-            for steps in _branches(intent.steps[number]):
-                known = set(made)
-                for step in steps:
-                    if isinstance(step, LoadedDisclosureStep):
-                        return False
-                    if any(role not in known for role in step.uses):
-                        return False
-                    if isinstance(step, LoadedInitStep):
-                        known.add(step.creates)
-                created |= known
-            made |= created
-
-    return True
-
-
-def tail_groups(intent: LoadedIntent) -> tuple[int, ...]:
-    """The step groups an arc's first group forces, up to its first option."""
-
-    if len(intent.step_groups) == 1:
-        return ()
-
-    return intent.forced_tail(1)
 
 
 def place_tail(
@@ -368,15 +328,6 @@ def _run_step(
         roles[step.creates] = event.new_id
 
     return None
-
-
-def _branches(step: LoadedIntentStep) -> list[tuple[LoadedStep, ...]]:
-    """The step's runs: one per alternative of a `one_of`, else itself."""
-
-    if isinstance(step, LoadedOneOf):
-        return [alternative.steps for alternative in step.alternatives]
-
-    return [(step,)]
 
 
 def _points(

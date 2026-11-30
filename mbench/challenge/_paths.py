@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from mbench.core.folds.graph import Graph
 from mbench.core.records.ids import NodeId
-from mbench.packs.declared import Direction
+from mbench.packs.spec import Direction
 
 
 @dataclass(frozen=True)

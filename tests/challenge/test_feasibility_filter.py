@@ -282,6 +282,34 @@ def test_a_lookalike_that_is_no_lure_is_not_counted() -> None:
     assert _refusal(candidate, _cell(1, lures=1)) is None
 
 
+def test_a_named_entity_short_of_lures_no_recipe_injects_is_refused() -> None:
+    candidate = replace(
+        _candidate(LOW, lookalikes=(True,)), lures_injectable=False
+    )
+
+    assert _refusal(candidate, _cell(1, lures=2)) is (
+        FilterReason.NO_LURE_RECIPE
+    )
+
+
+def test_a_cell_the_backbones_lures_meet_needs_no_lure_recipe() -> None:
+    candidate = replace(
+        _candidate(LOW, lookalikes=(True,)), lures_injectable=False
+    )
+
+    assert _refusal(candidate, _cell(1, lures=1)) is None
+
+
+def test_no_lure_recipe_is_judged_before_room_for_a_conflict() -> None:
+    candidate = replace(
+        _candidate(LOW, sessions_untouched=0), lures_injectable=False
+    )
+
+    assert _refusal(candidate, _cell(1, Status.CONFLICTING, lures=1)) is (
+        FilterReason.NO_LURE_RECIPE
+    )
+
+
 def test_too_many_lures_is_judged_after_room_for_versions() -> None:
     candidate = _candidate(LOW, writable=False, lookalikes=(True,))
 

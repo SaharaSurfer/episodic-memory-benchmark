@@ -1,5 +1,6 @@
 import warnings
 from collections.abc import Iterable
+from dataclasses import replace
 from itertools import chain
 
 from mbench.packs.checks._intents import (
@@ -39,6 +40,7 @@ from mbench.packs.checks._samplers import (
     sampler_read_failures,
     step_only_failures,
 )
+from mbench.packs.checks._shapes import missing_shape_failures
 from mbench.packs.checks._status_walk import (
     dead_one_of_failures,
     stuck_status_failures,
@@ -57,6 +59,8 @@ from mbench.packs.checks.rules import (
 )
 from mbench.packs.declared import Pack
 from mbench.packs.resolved import ResolvedPack
+from mbench.packs.shapes import enabled
+from mbench.packs.spec import LoadedPack
 
 
 def resolve_names(pack: Pack) -> PersonasBySpeaker:
@@ -85,6 +89,19 @@ def check(resolved: ResolvedPack, personas: PersonasBySpeaker) -> None:
 
     _run_checks(resolved, personas)
     _run_warnings(resolved)
+
+
+def judge_shapes(loaded: LoadedPack) -> LoadedPack:
+    """The pack enabling the recipes its intents shape; warns of the rest."""
+
+    judged = replace(loaded, enabled_recipes=enabled(loaded))
+
+    for failure in missing_shape_failures(judged):
+        # Past this function and the loader, so the warning points at the
+        # line loading the pack.
+        warnings.warn(PackLoadWarning(failure), stacklevel=3)
+
+    return judged
 
 
 def _run_checks(resolved: ResolvedPack, personas: PersonasBySpeaker) -> None:
