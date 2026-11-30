@@ -10,6 +10,7 @@ from mbench.packs.spec import (
     LoadedOneOf,
     Then,
     Window,
+    counts_from,
 )
 from mbench.scenario.bindings import Binding, unbound
 from mbench.scenario.dry_runs import GroupRun
@@ -39,13 +40,19 @@ class Commitment:
     binding: Binding
     # Per role, the entity the arc bound or created for it so far.
     entities: Mapping[str, NodeId]
-    # The session the previous step group ran in.
-    previous: int
+    # The session each step group before ran in, in their order.
+    ran_in: tuple[int, ...]
 
     def __post_init__(self) -> None:
         """Hold the entities read-only."""
 
         freeze_fields(self)
+
+    @property
+    def previous(self) -> int:
+        """The session the group's window and ETA count from."""
+
+        return counts_from(self.ran_in)
 
     @property
     def steps(self) -> tuple[int, ...]:
@@ -132,7 +139,7 @@ class Commitments:
                 group=1,
                 binding=binding,
                 entities=run.entities,
-                previous=session,
+                ran_in=(session,),
             )
         )
 
@@ -158,7 +165,7 @@ class Commitments:
                 commitment,
                 group=commitment.group + 1,
                 entities=run.entities,
-                previous=session,
+                ran_in=(*commitment.ran_in, session),
             )
         )
 
@@ -225,11 +232,11 @@ class Commitments:
             for planned in self._placed_tail(
                 commitment.intent,
                 commitment.group,
-                commitment.previous,
+                commitment.ran_in,
                 commitment.entities,
             )
         ]
-        own = self._placed_tail(intent, group + 1, session, entities)
+        own = self._placed_tail(intent, group + 1, (session,), entities)
 
         return [*held, *own]
 
@@ -237,15 +244,17 @@ class Commitments:
         self,
         intent: LoadedIntent,
         group: int,
-        previous: int,
+        ran_in: tuple[int, ...],
         entities: Mapping[str, NodeId],
     ) -> Iterator[PlannedStep]:
         """The arc's forced tail from the group on, each where it is forced."""
 
-        # Each lands where its window places a forced step, counted from
-        # the one before.
+        # `ran_in` holds the session each group before the tail ran in. Each
+        # lands where its window places a forced step, counted from the one
+        # before.
         for number in intent.forced_tail(group):
             step = intent.steps[intent.first_step(number)]
+            previous = counts_from(ran_in)
             session = _window(step).placed(previous)
             # The scenario ends first, so it and the steps after it never run.
             if session > self._num_sessions:
@@ -256,7 +265,7 @@ class Commitments:
                 role = None if isinstance(step, LoadedOneOf) else step.acts_on
                 referent = None if role is None else entities.get(role)
                 yield PlannedStep(step.eta, previous, session, referent)
-            previous = session
+            ran_in = (*ran_in, session)
 
     def _pend(self, commitment: Commitment) -> None:
         """Hold the arc's next step group pending, if it has one to run."""

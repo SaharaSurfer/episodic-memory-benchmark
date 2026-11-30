@@ -41,6 +41,7 @@ from mbench.core.recipes import RecipeName
 from mbench.core.records.commands import (
     AgreeingDoubleDisclosureCommand,
     ConflictingDoubleDisclosureCommand,
+    InitCommand,
     MutateCommand,
     ReadCommand,
 )
@@ -82,6 +83,7 @@ from tests.challenge.building import (
     contests,
     mutate_steps,
     touches,
+    writes_per_entity,
 )
 from tests.challenge.writer import (
     CONDITION_CONFLICT_DECOYS,
@@ -478,16 +480,6 @@ def the_injections_at_a_point_follow_its_base_records_in_placement_order(
     assert found == expected
 
 
-def _made_in(log: Log) -> Mapping[NodeId, int]:
-    """Per entity the log made, the session of its INIT."""
-
-    return {
-        record.new_id: record.session
-        for record in log.records
-        if isinstance(record, InitEvent)
-    }
-
-
 @dataclass(frozen=True)
 class _LaterStep:
     """An injected step mirroring a later step of its intent."""
@@ -518,7 +510,6 @@ def _ran_per_instance(case: Case) -> Mapping[tuple[str, int], dict[int, int]]:
 def _mirrored_later_steps(case: Case) -> Iterator[_LaterStep]:
     """Each injected step mirroring a later step, with where it counts from."""
 
-    made = _made_in(case.challenge.merged_log)
     ran = _ran_per_instance(case)
 
     for injection in case.challenge.injection_log:
@@ -534,19 +525,65 @@ def _mirrored_later_steps(case: Case) -> Iterator[_LaterStep]:
                 before = max(n for n in started if n < mirrored.step)
                 yield _LaterStep(session, started[before], step, None)
                 continue
-            # A step mirrored alone counts from the INIT of its entity.
+            # A step mirrored alone counts from the session recorded when it
+            # was placed.
             assert isinstance(
                 command,
                 MutateCommand
                 | AgreeingDoubleDisclosureCommand
                 | ConflictingDoubleDisclosureCommand,
             )
-            referent = command.referent
-            yield _LaterStep(session, made[referent], step, referent)
+            assert injection.counted_from is not None
+            yield _LaterStep(
+                session, injection.counted_from, step, command.referent
+            )
+
+
+def a_lone_step_counts_from_its_entitys_latest_write_when_placed(
+    case: Case,
+) -> None:
+    # Per entity, the session of each write so far: the base's, then each
+    # injection's as it is placed, so one placed after a step moves neither
+    # its window nor its ETA.
+    writes = defaultdict(list, writes_per_entity(case.base.records))
+    started: set[int] = set()
+
+    for injection in case.challenge.injection_log:
+        command = injection.accepted.command
+        session = injection.point.session
+        instances = {mirrored.instance for mirrored in injection.mirrored}
+        # A step injected alone opens its instance, and is no INIT, whose
+        # tail counts from it. So a top-up mirroring a refocus after an
+        # install is lone, while the INIT of an injected install and its
+        # forced tail's MUTATE, both of one instance, are not: the tail's
+        # step counts from the group before it in that instance.
+        lone = bool(instances) and not (
+            instances & started or isinstance(command, InitCommand)
+        )
+        started |= instances
+        if not lone:
+            assert injection.counted_from is None
+        else:
+            assert isinstance(
+                command,
+                MutateCommand
+                | AgreeingDoubleDisclosureCommand
+                | ConflictingDoubleDisclosureCommand,
+            )
+            assert injection.counted_from == max(
+                written
+                for written in writes[command.referent]
+                if written < session
+            )
+
+        for entity, sessions in writes_per_entity(
+            injection.accepted.records
+        ).items():
+            writes[entity].extend(sessions)
 
 
 def _injected_etas(case: Case) -> list[DateConstraint]:
-    """The ETAs of steps mirrored alone, each from its entity's INIT."""
+    """The ETAs of steps mirrored alone, each from its recorded session."""
 
     return planned_constraints(
         case.challenge.merged_log,
@@ -1150,6 +1187,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_injections_at_a_point_follow_its_base_records_in_placement_order,
     placement_runs_the_top_ups_then_the_conflict_then_the_lures_then_decoys,
     every_injection_lands_in_its_mirrored_steps_window,
+    a_lone_step_counts_from_its_entitys_latest_write_when_placed,
     every_injected_init_carries_its_forced_tail,
     the_slots_used_stay_within_the_budget,
     used_and_empty_slots_fill_the_budget,

@@ -351,6 +351,7 @@ class DryRun:
         command: Command,
         intent_step: IntentStep | None,
         second_mirrored: IntentStep | None = None,
+        counted_from: int | None = None,
     ) -> Injection | Refused:
         """The command checked at the point, downstream, and for its dates."""
 
@@ -367,6 +368,7 @@ class DryRun:
             slot,
             replace(outcome, intent_step=intent_step),
             second_mirrored,
+            counted_from=counted_from,
         )
         refused = self._partial._check_merged(self._injections + (injection,))
         if refused is not None:

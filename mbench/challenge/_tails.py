@@ -24,6 +24,7 @@ from mbench.packs.spec import (
     LoadedPack,
     LoadedStep,
     MutateAction,
+    counts_from,
 )
 
 
@@ -87,11 +88,13 @@ def place_tail(
     roles = {**(bound or {}), first.creates: entity}
     # Sessions are numbered from 1, so the highest is the scenario's length.
     last = max(groups, default=0)
-    previous = point.session
+    # The session each step group placed so far ran in, the INIT's first.
+    ran_in = [point.session]
 
     for group in tail_groups(intent):
         window = intent.steps[intent.first_step(group)].window
         assert window is not None
+        previous = counts_from(ran_in)
         sessions = [
             session
             for session in range(
@@ -135,7 +138,7 @@ def place_tail(
                 return Tailed(run, roles)
             return Unplaced(tuple(refused))
         run, roles, at = placed
-        previous = at.session
+        ran_in.append(at.session)
 
     return Tailed(run, roles)
 

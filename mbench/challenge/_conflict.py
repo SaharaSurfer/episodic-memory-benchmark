@@ -1,11 +1,19 @@
 import random
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 from mbench.challenge._avoid import held_later
 from mbench.challenge._extensions import shuffled_points
 from mbench.challenge._merge import Slot, SlotPoint
-from mbench.challenge._mirrored import made_in, mirror
+from mbench.challenge._mirrored import (
+    Mirrored,
+    allowed_sessions,
+    drawn_steps,
+    mirror,
+    written_in,
+)
 from mbench.challenge._partial_log import (
+    DryRun,
     PartialMergedLog,
     Refused,
     refused_by_predicate,
@@ -26,8 +34,26 @@ from mbench.packs.spec import (
     LoadedPack,
     MutateAction,
     SourceKind,
+    counts_from,
     owners_speakers,
 )
+
+
+@dataclass(frozen=True)
+class _Contesting:
+    """One conflict being placed: what each point it tries reads."""
+
+    partial: PartialMergedLog
+    base: Log
+    pack: LoadedPack
+    holder: HeldPair
+    earlier: frozenset[ValueClass]
+    slot: Slot
+    streams: Streams
+    sources: list[tuple[str, str]]
+    mirrorable: Callable[[LoadedMutateStep], bool]
+    # The session of each write on the pair's entity before the conflict.
+    writes: tuple[int, ...]
 
 
 def place_conflict(
@@ -46,26 +72,125 @@ def place_conflict(
     # binding: a conflict's decoy form keeps every constraint of its own.
 
     holder = target.holder
-    streams = Streams(task_seed, slot, pack)
+    probe = partial.dry_run()
     # A later statement would resolve the conflict, so it follows every
     # write of the pair, injected ones included, and every READ of it; and
-    # where it seals the entity, every base act on the entity.
+    # where it seals the entity, every base act on the entity. A pair takes
+    # one write a session, and only a live entity is written.
     touched = max(partial.after_last_write(target), holder.last_touch)
-    made = made_in(base, holder.entity)
-    sources = _equally_weighty(pack)
-    mirrorable = _contestable_step(pack, holder)
-    # A status's two values are two moves, each with a step of its own.
-    contests_status = holder.relation == pack.entity_types[holder.type].status
+    sessions = tuple(s for s in holder.live_sessions if s > touched.session)
+    contesting = _Contesting(
+        partial,
+        base,
+        pack,
+        holder,
+        earlier,
+        slot,
+        Streams(task_seed, slot, pack),
+        _equally_weighty(pack),
+        _contestable_step(pack, holder),
+        written_in(probe.merged().log, holder.entity),
+    )
     refused: list[PlacementRefusal] = []
 
-    # A pack with no two sources of equal authority states no conflict.
-    if not sources:
+    # A pack with no two sources of equal authority states no conflict. A
+    # status's two values are two moves, each mirrored once the values are
+    # drawn, and those depend on the point: so the point comes first.
+    if not contesting.sources:
+        contested = None
+    elif holder.relation == pack.entity_types[holder.type].status:
+        contested = _placed(contesting, sessions, None, recorder, refused)
+    else:
+        contested = _value_placed(
+            contesting, probe, sessions, recorder, refused
+        )
+
+    if contested is not None:
+        retried(recorder, Level.SESSION, refused, placed=True)
+        return contested
+
+    # Bound to its pair, like a top-up, so with no point left it fails.
+    if not refused:
         recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
-        retried(recorder, Level.SESSION, refused, placed=False)
+    retried(recorder, Level.SESSION, refused, placed=False)
+
+    return None
+
+
+def _value_placed(
+    contesting: _Contesting,
+    probe: DryRun,
+    sessions: Sequence[int],
+    recorder: Recorder,
+    refused: list[PlacementRefusal],
+) -> tuple[ValueClass, ValueClass] | None:
+    """A value relation's conflict, its step drawn before its point."""
+
+    pack, holder = contesting.pack, contesting.holder
+    if not sessions:
         return None
 
-    for point in _points(base, pack, holder, touched, streams.sampler):
-        run = partial.dry_run()
+    # Every session offered follows the pair's last write, so the pair holds
+    # one value at each. An action fixing nothing takes any value its gate
+    # lets it start from, so one MUTATE writes both values from there.
+    entry = probe.registry_at(SlotPoint(min(sessions), -1)).entry(holder.entity)
+    current = None if entry is None else true_value(entry, holder.relation)
+    writer = (
+        None
+        if current is None
+        else pack.action_for(holder.type, holder.relation, (current, current))
+    )
+    if writer is None:
+        return None
+
+    # The step first, then only the sessions its window allows. A step
+    # allowing none, or refused at each point it allows, is dropped and
+    # drawn again among the rest.
+    for mirrored in drawn_steps(
+        pack,
+        lambda step: contesting.mirrorable(step)
+        and step.action_type == writer.name,
+        probe.instance,
+        contesting.streams.mirror,
+        # A contest is the core's own shape, which no intent writes.
+        shaped=False,
+    ):
+        allowed = allowed_sessions(
+            pack, mirrored[0], sessions, contesting.writes
+        )
+        if not allowed:
+            recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
+            refused.append(PlacementRefusal.NO_LEGAL_SESSION)
+            continue
+
+        contested = _placed(contesting, allowed, mirrored, recorder, refused)
+        if contested is not None:
+            return contested
+
+    return None
+
+
+def _placed(
+    contesting: _Contesting,
+    sessions: Sequence[int],
+    mirrored: Mirrored | None,
+    recorder: Recorder,
+    refused: list[PlacementRefusal],
+) -> tuple[ValueClass, ValueClass] | None:
+    """The conflict kept at the first point that takes it: its two values."""
+
+    # `mirrored` is a value relation's step, drawn before the point; None
+    # for a status, whose steps are drawn at each point.
+    pack, holder, streams = (
+        contesting.pack,
+        contesting.holder,
+        contesting.streams,
+    )
+
+    for point in shuffled_points(
+        contesting.base, pack, sessions, streams.sampler
+    ):
+        run = contesting.partial.dry_run()
         registry = run.registry_at(point)
         entry = registry.entry(holder.entity)
         if entry is None:
@@ -73,24 +198,23 @@ def place_conflict(
         current = true_value(entry, holder.relation)
         if current is None:
             continue
+        counted_from = counts_from(contesting.writes, point.session)
 
-        # A value relation's two values are written by one MUTATE, so one
-        # step of it is mirrored, and its initiator is the event's. A
-        # status's moves are mirrored once their values are drawn, by steps
-        # sharing the initiator of the one drawn here.
-        mirrored = mirror(
+        # A status's moves are mirrored once their values are drawn, by
+        # steps sharing the initiator of the one drawn here, each among
+        # those whose window allows the point.
+        drawn = mirrored or mirror(
             pack,
-            mirrorable,
+            contesting.mirrorable,
             run.instance,
-            made,
+            counted_from,
             point.session,
             streams.mirror,
-            # A contest is the core's own shape, which no intent writes.
             shaped=False,
         )
-        if mirrored is None:
+        if drawn is None:
             continue
-        intent_step, step = mirrored
+        intent_step, step = drawn
 
         later = held_later(
             run.after(point), registry, pack, holder.type, holder.relation
@@ -101,10 +225,10 @@ def place_conflict(
             holder.entity,
             holder.relation,
             # Drawn in order, so either source may state either value.
-            streams.sources.choice(sources),
+            streams.sources.choice(contesting.sources),
         )
         command = streams.factory.fill(
-            draft, registry, {holder.relation: earlier | later}
+            draft, registry, {holder.relation: contesting.earlier | later}
         )
         if command is FillRefusal.EXCLUSION_LIST_EMPTY:
             recorder.placement_refused(PlacementRefusal.EXCLUSION_LIST_EMPTY)
@@ -128,14 +252,14 @@ def place_conflict(
         names = [writer.name for writer in writers if writer is not None]
 
         second: IntentStep | None = None
-        if contests_status:
+        if mirrored is None:
             moves = _moves_mirrored(
                 pack,
-                mirrorable,
+                contesting.mirrorable,
                 names,
                 step.initiator,
                 run.instance,
-                made,
+                counted_from,
                 point.session,
                 streams.mirror,
             )
@@ -146,20 +270,21 @@ def place_conflict(
         elif any(name != step.action_type for name in names):
             continue
 
-        outcome = run.step(point, slot, command, intent_step, second)
+        outcome = run.step(
+            point,
+            contesting.slot,
+            command,
+            intent_step,
+            second,
+            counted_from=counted_from,
+        )
         if isinstance(outcome, Refused):
             recorder.placement_refused(outcome.reason)
             refused.append(outcome.reason)
             continue
 
-        partial.keep(run)
-        retried(recorder, Level.SESSION, refused, placed=True)
+        contesting.partial.keep(run)
         return command.a, command.b
-
-    # Bound to its pair, like a top-up, so with no point left it fails.
-    if not refused:
-        recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
-    retried(recorder, Level.SESSION, refused, placed=False)
 
     return None
 
@@ -170,7 +295,7 @@ def _moves_mirrored(
     moves: list[str],
     initiator: str,
     instance: int,
-    made: int,
+    counted_from: int,
     session: int,
     stream: random.Random,
 ) -> tuple[IntentStep, IntentStep] | None:
@@ -188,7 +313,13 @@ def _moves_mirrored(
     mirrored = []
     for move in moves:
         drawn = mirror(
-            pack, framing(move), instance, made, session, stream, shaped=False
+            pack,
+            framing(move),
+            instance,
+            counted_from,
+            session,
+            stream,
+            shaped=False,
         )
         if drawn is None:
             return None
@@ -236,20 +367,3 @@ def _contestable_step(
         return step.action_type in writers and source not in owners
 
     return contestable
-
-
-def _points(
-    base: Log,
-    pack: LoadedPack,
-    holder: HeldPair,
-    last: SlotPoint,
-    stream: random.Random,
-) -> Iterator[SlotPoint]:
-    """The slot points the sampler offers after the last write, shuffled."""
-
-    # A pair takes one write a session, and only a live entity is written.
-    sessions = [
-        session for session in holder.live_sessions if session > last.session
-    ]
-
-    return shuffled_points(base, pack, sessions, stream)

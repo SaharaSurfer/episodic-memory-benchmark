@@ -308,6 +308,25 @@ class Window:
         return self.first_session(previous)
 
 
+def counts_from(followed: Iterable[int], session: int | None = None) -> int:
+    """The session a later step's window and ETA count from."""
+
+    # `followed` holds the sessions of what the step follows: the step
+    # groups before it in its instance, or, for a step injected alone, each
+    # write on its entity. The latest counts, so each step is spaced from the
+    # one just before it. Given the step's own session, only an earlier one
+    # counts: a write in that session may come after the step.
+    earlier = [
+        followed_in
+        for followed_in in followed
+        if session is None or followed_in < session
+    ]
+    if not earlier:
+        raise ValueError(f"nothing before session {session} to count from")
+
+    return max(earlier)
+
+
 @dataclass(frozen=True)
 class FromValue:
     """An ETA bound: a `DayOffset` of the entity the step acts on or states."""

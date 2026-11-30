@@ -1,3 +1,4 @@
+from collections import Counter
 from dataclasses import replace
 
 from mbench.challenge.construction import (
@@ -6,13 +7,16 @@ from mbench.challenge.construction import (
     PlacementRefusal,
     construct_challenge,
 )
+from mbench.core.records.ids import NodeId
 from mbench.core.records.log import IntentStep
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
-from mbench.packs.declared import FORCE, Intent, MutateStep
+from mbench.packs.declared import DROP, FORCE, Existing, Intent, MutateStep
 from tests.challenge.building import (
     NO_RESTARTS,
     SEEDS,
     TWO_VERSIONS,
+    assert_even_shares,
+    built,
     given_up,
     read_out_of_its_window,
     retries_at,
@@ -34,8 +38,13 @@ from tests.packs.base.behaviour import (
     INSTALL_STEP,
     SCOPE,
 )
-from tests.packs.base.pack import ASTRONOMER, REPAIR_TELESCOPE
-from tests.packs.base.values import HIGH, LOW
+from tests.packs.base.pack import (
+    ASTRONOMER,
+    REFOCUS_TELESCOPE,
+    REPAIR_TELESCOPE,
+    TELESCOPE,
+)
+from tests.packs.base.values import EAST, HIGH, LOW, REFLEX, SOUTH
 
 # A telescope is sent for repair exactly two sessions and two days after it
 # is installed, so the session between is a day after the install.
@@ -67,6 +76,50 @@ LATE_REFOCUS = replace(
 )
 
 
+# A telescope in use is refocused on its own, at any time.
+REFOCUS_ALONE = Intent(
+    "refocus_telescope",
+    roles={SCOPE: Existing(TELESCOPE)},
+    steps=(
+        MutateStep(
+            REFOCUS_TELESCOPE, referent=SCOPE, initiator=ASTRONOMER.name
+        ),
+    ),
+)
+
+# A new telescope refocused nine sessions after its install, past the end
+# of any base here.
+REFOCUSED_LONG_AFTER_INSTALL = Intent(
+    "refocused_long_after_install",
+    roles={},
+    steps=(
+        INSTALL_STEP,
+        MutateStep(
+            REFOCUS_TELESCOPE,
+            referent=SCOPE,
+            initiator=ASTRONOMER.name,
+            after=(9, 9),
+            then=DROP,
+        ),
+    ),
+)
+
+# Enough draws that a share of a half, three standard deviations wide,
+# leaves out the quarter a session drawn first would give.
+SHARE_SEEDS = 200
+
+
+def _filled(writer: Writer, scope: NodeId) -> None:
+    """Give each of sessions 2 to 5 a record writing nothing on scope."""
+
+    # Two cameras mounted on it, then two telescopes with no magnification,
+    # which no top-up may move: the pack names no more models and mounts.
+    writer.attach(scope, 2)
+    writer.attach(scope, 3, model=REFLEX)
+    writer.install(4, SOUTH, magnification=None)
+    writer.install(5, EAST, magnification=None)
+
+
 def _three_versions_on_one() -> list[Challenge | NoCandidateLeft]:
     """The outcomes of topping the one-version backbone up to three."""
 
@@ -92,17 +145,86 @@ def _reasons(challenges: list[Challenge]) -> set[PlacementRefusal]:
 def test_a_top_up_lands_only_in_its_mirrored_steps_window() -> None:
     writer = Writer()
     scope = writer.install(1)
-    # Every later session leaves the magnification as it is.
-    writer.repair(scope, 2)
-    writer.bring_back(scope, 3)
-    writer.repair(scope, 4)
-    writer.bring_back(scope, 5)
+    # No later session writes on it.
+    _filled(writer, scope)
 
     challenges = two_versions_over_seeds(writer.log)
 
     # Only a step refocusing a new telescope a session or two after its
     # install refocuses one, so sessions 4 and 5 are never taken.
     assert _sessions(challenges) == {2, 3}
+
+
+def test_a_top_ups_window_counts_from_its_entitys_latest_earlier_write() -> (
+    None
+):
+    writer = Writer()
+    scope = writer.install(1)
+    writer.attach(scope, 2)
+    writer.attach(scope, 3, model=REFLEX)
+    # The latest writes on the telescope before sessions 5 to 7.
+    writer.repair(scope, 4)
+    writer.bring_back(scope, 5)
+    writer.install(6, SOUTH, magnification=None)
+    writer.install(7, EAST, magnification=None)
+
+    taken = _sessions(two_versions_over_seeds(writer.log))
+
+    # Session 4 counts from the install, past the window; 5 from the
+    # repair, and 6 and 7 from the return, the latest, a session or two
+    # before. Counted from the repair, 7 would be past it too.
+    assert taken == {2, 3, 5, 6, 7}
+
+
+def test_a_top_ups_mirrored_step_is_drawn_before_its_session() -> None:
+    pack = condition_unasked(
+        plain_intents(REFOCUS_ALONE, REFOCUSED_LONG_AFTER_INSTALL)
+    )
+    writer = Writer(pack)
+    scope = writer.install(1)
+    _filled(writer, scope)
+
+    mirrored: Counter[str] = Counter()
+    dropped = 0
+    for task_seed in range(SHARE_SEEDS):
+        challenge = built(
+            writer.log, TWO_VERSIONS, pack=pack, task_seed=task_seed
+        )
+        (top_up,) = challenge.injection_log
+        assert top_up.accepted.intent_step is not None
+        mirrored[top_up.accepted.intent_step.intent] += 1
+        dropped += challenge.report.placement_refusals.get(
+            PlacementRefusal.NO_LEGAL_SESSION, 0
+        )
+
+    # A refocus on its own may land in any of sessions 2 to 5, one after an
+    # install only in 2 or 3, and one nine sessions after it in none: so
+    # the first two are drawn alike, though the second allows fewer
+    # sessions, and the third, drawn, is dropped.
+    assert_even_shares(mirrored, {REFOCUS_ALONE.name, INSTALL_AND_REFOCUS.name})
+    assert dropped > 0
+
+
+def test_a_step_refused_at_every_point_it_allows_is_drawn_again() -> None:
+    pack = condition_unasked(plain_intents(REFOCUS_ALONE))
+    writer = Writer(pack)
+    read_out_of_its_window(writer)
+    writer.install(5, SOUTH, magnification=None)
+
+    mirrored: Counter[str] = Counter()
+    for task_seed in range(SEEDS):
+        challenge = built(
+            writer.log, TWO_VERSIONS, pack=pack, task_seed=task_seed
+        )
+        (top_up,) = challenge.injection_log
+        assert top_up.accepted.intent_step is not None
+        mirrored[top_up.accepted.intent_step.intent] += 1
+        assert top_up.point.session >= 4
+
+    # The READ refuses each point of sessions 2 and 3, all a refocus after
+    # an install allows, so that step, drawn, gives way to the refocus on
+    # its own, which may follow the READ.
+    assert mirrored == {REFOCUS_ALONE.name: SEEDS}
 
 
 def test_a_top_up_with_no_session_left_fails_with_no_legal_session() -> None:

@@ -15,7 +15,7 @@ from tests.challenge.building import (
 )
 from tests.challenge.writer import CONDITION_UNASKED, Writer
 from tests.packs.base.pack import MAGNIFICATION
-from tests.packs.base.values import HIGH, LOW, SOUTH
+from tests.packs.base.values import HIGH, LOW, REFLEX, SOUTH
 
 
 def _after_each(base: Log) -> list[SlotPoint]:
@@ -103,8 +103,9 @@ def test_the_report_holds_every_tried_candidates_reads_in_draw_order() -> None:
     writer = Writer()
     read_late = writer.install(1, magnification=LOW)
     unread = writer.install(1, SOUTH, magnification=LOW)
+    # Neither writes on it, so the window counts from its install.
     writer.attach(read_late, 2)
-    writer.repair(read_late, 3)
+    writer.attach(read_late, 3, model=REFLEX)
     # Both after the window's last session, so a top-up of this telescope
     # finds no point and the draw goes on.
     writer.read(read_late, 4)

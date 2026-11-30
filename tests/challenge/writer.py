@@ -10,6 +10,7 @@ from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import Choice, Range, Step
 from mbench.packs.declared import (
+    DROP,
     FORCE,
     Alt,
     Created,
@@ -880,6 +881,57 @@ def one_version_backbone() -> tuple[Log, NodeId]:
 
 # Only a telescope's magnification is asked, so it is every target.
 MAGNIFICATION_ASKED = load(asking_only(CONTESTABLE, MAGNIFICATION))
+
+
+def _observed_after_install(name: str, action: str) -> Intent:
+    """An arc taking the action a session or two after an install."""
+
+    # The observatory takes it, as the logbook says, so the owner states
+    # none of it and a conflict may mirror it.
+
+    return Intent(
+        name,
+        roles={},
+        steps=(
+            INSTALL_STEP,
+            MutateStep(
+                action,
+                referent=SCOPE,
+                initiator=OBSERVATORY.name,
+                source=LOGBOOK,
+                after=(1, 2),
+                then=DROP,
+            ),
+        ),
+    )
+
+
+# As `MAGNIFICATION_ASKED`, where the observatory also refocuses a telescope
+# a session or two after its install: two steps a conflict may mirror, one
+# with a window, one without.
+REFOCUSED_AFTER_INSTALL = _observed_after_install(
+    "installed_then_refocused", REFOCUS_TELESCOPE
+)
+NARROW_MAGNIFICATION_ASKED = load(
+    asking_only(
+        _contestable(plain_intents(REFOCUSED_AFTER_INSTALL), REFOCUS_TELESCOPE),
+        MAGNIFICATION,
+    )
+)
+# As `CONDITION_CONTESTABLE`, where the observatory also sends a telescope
+# for repair a session or two after its install.
+REPAIRED_SOON_AFTER_INSTALL = _observed_after_install(
+    "installed_then_repaired", REPAIR_TELESCOPE
+)
+CONDITION_NARROW_CONTESTABLE = load(
+    asking_only(
+        _contestable(
+            plain_intents(RETIRE_LIVE, REPAIRED_SOON_AFTER_INSTALL),
+            REPAIR_TELESCOPE,
+        ),
+        CONDITION,
+    )
+)
 # The decoy pack refocusing a telescope only after a new camera is mounted
 # on it, so no injection may refocus one.
 REFOCUSED_AFTER_ATTACHING = load_disabling(
@@ -1417,16 +1469,20 @@ def no_lookalike_backbone(
 
 
 def magnification_backbone(
-    *, read_in: int | None = None, retired: bool = False, last: int = 5
+    *,
+    read_in: int | None = None,
+    retired: bool = False,
+    last: int = 5,
+    pack: LoadedPack = MAGNIFICATION_ASKED,
 ) -> tuple[Log, NodeId]:
     """A telescope set to low in session 1, then sessions up to the last.
 
-    Under `MAGNIFICATION_ASKED`. Another telescope is read in each later
-    session, the last too, so its magnification is no target. The first may
-    be read in one of them, and then retired there.
+    Under `MAGNIFICATION_ASKED` unless named. Another telescope is read in
+    each later session, the last too, so its magnification is no target.
+    The first may be read in one of them, and then retired there.
     """
 
-    writer = Writer(MAGNIFICATION_ASKED)
+    writer = Writer(pack)
     scope = writer.install(1, magnification=LOW)
     other = writer.install(1, SOUTH)
     for session in range(2, last + 1):

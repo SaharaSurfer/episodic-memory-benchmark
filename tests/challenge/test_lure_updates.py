@@ -18,7 +18,13 @@ from mbench.core.records.log import InitEvent
 from mbench.core.regeneration_log import Level, Outcome
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack
-from tests.challenge.building import CONFIG, ONE_VERSION, SEEDS, built
+from tests.challenge.building import (
+    CONFIG,
+    ONE_VERSION,
+    SEEDS,
+    assert_even_shares,
+    built,
+)
 from tests.challenge.writer import (
     LOOKALIKE_FOCAL_LENGTH_ASKED,
     LOOKALIKE_MAGNIFICATION_ASKED,
@@ -26,6 +32,7 @@ from tests.challenge.writer import (
     focal_length_lure_backbone,
     no_lookalike_backbone,
 )
+from tests.packs.base.behaviour import INSTALL_AND_REFOCUS
 from tests.packs.base.pack import INSTALL_TELESCOPE, MAGNIFICATION, MOUNT_CODE
 from tests.packs.base.samplers import FOCAL_LENGTH
 
@@ -38,6 +45,9 @@ NO_UPDATE_SLOT = "no_update_slot"
 TASKS = 40
 # Long enough that three top-ups rarely take the last sessions first.
 SESSIONS = 12
+# Enough draws that an even share, three standard deviations wide, leaves
+# out the skew drawing the session first would give.
+SHARE_SEEDS = 200
 
 
 def _config(probability: float, *, rebuilds: int = 1) -> BenchmarkConfig:
@@ -358,3 +368,44 @@ def test_a_rebuilt_lure_is_kept_once_or_fails_its_target(
             continue
         # Every try failed: the first and the configured rebuild.
         assert [result for _, result in rebuilds] == [Outcome.FAILED] * 2
+
+
+def test_a_lure_updates_step_is_drawn_before_its_session() -> None:
+    base, _ = no_lookalike_backbone(LOOKALIKE_MAGNIFICATION_ASKED, last=8)
+
+    mirrored: Counter[str] = Counter()
+    for task_seed in range(SHARE_SEEDS):
+        outcome = construct_challenge(
+            base,
+            LOOKALIKE_MAGNIFICATION_ASKED,
+            _config(1.0),
+            replace(ONE_VERSION, lures=1),
+            task_seed,
+        )
+        if not isinstance(outcome, Challenge):
+            continue
+        (lure,) = _lures(outcome)
+        (made,) = (
+            record.session
+            for record in outcome.merged_log.records
+            if isinstance(record, InitEvent) and record.new_id == lure
+        )
+        (update,) = (
+            injection
+            for injection in outcome.injection_log
+            if isinstance(injection.accepted.command, MutateCommand)
+            and injection.accepted.command.referent == lure
+        )
+        assert update.accepted.intent_step is not None
+        mirrored[update.accepted.intent_step.intent] += 1
+
+        # The lure is new, so its update counts from the INIT the lure
+        # injected, not from anything in the base.
+        assert update.counted_from == made
+
+    # A refocus after an install may land only a session or two after the
+    # lure's, the observatory's at any time: drawn session first, the first
+    # would take fewer.
+    assert_even_shares(
+        mirrored, {INSTALL_AND_REFOCUS.name, "observatory_refocus_telescope"}
+    )

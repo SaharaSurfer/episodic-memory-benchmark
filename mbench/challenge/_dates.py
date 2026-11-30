@@ -66,13 +66,15 @@ def merged_constraints(
                 | AgreeingDoubleDisclosureCommand
                 | ConflictingDoubleDisclosureCommand,
             )
-            referent = command.referent
+            # Recorded at placement, so a write injected later between the
+            # entity's write and the step leaves the ETA where it was.
+            assert injection.counted_from is not None
             planned.append(
                 PlannedStep(
                     eta,
-                    _mirrored.made_in(log, referent),
+                    injection.counted_from,
                     injection.point.session,
-                    referent,
+                    command.referent,
                 )
             )
 

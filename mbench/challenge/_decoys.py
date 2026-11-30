@@ -388,7 +388,7 @@ def _placed_on_far_binding(
             trial,
             base,
             pack,
-            top_up_pair(trial, base, binding),
+            top_up_pair(trial, binding),
             _values(trial, pack, binding),
             trial.next_slot(SlotKind.DOUBLE_DISCLOSURE),
             seed,
@@ -398,7 +398,7 @@ def _placed_on_far_binding(
         return DecoyFailure.UNPLACED if value is None else None
 
     if entry in (RecipeName.TOP_UP, RecipeName.LURE_UPDATE):
-        pair = top_up_pair(trial, base, binding)
+        pair = top_up_pair(trial, binding)
         # `Fresh`: no earlier version on the pair, injected ones included;
         # a lure's update is also `Off` the held pair's values.
         avoided = _values(trial, pack, binding)

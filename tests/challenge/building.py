@@ -1,5 +1,5 @@
-from collections import Counter
-from collections.abc import Mapping
+from collections import Counter, defaultdict
+from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import replace
 from enum import Enum
 
@@ -46,6 +46,7 @@ from tests.challenge.writer import (
     Writer,
     one_version_backbone,
 )
+from tests.packs.base.values import REFLEX
 
 CONFIG = parse_config(SMALL)
 
@@ -154,8 +155,9 @@ def read_out_of_its_window(writer: Writer) -> NodeId:
     """A telescope whose one top-up a READ after its window always refuses."""
 
     scope = writer.install(1)
+    # Neither writes on it, so the window counts from its install.
     writer.attach(scope, 2)
-    writer.repair(scope, 3)
+    writer.attach(scope, 3, model=REFLEX)
     # Says the magnification is low, after the window's last session, so it
     # pushes the top-up out of the window.
     writer.read(scope, 4)
@@ -194,6 +196,31 @@ def assert_shares(
         expected = weight / sum(weights.values())
         spread = 3 * (expected * (1 - expected) / total) ** 0.5
         assert abs(drawn[entry] / total - expected) < spread, (entry, drawn)
+
+
+def assert_even_shares[T: Hashable](drawn: Counter[T], kinds: set[T]) -> None:
+    """Each kind drawn, its share within three standard deviations of even."""
+
+    total = drawn.total()
+    assert set(drawn) == kinds, drawn
+    expected = 1 / len(kinds)
+    spread = 3 * (expected * (1 - expected) / total) ** 0.5
+    for kind in kinds:
+        assert abs(drawn[kind] / total - expected) < spread, (kind, drawn)
+
+
+def writes_per_entity(records: Iterable[Record]) -> dict[NodeId, list[int]]:
+    """Per entity, the session of each write on it in the records."""
+
+    # The INIT that made it, and each MUTATE or double disclosure on it.
+    writes: defaultdict[NodeId, list[int]] = defaultdict(list)
+    for record in records:
+        if isinstance(record, InitEvent):
+            writes[record.new_id].append(record.session)
+        elif isinstance(record, MutateEvent):
+            writes[record.referent].append(record.session)
+
+    return writes
 
 
 def failed_edits(

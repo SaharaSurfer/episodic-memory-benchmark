@@ -9,7 +9,6 @@ from mbench.challenge._extensions import (
 )
 from mbench.challenge._lures import place_lure
 from mbench.challenge._merge import Slot, SlotKind
-from mbench.challenge._mirrored import made_in
 from mbench.challenge._partial_log import (
     PartialMergedLog,
     Placed,
@@ -91,7 +90,7 @@ def place_injections(
             partial,
             base,
             pack,
-            top_up_pair(partial, base, target),
+            top_up_pair(partial, target),
             frozenset(earlier),
             Slot(top_up.slot, index),
             attempt_seed,
@@ -297,7 +296,6 @@ def _lure_pair(
         target.holder.relation,
         tuple(range(last.session + 1, sessions + 1)),
         reads,
-        made_in(placed.merged.log, end),
     )
 
 

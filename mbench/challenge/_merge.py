@@ -47,6 +47,11 @@ class Injection:
     # A status conflict's second move mirrors a step of its own; the first's
     # is the accepted command's.
     second_mirrored: IntentStep | None = None
+    # For a step injected alone, the session its mirrored steps' windows and
+    # ETAs count from: its entity's latest write in an earlier session, fixed
+    # at placement so a write injected later between the two moves neither
+    # the window nor the ETA.
+    counted_from: int | None = None
     # The entry of the decoy mix it was placed for, each of a decoy's
     # commands alike; None for one the cell needs.
     decoy: DecoyEntry | None = None

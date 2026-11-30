@@ -8,8 +8,15 @@ from mbench.challenge.construction import (
     construct_challenge,
 )
 from mbench.core.recipes import RecipeName
-from mbench.core.records.commands import MutateCommand
-from mbench.core.records.log import Disclosure, Log
+from mbench.core.records.commands import (
+    AgreeingDoubleDisclosureCommand,
+    ConflictingDoubleDisclosureCommand,
+    MutateCommand,
+)
+from mbench.core.records.log import (
+    Disclosure,
+    Log,
+)
 from mbench.core.regeneration_log import Level, Outcome
 from mbench.packs.loader import load
 from mbench.packs.spec import DecoyEntry, LoadedPack, SingleInit
@@ -23,6 +30,7 @@ from tests.challenge.building import (
     assert_shares,
     built,
     retries_at,
+    writes_per_entity,
 )
 from tests.challenge.writer import (
     DECOY_LOOKALIKE_PACK,
@@ -114,6 +122,65 @@ def _three_scopes() -> Log:
     writer.refocus(east, 6, HIGH)
 
     return writer.log
+
+
+def _days(log: Log) -> dict[int, int]:
+    """Per session of the dated log, its days after the first session."""
+
+    dates = {index: row.date for index, row in log.sessions.items()}
+    first = dates[1]
+    assert first is not None
+
+    return {
+        index: (date - first).days
+        for index, date in dates.items()
+        if date is not None
+    }
+
+
+def test_a_write_placed_later_leaves_an_earlier_steps_eta() -> None:
+    base = _three_scopes()
+    moved = 0
+
+    # About one seed in five has a decoy write on an entity between an
+    # earlier-placed step on it and the write that step counted from. That
+    # its window holds is a property; the dates are drawn last, here.
+    for task_seed in range(160, 200):
+        outcome = construct_challenge(
+            base, DECOY_PACK, CONFIG, TWO_VERSIONS, task_seed
+        )
+        if not isinstance(outcome, Challenge):
+            continue
+        writes = writes_per_entity(outcome.merged_log.records)
+        days = _days(outcome.merged_log)
+
+        for injection in outcome.injection_log:
+            (mirrored, *_) = injection.mirrored or (None,)
+            counted_from = injection.counted_from
+            # A first step has no ETA.
+            if mirrored is None or mirrored.step == 0 or counted_from is None:
+                continue
+            command = injection.accepted.command
+            assert isinstance(
+                command,
+                MutateCommand
+                | AgreeingDoubleDisclosureCommand
+                | ConflictingDoubleDisclosureCommand,
+            )
+            session = injection.point.session
+            latest = max(s for s in writes[command.referent] if s < session)
+            if counted_from == latest:
+                continue
+            moved += 1
+
+            # Its ETA still counts from the write it was placed after.
+            eta = DECOY_PACK.intents[mirrored.intent].steps[mirrored.step].eta
+            assert eta is not None
+            assert isinstance(eta.lo, int)
+            assert isinstance(eta.hi, int)
+            assert eta.lo <= days[session] - days[counted_from] <= eta.hi
+
+    assert moved > 0
 
 
 def test_with_no_far_entity_every_decoy_slot_is_left_empty_and_logged() -> None:

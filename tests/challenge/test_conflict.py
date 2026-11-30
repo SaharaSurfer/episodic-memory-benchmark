@@ -18,6 +18,7 @@ from tests.challenge.building import (
     CONFIG,
     ONE_VERSION,
     SEEDS,
+    assert_even_shares,
     built,
     built_unless_placement_ran_out,
     contests,
@@ -26,6 +27,7 @@ from tests.challenge.building import (
 from tests.challenge.writer import (
     CONDITION_CONTESTABLE,
     CONDITION_MOVES_APART,
+    CONDITION_NARROW_CONTESTABLE,
     CONDITION_ONE_MOVE_LEFT,
     CONDITION_RETIRED_TWICE,
     CONDITION_UNREPAIRABLE,
@@ -33,8 +35,11 @@ from tests.challenge.writer import (
     CONTESTABLE_FOCAL_LENGTH,
     CONTESTABLE_SERIAL_PACK,
     MAGNIFICATION_ASKED,
+    NARROW_MAGNIFICATION_ASKED,
     NOTICE,
     PLAIN_PACK,
+    REFOCUSED_AFTER_INSTALL,
+    REPAIRED_SOON_AFTER_INSTALL,
     SERIAL,
     Writer,
     asking_only,
@@ -54,6 +59,12 @@ from tests.packs.base.values import SERIALS, SOUTH
 
 ONE_VERSION_CONFLICTING = replace(ONE_VERSION, status=Status.CONFLICTING)
 TWO_VERSIONS_CONFLICTING = replace(ONE_VERSION_CONFLICTING, versions=2)
+
+# Enough draws that an even share, three standard deviations wide, leaves
+# out the skew the other order of drawing would give.
+SHARE_SEEDS = 200
+# The intent a contestable pack adds, the observatory's move at any time.
+REFOCUSED_ANY_TIME = "observatory_refocus_telescope"
 
 
 def _contest_command(
@@ -291,3 +302,55 @@ def test_an_entity_touched_in_the_last_session_has_no_room_for_it() -> None:
     base, _ = condition_backbone(CONDITION_CONTESTABLE, attached_in=5)
 
     _refused_for_conflict(base, CONDITION_CONTESTABLE)
+
+
+def test_a_value_conflicts_mirrored_step_is_drawn_before_its_session() -> None:
+    base, _ = magnification_backbone(pack=NARROW_MAGNIFICATION_ASKED)
+
+    mirrored: Counter[str] = Counter()
+    for seed in range(SHARE_SEEDS):
+        challenge = built(
+            base,
+            ONE_VERSION_CONFLICTING,
+            pack=NARROW_MAGNIFICATION_ASKED,
+            task_seed=seed,
+        )
+        (injection,) = challenge.injection_log
+        assert injection.accepted.intent_step is not None
+        mirrored[injection.accepted.intent_step.intent] += 1
+
+    # A refocus after an install may land only in sessions 2 and 3 of the
+    # four, the other in any: drawn session first, the first would take a
+    # quarter of the conflicts, not a half.
+    assert_even_shares(
+        mirrored, {REFOCUSED_AFTER_INSTALL.name, REFOCUSED_ANY_TIME}
+    )
+
+
+def test_a_status_conflicts_session_is_drawn_before_its_steps() -> None:
+    base, _ = condition_backbone(CONDITION_NARROW_CONTESTABLE)
+
+    sessions: Counter[int] = Counter()
+    narrow = 0
+    for seed in range(SHARE_SEEDS):
+        challenge = built(
+            base,
+            ONE_VERSION_CONFLICTING,
+            pack=CONDITION_NARROW_CONTESTABLE,
+            task_seed=seed,
+        )
+        (injection,) = challenge.injection_log
+        assert injection.accepted.intent_step is not None
+        assert injection.second_mirrored is not None
+        sessions[injection.point.session] += 1
+        intents = {
+            injection.accepted.intent_step.intent,
+            injection.second_mirrored.intent,
+        }
+        narrow += REPAIRED_SOON_AFTER_INSTALL.name in intents
+
+    # Its moves are mirrored once its values are drawn, at the point, so
+    # each of sessions 2 to 5 is as likely, though a repair soon after an
+    # install allows only 2 and 3; there it is still mirrored.
+    assert_even_shares(sessions, {2, 3, 4, 5})
+    assert narrow > 0
