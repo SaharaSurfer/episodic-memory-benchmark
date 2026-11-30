@@ -84,13 +84,19 @@ def place_injections(
 
     # Least flexible first: the top-ups, each in a slot of its own, then the
     # conflict after them. No step is undone, so one that finds no point
-    # fails the target.
+    # fails the target; each top-up leaves room for the writes after it.
+    conflicting = spec.status is Status.CONFLICTING
+    writes = missing + int(conflicting)
     for index in range(missing):
+        pair = top_up_pair(partial, target, later=writes - index - 1)
+        # The filter counted the room for every write, and each top-up kept
+        # back the rest of it, so none runs out of later sessions.
+        assert pair.sessions, target
         value = place_extension(
             partial,
             base,
             pack,
-            top_up_pair(partial, target),
+            pair,
             frozenset(earlier),
             Slot(top_up.slot, index),
             attempt_seed,
@@ -101,9 +107,16 @@ def place_injections(
         earlier.add(value)
         held.add(value)
 
-    if spec.status is Status.CONFLICTING:
+    if conflicting:
         (contest,) = CONFLICT.steps
         assert contest.transition is Transition.CONTEST
+        # The last top-up left the latest live session, after the last touch.
+        touched = max(
+            partial.after_last_write(target), target.holder.last_touch
+        )
+        assert any(
+            session > touched.session for session in target.holder.live_sessions
+        ), target
         contested = place_conflict(
             partial,
             base,

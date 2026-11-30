@@ -1,3 +1,4 @@
+from collections import Counter
 from decimal import Decimal
 
 import pytest
@@ -11,6 +12,7 @@ from mbench.challenge.construction import (
     SlotPoint,
     construct_challenge,
 )
+from mbench.challenge.spec import ChallengeSpec
 from mbench.core.records.commands import MutateCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
@@ -28,12 +30,14 @@ from mbench.packs.spec import LoadedMutateStep, LoadedPack
 from tests.challenge.building import (
     CONFIG,
     FOUR_VERSIONS,
+    NO_RESTARTS,
     ONE_VERSION,
     SEEDS,
     THREE_VERSIONS,
     TWO_VERSIONS,
+    assert_even_shares,
+    assert_shares,
     built,
-    built_unless_placement_ran_out,
     refused,
 )
 from tests.challenge.writer import (
@@ -45,6 +49,7 @@ from tests.challenge.writer import (
     Writer,
     condition_unasked,
     focal_length_backbone,
+    focal_length_writer,
     one_version_backbone,
     plain_intents,
 )
@@ -96,6 +101,10 @@ OBSERVATORY_REFOCUS = Intent(
 )
 
 
+# Enough draws to tell an eighth from a quarter, three deviations apart.
+SET_SEEDS = 400
+
+
 def _millimetres(*lengths: int) -> list[FocalLength]:
     """The focal lengths, in whole millimetres."""
 
@@ -105,22 +114,12 @@ def _millimetres(*lengths: int) -> list[FocalLength]:
 def _topped_up_to_four(base: Log) -> list[Challenge]:
     """The challenges built at four versions over the seeds."""
 
-    challenges = [
-        challenge
+    # Each top-up keeps back a session for each one after it, so every seed
+    # builds.
+    return [
+        built(base, FOUR_VERSIONS, pack=FOCAL_LENGTH_PACK, task_seed=seed)
         for seed in range(SEEDS)
-        if (
-            challenge := built_unless_placement_ran_out(
-                base, FOUR_VERSIONS, pack=FOCAL_LENGTH_PACK, task_seed=seed
-            )
-        )
-        is not None
     ]
-
-    # About half the seeds build, the rest taking the last sessions first;
-    # a third keeps a placement that fails far more often from passing.
-    assert len(challenges) >= SEEDS // 3
-
-    return challenges
 
 
 def _topped_up_pair(challenge: Challenge) -> tuple[NodeId, str]:
@@ -383,29 +382,6 @@ def test_each_injected_value_differs_from_the_earlier_top_ups() -> None:
         assert len(set(values)) == len(values) == 4
 
 
-def test_each_top_up_is_placed_after_the_one_before_it() -> None:
-    base, _ = one_version_backbone()
-
-    sessions = []
-    for seed in range(SEEDS):
-        challenge = built_unless_placement_ran_out(
-            base, THREE_VERSIONS, pack=CONDITION_UNASKED, task_seed=seed
-        )
-        if challenge is not None:
-            sessions.append(
-                [
-                    injection.point.session
-                    for injection in challenge.injection_log
-                ]
-            )
-
-    # Sessions 2 and 3 are left, one write on the pair each: a first top-up
-    # in session 3 leaves the second none, where starting from the base's
-    # last write would put it in session 2, before the first.
-    assert sessions
-    assert all(placed == [2, 3] for placed in sessions)
-
-
 # Per intent sending a telescope for repair, whether a step follows that one.
 LEAVES_STEPS_AFTER_ITS_REPAIR = {
     SEND_FOR_REPAIR.name: False,
@@ -478,3 +454,96 @@ def test_a_pair_no_injected_mutate_may_write_has_no_candidate() -> None:
     # injectable the same log takes one.
     built(writer.log, ONE_VERSION, pack=pack)
     built(writer.log, TWO_VERSIONS, pack=MAGNIFICATION_ASKED)
+
+
+def _later_sessions(later: int) -> tuple[Log, NodeId]:
+    """A telescope at 600 mm, then sessions that read only another one."""
+
+    writer = focal_length_writer()
+    scope = writer.install(1)
+    other = writer.install(1, SOUTH)
+    # No READ pins a top-up of the first telescope, and the other's focal
+    # length could take one only after the last of them.
+    for session in range(2, 2 + later):
+        writer.read(other, session)
+
+    return writer.log, scope
+
+
+def _top_up_sessions(challenge: Challenge) -> tuple[int, ...]:
+    """The sessions the challenge's top-ups took, in placement order."""
+
+    return tuple(
+        injection.point.session
+        for injection in challenge.injection_log
+        if injection.slot.kind is SlotKind.UPDATE and injection.decoy is None
+    )
+
+
+def _topped_up_without_restarts(
+    base: Log, spec: ChallengeSpec, task_seed: int
+) -> tuple[int, ...]:
+    """The sessions the top-ups took on the first attempt, the only one."""
+
+    # Other pairs drawn before the target may be given up: the other
+    # telescope's focal length, which its READs pin.
+    challenge = built(
+        base,
+        spec,
+        pack=FOCAL_LENGTH_PACK,
+        task_seed=task_seed,
+        config=NO_RESTARTS,
+    )
+
+    return _top_up_sessions(challenge)
+
+
+def test_a_pair_with_just_the_room_it_needs_is_built_on_the_first_attempt() -> (
+    None
+):
+    base, scope = _later_sessions(3)
+
+    for seed in range(SEEDS):
+        # With no restart, a target placed is placed on its first attempt;
+        # other pairs drawn before it may be given up.
+        challenge = built(
+            base,
+            FOUR_VERSIONS,
+            pack=FOCAL_LENGTH_PACK,
+            task_seed=seed,
+            config=NO_RESTARTS,
+        )
+
+        # Three top-ups in three sessions: each keeps the later ones back.
+        assert len(challenge.g_noisy.update_chain((scope, FOCAL_LENGTH))) == 4
+        assert _top_up_sessions(challenge) == (2, 3, 4)
+
+
+def test_a_lone_top_up_keeps_nothing_back() -> None:
+    base, _ = _later_sessions(4)
+
+    drawn: Counter[int] = Counter()
+    for seed in range(SEEDS):
+        (session,) = _topped_up_without_restarts(base, TWO_VERSIONS, seed)
+        drawn[session] += 1
+
+    # No write follows it, so it is even over every later session, the
+    # last too.
+    assert_even_shares(drawn, {2, 3, 4, 5})
+
+
+def test_each_top_up_is_uniform_among_the_sessions_left_to_it() -> None:
+    base, _ = _later_sessions(4)
+
+    drawn = Counter(
+        _topped_up_without_restarts(base, FOUR_VERSIONS, seed)
+        for seed in range(SET_SEEDS)
+    )
+
+    # Three top-ups over sessions 2 to 5. The first takes 2 or 3, keeping
+    # two back; after 2 the second takes 3 or 4, after 3 only 4; the third
+    # any session left. So the sets are not drawn uniformly, a quarter
+    # each, but a first top-up in session 3 fixes the other two.
+    assert_shares(
+        drawn, {(2, 3, 4): 1, (2, 3, 5): 1, (2, 4, 5): 2, (3, 4, 5): 4}
+    )

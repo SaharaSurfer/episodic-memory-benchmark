@@ -843,9 +843,14 @@ def _room_for_conflict(
     # after the pair's last touch, which a later statement would resolve,
     # on a holder still live; and its two values are both new.
     holder = candidate.holder
+    # It also follows the top-ups, so their room is counted with its own:
+    # a live session for each, then the latest, after the last touch, for
+    # it. Each top-up keeps that much back.
+    missing = max(spec.versions - len(holder.chain), 0)
     if (
         not holder.writable
         or not holder.conflict_sessions
+        or len(holder.live_sessions) < missing + 1
         or holder.contest_values < 2
     ):
         return FilterReason.NO_ROOM_FOR_CONFLICT

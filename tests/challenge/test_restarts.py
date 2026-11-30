@@ -6,12 +6,12 @@ from mbench.challenge.construction import (
     PlacementRefusal,
     construct_challenge,
 )
+from mbench.config import BenchmarkConfig
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import Level, Outcome, Retry
 from tests.challenge.building import (
     CONFIG,
-    NO_RESTARTS,
     ONE_LURE,
     SEEDS,
     TWO_VERSIONS,
@@ -20,7 +20,6 @@ from tests.challenge.building import (
     read_out_of_its_window,
     restarted,
     retries_at,
-    three_versions_on_one,
     window_points,
     with_restarts,
 )
@@ -33,8 +32,8 @@ from tests.challenge.writer import (
 from tests.packs.base.pack import MAGNIFICATION
 from tests.packs.base.values import SOUTH, WIDE_A2, WIDE_B1
 
-# Enough restarts that a target lost to its draws, failing about one
-# attempt in two, is all but never lost to all of them.
+# Enough restarts that a target lost to its draws, built about one attempt
+# in three, is all but never lost to all of them.
 MANY = 30
 
 
@@ -46,75 +45,53 @@ def _rescued(restarts: tuple[Retry, ...]) -> bool:
     ) + (restarted(Outcome.SUCCEEDED),)
 
 
-def _lost_without_restarts() -> list[int]:
-    """The task seeds whose first shuffle leaves a top-up no session."""
+def _one_lure(
+    config: BenchmarkConfig, seed: int
+) -> Challenge | NoCandidateLeft:
+    """The crowded log given one lure under the config."""
 
-    # A first top-up in session 3, the base's last, leaves the second none.
-    return [
-        seed
-        for seed in range(SEEDS)
-        if isinstance(three_versions_on_one(NO_RESTARTS, seed), NoCandidateLeft)
-    ]
-
-
-def test_a_target_lost_to_an_unlucky_shuffle_is_built_after_a_restart() -> None:
-    lost = _lost_without_restarts()
-
-    assert lost
-    for seed in lost:
-        # Each restart draws anew, so one that took session 2 first builds.
-        challenge = three_versions_on_one(with_restarts(MANY), seed)
-
-        assert isinstance(challenge, Challenge), seed
-        assert [
-            injection.point.session for injection in challenge.injection_log
-        ] == [2, 3]
-        assert _rescued(retries_at(challenge, Level.TARGET))
-
-
-def test_a_lure_lost_to_an_unlucky_draw_is_built_after_a_restart() -> None:
     # A1's near edits are A2, B1 and C1, the first two taken: with one try,
     # the lure goes only where C1 is drawn first. The cell asks no top-up,
     # so only a restart drawing the lure's edits anew rescues it.
     base, _ = crowded(WIDE_A2, WIDE_B1)
+
+    return construct_challenge(
+        base, WIDE_LOOKALIKE_PACK, config, ONE_LURE, seed
+    )
+
+
+def test_a_lure_lost_to_an_unlucky_draw_is_built_after_a_restart() -> None:
     lost = [
         seed
         for seed in range(SEEDS)
-        if isinstance(
-            construct_challenge(
-                base, WIDE_LOOKALIKE_PACK, near_edits(1), ONE_LURE, seed
-            ),
-            NoCandidateLeft,
-        )
+        if isinstance(_one_lure(near_edits(1), seed), NoCandidateLeft)
     ]
 
     assert lost
     for seed in lost:
-        challenge = construct_challenge(
-            base,
-            WIDE_LOOKALIKE_PACK,
-            near_edits(1, restarts=MANY),
-            ONE_LURE,
-            seed,
-        )
+        challenge = _one_lure(near_edits(1, restarts=MANY), seed)
 
         assert isinstance(challenge, Challenge), seed
         assert _rescued(retries_at(challenge, Level.TARGET))
 
 
 def test_a_target_built_first_time_is_built_as_with_no_restarts() -> None:
-    lost = _lost_without_restarts()
+    first_time = 0
 
     for seed in range(SEEDS):
-        if seed in lost:
+        unrestarted = _one_lure(near_edits(1), seed)
+        if isinstance(unrestarted, NoCandidateLeft):
             continue
-
-        challenge = three_versions_on_one(CONFIG, seed)
+        first_time += 1
 
         # The first attempt draws as one never restarted, and records none.
-        assert challenge == three_versions_on_one(NO_RESTARTS, seed)
+        challenge = _one_lure(near_edits(1, restarts=MANY), seed)
+        assert challenge == unrestarted, seed
+        assert isinstance(challenge, Challenge)
         assert retries_at(challenge, Level.TARGET) == ()
         assert Level.TARGET not in challenge.report.ladder_levels
+
+    assert first_time
 
 
 @pytest.mark.parametrize("restarts", [0, CONFIG.challenge.restarts])

@@ -47,18 +47,31 @@ class Extended:
     reads: tuple[SlotPoint, ...]
 
 
-def top_up_pair(partial: PartialMergedLog, target: Candidate) -> Extended:
-    """The asked pair, as a top-up after its last write moves it on."""
+def top_up_pair(
+    partial: PartialMergedLog, target: Candidate, *, later: int = 0
+) -> Extended:
+    """A top-up uniform among sessions leaving room: its sets aren't uniform."""
 
+    # `later` counts the target's writes still to follow this one, a
+    # conflict the last of them; a decoy writes once and keeps none back.
+    # Each top-up is offered only the sessions that leave that many later
+    # live sessions, and its point is drawn uniformly among those offered:
+    # so each is uniform among the sessions left to it, but the set of
+    # sessions the top-ups take is not uniform, an early first leaving the
+    # next more to draw from.
     holder = target.holder
     last = partial.after_last_write(target)
 
     # A pair takes one write a session, and only a live entity is written.
+    # The reserve counts live sessions only: a window or a READ that rules
+    # out a reserved one still refuses the later write at placement.
+    live = tuple(s for s in holder.live_sessions if s > last.session)
+
     return Extended(
         holder.entity,
         holder.type,
         holder.relation,
-        tuple(s for s in holder.live_sessions if s > last.session),
+        live[: max(len(live) - later, 0)],
         holder.reads,
     )
 

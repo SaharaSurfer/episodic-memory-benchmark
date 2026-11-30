@@ -304,6 +304,25 @@ def test_a_conflict_with_no_untouched_live_session_has_no_room() -> None:
     )
 
 
+def test_a_conflict_after_top_ups_filling_the_later_sessions_has_no_room() -> (
+    None
+):
+    # Two top-ups take the two later sessions, leaving none for the
+    # conflict after them, though a top-up alone would have its room.
+    candidate = _candidate(LOW, later_sessions=2)
+
+    assert _refusal(candidate, _cell(3)) is None
+    assert _refusal(candidate, _cell(3, Status.CONFLICTING)) is (
+        FilterReason.NO_ROOM_FOR_CONFLICT
+    )
+
+
+def test_a_conflict_with_a_session_after_its_top_ups_is_kept() -> None:
+    candidate = _candidate(LOW, later_sessions=3)
+
+    assert _refusal(candidate, _cell(3, Status.CONFLICTING)) is None
+
+
 def test_a_conflict_with_one_value_to_contest_to_has_no_room() -> None:
     candidate = _candidate(LOW, contest_values=1)
 

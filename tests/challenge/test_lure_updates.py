@@ -43,7 +43,7 @@ NO_UPDATE_SLOT = "no_update_slot"
 
 # Tasks per cell the share of lures updated is read over.
 TASKS = 40
-# Long enough that three top-ups rarely take the last sessions first.
+# Long enough for three top-ups, two lures and their updates to find room.
 SESSIONS = 12
 # Enough draws that an even share, three standard deviations wide, leaves
 # out the skew drawing the session first would give.
@@ -158,10 +158,9 @@ def focal_length_cells() -> Built:
 def test_about_half_the_injected_lures_carry_a_second_value(
     focal_length_cells: Built,
 ) -> None:
-    # Most tasks build in every cell; at four versions, top-ups placed one
-    # by one may take the last sessions first.
+    # Every task builds in every cell, so no cell's lures are a selection.
     for by_seed in focal_length_cells.values():
-        assert len(by_seed) > TASKS * 3 / 4
+        assert len(by_seed) == TASKS
 
     # Each cell gives a lure the same answer, which the next test checks,
     # so each lure of a task is one draw of the config's 0.5.

@@ -17,7 +17,6 @@ from tests.challenge.building import (
     TWO_VERSIONS,
     assert_even_shares,
     built,
-    given_up,
     read_out_of_its_window,
     retries_at,
     three_versions_on_one,
@@ -118,12 +117,6 @@ def _filled(writer: Writer, scope: NodeId) -> None:
     writer.attach(scope, 3, model=REFLEX)
     writer.install(4, SOUTH, magnification=None)
     writer.install(5, EAST, magnification=None)
-
-
-def _three_versions_on_one() -> list[Challenge | NoCandidateLeft]:
-    """The outcomes of topping the one-version backbone up to three."""
-
-    return [three_versions_on_one(NO_RESTARTS, seed) for seed in range(SEEDS)]
 
 
 def _sessions(challenges: list[Challenge]) -> set[int]:
@@ -227,40 +220,19 @@ def test_a_step_refused_at_every_point_it_allows_is_drawn_again() -> None:
     assert mirrored == {REFOCUS_ALONE.name: SEEDS}
 
 
-def test_a_top_up_with_no_session_left_fails_with_no_legal_session() -> None:
-    failed = [
-        outcome
-        for outcome in _three_versions_on_one()
-        if isinstance(outcome, NoCandidateLeft)
-    ]
-
-    # A first top-up in session 3, the base's last, leaves the second none.
-    assert failed
-    for outcome in failed:
-        assert outcome.report.placement_refusals == {
-            PlacementRefusal.NO_LEGAL_SESSION: 1
-        }
-        # No try was refused, so no session was retried: the target is
-        # given up, its one record.
-        assert outcome.report.retries == (given_up(Outcome.FAILED),)
-
-
 def test_a_later_top_up_is_never_offered_an_earlier_ones_session() -> None:
-    challenges = [
-        outcome
-        for outcome in _three_versions_on_one()
-        if isinstance(outcome, Challenge)
-    ]
+    # Sessions 2 and 3 are left: the first top-up is offered session 2
+    # alone, keeping 3 back for the second, so every attempt builds. Offered
+    # session 2 again, the second would be refused there before taking 3.
+    for seed in range(SEEDS):
+        outcome = three_versions_on_one(NO_RESTARTS, seed)
 
-    # A first top-up in session 2 leaves the second session 3: offered
-    # session 2 again, it would be refused there before taking 3.
-    assert challenges
-    for challenge in challenges:
+        assert isinstance(outcome, Challenge)
         assert [
-            injection.point.session for injection in challenge.injection_log
+            injection.point.session for injection in outcome.injection_log
         ] == [2, 3]
-        assert challenge.report.placement_refusals == {}
-        assert challenge.report.retries == ()
+        assert outcome.report.placement_refusals == {}
+        assert outcome.report.retries == ()
 
 
 def test_a_point_the_predicate_refuses_is_logged_by_its_reason() -> None:

@@ -16,11 +16,11 @@ from mbench.packs.loader import load
 from mbench.packs.spec import LoadedPack
 from tests.challenge.building import (
     CONFIG,
+    NO_RESTARTS,
     ONE_VERSION,
     SEEDS,
     assert_even_shares,
     built,
-    built_unless_placement_ran_out,
     contests,
     refused,
 )
@@ -51,7 +51,7 @@ from tests.challenge.writer import (
 from tests.packs.base.behaviour import LOGBOOK
 from tests.packs.base.pack import MAGNIFICATION, MIRROR_SIZE
 from tests.packs.base.samplers import FOCAL_LENGTH
-from tests.packs.base.values import SERIALS, SOUTH
+from tests.packs.base.values import NORTH, SERIALS, SOUTH
 
 # The rules every conflict keeps (its one CONTEST is the pair's last touch,
 # its values are new, its sources as weighty, gold their set) are properties
@@ -128,20 +128,15 @@ def test_the_two_values_are_the_serials_no_version_or_later_holder_has() -> (
     # One version topped up to two, then the conflict on the two serials
     # left, whichever the top-up drew.
     challenges = [
-        challenge
-        for seed in range(SEEDS)
-        if (
-            challenge := built_unless_placement_ran_out(
-                base,
-                TWO_VERSIONS_CONFLICTING,
-                pack=CONTESTABLE_SERIAL_PACK,
-                task_seed=seed,
-            )
+        built(
+            base,
+            TWO_VERSIONS_CONFLICTING,
+            pack=CONTESTABLE_SERIAL_PACK,
+            task_seed=seed,
         )
-        is not None
+        for seed in range(SEEDS)
     ]
 
-    assert challenges
     for challenge in challenges:
         command = _contest_command(challenge)
         _, top_up, _, _ = challenge.g_noisy.update_chain((scope, SERIAL))
@@ -354,3 +349,42 @@ def test_a_status_conflicts_session_is_drawn_before_its_steps() -> None:
     # install allows only 2 and 3; there it is still mirrored.
     assert_even_shares(sessions, {2, 3, 4, 5})
     assert narrow > 0
+
+
+def _serial_read_in_four() -> Log:
+    """A telescope with the first serial, read in session 4 of six."""
+
+    writer = Writer(CONTESTABLE_SERIAL_PACK)
+    scope = writer.install(1, NORTH, serial=SERIALS[0])
+    other = writer.install(1, SOUTH, serial=SERIALS[-1])
+    # The other telescope, with the last serial, is read in every later
+    # session, the last too, so its serial is no conflict's target.
+    for session in range(2, 7):
+        writer.read(other, session)
+        if session == 4:
+            writer.read(scope, session)
+
+    return writer.log
+
+
+def test_a_top_up_leaves_its_conflict_a_session_after_it_and_the_read() -> None:
+    base = _serial_read_in_four()
+
+    for seed in range(SEEDS):
+        # With no restart, the first attempt is the one built.
+        challenge = built(
+            base,
+            TWO_VERSIONS_CONFLICTING,
+            pack=CONTESTABLE_SERIAL_PACK,
+            task_seed=seed,
+            config=NO_RESTARTS,
+        )
+        top_up, contest = challenge.injection_log
+
+        # The top-up follows the READ, which it would make untrue, but
+        # never takes session 6, the last, which the conflict needs.
+        assert (top_up.slot.kind, contest.slot.kind) == (
+            SlotKind.UPDATE,
+            SlotKind.DOUBLE_DISCLOSURE,
+        )
+        assert 4 <= top_up.point.session < contest.point.session

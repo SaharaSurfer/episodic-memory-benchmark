@@ -1482,8 +1482,10 @@ class Injected:
     backbone: Callable[[], Log]
     pack: LoadedPack
     spec: ChallengeSpec
-    # Steps placed one by one may leave the last no session, so a build of
-    # more than one may fail at placement; one step always finds a point.
+    # A lure drawn among near edits, with its tail, may find no point, so a
+    # build with lures may fail at placement. Each of the target's own
+    # writes keeps room for those after it, so on these backbones they
+    # never run out.
     may_run_out: bool = False
     config: BenchmarkConfig = CONFIG
 
@@ -1516,7 +1518,6 @@ INJECTED: tuple[Injected, ...] = (
         _refitted_to_700,
         FOCAL_LENGTH_PACK,
         FOUR_VERSIONS,
-        may_run_out=True,
     ),
     Injected(_serial_taken_later, SERIAL_PACK, TWO_VERSIONS),
     Injected(
@@ -1528,7 +1529,6 @@ INJECTED: tuple[Injected, ...] = (
         _serial_left_to_contest,
         CONTESTABLE_SERIAL_PACK,
         replace(TWO_VERSIONS, status=Status.CONFLICTING),
-        may_run_out=True,
     ),
     Injected(
         _condition_left_to_contest,
@@ -1613,7 +1613,6 @@ INJECTED: tuple[Injected, ...] = (
         _refitted_to_700,
         FOCAL_LENGTH_PACK,
         replace(FOUR_VERSIONS, mode=Mode.DATED),
-        may_run_out=True,
     ),
     Injected(
         _contested_after_a_read,

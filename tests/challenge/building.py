@@ -2,6 +2,7 @@ from collections import Counter, defaultdict
 from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import replace
 from enum import Enum
+from typing import Any
 
 from mbench.challenge.construction import (
     Challenge,
@@ -34,7 +35,6 @@ from mbench.core.records.log import (
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
 from mbench.core.step_groups import boundaries
 from mbench.packs.spec import (
-    DecoyEntry,
     LoadedMutateStep,
     LoadedOneOf,
     LoadedPack,
@@ -184,18 +184,18 @@ def retries_at(
     )
 
 
-def assert_shares(
-    drawn: Counter[DecoyEntry], weights: Mapping[DecoyEntry, float]
-) -> None:
-    """Each entry's share of the draws within three standard deviations."""
+def assert_shares(drawn: Counter[Any], weights: Mapping[Any, float]) -> None:
+    """Each kind's share of the draws within three deviations of its weight."""
 
+    # The kinds are checked equal as drawn, so their types are left free:
+    # a mapping's keys are invariant, and the weights' are often narrower.
     total = drawn.total()
     assert total > 30, drawn
     assert set(drawn) == set(weights), drawn
-    for entry, weight in weights.items():
+    for kind, weight in weights.items():
         expected = weight / sum(weights.values())
         spread = 3 * (expected * (1 - expected) / total) ** 0.5
-        assert abs(drawn[entry] / total - expected) < spread, (entry, drawn)
+        assert abs(drawn[kind] / total - expected) < spread, (kind, drawn)
 
 
 def assert_even_shares[T: Hashable](drawn: Counter[T], kinds: set[T]) -> None:
@@ -318,26 +318,6 @@ def assert_placement_ran_out(outcome: NoCandidateLeft) -> None:
 
     # A kept candidate that builds nothing found no point for a step.
     assert report.candidates > sum(report.refusals.values()), report
-
-
-def built_unless_placement_ran_out(
-    base: Log,
-    spec: ChallengeSpec,
-    *,
-    pack: LoadedPack = PACK,
-    task_seed: int = 0,
-) -> Challenge | None:
-    """The challenge built; None if every kept candidate found no point."""
-
-    outcome = construct_challenge(base, pack, CONFIG, spec, task_seed)
-
-    # Top-ups placed one by one may take the last sessions first, which
-    # fails the target if every restart does so too.
-    if isinstance(outcome, NoCandidateLeft):
-        assert_placement_ran_out(outcome)
-        return None
-
-    return outcome
 
 
 def touches(record: Record, pair: Pair) -> bool:

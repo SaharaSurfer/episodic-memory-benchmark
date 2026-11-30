@@ -26,6 +26,7 @@ from mbench.scenario.key import ScenarioKey
 from tests.challenge.building import (
     CONFIG,
     ONE_VERSION,
+    SEEDS,
     TWO_VERSIONS,
     assert_shares,
     built,
@@ -270,6 +271,23 @@ def test_a_lure_update_decoy_stays_off_the_held_pairs_values() -> None:
 
         assert any(_placed(top_up, SlotKind.UPDATE))
         assert not any(_placed(lure_update, SlotKind.UPDATE))
+
+
+def test_an_update_decoy_keeps_no_session_back() -> None:
+    base = two_of_three()
+
+    sessions = {
+        injection.point.session
+        for seed in range(SEEDS)
+        for injection in built(
+            base, TWO_VERSIONS, pack=TOP_UP_DECOYS, task_seed=seed
+        ).injection_log
+        if injection.decoy is not None
+    }
+
+    # A decoy writes its pair once, so it may take the log's last session,
+    # which a target's top-up would keep back for a write after it.
+    assert max(sessions) == max(base.sessions)
 
 
 def test_no_update_decoy_injects_a_mutate_the_shape_check_disabled() -> None:

@@ -24,7 +24,6 @@ from tests.challenge.building import (
     ONE_VERSION,
     TWO_VERSIONS,
     built,
-    built_unless_placement_ran_out,
     retries_at,
 )
 from tests.challenge.writer import (
@@ -116,14 +115,8 @@ def test_a_version_a_top_up_writes_is_asked_by_its_session() -> None:
     # The backbone gives the pair two values; top-ups write the other two.
     base, scope = focal_length_backbone(700)
     challenges = [
-        challenge
+        built(base, DATED_FOUR, pack=FOCAL_LENGTH_PACK, task_seed=seed)
         for seed in range(SEEDS)
-        if (
-            challenge := built_unless_placement_ran_out(
-                base, DATED_FOUR, pack=FOCAL_LENGTH_PACK, task_seed=seed
-            )
-        )
-        is not None
     ]
 
     topped_up = [
