@@ -52,10 +52,15 @@ strict = true
 [tool.pytest]
 testpaths = ["tests"]
 strict = true
+# mbench isn't installed (package-mode = false), so pytest needs the root on
+# its path to import the warning category below.
+pythonpath = ["."]
 # A load warning fails a test that doesn't expect it. The CLI's own loads
 # of the finance pack warn of the recipes it disables, which
-# tests/packs/finance/shapes.py pins.
+# tests/packs/finance/shapes.py pins. A filter pytest can't apply fails the
+# run instead of being dropped.
 filterwarnings = [
+  "error::pytest.PytestConfigWarning",
   "error::mbench.packs.checks.rules.PackLoadWarning",
   "ignore:INJECTION_SHAPE_OCCURS:mbench.packs.checks.rules.PackLoadWarning:mbench.startup",
 ]
