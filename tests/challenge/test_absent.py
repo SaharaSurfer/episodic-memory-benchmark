@@ -1,4 +1,4 @@
-from dataclasses import replace
+from dataclasses import fields, replace
 
 import pytest
 
@@ -10,9 +10,11 @@ from mbench.challenge.construction import (
     LureRelation,
     NoCandidateLeft,
     TargetFailure,
+    TargetSpec,
     construct_challenge,
 )
-from mbench.challenge.spec import ChallengeSpec, Status
+from mbench.challenge.cue import CueForm
+from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.core.folds.graph import Graph
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
@@ -21,6 +23,7 @@ from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack
 from tests.challenge.building import (
     CONFIG,
+    EVENTS_ALONE,
     ONE_VERSION,
     SEEDS,
     TWO_VERSIONS,
@@ -177,6 +180,44 @@ def test_an_absent_challenge_is_the_answerable_one_re_bound_to_no_one() -> None:
         assert _asked_mount(absent) not in mounts.values()
         assert absent.evaluation_key.gold is None
         assert absent.evaluation_key.evidence == ()
+
+
+def test_an_absent_target_spec_has_the_shape_of_the_answerable_ones() -> None:
+    base = _room_for_a_top_up()
+    answerable_cell = replace(TWO_VERSIONS, mode=Mode.DATED)
+    absent_cell = replace(answerable_cell, status=Status.ABSENT)
+
+    # The fields compared below are all a target spec has.
+    assert [field.name for field in fields(TargetSpec)] == ["selector", "cue"]
+
+    forms = set()
+    for task_seed in range(SEEDS):
+        answerable, absent = (
+            built(
+                base,
+                cell,
+                pack=WIDE_LOOKALIKE_PACK,
+                task_seed=task_seed,
+                config=EVENTS_ALONE,
+            ).target_spec
+            for cell in (answerable_cell, absent_cell)
+        )
+
+        # Only the anchor's values tell the two apart: the cue's form, date
+        # and cue target are the answerable one's.
+        anchor = answerable.selector.anchor
+        assert absent.selector.anchor.values.keys() == anchor.values.keys()
+        assert absent.selector == replace(
+            answerable.selector,
+            anchor=replace(anchor, values=absent.selector.anchor.values),
+        )
+        assert absent.cue == answerable.cue
+        assert absent.cue is not None
+        forms.add(absent.cue.form)
+
+    # The draw reaches the own event, the form whose entity the re-bind
+    # would otherwise give away.
+    assert CueForm.EVENT_OWN in forms
 
 
 @pytest.mark.parametrize(

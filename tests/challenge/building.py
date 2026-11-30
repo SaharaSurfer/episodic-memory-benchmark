@@ -20,7 +20,7 @@ from mbench.challenge.construction import (
     kept,
 )
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
-from mbench.config import BenchmarkConfig, parse_config
+from mbench.config import BenchmarkConfig, CueWeights, parse_config
 from mbench.core.folds.graph import Pair, fold_trace
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import (
@@ -62,6 +62,15 @@ def with_restarts(restarts: int) -> BenchmarkConfig:
 # The test config with a failed target never placed anew, for tests that
 # count what one placement of it does.
 NO_RESTARTS = with_restarts(0)
+# The test config with only the event forms weighing anything, so every
+# cue drawn is an event where the session has one.
+EVENTS_ALONE = replace(
+    CONFIG,
+    challenge=replace(
+        CONFIG.challenge,
+        cue_weights=CueWeights(event=1, coarse=0, exact=0, exact_share=0),
+    ),
+)
 # The test config with no lure ever updated, for tests of a lure itself.
 NO_LURE_UPDATES = replace(
     CONFIG, challenge=replace(CONFIG.challenge, lure_update_probability=0.0)

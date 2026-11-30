@@ -10,10 +10,10 @@ from mbench.challenge.cue import (
     cue_forms,
 )
 from mbench.challenge.spec import Mode
-from mbench.config import CueWeights
+from mbench.core.folds.graph import Pair
 from mbench.core.records.ids import NodeId
 from mbench.core.values.protocol import ValueClass
-from tests.challenge.building import CONFIG, ONE_VERSION, built
+from tests.challenge.building import EVENTS_ALONE, ONE_VERSION, built
 from tests.challenge.disclosed import FIRST_DATE, Disclosed
 from tests.challenge.writer import PACK, Writer
 from tests.packs.base.pack import CONDITION, MAGNIFICATION
@@ -27,6 +27,7 @@ from tests.packs.base.values import (
     REPAIRING,
     RETIRED,
     SOUTH,
+    STORED,
 )
 
 ASKED = NodeId("asked")
@@ -48,14 +49,15 @@ def _event_cues(
     disclosed: Disclosed,
     asked: NodeId,
     barred: frozenset[NodeId] = frozenset(),
+    pair: Pair = PAIR,
 ) -> list[DatedCue]:
-    """The event cues naming the asked node's session, the pair's its own."""
+    """The event cues naming the asked node's session on the pair."""
 
     cues = cue_forms(
         disclosed.log,
         disclosed.graph,
         PACK,
-        PAIR,
+        pair,
         frozenset({disclosed.node(asked)}),
         barred,
     )
@@ -69,13 +71,74 @@ def _events(cues: list[DatedCue], form: CueForm) -> list[CueEvent | None]:
     return [cue.event for cue in cues if cue.form is form]
 
 
-def test_an_init_of_the_version_asked_is_its_own_event() -> None:
+# The asked telescope's values after its first, in the order written.
+LATER_VALUES: dict[str, list[ValueClass]] = {
+    MAGNIFICATION: [HIGH, EXTREME, LOW],
+    CONDITION: [REPAIRING, RETIRED, STORED],
+}
+
+
+def _event_cues_at(relation: str, versions: int, asked: int) -> list[DatedCue]:
+    """The event cues of the asked telescope's relation at its version asked."""
+
+    # Its INIT is in session 1, each later version in a session of its own.
     disclosed = Disclosed()
-    asked = _installed(disclosed, ASKED, 1)
+    _installed(disclosed, ASKED, 1)
+    for session, value in enumerate(
+        LATER_VALUES[relation][: versions - 1], start=2
+    ):
+        disclosed.say(session, ASKED, relation, value)
 
-    cues = _event_cues(disclosed, asked)
+    # Another telescope's INIT in every session is an event besides its own.
+    for session in range(1, versions + 1):
+        _installed(disclosed, f"other-{session}", session)
 
-    assert _events(cues, CueForm.EVENT_OWN) == [CueEvent(ASKED)]
+    pair = (ASKED, relation)
+    node = disclosed.graph.update_chain(pair)[asked]
+
+    return _event_cues(disclosed, node.id, pair=pair)
+
+
+# Versions 1, 2 and 4, each asking its first and its last version, with the
+# own event a value pair offers: its INIT's, or its one update's.
+OWN_EVENTS: dict[tuple[int, int], CueEvent | None] = {
+    (1, 0): CueEvent(),
+    (2, 0): CueEvent(),
+    (2, 1): CueEvent(relation=MAGNIFICATION),
+    (4, 0): CueEvent(),
+    (4, 3): None,
+}
+VERSIONS_ASKED = list(OWN_EVENTS)
+VERSIONS_ASKED_IDS = ["1-first", "2-first", "2-last", "4-first", "4-last"]
+
+
+@pytest.mark.parametrize(
+    ("versions", "asked"), VERSIONS_ASKED, ids=VERSIONS_ASKED_IDS
+)
+def test_a_value_pair_offers_its_own_event_at_its_init_or_one_update(
+    versions: int, asked: int
+) -> None:
+    cues = _event_cues_at(MAGNIFICATION, versions, asked)
+
+    # The first version is its INIT's, unique whatever follows; a later one
+    # is unique only as the pair's one update. Its cue target holds no
+    # entity: the selector names it.
+    own = OWN_EVENTS[versions, asked]
+    assert _events(cues, CueForm.EVENT_OWN) == ([] if own is None else [own])
+
+
+@pytest.mark.parametrize(
+    ("versions", "asked"), VERSIONS_ASKED, ids=VERSIONS_ASKED_IDS
+)
+def test_a_status_pair_never_offers_its_own_event(
+    versions: int, asked: int
+) -> None:
+    cues = _event_cues_at(CONDITION, versions, asked)
+
+    # Every status event fixes what it writes, an INIT its type's entry
+    # status, so "the condition when it was installed" says the answer.
+    assert _events(cues, CueForm.EVENT_OWN) == []
+    assert _events(cues, CueForm.EVENT_OTHER)
 
 
 def test_another_init_in_the_session_names_the_entity_it_created() -> None:
@@ -145,7 +208,9 @@ def test_a_pairs_one_update_after_its_first_value_is_an_event() -> None:
 
     cues = _event_cues(disclosed, asked)
 
-    assert _events(cues, CueForm.EVENT_OWN) == [CueEvent(ASKED, MAGNIFICATION)]
+    assert _events(cues, CueForm.EVENT_OWN) == [
+        CueEvent(relation=MAGNIFICATION)
+    ]
     assert _events(cues, CueForm.EVENT_OTHER) == [
         CueEvent(OTHER, MAGNIFICATION)
     ]
@@ -196,7 +261,9 @@ def test_a_session_of_several_events_offers_each_in_a_stable_order() -> None:
 
     cues = _event_cues(disclosed, asked)
 
-    assert _events(cues, CueForm.EVENT_OWN) == [CueEvent(ASKED, MAGNIFICATION)]
+    assert _events(cues, CueForm.EVENT_OWN) == [
+        CueEvent(relation=MAGNIFICATION)
+    ]
     assert _events(cues, CueForm.EVENT_OTHER) == [
         CueEvent(OTHER, CONDITION, RETIRED),
         CueEvent(OTHER, MAGNIFICATION),
@@ -263,7 +330,7 @@ def test_a_conflict_asked_as_its_two_halves_has_no_own_event() -> None:
     ]
 
 
-def test_an_event_writing_the_value_asked_is_never_named() -> None:
+def test_another_entitys_move_to_the_status_asked_is_named() -> None:
     disclosed = _status_moves(REPAIRING, RETIRED)
     disclosed.say(3, ASKED, CONDITION, RETIRED)
     graph = disclosed.graph
@@ -278,9 +345,12 @@ def test_an_event_writing_the_value_asked_is_never_named() -> None:
         frozenset(),
     )
 
-    # "When it was retired" asking its status, or "when the other one was
-    # retired", would each say the answer.
-    assert [cue.form for cue in cues] == [CueForm.EXACT]
+    # Refusing "when the other one was retired" would tell that the answer
+    # is not retired; "when it was retired" says it, so is never offered.
+    assert [(cue.form, cue.event) for cue in cues] == [
+        (CueForm.EVENT_OTHER, CueEvent(OTHER, CONDITION, RETIRED)),
+        (CueForm.EXACT, None),
+    ]
 
 
 def test_a_cues_event_holds_entity_relation_and_value_alone() -> None:
@@ -291,24 +361,37 @@ def test_a_cues_event_holds_entity_relation_and_value_alone() -> None:
     ]
 
 
-def test_an_event_form_needs_an_event_and_a_date_form_none() -> None:
-    with pytest.raises(ValueError, match="event_own cue with event None"):
-        DatedCue(CueForm.EVENT_OWN, FIRST_DATE)
-    with pytest.raises(ValueError, match="exact cue with event"):
-        DatedCue(CueForm.EXACT, FIRST_DATE, CueEvent(ASKED))
-
-
-# Only the event forms weigh anything, so every cue drawn is an event.
-EVENTS_ALONE = replace(
-    CONFIG,
-    challenge=replace(
-        CONFIG.challenge,
-        cue_weights=CueWeights(event=1, coarse=0, exact=0, exact_share=0),
-    ),
+# An event form needs an event and a date form none; only another event's
+# cue target names its entity.
+@pytest.mark.parametrize(
+    ("form", "event"),
+    [
+        (CueForm.EVENT_OWN, None),
+        (CueForm.EXACT, CueEvent(ASKED)),
+        (CueForm.EVENT_OWN, CueEvent(ASKED)),
+        (CueForm.EVENT_OTHER, CueEvent()),
+    ],
+    ids=["own-unset", "exact-set", "own-named", "other-unnamed"],
 )
+def test_a_cue_whose_event_does_not_fit_its_form_is_refused(
+    form: CueForm, event: CueEvent | None
+) -> None:
+    with pytest.raises(ValueError, match=f"{form} cue with event"):
+        DatedCue(form, FIRST_DATE, event)
 
 
-def test_a_built_cue_at_one_version_always_offers_its_own_init() -> None:
+def test_an_own_cue_names_the_session_of_the_entity_it_is_read_on() -> None:
+    disclosed = Disclosed()
+    _installed(disclosed, ASKED, 1)
+    _installed(disclosed, OTHER, 2)
+    cue = DatedCue(CueForm.EVENT_OWN, FIRST_DATE, CueEvent())
+
+    # "When it was installed" names the session of whatever "it" is.
+    assert cue.names(disclosed.log, disclosed.graph, ASKED) == {1}
+    assert cue.names(disclosed.log, disclosed.graph, OTHER) == {2}
+
+
+def test_a_built_cue_at_one_version_offers_its_own_init_but_on_status() -> None:
     writer = Writer()
     installed = {
         session: writer.install(session, mount)
@@ -328,10 +411,17 @@ def test_a_built_cue_at_one_version_always_offers_its_own_init() -> None:
         (session,) = challenge.evaluation_key.evidence
 
         # Every relation of a telescope at one version was written by its
-        # INIT alone.
-        assert CueForm.EVENT_OWN in challenge.report.cue_forms
+        # INIT alone, which on its status says the entry status.
+        on_status = challenge.target_spec.selector.relation == CONDITION
+        assert (CueForm.EVENT_OWN in challenge.report.cue_forms) == (
+            not on_status
+        )
+        # An own event names no entity, and another never the one asked.
         if cue.form is CueForm.EVENT_OWN:
-            assert cue.event == CueEvent(installed[session])
+            assert cue.event == CueEvent()
+        if cue.form is CueForm.EVENT_OTHER:
+            assert cue.event is not None
+            assert cue.event.entity != installed[session]
         drawn.append(cue.form)
 
     assert CueForm.EVENT_OWN in drawn

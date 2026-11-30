@@ -91,18 +91,22 @@ def test_an_undated_session_has_no_form_to_name_it_by() -> None:
         date_forms(log, 2)
 
 
+# A date form's words name no entity, so whoever "it" is reads alike.
+NO_ONE = NodeId("no-one")
+
+
 def test_a_coarse_cue_names_every_session_of_its_month_and_no_other() -> None:
     cue = DatedCue(CueForm.COARSE, JAN_3)
     log = _dated(JAN_3, JAN_20, FEB_9, JAN_2023)
 
-    assert cue.names(log, Graph()) == {1, 2}
+    assert cue.names(log, Graph(), NO_ONE) == {1, 2}
 
 
 def test_an_exact_cue_names_the_sessions_of_its_date_alone() -> None:
     cue = DatedCue(CueForm.EXACT, JAN_3)
     log = _dated(JAN_3, JAN_20, JAN_3)
 
-    assert cue.names(log, Graph()) == {1, 3}
+    assert cue.names(log, Graph(), NO_ONE) == {1, 3}
 
 
 BOTH = (DatedCue(CueForm.COARSE, FEB_9), DatedCue(CueForm.EXACT, FEB_9))
@@ -176,7 +180,10 @@ THREE_TO_ONE = _weights(event=3, coarse=2, exact=1)
 
 
 def _event(form: CueForm, entity: str) -> DatedCue:
-    """An event cue of the form on the entity's INIT."""
+    """An event cue of the form on the entity's INIT, an own one's unnamed."""
+
+    if form is CueForm.EVENT_OWN:
+        return DatedCue(form, FEB_9, CueEvent())
 
     return DatedCue(form, FEB_9, CueEvent(NodeId(entity)))
 

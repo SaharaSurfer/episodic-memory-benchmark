@@ -89,12 +89,12 @@ def test_the_reported_position_is_where_gold_is_on_the_chain() -> None:
         )
 
 
-def _named_by_its_cue(challenge: Challenge) -> int:
-    """The one session the challenge's cue names, on its date."""
+def _named_by_its_cue(challenge: Challenge, scope: NodeId) -> int:
+    """The one session the cue names, read on the telescope."""
 
     cue = challenge.target_spec.cue
     assert cue is not None
-    (session,) = cue.names(challenge.merged_log, challenge.g_noisy)
+    (session,) = cue.names(challenge.merged_log, challenge.g_noisy, scope)
     assert cue.date == challenge.merged_log.sessions[session].date
 
     return session
@@ -107,7 +107,7 @@ def test_the_cue_is_by_the_date_of_gold_s_session_its_evidence() -> None:
         asked_in = _gold_session(challenge, scope)
 
         # The backbone re-says no focal length, so it is said once.
-        assert _named_by_its_cue(challenge) == asked_in
+        assert _named_by_its_cue(challenge, scope) == asked_in
         assert challenge.evaluation_key.evidence == (asked_in,)
 
 
@@ -128,7 +128,7 @@ def test_a_version_a_top_up_writes_is_asked_by_its_session() -> None:
     for challenge in topped_up:
         asked_in = _gold_session(challenge, scope)
 
-        assert _named_by_its_cue(challenge) == asked_in
+        assert _named_by_its_cue(challenge, scope) == asked_in
         assert challenge.evaluation_key.evidence == (asked_in,)
 
 

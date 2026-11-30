@@ -1,6 +1,6 @@
 import datetime
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum, auto
 from random import Random
 
@@ -39,22 +39,28 @@ class CueEvent:
     reader of the graph could not tell two events apart by them.
     """
 
-    entity: NodeId
+    # None for the version asked's own write, whose entity is the one the
+    # selector names ("it"): naming it again would say nothing, and under
+    # absent would give away the source lure.
+    entity: NodeId | None = None
     # The relation the event wrote; None for the INIT creating the entity.
     relation: str | None = None
     # The status a status move wrote; None for any other event, as a value
     # update is named by its relation alone.
     value: ValueClass | None = None
 
-    def sessions(self, graph: Graph) -> frozenset[int]:
+    def sessions(self, graph: Graph, it: NodeId) -> frozenset[int]:
         """Every session of the graph holding an event this describes."""
 
+        # An own event is on "it", the entity the selector names.
+        entity = it if self.entity is None else self.entity
+
         if self.relation is None:
-            return frozenset({graph.occurred_in(self.entity)})
+            return frozenset({graph.occurred_in(entity)})
 
         # The status chain's first value is its INIT's, which a move to the
         # same status would be told apart from by nothing the graph shows.
-        chain = graph.update_chain((self.entity, self.relation))
+        chain = graph.update_chain((entity, self.relation))
         nodes = (
             chain[1:]
             if self.value is None
@@ -81,16 +87,21 @@ class DatedCue:
     def __post_init__(self) -> None:
         """Refuse an event form with no event, and a date form with one."""
 
-        if (self.form in EVENT_FORMS) != (self.event is not None):
+        # An own event names no entity, and another event always one.
+        if (self.form in EVENT_FORMS) != (self.event is not None) or (
+            self.event is not None
+            and (self.form is CueForm.EVENT_OWN) != (self.event.entity is None)
+        ):
             raise ValueError(f"a {self.form} cue with event {self.event}")
 
-    def names(self, log: Log, graph: Graph) -> frozenset[int]:
-        """Every session of the log the cue's words could name."""
+    def names(self, log: Log, graph: Graph, it: NodeId) -> frozenset[int]:
+        """Every session of the log the cue's words could name, on "it"."""
 
-        if self.event is not None:
-            return self.event.sessions(graph)
+        # "It" is the entity the selector names, which a date form ignores.
+        if self.event is None:
+            return self._named_by_date(log)
 
-        return self._named_by_date(log)
+        return self.event.sessions(graph, it)
 
     def _named_by_date(self, log: Log) -> frozenset[int]:
         """Every session of the log a date form's words could name."""
@@ -127,45 +138,34 @@ def cue_forms(
     """Every cue naming the session of the asked nodes on the pair alone."""
 
     # An event on a barred entity, or the pair's, is named only as the
-    # version's own write.
+    # version's own write, and on a status pair not at all.
 
     (session,) = {graph.occurred_in(node.id) for node in asked}
     date = _date_of(log, session)
-    asked_values = [node.value for node in asked]
+    entity, _ = pair
 
-    def offered(event: CueEvent | None) -> bool:
-        """Whether the event exists and wrote no value the question asks."""
-
-        # A cue whose event wrote the answer would give it away.
-        return event is not None and event.value not in asked_values
-
-    own = None
-    if len(asked) == 1:
+    # Every status event fixes the value it writes, an INIT its type's entry
+    # status, so a status's own write would say the answer. Another
+    # entity's move to the status asked is named: refusing it would say
+    # which status the answer is not.
+    events = []
+    if len(asked) == 1 and not _is_status(graph, pack, pair):
         (node,) = asked
         own = _written_by(graph, pack, pair, node)
+        if own is not None:
+            # Its entity is "it", the one the selector names.
+            event = replace(own, entity=None)
+            events.append(DatedCue(CueForm.EVENT_OWN, date, event))
 
-    others = [
-        event
+    events.extend(
+        DatedCue(CueForm.EVENT_OTHER, date, event)
         for event in _events(graph, pack, session)
-        if event.entity not in barred | {pair[0]}
-    ]
-
-    events = [
-        *(
-            DatedCue(CueForm.EVENT_OWN, date, event)
-            for event in (own,)
-            if offered(event)
-        ),
-        *(
-            DatedCue(CueForm.EVENT_OTHER, date, event)
-            for event in others
-            if offered(event)
-        ),
-    ]
+        if event.entity not in barred | {entity}
+    )
 
     # Another session the words fit would make the cue name two.
     return (
-        *(cue for cue in events if cue.names(log, graph) == {session}),
+        *(cue for cue in events if cue.names(log, graph, entity) == {session}),
         *date_forms(log, session),
     )
 
@@ -235,10 +235,7 @@ def _written_by(
 
     # A status move is unique if its chain holds the status it wrote once;
     # a value update, if it is the pair's only write after the first.
-    entity_type = next(
-        each.type for each in graph.entity_nodes() if each.id == entity
-    )
-    if pack.entity_types[entity_type].status == relation:
+    if _is_status(graph, pack, pair):
         if [other.value for other in chain].count(node.value) == 1:
             return CueEvent(entity, relation, node.value)
         return None
@@ -246,6 +243,17 @@ def _written_by(
         return CueEvent(entity, relation)
 
     return None
+
+
+def _is_status(graph: Graph, pack: LoadedPack, pair: Pair) -> bool:
+    """Whether the pair's relation is its entity type's status."""
+
+    entity, relation = pair
+    entity_type = next(
+        each.type for each in graph.entity_nodes() if each.id == entity
+    )
+
+    return pack.entity_types[entity_type].status == relation
 
 
 def drawn_cue(

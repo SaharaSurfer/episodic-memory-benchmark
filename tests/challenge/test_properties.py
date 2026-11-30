@@ -935,8 +935,9 @@ def the_cue_picks_out_exactly_the_session_of_the_version_asked(
     assert cue is not None
     # Under absent, the source lure's pair holds the version asked.
     graph = case.challenge.g_noisy
-    (named,) = cue.names(case.challenge.merged_log, graph)
-    chain = graph.update_chain(_held_pair(case))
+    held, relation = _held_pair(case)
+    (named,) = cue.names(case.challenge.merged_log, graph, held)
+    chain = graph.update_chain((held, relation))
     written = [
         index
         for index, node in enumerate(chain)
@@ -975,17 +976,41 @@ def an_event_cue_names_no_lure_nor_contested_write(case: Case) -> None:
         for entity in (lookalike.entity, lookalike.end)
     }
 
-    if cue.form is CueForm.EVENT_OWN:
-        assert event.entity == held
+    # An own event's entity is the one the selector names, held by "it";
+    # another event's names its entity, which is never the one asked.
+    if event.entity is None:
         assert case.spec.status is not Status.CONFLICTING
+        entity = held
     else:
         assert event.entity not in {_named(case), held, *lures}
+        entity = event.entity
 
     # A write sharing its session with another on its pair is a conflict.
     if event.relation is not None:
-        (named,) = cue.names(case.challenge.merged_log, graph)
-        chain = graph.update_chain((event.entity, event.relation))
+        (named,) = cue.names(case.challenge.merged_log, graph, held)
+        chain = graph.update_chain((entity, event.relation))
         assert [graph.occurred_in(node.id) for node in chain].count(named) == 1
+
+
+def the_target_spec_names_no_entity_but_another_events(case: Case) -> None:
+    spec = case.challenge.target_spec
+    entities = {entity.id for entity in case.challenge.g_noisy.entity_nodes()}
+    # An id is a string, so it is found by what it equals.
+    named = {
+        item
+        for item in _reachable(spec)
+        if isinstance(item, str) and item in entities
+    }
+
+    # The selector names its entity by anchor, and an own event's cue
+    # target by "it", so under absent neither holds the source lure's id;
+    # another event's entity is never it, as the property above checks.
+    cue = spec.cue
+    if cue is not None and cue.form is CueForm.EVENT_OTHER:
+        assert cue.event is not None
+        assert named == {cue.event.entity}
+    else:
+        assert named == set()
 
 
 def _zones(mine: AnchorValues, theirs: AnchorValues) -> list[Zone] | None:
@@ -1201,6 +1226,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_target_spec_holds_no_field_of_the_evaluation_key,
     the_cue_picks_out_exactly_the_session_of_the_version_asked,
     an_event_cue_names_no_lure_nor_contested_write,
+    the_target_spec_names_no_entity_but_another_events,
     no_two_entities_share_a_scoped_identifier_in_its_scope,
     the_key_lists_exactly_the_cells_lures,
     a_lookalike_is_a_lure_just_when_it_holds_none_of_the_pairs_values,
