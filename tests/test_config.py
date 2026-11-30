@@ -37,6 +37,7 @@ def _document(
     init_slots: str | None = "6",
     double_disclosure_slots: str | None = "2",
     near_edits: str | None = "3",
+    far_holders: str | None = "3",
     lure_update_probability: str | None = "0.5",
     lure_rebuilds: str | None = "1",
     restarts: str | None = "3",
@@ -57,6 +58,7 @@ def _document(
             ("init_slots", init_slots),
             ("double_disclosure_slots", double_disclosure_slots),
             ("near_edits", near_edits),
+            ("far_holders", far_holders),
             ("lure_update_probability", lure_update_probability),
             ("lure_rebuilds", lure_rebuilds),
             ("restarts", restarts),
@@ -106,6 +108,7 @@ GOOD_CHALLENGE = ChallengeNumbers(
     init_slots=6,
     double_disclosure_slots=2,
     near_edits=3,
+    far_holders=3,
     lure_update_probability=0.5,
     lure_rebuilds=1,
     restarts=3,
@@ -366,6 +369,7 @@ def test_one_task_per_cell_is_enough() -> None:
             "challenge.double_disclosure_slots",
         ),
         (_document(near_edits=None), "challenge.near_edits"),
+        (_document(far_holders=None), "challenge.far_holders"),
         (
             _document(lure_update_probability=None),
             "challenge.lure_update_probability",
@@ -384,6 +388,7 @@ def test_one_task_per_cell_is_enough() -> None:
                 init_slots=None,
                 double_disclosure_slots=None,
                 near_edits=None,
+                far_holders=None,
                 lure_update_probability=None,
                 lure_rebuilds=None,
                 restarts=None,
@@ -422,6 +427,7 @@ def test_one_task_per_cell_is_enough() -> None:
         "init_slots",
         "double_disclosure_slots",
         "near_edits",
+        "far_holders",
         "lure_update_probability",
         "lure_rebuilds",
         "restarts",
@@ -577,6 +583,19 @@ def test_the_near_edits_a_lure_tries_load() -> None:
     config = parse_config(_document(near_edits="1"))
 
     assert config.challenge.near_edits == 1
+
+
+def test_a_negative_count_of_far_holders_is_refused() -> None:
+    assert _refusal(_document(far_holders="-1")) == (
+        "challenge.far_holders: needs 0 or more holders"
+    )
+
+
+def test_no_far_holder_tried_loads() -> None:
+    # Every hops 1 lure then takes a fresh holder at once.
+    config = parse_config(_document(far_holders="0"))
+
+    assert config.challenge.far_holders == 0
 
 
 @pytest.mark.parametrize("probability", ["-0.1", "1.5", "nan"])

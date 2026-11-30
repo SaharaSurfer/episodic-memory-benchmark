@@ -23,8 +23,11 @@ from mbench.packs.declared import (
     Rel,
     Sampled,
     TypeBlock,
+    Where,
     live,
+    no_live_linked,
     one_of,
+    value,
 )
 from mbench.packs.loader import load
 from mbench.packs.spec import (
@@ -35,6 +38,7 @@ from mbench.packs.spec import (
     SourceKind,
 )
 from tests.packs.base.behaviour import (
+    ATTACH,
     CAMERA_ROLE,
     INSTALL,
     INSTALL_AND_ATTACH,
@@ -435,11 +439,62 @@ LOOKALIKE_PACK = load(_near_mounts(SYNTHETIC_PACK))
 LOOKALIKE_CAMERA_MODEL_ASKED = load(
     _camera_models_asked(_near_mounts(SYNTHETIC_PACK))
 )
+# As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, its telescopes' mount codes
+# with lookalikes, so a telescope may be near the held one.
+NEAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
+    _near_mounts(_NEAR_NAMED_CAMERAS)
+)
+# As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, from nine mount codes none
+# near another, so many telescopes may be far from the held one.
+FAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
+    _near_mounts(_NEAR_NAMED_CAMERAS, FarMountCode)
+)
+
+
+def _attached_where(pack: Pack, where: Where) -> Pack:
+    """The pack whose attach takes a telescope its filter passes."""
+
+    attach = replace(ATTACH, roles={SCOPE: Existing(TELESCOPE, where=where)})
+    behaviour = pack.behaviour
+    assert behaviour is not None, "the pack has no intents"
+    kept = tuple(
+        intent for intent in behaviour.intents if intent.name != ATTACH.name
+    )
+
+    return replace(pack, behaviour=replace(behaviour, intents=(*kept, attach)))
+
+
+# As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but a camera may be attached
+# to a telescope that has one already: two cameras may share a telescope.
+SHARED_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
+    _attached_where(_NEAR_NAMED_CAMERAS, live)
+)
+# As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but no question names a
+# telescope, so a telescope has no anchor to be near another's by.
+UNNAMED_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
+    _telescope_changed(
+        _NEAR_NAMED_CAMERAS, lambda block: replace(block, nameable=False)
+    )
+)
+# As `FAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED`, but a camera is attached
+# only to a telescope at low magnification, so none is attached to a
+# telescope holding any other.
+LOW_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
+    _attached_where(
+        _near_mounts(_NEAR_NAMED_CAMERAS, FarMountCode),
+        live & no_live_linked(CAMERA, MOUNTED_ON) & value(MAGNIFICATION, LOW),
+    )
+)
 
 
 # A telescope's magnification may be contested: from one version, to its two
 # other values. Load it asking one relation, as `MAGNIFICATION_ASKED` does.
 CONTESTABLE = _contestable(SYNTHETIC_PACK, REFOCUS_TELESCOPE)
+# As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but the observatory may refocus
+# a telescope at any time, not only just after its install.
+REFOCUSED_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
+    asking_only(_cameras_named(CONTESTABLE, (P1, P2, R1, Z9)), MAGNIFICATION)
+)
 # A telescope's focal length may be contested, but a step from 600 mm reaches
 # only 700 mm. Write it with `focal_length_writer`.
 CONTESTABLE_FOCAL_LENGTH = _contestable(_with_focal_length(), REFIT_TELESCOPE)

@@ -10,6 +10,7 @@ class RecipeName(StrEnum):
     TOP_UP = auto()
     CONFLICT = auto()
     LURE = auto()
+    LURE_FAR_HOLDER = auto()
     LURE_FRESH_HOLDER = auto()
     LURE_UPDATE = auto()
 
@@ -76,6 +77,16 @@ CONFLICT = Recipe(
 # pair's values on the asked relation.
 LURE = Recipe(
     RecipeName.LURE,
+    (RecipeStep(Transition.CREATE, Off(), SlotKind.INIT, anchor=Near()),),
+)
+
+# A lookalike of the named entity at hops 1 linked to a holder the backbone
+# made, far from the named entity, its holder and every lure, so that the
+# lookalike's path ends at that holder, which holds none of the held pair's
+# values on the asked relation. Only where the hop's link leaves the
+# lookalike: an existing holder's own links are already written.
+LURE_FAR_HOLDER = Recipe(
+    RecipeName.LURE_FAR_HOLDER,
     (RecipeStep(Transition.CREATE, Off(), SlotKind.INIT, anchor=Near()),),
 )
 

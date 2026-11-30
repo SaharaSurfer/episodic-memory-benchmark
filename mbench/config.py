@@ -229,6 +229,9 @@ class ChallengeNumbers:
     # The most near edits of the named entity's anchor a lure tries before
     # it fails, and its target with it.
     near_edits: int
+    # The most far holders a hops 1 lure tries, each replacing one that
+    # failed, before it takes a fresh holder instead.
+    far_holders: int
     # The chance each injected lure gets one more write on the asked
     # relation, the same in every cell, so its chain says nothing of the cell.
     lure_update_probability: float
@@ -253,6 +256,8 @@ class ChallengeNumbers:
                 "challenge.lure_update_probability",
                 "needs a probability from 0 to 1",
             )
+        if self.far_holders < 0:
+            raise BadConfig("challenge.far_holders", "needs 0 or more holders")
         if self.lure_rebuilds < 0:
             raise BadConfig(
                 "challenge.lure_rebuilds", "needs 0 or more rebuilds"
@@ -347,6 +352,7 @@ def parse_config(text: str) -> BenchmarkConfig:
             "init_slots",
             "double_disclosure_slots",
             "near_edits",
+            "far_holders",
             "lure_update_probability",
             "lure_rebuilds",
             "restarts",
@@ -375,6 +381,7 @@ def parse_config(text: str) -> BenchmarkConfig:
         challenge, "challenge.double_disclosure_slots"
     )
     near_edits = _integer(challenge, "challenge.near_edits")
+    far_holders = _integer(challenge, "challenge.far_holders")
     lure_update_probability = _number(
         challenge, "challenge.lure_update_probability"
     )
@@ -405,6 +412,7 @@ def parse_config(text: str) -> BenchmarkConfig:
             init_slots=init_slots,
             double_disclosure_slots=double_disclosure_slots,
             near_edits=near_edits,
+            far_holders=far_holders,
             lure_update_probability=lure_update_probability,
             lure_rebuilds=lure_rebuilds,
             restarts=restarts,

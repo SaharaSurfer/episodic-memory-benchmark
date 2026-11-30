@@ -25,6 +25,7 @@ from mbench.challenge._recorder import ConstructionReport as ConstructionReport
 from mbench.challenge._recorder import ReadWindows as ReadWindows
 from mbench.challenge._recorder import Recorder as Recorder
 from mbench.challenge._recorder import Stratum as Stratum
+from mbench.challenge._refusals import FarHolderFailure as FarHolderFailure
 from mbench.challenge._refusals import NearEditFailure as NearEditFailure
 from mbench.challenge._refusals import PlacementRefusal as PlacementRefusal
 from mbench.challenge._refusals import TargetFailure as TargetFailure

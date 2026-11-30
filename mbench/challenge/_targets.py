@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING, NamedTuple
 from mbench.challenge._anchors import anchors, near_entities
 from mbench.challenge._merge import SlotPoint
 from mbench.challenge._paths import Hop, Paths
-from mbench.challenge._recipes import LURE, LURE_FRESH_HOLDER, RecipeName
+from mbench.challenge._recipes import (
+    LURE,
+    LURE_FAR_HOLDER,
+    LURE_FRESH_HOLDER,
+    RecipeName,
+)
 from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import Graph, Pair, ValueNode
@@ -406,9 +411,12 @@ def _recipe(
 
     if not path:
         return LURE.name
-    # Made with its end, which no other recipe makes.
-    if end is not None and end in injected:
-        return LURE_FRESH_HOLDER.name
+    # Made with its end, which no other recipe makes; or linked to one the
+    # backbone made.
+    if end is not None:
+        return (
+            LURE_FRESH_HOLDER.name if end in injected else LURE_FAR_HOLDER.name
+        )
 
     return None
 
@@ -455,6 +463,17 @@ def kept(
             passed.append(candidate)
 
     return tuple(passed)
+
+
+def base_touches(
+    base: Log, pair: Pair
+) -> tuple[SlotPoint | None, tuple[SlotPoint, ...]]:
+    """Where the base last writes the pair, and where it READs it."""
+
+    # Each the point just after; the write's None for a pair never written.
+    read = _reads(base).get(pair, _PairReads((), 0))
+
+    return _last_writes(base).get(pair), read.points
 
 
 def _last_writes(base: Log) -> Mapping[Pair, SlotPoint]:

@@ -25,6 +25,9 @@ class Streams:
         self.mirror = fork_stream(task_seed, "mirror", *labels)
         self.sources = fork_stream(task_seed, "sources", *labels)
         self.near = fork_stream(task_seed, "near", *labels)
+        # The far holders a lure tries, and the near edits it tries on them.
+        self.holders = fork_stream(task_seed, "holders", *labels)
+        self.far_edits = fork_stream(task_seed, "far_edits", *labels)
         self.tail = fork_stream(task_seed, "tail", *labels)
         self.factory = Factory(fork_seed(task_seed, "factory", *labels), pack)
 

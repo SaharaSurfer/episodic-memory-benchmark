@@ -20,7 +20,12 @@ from mbench.challenge._recipes import (
 )
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import LureUpdateFailure, PlacementRefusal
-from mbench.challenge._targets import Candidate, HeldPair, written_pairs
+from mbench.challenge._targets import (
+    Candidate,
+    HeldPair,
+    base_touches,
+    written_pairs,
+)
 from mbench.challenge._tries import Streams, retried
 from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
@@ -206,7 +211,7 @@ def _place_lure_and_update(
             pack,
             target,
             held,
-            numbers.near_edits,
+            numbers,
             task_seed,
             recorder,
             build,
@@ -280,23 +285,30 @@ def _lure_pair(
 
     placed = trial.placed()
     pair = (end, target.holder.relation)
-    # The end's INIT writes the pair, so some injection does.
+    # A fresh end's INIT writes the pair, so some injection does; a far
+    # holder's, the backbone did, which may READ it too.
+    base_write, reads = base_touches(base, pair)
     last = max(
-        injection.point
-        for injection in placed.injections
-        if pair in written_pairs(injection.accepted)
+        (
+            *(() if base_write is None else (base_write,)),
+            *(
+                injection.point
+                for injection in placed.injections
+                if pair in written_pairs(injection.accepted)
+            ),
+        )
     )
     # Sessions are numbered from 1, so the highest is the scenario's length.
     sessions = max(base.sessions, default=0)
 
-    # The backbone never reads an injected entity, and legality refuses a
-    # session its end is no longer live in. The end is of the held type.
+    # Legality refuses a session its end is no longer live in. The end is of
+    # the held type.
     return _Extended(
         end,
         target.holder.type,
         target.holder.relation,
         tuple(range(last.session + 1, sessions + 1)),
-        (),
+        reads,
         made_in(placed.merged.log, end),
     )
 

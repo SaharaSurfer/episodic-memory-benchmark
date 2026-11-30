@@ -55,6 +55,20 @@ class NearEditFailure(StrEnum):
     NO_SLOT_LEFT = auto()
 
 
+class FarHolderFailure(StrEnum):
+    """Why a lure's far holder was replaced, or given up for a fresh one."""
+
+    # Named apart from a near edit's reasons, which share the binding level.
+    # No slot point took the lure on the holder: the factory could make
+    # none, or a check refused each, the lure's or its forced tail's.
+    HOLDER_UNPLACED = auto()
+    # The lure's forced tail, as drawn, needs a slot of a kind the budget has
+    # none left of.
+    HOLDER_NO_SLOT_LEFT = auto()
+    # No far holder tried took the lure, so it is made with a fresh holder.
+    FELL_BACK_TO_FRESH_HOLDER = auto()
+
+
 class LureUpdateFailure(StrEnum):
     """Why a lure was built anew: the update drawn for it found no point."""
 

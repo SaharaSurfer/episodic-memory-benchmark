@@ -64,13 +64,16 @@ class Tailed:
     roles: Mapping[str, NodeId]
 
 
-def carriable(intent: LoadedIntent) -> bool:
+def carriable(
+    intent: LoadedIntent, bound: frozenset[str] = frozenset()
+) -> bool:
     """Whether a lure mirroring the intent's first step can carry its tail."""
 
+    # `bound` holds the roles bound to existing entities: a far holder's.
     # The roles the recipe makes: the lure, then what the tail creates.
     first = intent.steps[0]
     assert isinstance(first, LoadedInitStep)
-    made = {first.creates}
+    made = {first.creates, *bound}
 
     # A tail step on a role the arc binds up front would need a binding the
     # lure has none of, and a READ fills no slot.
@@ -110,16 +113,18 @@ def place_tail(
     off: Off,
     stream: random.Random,
     anchors: Mapping[str, Mapping[str, ValueClass]],
+    bound: Mapping[str, NodeId] | None = None,
 ) -> Tailed | SlotsShort | Unplaced:
     """The run with the forced tail of the INIT it holds placed after it."""
 
     # `groups` holds the base's boundaries per session; `made` the INIT's
     # point and the entity it made, whose role the tail's steps use;
-    # `anchors` the values given, per role, to the INIT making it.
+    # `anchors` the values given, per role, to the INIT making it; `bound`
+    # the existing entity per role the INIT links to.
     point, entity = made
     first = intent.steps[0]
     assert isinstance(first, LoadedInitStep)
-    roles = {first.creates: entity}
+    roles = {**(bound or {}), first.creates: entity}
     # Sessions are numbered from 1, so the highest is the scenario's length.
     last = max(groups, default=0)
     previous = point.session

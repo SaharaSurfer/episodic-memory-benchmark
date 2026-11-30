@@ -25,6 +25,7 @@ update_slots = 8
 init_slots = 6
 double_disclosure_slots = 2
 near_edits = 3
+far_holders = 3
 lure_update_probability = 0.5
 lure_rebuilds = 1
 restarts = 3
