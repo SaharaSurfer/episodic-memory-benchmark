@@ -1,6 +1,6 @@
-import random
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Never
 
 from mbench.challenge._avoid import held_later
 from mbench.challenge._merge import Slot, SlotPoint
@@ -13,8 +13,16 @@ from mbench.challenge._mirrored import (
 from mbench.challenge._partial_log import DryRun, PartialMergedLog, Refused
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import PlacementRefusal
+from mbench.challenge._session_level import (
+    Kept,
+    SessionLevel,
+    Skipped,
+    Tried,
+    shuffled_points,
+    triaged,
+)
 from mbench.challenge._targets import Candidate
-from mbench.challenge._tries import Streams, retried
+from mbench.challenge._tries import Streams
 from mbench.core.folds.registry import true_value
 from mbench.core.records.commands import (
     AgreeingDoubleDisclosureCommand,
@@ -22,9 +30,7 @@ from mbench.core.records.commands import (
 )
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
-from mbench.core.regeneration_log import Level
 from mbench.core.step_groups import boundaries
-from mbench.core.values.factory import FillRefusal
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import (
     LoadedMutateStep,
@@ -120,7 +126,7 @@ def place_extension(
         written_in(probe.merged().log, pair.entity),
         agreeing,
     )
-    refused: list[PlacementRefusal] = []
+    level = SessionLevel()
 
     # Every session offered follows the pair's last write, so the pair holds
     # one value at each, which decides the steps that may move it on.
@@ -151,28 +157,31 @@ def place_extension(
             shaped=True,
         )
     )
+    kept = None
     for mirrored in steps:
         sessions = allowed_sessions(
             pack, mirrored[0], pair.sessions, extending.writes
         )
         if not sessions:
-            recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
-            refused.append(PlacementRefusal.NO_LEGAL_SESSION)
+            level.refuse(PlacementRefusal.NO_LEGAL_SESSION)
             continue
 
-        value = _placed(extending, mirrored, sessions, recorder, refused)
-        if value is not None:
-            retried(recorder, Level.SESSION, refused, placed=True)
-            return value
+        kept = level.walk(
+            shuffled_points(
+                extending.groups, sessions, extending.streams.sampler
+            ),
+            partial.dry_run,
+            _at(extending, mirrored),
+        )
+        if isinstance(kept, Kept):
+            partial.keep(kept.run)
+            break
 
-    # The step is bound to its pair, so with no point left it fails. Each
-    # try is either refused or kept, so a slot with no refusal reached no
-    # check.
-    if not refused:
-        recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
-    retried(recorder, Level.SESSION, refused, placed=False)
+    # The step is bound to its pair, so with no point left it fails: its
+    # placement settles unplaced.
+    level.settle(recorder, kept)
 
-    return None
+    return kept.value if isinstance(kept, Kept) else None
 
 
 def _extends(
@@ -213,37 +222,27 @@ def _extends(
     return extends
 
 
-def _placed(
-    extending: _Extending,
-    mirrored: Mirrored,
-    sessions: Sequence[int],
-    recorder: Recorder,
-    refused: list[PlacementRefusal],
-) -> ValueClass | None:
-    """The mirrored step kept at the first point that takes it: its value."""
+def _at(
+    extending: _Extending, mirrored: Mirrored
+) -> Callable[[SlotPoint, DryRun], Tried[ValueClass, Never]]:
+    """The mirrored step tried at a point: the value it writes, if kept."""
 
-    pair, streams = extending.pair, extending.streams
+    pair = extending.pair
     intent_step, step = mirrored
 
-    for point in shuffled_points(extending.groups, sessions, streams.sampler):
+    def at(point: SlotPoint, run: DryRun) -> Tried[ValueClass, Never]:
+        """The step tried at the point, on the run opened for it."""
+
         # The READ window, read off the base before the factory fills the
         # step, so its count doesn't rest on whether the fill fails. The
         # step follows the pair's last write, so no write comes between it
         # and a later READ of the pair, whose value it would replace.
         if any(point < read for read in pair.reads):
-            recorder.placement_refused(PlacementRefusal.READ_WINDOW)
-            refused.append(PlacementRefusal.READ_WINDOW)
-            continue
+            return Refused(PlacementRefusal.READ_WINDOW)
 
-        # A step is a dry run of its own, so each point opens its own.
-        run = extending.partial.dry_run()
         value = _drawn_value(extending, step, run, point)
-        if value is None:
-            continue
-        if isinstance(value, PlacementRefusal):
-            recorder.placement_refused(value)
-            refused.append(value)
-            continue
+        if isinstance(value, Refused | Skipped):
+            return value
 
         outcome = run.step(
             point,
@@ -253,26 +252,23 @@ def _placed(
             counted_from=counts_from(extending.writes, point.session),
         )
         if isinstance(outcome, Refused):
-            recorder.placement_refused(outcome.reason)
-            refused.append(outcome.reason)
-            continue
+            return outcome
 
-        extending.partial.keep(run)
-        return value
+        return Kept(run, value)
 
-    return None
+    return at
 
 
 def _drawn_value(
     extending: _Extending, step: LoadedMutateStep, run: DryRun, point: SlotPoint
-) -> ValueClass | PlacementRefusal | None:
-    """The value the step writes at the point; None if it can't move it."""
+) -> ValueClass | Refused | Skipped:
+    """The value the step writes at the point, or why it writes none."""
 
     pair = extending.pair
     registry = run.registry_at(point)
     entry = registry.entry(pair.entity)
     if entry is None or true_value(entry, pair.relation) is None:
-        return None
+        return Skipped.SKIPPED
 
     # An injection lands mid-history, so besides what its recipe rules out
     # it avoids every identifier held after it: the registry at the point
@@ -287,19 +283,15 @@ def _drawn_value(
     assert isinstance(action, MutateAction)
     if action.fixes is not None:
         if action.fixes in avoided:
-            return PlacementRefusal.EXCLUSION_LIST_EMPTY
+            return Refused(PlacementRefusal.EXCLUSION_LIST_EMPTY)
         return action.fixes
 
     # A fill holds only where it was drawn, so each point draws anew.
-    value = extending.streams.factory.next_value(
-        entry, pair.relation, {pair.relation: avoided}
+    return triaged(
+        extending.streams.factory.next_value(
+            entry, pair.relation, {pair.relation: avoided}
+        )
     )
-    if value is FillRefusal.EXCLUSION_LIST_EMPTY:
-        return PlacementRefusal.EXCLUSION_LIST_EMPTY
-    if isinstance(value, FillRefusal):
-        return None
-
-    return value
 
 
 def _command(
@@ -333,24 +325,3 @@ def _command(
         value,
         extending.streams.sources.choice(extending.agreeing),
     )
-
-
-def shuffled_points(
-    groups: Mapping[int, tuple[int, ...]],
-    sessions: Sequence[int],
-    stream: random.Random,
-) -> Iterator[SlotPoint]:
-    """Every boundary of the sessions, sessions and boundaries shuffled."""
-
-    # A session with no boundary listed offers only its start.
-    shuffled = list(sessions)
-    stream.shuffle(shuffled)
-
-    # Sessions in shuffled order; within one, its boundaries in shuffled
-    # order, so the first legal one is drawn uniformly among the legal.
-    for session in shuffled:
-        points = [
-            SlotPoint(session, after) for after in groups.get(session, (-1,))
-        ]
-        stream.shuffle(points)
-        yield from points

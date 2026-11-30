@@ -2,25 +2,22 @@ import random
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Never
 
 from mbench.challenge._anchors import AnchorValues, anchors
 from mbench.challenge._avoid import held_later_per_relation
 from mbench.challenge._backbone import Backbone
 from mbench.challenge._conflict import place_conflict
-from mbench.challenge._extensions import (
-    place_extension,
-    shuffled_points,
-    top_up_pair,
-)
+from mbench.challenge._extensions import place_extension, top_up_pair
 from mbench.challenge._far import far_from, on_paths, too_close
 from mbench.challenge._lures import place_decoy_lure
-from mbench.challenge._merge import Injection, Slot, SlotKind, made
+from mbench.challenge._merge import Injection, Slot, SlotKind, SlotPoint, made
 from mbench.challenge._partial_log import (
     ConflictStep,
     Decoy,
+    DryRun,
     PartialMergedLog,
     Refused,
-    refused_by_predicate,
 )
 from mbench.challenge._paths import Paths
 from mbench.challenge._recipes import (
@@ -35,11 +32,19 @@ from mbench.challenge._recipes import (
 )
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import DecoyFailure, PlacementRefusal
+from mbench.challenge._session_level import (
+    Kept,
+    SessionLevel,
+    Skipped,
+    Tried,
+    init_command,
+    shuffled_points,
+    triaged,
+)
 from mbench.challenge._targets import Candidate
 from mbench.challenge._tries import Streams, retried
 from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import Graph, fold_trace
-from mbench.core.legality.predicate import Refusal
 from mbench.core.recipes import RecipeName
 from mbench.core.records.commands import InitCommand
 from mbench.core.records.ids import NodeId
@@ -52,7 +57,6 @@ from mbench.core.records.log import (
 from mbench.core.records.seeds import fork_seed, fork_stream
 from mbench.core.regeneration_log import Level, Outcome
 from mbench.core.step_groups import boundaries
-from mbench.core.values.factory import FillRefusal
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.decoys import alone
 from mbench.packs.spec import (
@@ -536,79 +540,56 @@ def _placed_alone(
             return DecoyFailure.NO_FAR_BINDING
         bound[role] = streams.holders.choice(of_type)
 
-    kept, refused = _first_point(
-        trial, base, pack, (intent.name, step), bound, slot, streams
+    # An INIT needs only what it links to live, so any session the base
+    # has will do, and any boundary in it.
+    groups = boundaries(base, pack)
+    level = SessionLevel()
+    kept = level.walk(
+        shuffled_points(groups, sorted(groups), streams.sampler),
+        trial.dry_run,
+        lambda point, run: _tried(
+            pack, (intent.name, step), bound, slot, streams, point, run
+        ),
     )
-    for reason in refused:
-        recorder.placement_refused(reason)
-    # Each try is either refused or kept, so a binding with no refusal
-    # reached no check.
-    if not kept and not refused:
-        recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
-    retried(recorder, Level.SESSION, refused, placed=kept)
+    if isinstance(kept, Kept):
+        trial.keep(kept.run)
+    level.settle(recorder, kept)
 
-    return None if kept else DecoyFailure.UNPLACED
+    return None if isinstance(kept, Kept) else DecoyFailure.UNPLACED
 
 
-def _first_point(
-    trial: PartialMergedLog,
-    base: Log,
+def _tried(
     pack: LoadedPack,
     mirrored: tuple[str, LoadedInitStep],
     bound: Mapping[str, NodeId],
     slot: Slot,
     streams: Streams,
-) -> tuple[bool, list[PlacementRefusal]]:
-    """Whether the INIT was kept at the first point taking it, and refusals."""
+    point: SlotPoint,
+    run: DryRun,
+) -> Tried[None, Never]:
+    """The INIT tried at the point, on the run opened for it."""
 
     # `mirrored` is the intent run alone, and its first step, the INIT.
     intent, step = mirrored
-    refused: list[PlacementRefusal] = []
     entity_type = pack.action_types[step.action_type].referent_type
-    # An INIT needs only what it links to live, so any session the base
-    # has will do, and any boundary in it.
-    groups = boundaries(base, pack)
 
-    for point in shuffled_points(groups, sorted(groups), streams.sampler):
-        run = trial.dry_run()
-        registry = run.registry_at(point)
-        avoid = held_later_per_relation(
-            run.after(point), registry, pack, entity_type
-        )
-        command = InitCommand(
-            point.session,
-            step.initiator,
-            step.action_type,
-            writes={},
-            source=step.source,
-            links={link: bound[role] for link, role in step.links.items()},
-            filters=step.filters,
-        )
-        filled = streams.factory.fill(command, registry, avoid)
-        if filled is FillRefusal.EXCLUSION_LIST_EMPTY:
-            refused.append(PlacementRefusal.EXCLUSION_LIST_EMPTY)
-            continue
-        if isinstance(filled, FillRefusal):
-            continue
-        if isinstance(filled, Refusal):
-            refused.append(refused_by_predicate(filled).reason)
-            continue
+    registry = run.registry_at(point)
+    avoid = held_later_per_relation(
+        run.after(point), registry, pack, entity_type
+    )
+    filled = triaged(
+        streams.factory.fill(init_command(step, point, bound), registry, avoid)
+    )
+    if isinstance(filled, Refused | Skipped):
+        return filled
+    assert isinstance(filled, InitCommand)
 
-        # The first step of its intent, so it has no window and no ETA.
-        outcome = run.step(
-            point,
-            slot,
-            filled,
-            IntentStep(intent, 0, run.instance),
-        )
-        if isinstance(outcome, Refused):
-            refused.append(outcome.reason)
-            continue
+    # The first step of its intent, so it has no window and no ETA.
+    outcome = run.step(point, slot, filled, IntentStep(intent, 0, run.instance))
+    if isinstance(outcome, Refused):
+        return outcome
 
-        trial.keep(run)
-        return True, refused
-
-    return False, refused
+    return Kept(run, None)
 
 
 def _why_not_far(

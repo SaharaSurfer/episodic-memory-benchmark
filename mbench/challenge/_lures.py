@@ -14,14 +14,9 @@ from mbench.challenge._anchors import (
     near_edits,
 )
 from mbench.challenge._avoid import held_later, held_later_per_relation
-from mbench.challenge._extensions import shuffled_points
 from mbench.challenge._far import OnPaths, far_from, on_paths, too_close
-from mbench.challenge._merge import Slot, made
-from mbench.challenge._partial_log import (
-    PartialMergedLog,
-    Refused,
-    refused_by_predicate,
-)
+from mbench.challenge._merge import Slot, SlotPoint, made
+from mbench.challenge._partial_log import DryRun, PartialMergedLog, Refused
 from mbench.challenge._paths import Paths
 from mbench.challenge._recipes import (
     LURE,
@@ -35,25 +30,29 @@ from mbench.challenge._refusals import (
     NearEditFailure,
     PlacementRefusal,
 )
-from mbench.challenge._tails import (
-    Off,
-    SlotsShort,
+from mbench.challenge._session_level import (
+    Kept,
+    SessionLevel,
+    Skipped,
+    Stopped,
+    Tried,
     Unplaced,
-    place_tail,
+    init_command,
+    shuffled_points,
+    triaged,
 )
+from mbench.challenge._tails import Off, SlotsShort, place_tail
 from mbench.challenge._targets import Candidate
 from mbench.challenge._tries import Streams, retried
 from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import fold_trace
 from mbench.core.folds.registry import Registry
-from mbench.core.legality.predicate import Refusal
 from mbench.core.recipes import RecipeName
 from mbench.core.records.commands import InitCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
 from mbench.core.regeneration_log import Level, Outcome
 from mbench.core.step_groups import boundaries
-from mbench.core.values.factory import FillRefusal
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.shapes import Arc, arcs
 from mbench.packs.spec import InitAction, LoadedPack
@@ -362,8 +361,39 @@ def _placed(
 
     # A far holder is bound up front, so its role is filled before the
     # first step and its tail run.
-    partial, pack, streams = lure.partial, lure.pack, lure.streams
-    recorder, held = lure.recorder, lure.held
+    groups = boundaries(lure.base, lure.pack)
+    level = SessionLevel()
+
+    # An INIT that names no entity needs nothing live, so any session will
+    # do, and any boundary in it.
+    kept = level.walk(
+        shuffled_points(groups, sorted(groups), lure.streams.sampler),
+        lure.partial.dry_run,
+        lambda point, run: _tried(lure, anchor, arc, bound, groups, point, run),
+    )
+    if isinstance(kept, Kept):
+        lure.partial.keep(kept.run)
+    level.settle(lure.recorder, kept)
+
+    if isinstance(kept, Kept):
+        return kept.value
+    if isinstance(kept, Stopped):
+        return kept.why
+    return NearEditFailure.UNPLACED
+
+
+def _tried(
+    lure: _Lure,
+    anchor: AnchorValues,
+    arc: Arc,
+    bound: Mapping[str, NodeId],
+    groups: Mapping[int, tuple[int, ...]],
+    point: SlotPoint,
+    run: DryRun,
+) -> Tried[NodeId, NearEditFailure]:
+    """The lure and its tail tried at the point: the lure's end, if kept."""
+
+    pack, streams, held = lure.pack, lure.streams, lure.held
     relation = lure.target.holder.relation
     step = arc.step
     # At hops 0 the first step makes the lure, which is its own end; at
@@ -371,117 +401,77 @@ def _placed(
     # alone, linked to a far holder.
     makes_lure = arc.lure is step
     makes_end = arc.end == step.creates
-    groups = boundaries(lure.base, pack)
-    refused: list[PlacementRefusal] = []
 
-    # An INIT that names no entity needs nothing live, so any session will
-    # do, and any boundary in it.
-    for point in shuffled_points(groups, sorted(groups), streams.sampler):
-        run = partial.dry_run()
-        registry = run.registry_at(point)
-        entity_type = pack.action_types[step.action_type].referent_type
-        avoid = held_later_per_relation(
-            run.after(point), registry, pack, entity_type
+    registry = run.registry_at(point)
+    entity_type = pack.action_types[step.action_type].referent_type
+    avoid = held_later_per_relation(
+        run.after(point), registry, pack, entity_type
+    )
+    # `Off`: no value the held pair holds, so the lure stays one.
+    if makes_end:
+        avoid[relation] = avoid[relation] | held
+
+    filled = triaged(
+        streams.factory.fill(
+            init_command(step, point, bound),
+            registry,
+            avoid,
+            given=anchor if makes_lure else None,
         )
-        # `Off`: no value the held pair holds, so the lure stays one.
-        if makes_end:
-            avoid[relation] = avoid[relation] | held
+    )
+    if isinstance(filled, Refused | Skipped):
+        return filled
+    assert isinstance(filled, InitCommand)
+    # An INIT that fixes the relation, or leaves it unwritten, makes no
+    # lure: its value is no other answer.
+    if makes_end:
+        value = filled.writes.get(relation)
+        if value is None or value in held:
+            return Skipped.SKIPPED
 
-        command = InitCommand(
-            point.session,
-            step.initiator,
-            step.action_type,
-            writes={},
-            source=step.source,
-            links={link: bound[role] for link, role in step.links.items()},
-            filters=step.filters,
-        )
-        filled = streams.factory.fill(
-            command, registry, avoid, given=anchor if makes_lure else None
-        )
-        if filled is FillRefusal.EXCLUSION_LIST_EMPTY:
-            recorder.placement_refused(PlacementRefusal.EXCLUSION_LIST_EMPTY)
-            refused.append(PlacementRefusal.EXCLUSION_LIST_EMPTY)
-            continue
-        if isinstance(filled, FillRefusal):
-            continue
-        if isinstance(filled, Refusal):
-            reason = refused_by_predicate(filled).reason
-            recorder.placement_refused(reason)
-            refused.append(reason)
-            continue
-        assert isinstance(filled, InitCommand)
-        # An INIT that fixes the relation, or leaves it unwritten, makes no
-        # lure: its value is no other answer.
-        if makes_end:
-            value = filled.writes.get(relation)
-            if value is None or value in held:
-                continue
+    mirrored = IntentStep(arc.mirrored.intent, arc.mirrored.step, run.instance)
+    outcome = run.step(point, lure.slot, filled, mirrored)
+    if isinstance(outcome, Refused):
+        return outcome
+    (event, *_) = outcome.accepted.records
+    assert isinstance(event, InitEvent)
 
-        mirrored = IntentStep(
-            arc.mirrored.intent, arc.mirrored.step, run.instance
-        )
-        outcome = run.step(point, lure.slot, filled, mirrored)
-        if isinstance(outcome, Refused):
-            recorder.placement_refused(outcome.reason)
-            refused.append(outcome.reason)
-            continue
-        (event, *_) = outcome.accepted.records
-        assert isinstance(event, InitEvent)
+    # The recipe's steps are placed together: the INIT goes only with its
+    # forced tail, which at hops 1 may make the recipe's other entity.
+    tailed = place_tail(
+        run,
+        pack,
+        pack.intents[mirrored.intent],
+        groups,
+        (point, event.new_id),
+        Off(arc.end, relation, held),
+        streams.tail,
+        {} if makes_lure else {arc.lure.creates: anchor},
+        bound,
+    )
+    # A tail drawn with no slot left fails the binding at once: another
+    # point would only draw again, toward the alternative that fits.
+    if isinstance(tailed, SlotsShort):
+        return Stopped(NearEditFailure.NO_SLOT_LEFT)
+    if isinstance(tailed, Unplaced):
+        return tailed
+    # A tail whose window lies past the last session leaves the arc
+    # undone, and at hops 1 one of the lure and its end unmade.
+    end = tailed.roles.get(arc.end)
+    lure_made = tailed.roles.get(arc.lure.creates)
+    if end is None or lure_made is None:
+        return Skipped.SKIPPED
+    # Any other entity it makes near a path would be a lookalike the cell
+    # doesn't count: the factory draws it anew at the next point.
+    if lure.keep_far and too_close(
+        tailed.run.merged().log,
+        pack,
+        made(tailed.run.injections) - {lure_made},
+        lure.paths.anchors,
+    ):
+        return Refused(PlacementRefusal.ANCHOR_TOO_CLOSE)
 
-        # The recipe's steps are placed together: the INIT goes only with
-        # its forced tail, which at hops 1 may make the recipe's other
-        # entity.
-        tailed = place_tail(
-            run,
-            pack,
-            pack.intents[mirrored.intent],
-            groups,
-            (point, event.new_id),
-            Off(arc.end, relation, held),
-            streams.tail,
-            {} if makes_lure else {arc.lure.creates: anchor},
-            bound,
-        )
-        # A tail drawn with no slot left fails the binding at once: another
-        # point would only draw again, toward the alternative that fits.
-        if isinstance(tailed, SlotsShort):
-            retried(recorder, Level.SESSION, refused, placed=False)
-            return NearEditFailure.NO_SLOT_LEFT
-        if isinstance(tailed, Unplaced):
-            for reason in tailed.refused:
-                recorder.placement_refused(reason)
-            refused.extend(tailed.refused)
-            continue
-        # A tail whose window lies past the last session leaves the arc
-        # undone, and at hops 1 one of the lure and its end unmade.
-        end = tailed.roles.get(arc.end)
-        lure_made = tailed.roles.get(arc.lure.creates)
-        if end is None or lure_made is None:
-            continue
-        # Any other entity it makes near a path would be a lookalike the
-        # cell doesn't count: the factory draws it anew at the next point.
-        if lure.keep_far and too_close(
-            tailed.run.merged().log,
-            pack,
-            made(tailed.run.injections) - {lure_made},
-            lure.paths.anchors,
-        ):
-            recorder.placement_refused(PlacementRefusal.ANCHOR_TOO_CLOSE)
-            refused.append(PlacementRefusal.ANCHOR_TOO_CLOSE)
-            continue
-
-        partial.keep(tailed.run)
-        retried(recorder, Level.SESSION, refused, placed=True)
-        return end
-
-    # Each try is either refused or kept, so an edit with no refusal reached
-    # no check.
-    if not refused:
-        recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
-    retried(recorder, Level.SESSION, refused, placed=False)
-
-    return NearEditFailure.UNPLACED
+    return Kept(tailed.run, end)
 
 
 def _far_holders(lure: _Lure) -> list[NodeId]:

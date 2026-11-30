@@ -10,8 +10,8 @@ import pytest
 from mbench.challenge import construction
 from mbench.challenge._backbone import Backbone
 from mbench.challenge._decoys import place_decoys
-from mbench.challenge._extensions import shuffled_points
 from mbench.challenge._merge import SlotPoint, made
+from mbench.challenge._session_level import shuffled_points
 from mbench.challenge._targets import candidates
 from mbench.challenge.construction import (
     Challenge,

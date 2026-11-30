@@ -1,19 +1,27 @@
 import random
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum, auto
 
 from mbench.challenge._avoid import held_later, held_later_per_relation
-from mbench.challenge._extensions import shuffled_points
 from mbench.challenge._merge import SlotKind, SlotPoint
-from mbench.challenge._partial_log import DryRun, Refused, refused_by_predicate
-from mbench.challenge._refusals import PlacementRefusal
-from mbench.core.legality.predicate import Refusal
+from mbench.challenge._partial_log import DryRun, Refused
+from mbench.challenge._session_level import (
+    Kept,
+    SessionLevel,
+    Skipped,
+    Stopped,
+    Tried,
+    Unplaced,
+    init_command,
+    shuffled_points,
+    triaged,
+)
 from mbench.core.records.commands import InitCommand, MutateCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import InitEvent, IntentStep
 from mbench.core.records.seeds import fork_seed, fork_stream
-from mbench.core.values.factory import Factory, FillRefusal
+from mbench.core.values.factory import Factory
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.shapes import tail_groups
 from mbench.packs.spec import (
@@ -33,19 +41,6 @@ class SlotsShort(Enum):
     """A tail drawn that needs a slot of a kind the budget has none left of."""
 
     SLOTS_SHORT = auto()
-
-
-class _Unfilled(Enum):
-    """A step the factory found no values for, which no check saw."""
-
-    UNFILLED = auto()
-
-
-@dataclass(frozen=True)
-class Unplaced:
-    """A tail step no slot point took, and why each point refused it."""
-
-    refused: tuple[PlacementRefusal, ...]
 
 
 @dataclass(frozen=True)
@@ -104,44 +99,62 @@ def place_tail(
             )
             if session <= last
         ]
-        refused: list[PlacementRefusal] = []
-        placed: tuple[DryRun, dict[str, NodeId], SlotPoint] | None = None
+        # Each point on its own copy, so a refused one leaves nothing. The
+        # tail's refusals are its caller's to record.
+        level = SessionLevel()
+        placed = level.walk(
+            shuffled_points(groups, sessions, stream),
+            run.fork,
+            _at(pack, intent, group, roles, off, anchors, stream),
+        )
 
-        for at in shuffled_points(groups, sessions, stream):
-            # Each point on its own copy, so a refused one leaves nothing.
-            outcome = _run_group(
-                _Tried(
-                    run.fork(),
-                    pack,
-                    intent,
-                    group,
-                    at,
-                    dict(roles),
-                    off,
-                    anchors,
-                ),
-                stream.getrandbits(64),
-            )
-            if isinstance(outcome, SlotsShort):
-                return outcome
-            if isinstance(outcome, Refused):
-                refused.append(outcome.reason)
-                continue
-            if isinstance(outcome, _Unfilled):
-                continue
-            placed = (*outcome, at)
-            break
-
+        if isinstance(placed, Stopped):
+            return placed.why
         if placed is None:
             # A window wholly past the last session leaves the arc undone, as
             # the backbone leaves one pending; a step refused in range fails.
             if not sessions:
                 return Tailed(run, roles)
-            return Unplaced(tuple(refused))
-        run, roles, at = placed
+            return Unplaced(level.refused)
+        run = placed.run
+        roles, at = placed.value
         ran_in.append(at.session)
 
     return Tailed(run, roles)
+
+
+def _at(
+    pack: LoadedPack,
+    intent: LoadedIntent,
+    group: int,
+    roles: Mapping[str, NodeId],
+    off: Off,
+    anchors: Mapping[str, Mapping[str, ValueClass]],
+    stream: random.Random,
+) -> Callable[
+    [SlotPoint, DryRun], Tried[tuple[dict[str, NodeId], SlotPoint], SlotsShort]
+]:
+    """The group tried at a point: the roles it made, and the point."""
+
+    def at(
+        point: SlotPoint, run: DryRun
+    ) -> Tried[tuple[dict[str, NodeId], SlotPoint], SlotsShort]:
+        """The group run at the point, on the copy opened for it."""
+
+        # The seed is drawn after the point, between the walk's shuffles.
+        outcome = _run_group(
+            _Tried(run, pack, intent, group, point, dict(roles), off, anchors),
+            stream.getrandbits(64),
+        )
+        if isinstance(outcome, SlotsShort):
+            return Stopped(outcome)
+        if isinstance(outcome, Refused | Skipped):
+            return outcome
+        placed, made = outcome
+
+        return Kept(placed, (made, point))
+
+    return at
 
 
 @dataclass(frozen=True)
@@ -162,7 +175,7 @@ class _Tried:
 
 def _run_group(
     tried: _Tried, seed: int
-) -> tuple[DryRun, dict[str, NodeId]] | SlotsShort | Refused | _Unfilled:
+) -> tuple[DryRun, dict[str, NodeId]] | SlotsShort | Refused | Skipped:
     """The group's steps run at the point, and the roles they made."""
 
     run, roles = tried.run, tried.roles
@@ -196,7 +209,7 @@ def _draw(
     run: DryRun,
     roles: dict[str, NodeId],
     seed: int,
-) -> tuple[DryRun, dict[str, NodeId]] | Refused | _Unfilled:
+) -> tuple[DryRun, dict[str, NodeId]] | Refused | Skipped:
     """One alternative, drawn by weight among those whose dry run passes."""
 
     passing: list[tuple[int, DryRun, dict[str, NodeId]]] = []
@@ -216,7 +229,7 @@ def _draw(
 
     # With none passing, a check's refusal says more than a failed fill.
     if not passing:
-        return refused[0] if refused else _Unfilled.UNFILLED
+        return refused[0] if refused else Skipped.SKIPPED
 
     stream = fork_stream(seed, "one_of", number)
     _, drawn, drawn_roles = stream.choices(
@@ -233,7 +246,7 @@ def _run_steps(
     run: DryRun,
     roles: dict[str, NodeId],
     factory: Factory,
-) -> Refused | _Unfilled | None:
+) -> Refused | Skipped | None:
     """Run the steps in order on the run: None if each passed or skipped."""
 
     for step in steps:
@@ -258,7 +271,7 @@ def _run_step(
     run: DryRun,
     roles: dict[str, NodeId],
     factory: Factory,
-) -> Refused | _Unfilled | None:
+) -> Refused | Skipped | None:
     """Run one step on the run, its values drawn: None if it is accepted."""
 
     point, pack = tried.point, tried.pack
@@ -269,15 +282,7 @@ def _run_step(
     command: InitCommand | MutateCommand
     given: Mapping[str, ValueClass] = {}
     if isinstance(step, LoadedInitStep):
-        command = InitCommand(
-            point.session,
-            step.initiator,
-            step.action_type,
-            writes={},
-            source=step.source,
-            links={link: roles[role] for link, role in step.links.items()},
-            filters=step.filters,
-        )
+        command = init_command(step, point, roles)
         entity_type = pack.action_types[step.action_type].referent_type
         avoid = held_later_per_relation(later, registry, pack, entity_type)
         # The lure stays one: the end it makes takes none of the held pair's
@@ -307,13 +312,10 @@ def _run_step(
             avoid[action.relation] |= off.values
         kind = SlotKind.UPDATE
 
-    filled = factory.fill(command, registry, avoid, given=given)
-    if filled is FillRefusal.EXCLUSION_LIST_EMPTY:
-        return Refused(PlacementRefusal.EXCLUSION_LIST_EMPTY)
-    if isinstance(filled, FillRefusal):
-        return _Unfilled.UNFILLED
-    if isinstance(filled, Refusal):
-        return refused_by_predicate(filled)
+    filled = triaged(factory.fill(command, registry, avoid, given=given))
+    if isinstance(filled, Refused | Skipped):
+        return filled
+    assert isinstance(filled, InitCommand | MutateCommand)
 
     mirrored = IntentStep(tried.intent.name, number, run.instance)
     outcome = run.step(point, run.next_slot(kind), filled, mirrored)
@@ -328,7 +330,7 @@ def _run_step(
         if step.creates == off.role:
             value = event.writes.get(off.relation)
             if value is None or value in off.values:
-                return _Unfilled.UNFILLED
+                return Skipped.SKIPPED
         roles[step.creates] = event.new_id
 
     return None
