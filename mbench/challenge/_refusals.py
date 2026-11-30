@@ -11,6 +11,9 @@ class PlacementRefusal(StrEnum):
     READ_WINDOW = auto()
     # The core's predicate, on the registry at the step's slot point.
     PREDICATE = auto()
+    # A decoy makes an entity whose anchor is not far from the named
+    # entity's, the holder's or a lookalike's.
+    ANCHOR_TOO_CLOSE = auto()
     # The predicate's anchor uniqueness: an anchor in another's zone.
     ANCHOR_SAME_ZONE = auto()
     # The predicate's identifier uniqueness: a scoped identifier held.
@@ -77,3 +80,19 @@ class LureUpdateFailure(StrEnum):
     UPDATE_UNPLACED = auto()
     # The lure's forced tail left no update slot for it.
     NO_UPDATE_SLOT = auto()
+
+
+class DecoyFailure(StrEnum):
+    """Why a decoy's far binding was replaced, or its slot left empty."""
+
+    # No far entity holds a pair the decoy's entry may be placed on.
+    NO_FAR_BINDING = auto()
+    # No slot point took the decoy on the binding: the factory could make
+    # none, or a check refused each, its own or its forced tail's.
+    UNPLACED = auto()
+    # It would touch an entity within one structural hop of the named
+    # entity's path or a lookalike's.
+    NEAR_A_PATH = auto()
+    # An entity it makes has an anchor in the near or same zone of the named
+    # entity's, the holder's or a lookalike's.
+    ANCHOR_TOO_CLOSE = auto()

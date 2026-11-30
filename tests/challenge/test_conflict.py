@@ -34,6 +34,7 @@ from tests.challenge.writer import (
     CONTESTABLE_SERIAL_PACK,
     MAGNIFICATION_ASKED,
     NOTICE,
+    PLAIN_PACK,
     SERIAL,
     Writer,
     asking_only,
@@ -42,7 +43,7 @@ from tests.challenge.writer import (
     magnification_backbone,
     serial_left_to_contest,
 )
-from tests.packs.base.behaviour import LOGBOOK, SYNTHETIC_PACK
+from tests.packs.base.behaviour import LOGBOOK
 from tests.packs.base.pack import MAGNIFICATION, MIRROR_SIZE
 from tests.packs.base.samplers import FOCAL_LENGTH
 from tests.packs.base.values import SERIALS, SOUTH
@@ -210,7 +211,7 @@ def test_a_pair_with_one_fresh_value_one_step_away_has_no_room() -> None:
 
 def test_a_pair_whose_every_write_the_owner_states_has_no_room() -> None:
     # The plain pack: only the astronomer, its owner, refocuses a telescope.
-    pack = load(asking_only(SYNTHETIC_PACK, MAGNIFICATION))
+    pack = load(asking_only(PLAIN_PACK, MAGNIFICATION))
     writer = Writer(pack)
     writer.install(1)
     other = writer.install(1, SOUTH)

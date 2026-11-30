@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 from mbench.challenge._dates import span
 from mbench.challenge._merge import Injection, SlotKind
+from mbench.challenge._partial_log import Decoy
 from mbench.challenge._refusals import PlacementRefusal, TargetFailure
 from mbench.challenge._targets import (
     Candidate,
@@ -96,11 +97,30 @@ class ConstructionReport:
     # At hops 1, whether the role filter of the built challenge's hop link
     # reads the asked relation; None at hops 0, or if nothing was built.
     hop_filter_reads: bool | None = None
+    # Per kind, the slots of the built challenge no decoy took; empty if
+    # nothing was built.
+    empty_slots: Mapping[SlotKind, int] = field(default_factory=dict)
+    # Every decoy the built challenge drew, in the order drawn, with whether
+    # a far binding took it.
+    decoys: tuple[Decoy, ...] = ()
+    # The built challenge's disclosures in its merged log, and how many of
+    # them its injections made, whose share of the first is the second's.
+    disclosures: int = 0
+    injected_disclosures: int = 0
 
     def __post_init__(self) -> None:
         """Hold the counts read-only."""
 
         freeze_fields(self)
+
+    @property
+    def injected_share(self) -> float | None:
+        """The injections' share of the disclosures; None if none were made."""
+
+        if not self.disclosures:
+            return None
+
+        return self.injected_disclosures / self.disclosures
 
 
 @dataclass(frozen=True)
@@ -114,6 +134,10 @@ class Built:
     gold: frozenset[ValueNode]
     # In placement order.
     injections: tuple[Injection, ...]
+    # Per kind, the slots no decoy took.
+    empty_slots: Mapping[SlotKind, int]
+    # Every decoy drawn, in order.
+    decoys: tuple[Decoy, ...]
     # The mirrored steps of the injected MUTATEs that leave their arc undone.
     unfinished_arcs: tuple[IntentStep, ...]
     g_noisy: Graph
@@ -229,6 +253,12 @@ class Recorder:
             hop_filter_reads=(
                 None if built is None else built.target.hop_filter_reads
             ),
+            empty_slots={} if built is None else built.empty_slots,
+            decoys=() if built is None else built.decoys,
+            disclosures=0 if built is None else _disclosures(built.dated_log),
+            injected_disclosures=(
+                0 if built is None else _injected_disclosures(built)
+            ),
         )
 
     def _settled_retries(self, *, any_built: bool) -> tuple[Retry, ...]:
@@ -268,6 +298,22 @@ def _used_slots(built: Built) -> Mapping[SlotKind, int]:
     """Per kind, how many slots the injections fill."""
 
     return Counter(injection.slot.kind for injection in built.injections)
+
+
+def _disclosures(log: Log) -> int:
+    """How many disclosures the log holds."""
+
+    return sum(isinstance(record, Disclosure) for record in log.records)
+
+
+def _injected_disclosures(built: Built) -> int:
+    """How many disclosures the injections made."""
+
+    return sum(
+        isinstance(record, Disclosure)
+        for injection in built.injections
+        for record in injection.accepted.records
+    )
 
 
 def _mirrored(built: Built) -> tuple[IntentStep, ...]:

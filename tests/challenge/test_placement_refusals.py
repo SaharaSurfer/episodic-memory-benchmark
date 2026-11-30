@@ -27,12 +27,12 @@ from tests.challenge.writer import (
     Writer,
     condition_unasked,
     one_version_backbone,
+    plain_intents,
 )
 from tests.packs.base.behaviour import (
     INSTALL_AND_REFOCUS,
     INSTALL_STEP,
     SCOPE,
-    with_intents,
 )
 from tests.packs.base.pack import ASTRONOMER, REPAIR_TELESCOPE
 from tests.packs.base.values import HIGH, LOW
@@ -194,7 +194,7 @@ def test_a_point_the_downstream_replay_refuses_is_one_session_level_retry() -> (
 
 
 def test_a_point_leaving_no_dating_is_logged_and_never_taken() -> None:
-    pack = condition_unasked(with_intents(INSTALL_THEN_REPAIR))
+    pack = condition_unasked(plain_intents(INSTALL_THEN_REPAIR))
     writer = Writer(pack)
     arc = INSTALL_THEN_REPAIR.name
     scope = writer.install(1, step=IntentStep(arc, 0, 1))
@@ -239,7 +239,7 @@ def test_a_retry_with_no_session_left_fails_and_so_does_the_candidate() -> None:
 
 
 def test_the_final_dates_meet_the_eta_a_top_up_mirrors() -> None:
-    pack = condition_unasked(with_intents(LATE_REFOCUS))
+    pack = condition_unasked(plain_intents(LATE_REFOCUS))
     base, _ = one_version_backbone()
 
     for challenge in two_versions_over_seeds(base, pack):

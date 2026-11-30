@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 from mbench.core.records.log import AcceptedCommand, IntentStep, Log
 from mbench.core.step_groups import record_seqs
+from mbench.packs.spec import DecoyEntry
 
 
 @dataclass(frozen=True, order=True)
@@ -46,6 +47,9 @@ class Injection:
     # A status conflict's second move mirrors a step of its own; the first's
     # is the accepted command's.
     second_mirrored: IntentStep | None = None
+    # The entry of the decoy mix it was placed for, each of a decoy's
+    # commands alike; None for one the cell needs.
+    decoy: DecoyEntry | None = None
 
     @property
     def mirrored(self) -> tuple[IntentStep, ...]:

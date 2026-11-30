@@ -85,14 +85,16 @@ from tests.challenge.writer import (
     CONDITION_UNASKED,
     CONTESTABLE_SERIAL_PACK,
     DECIDED_AFTER_INSTALL,
+    DECOY_LOOKALIKE_PACK,
+    DECOY_PACK,
     FOCAL_LENGTH_PACK,
     INSTALLED_WITH_A_CAMERA,
     LOOKALIKE_MAGNIFICATION_ASKED,
     LOOKALIKE_PACK,
     MAGNIFICATION_ASKED,
-    PACK,
     REPAIRED_AFTER_INSTALL,
     SERIAL_PACK,
+    TOP_UP_DECOYS,
     Writer,
     condition_backbone,
     focal_length_backbone,
@@ -101,6 +103,7 @@ from tests.challenge.writer import (
     serial_backbone,
     serial_left_to_contest,
     twin_backbone,
+    two_of_three,
 )
 from tests.core.datings import meets
 from tests.packs.base.behaviour import REPAIR_OR_RETIRE
@@ -457,16 +460,19 @@ def every_injected_record_sits_at_a_step_group_boundary(case: Case) -> None:
         previous_injected = True
 
 
-def placement_runs_the_top_ups_then_the_conflict_then_the_lures(
+def placement_runs_the_top_ups_then_the_conflict_then_the_lures_then_decoys(
     case: Case,
 ) -> None:
     pair = _held_pair(case)
     # The stages in the order they are placed in.
-    top_up, conflict, lure = range(3)
+    top_up, conflict, lure, decoy = range(4)
 
-    # A conflict is the one double disclosure; a top-up is any other
-    # injection on the held pair; everything else is a lure's.
+    # A decoy is marked with its entry; a conflict is the cell's one double
+    # disclosure; a top-up is any other injection on the held pair;
+    # everything else is a lure's.
     def stage(injection: Injection) -> int:
+        if injection.decoy is not None:
+            return decoy
         if injection.slot.kind is SlotKind.DOUBLE_DISCLOSURE:
             return conflict
         if any(touches(record, pair) for record in injection.accepted.records):
@@ -656,6 +662,102 @@ def the_slots_used_stay_within_the_budget(case: Case) -> None:
     # Each slot is filled once.
     slots = [injection.slot for injection in case.challenge.injection_log]
     assert len(set(slots)) == len(slots)
+
+
+def used_and_empty_slots_fill_the_budget(case: Case) -> None:
+    numbers = case.config.challenge
+    report = case.challenge.report
+
+    # Every update and INIT slot the cell doesn't need holds a decoy, or is
+    # left empty, so volume doesn't vary with the cell.
+    for kind, slots in (
+        (SlotKind.UPDATE, numbers.update_slots),
+        (SlotKind.INIT, numbers.init_slots),
+    ):
+        used = report.used_slots.get(kind, 0)
+        assert used + report.empty_slots.get(kind, 0) == slots, kind
+
+
+def _decoy_made(case: Case) -> set[NodeId]:
+    """Every entity a decoy made."""
+
+    return {
+        record.new_id
+        for injection in case.challenge.injection_log
+        if injection.decoy is not None
+        for record in injection.accepted.records
+        if isinstance(record, InitEvent)
+    }
+
+
+def _within(graph: Graph, entities: set[NodeId], radius: int) -> set[NodeId]:
+    """The entities, and every one within the radius of links, either way."""
+
+    found = set(entities)
+
+    for _ in range(radius):
+        found |= {
+            other
+            for (source, _), target in graph.links().items()
+            for one, other in ((source, target), (target, source))
+            if one in found
+        }
+
+    return found
+
+
+def _acted_on_or_linked(record: Record) -> set[NodeId]:
+    """The entities the record acts on or links to, none it makes."""
+
+    match record:
+        case InitEvent():
+            return set(record.links.values())
+        case MutateEvent():
+            return {record.referent}
+        case _:
+            return set()
+
+
+def every_decoy_is_far(case: Case) -> None:
+    holder, _ = _held_pair(case)
+    on_paths = {_named(case), holder} | {
+        entity
+        for lookalike in case.challenge.evaluation_key.lookalikes
+        for entity in (lookalike.entity, lookalike.end)
+        if entity is not None
+    }
+    radius = case.config.challenge.decoy_radius
+    near_paths = _within(case.challenge.g_noisy, on_paths, radius)
+    made = _decoy_made(case)
+
+    # It acts on and links to nothing within the radius of a path.
+    for injection in case.challenge.injection_log:
+        if injection.decoy is None:
+            continue
+        for record in injection.accepted.records:
+            touched = _acted_on_or_linked(record) - made
+            assert not touched & near_paths, (record, near_paths)
+
+    # Every anchor it makes is in no near or same zone of a path's. No
+    # action extends an anchor part, so the entities it made hold them all.
+    for entity in made:
+        entity_type = _type_of(case, entity)
+        if not case.pack.entity_types[entity_type].nameable:
+            continue
+        of_type = _anchors_of_type(case, entity_type)
+        for other in on_paths & of_type.keys():
+            zones = _zones(of_type[entity], of_type[other])
+            assert zones is not None
+            assert not _near(zones), (entity, other)
+            assert not all(zone is Zone.SAME for zone in zones), (entity, other)
+
+
+def decoys_fill_the_init_slots_before_the_update_slots(case: Case) -> None:
+    kinds = [decoy.kind for decoy in case.challenge.report.decoys]
+
+    # An INIT decoy's forced tail may take update slots, which the update
+    # decoys then leave it.
+    assert kinds == sorted(kinds, key=lambda kind: kind is SlotKind.UPDATE)
 
 
 def the_dates_meet_every_constraint(case: Case) -> None:
@@ -973,10 +1075,13 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     a_status_conflicts_moves_are_unstated_and_share_an_initiator,
     every_injected_record_sits_at_a_step_group_boundary,
     the_injections_at_a_point_follow_its_base_records_in_placement_order,
-    placement_runs_the_top_ups_then_the_conflict_then_the_lures,
+    placement_runs_the_top_ups_then_the_conflict_then_the_lures_then_decoys,
     every_injection_lands_in_its_mirrored_steps_window,
     every_injected_init_carries_its_forced_tail,
     the_slots_used_stay_within_the_budget,
+    used_and_empty_slots_fill_the_budget,
+    every_decoy_is_far,
+    decoys_fill_the_init_slots_before_the_update_slots,
     the_dates_meet_every_constraint,
     every_read_discloses_its_pairs_current_value,
     the_target_spec_holds_no_field_of_the_evaluation_key,
@@ -1051,15 +1156,15 @@ def test_every_property_holds_on_synthetic_backbones(
 ) -> None:
     key = ScenarioKey(seed, num_sessions=cell.num_sessions)
     base, copy = (
-        generate(key, PACK, UNIFORM_TIERS, Uniform())[0] for _ in range(2)
+        generate(key, DECOY_PACK, UNIFORM_TIERS, Uniform())[0] for _ in range(2)
     )
 
-    outcome = _built_twice(base, copy, PACK, cell.spec, task_seed)
+    outcome = _built_twice(base, copy, DECOY_PACK, cell.spec, task_seed)
     # No candidate left is a legitimate outcome, not a failure.
     assume(isinstance(outcome, Challenge))
     assert isinstance(outcome, Challenge)
 
-    _check(base, PACK, cell.spec, outcome)
+    _check(base, DECOY_PACK, cell.spec, outcome)
 
 
 @pytest.fixture(scope="module")
@@ -1251,7 +1356,9 @@ class Injected:
 # inject lures: the cell's two where the backbone made none, after a top-up,
 # beside a backbone lure, and under absent. The next three inject lures with
 # forced tails: a camera each, a drawn decision each after a top-up, and a
-# repair then its return. The last three are asked dated.
+# repair then its return. The next three fill the slots the cell leaves with
+# decoys: beside a top-up, beside two lures, and where one decoy is placed
+# and every later one fails. The last three are asked dated.
 INJECTED: tuple[Injected, ...] = (
     Injected(_repaired, CONDITION_UNASKED, TWO_VERSIONS),
     Injected(_read_later, CONDITION_UNASKED, TWO_VERSIONS),
@@ -1328,6 +1435,11 @@ INJECTED: tuple[Injected, ...] = (
         REPAIRED_AFTER_INSTALL,
         replace(ONE_VERSION, lures=1),
     ),
+    Injected(_repaired, DECOY_PACK, TWO_VERSIONS),
+    Injected(
+        _lures_topped_up, DECOY_LOOKALIKE_PACK, replace(ONE_VERSION, lures=2)
+    ),
+    Injected(two_of_three, TOP_UP_DECOYS, TWO_VERSIONS),
     # Asked dated: a version topped up, a conflict's session, and the
     # source lure's version under absent.
     Injected(
@@ -1356,6 +1468,7 @@ INJECTED_SEEDS = range(10)
     ids=lambda case: (
         f"{case.backbone.__name__}-{case.spec.status}-{case.spec.mode}"
         f"-v{case.spec.versions}-l{case.spec.lures}"
+        + ("-decoys" if case.pack.decoy_mix else "")
     ),
 )
 def test_every_property_holds_on_hand_written_backbones_injected_into(

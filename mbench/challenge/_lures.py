@@ -45,6 +45,7 @@ from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import fold_trace
 from mbench.core.folds.registry import Registry
 from mbench.core.legality.predicate import Refusal
+from mbench.core.recipes import RecipeName
 from mbench.core.records.commands import InitCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
@@ -85,35 +86,9 @@ def place_lure(
 ) -> NodeId | None:
     """One more lure kept: the end of its path; None if none goes."""
 
-    # The lure's end holds none of the held values on the asked relation.
-    # Every recipe a lure may follow makes it in one INIT slot first.
-    recipes = (LURE, LURE_FAR_HOLDER, LURE_FRESH_HOLDER)
-    assert all(
-        step.transition is Transition.CREATE
-        for recipe in recipes
-        for step in recipe.steps
-    )
-    kind = LURE.steps[0].slot
-    if partial.slots_left(kind) < 1:
+    lure = _lure(partial, base, pack, target, held, task_seed, recorder, build)
+    if lure is None:
         return None
-
-    slot = partial.next_slot(kind)
-    so_far = partial.placed().merged.log
-    of_type = anchors(so_far, fold_trace(so_far.records, pack), pack)[
-        target.named_type
-    ]
-    lure = _Lure(
-        partial,
-        base,
-        pack,
-        target,
-        held,
-        of_type[target.named],
-        of_type,
-        slot,
-        Streams(task_seed, slot, pack, build),
-        recorder,
-    )
 
     # Preferred at hops 1 where the pack enables it; a holder that fails is
     # replaced, and with none left the lure takes a fresh one.
@@ -136,6 +111,82 @@ def place_lure(
     )
 
     return end
+
+
+def place_decoy_lure(
+    partial: PartialMergedLog,
+    base: Log,
+    pack: LoadedPack,
+    binding: Candidate,
+    recipe: RecipeName,
+    held: frozenset[ValueClass],
+    numbers: ChallengeNumbers,
+    task_seed: int,
+    recorder: Recorder,
+    build: int,
+) -> NodeId | None:
+    """A lookalike of the binding's named entity by the recipe; None if none."""
+
+    # The binding is a far one, so the lookalike is a decoy: the recipe on
+    # it, with no fallback to another, and `held` the target's values it
+    # stays off.
+
+    lure = _lure(partial, base, pack, binding, held, task_seed, recorder, build)
+    if lure is None:
+        return None
+
+    if recipe is RecipeName.LURE_FAR_HOLDER:
+        mirrorable = arcs(pack, recipe, binding.binding_type)
+        return _placed_on_far_holder(lure, mirrorable, numbers.far_holders)
+
+    # At hops 0 `LURE`, at hops 1 `LURE_FRESH_HOLDER`.
+    assert recipe is (LURE if not binding.path else LURE_FRESH_HOLDER).name
+
+    return _placed_on_near_edits(lure, numbers.near_edits)
+
+
+def _lure(
+    partial: PartialMergedLog,
+    base: Log,
+    pack: LoadedPack,
+    target: Candidate,
+    held: frozenset[ValueClass],
+    task_seed: int,
+    recorder: Recorder,
+    build: int,
+) -> _Lure | None:
+    """What every try of a lure of the target reads; None with no slot left."""
+
+    # The lure's end holds none of the held values on the asked relation.
+    # Every recipe a lure may follow makes it in one INIT slot first.
+    recipes = (LURE, LURE_FAR_HOLDER, LURE_FRESH_HOLDER)
+    assert all(
+        step.transition is Transition.CREATE
+        for recipe in recipes
+        for step in recipe.steps
+    )
+    kind = LURE.steps[0].slot
+    if partial.slots_left(kind) < 1:
+        return None
+
+    slot = partial.next_slot(kind)
+    so_far = partial.placed().merged.log
+    of_type = anchors(so_far, fold_trace(so_far.records, pack), pack)[
+        target.named_type
+    ]
+
+    return _Lure(
+        partial,
+        base,
+        pack,
+        target,
+        held,
+        of_type[target.named],
+        of_type,
+        slot,
+        Streams(task_seed, slot, pack, build),
+        recorder,
+    )
 
 
 def _placed_on_near_edits(lure: _Lure, most_edits: int) -> NodeId | None:

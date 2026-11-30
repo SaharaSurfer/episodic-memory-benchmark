@@ -1,7 +1,7 @@
 import copy
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from mbench.challenge._dates import datable
 from mbench.challenge._merge import (
@@ -29,7 +29,17 @@ from mbench.core.records.log import (
     Log,
 )
 from mbench.core.records.seeds import fork_seed
-from mbench.packs.spec import LoadedPack
+from mbench.packs.spec import DecoyEntry, LoadedPack
+
+
+@dataclass(frozen=True)
+class Decoy:
+    """A decoy drawn for a slot the cell left: its entry, and its fate."""
+
+    entry: DecoyEntry
+    kind: SlotKind
+    # False if no far binding took it, which left its slot empty.
+    placed: bool
 
 
 @dataclass(frozen=True)
@@ -38,6 +48,11 @@ class Placed:
 
     injections: tuple[Injection, ...]
     merged: Merged
+    # Per kind, the slots left empty: decoys no far binding took, and
+    # slots no entry of the decoy mix fit.
+    empty: Mapping[SlotKind, int] = field(default_factory=dict)
+    # Every decoy drawn, in the order drawn.
+    decoys: tuple[Decoy, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -82,6 +97,7 @@ class PartialMergedLog:
         # Per kind, the slots the budget holds.
         self._slots = dict(slots)
         self._kept: tuple[Injection, ...] = ()
+        self._empty: Counter[SlotKind] = Counter()
         self._runs_kept = 0
         self._highest_instance = _highest_instance(base)
         self._allocator = IdAllocator(
@@ -131,8 +147,10 @@ class PartialMergedLog:
         # Nothing it holds is changed in place: keeping a run replaces it.
         return copy.copy(self)
 
-    def adopt(self, trial: "PartialMergedLog") -> None:
-        """Take what the trial kept as kept here."""
+    def adopt(
+        self, trial: "PartialMergedLog", decoy: DecoyEntry | None = None
+    ) -> None:
+        """Take what the trial kept as kept here, marked as the decoy's."""
 
         # A trial of another log, or of this one before it kept more, would
         # lose what was kept since.
@@ -147,16 +165,21 @@ class PartialMergedLog:
         ):
             raise ValueError("this trial was opened on another state")
 
-        self._kept = trial._kept
+        self._kept = trial._kept[:kept] + tuple(
+            replace(injection, decoy=decoy) for injection in trial._kept[kept:]
+        )
         self._runs_kept = trial._runs_kept
         self._allocator = trial._allocator
 
+    def leave_empty(self, kind: SlotKind) -> None:
+        """Leave the kind's next slot empty: no decoy took it."""
+
+        self._empty = self._empty + Counter({kind: 1})
+
     def next_slot(self, kind: SlotKind) -> Slot:
-        """The kind's next slot no kept injection fills."""
+        """The kind's next slot no kept injection fills nor is left empty."""
 
-        used = sum(injection.slot.kind is kind for injection in self._kept)
-
-        return Slot(kind, used)
+        return self._next_slot((), kind)
 
     def slots_left(self, kind: SlotKind) -> int:
         """How many slots of the kind no kept injection fills."""
@@ -166,19 +189,31 @@ class PartialMergedLog:
     def placed(self) -> Placed:
         """The kept injections in placement order, and their merged log."""
 
-        return Placed(self._kept, merge(self._base, self._kept))
+        return Placed(
+            self._kept, merge(self._base, self._kept), Counter(self._empty)
+        )
 
     def _next_instance(self) -> int:
         """The number the next kept run takes: above the base's and the kept."""
 
         return self._highest_instance + self._runs_kept + 1
 
+    def _next_slot(self, run: tuple[Injection, ...], kind: SlotKind) -> Slot:
+        """The kind's next slot past the kept, the run's and the empty."""
+
+        return Slot(kind, self._taken(run)[kind])
+
     def _slots_left(self, run: tuple[Injection, ...], kind: SlotKind) -> int:
-        """The kind's slots the kept and the run leave; below 0 if over."""
+        """The kind's slots none of the kept, run or empty take; < 0 if over."""
+
+        return self._slots.get(kind, 0) - self._taken(run)[kind]
+
+    def _taken(self, run: tuple[Injection, ...]) -> Counter[SlotKind]:
+        """Per kind, the slots the kept and the run fill, or left empty."""
 
         used = Counter(injection.slot.kind for injection in self._kept + run)
 
-        return self._slots.get(kind, 0) - used[kind]
+        return used + self._empty
 
     def _registry_at(
         self, run: tuple[Injection, ...], point: SlotPoint
@@ -257,12 +292,7 @@ class DryRun:
 
         # A step is placed before its slots are checked, so a drawn
         # alternative is never steered toward the one that fits.
-        used = sum(
-            injection.slot.kind is kind
-            for injection in self._partial._kept + self._injections
-        )
-
-        return Slot(kind, used)
+        return self._partial._next_slot(self._injections, kind)
 
     def fits_slots(self) -> bool:
         """Whether the kept and the run fill no more slots than the budget."""

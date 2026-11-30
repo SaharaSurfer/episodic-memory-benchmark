@@ -2,7 +2,13 @@ from collections.abc import Iterator, Mapping
 
 from mbench.core.recipes import RecipeName
 from mbench.packs.shapes import JUDGED, tail_groups
-from mbench.packs.spec import DecoyEntry, LoadedInitStep, LoadedPack, SingleInit
+from mbench.packs.spec import (
+    DecoyEntry,
+    LoadedInitStep,
+    LoadedIntent,
+    LoadedPack,
+    SingleInit,
+)
 
 # The recipes whose decoy forms fill update and INIT slots. A conflict's
 # decoy fills a double-disclosure slot, drawn by the conflict weight instead.
@@ -44,19 +50,42 @@ def mix(
     }
 
 
+def alone(pack: LoadedPack, action_type: str) -> tuple[LoadedIntent, ...]:
+    """The intents that run the INIT alone, in intent order."""
+
+    return tuple(
+        intent
+        for intent in pack.intents.values()
+        if (step := _alone(intent)) is not None
+        and step.action_type == action_type
+    )
+
+
 def _single_inits(pack: LoadedPack) -> Iterator[str]:
     """Each INIT some intent runs alone, once, in intent order."""
+
+    found = dict.fromkeys(
+        step.action_type
+        for intent in pack.intents.values()
+        if (step := _alone(intent)) is not None
+    )
+
+    yield from found
+
+
+def _alone(intent: LoadedIntent) -> LoadedInitStep | None:
+    """The intent's first step if it is an INIT it may run alone; else None."""
 
     # Alone: first in its arc, with nothing in its step group and no step
     # forced after it; a dropped step may never come. An INIT whose every
     # intent forces a next step would, injected alone, be a shape the
     # backbone never makes.
-    found = dict.fromkeys(
-        intent.steps[0].action_type
-        for intent in pack.intents.values()
-        if isinstance(intent.steps[0], LoadedInitStep)
+    first = intent.steps[0]
+    if (
+        isinstance(first, LoadedInitStep)
         and intent.step_groups[0] == (0,)
         and not tail_groups(intent)
-    )
+    ):
+        return first
 
-    yield from found
+    return None

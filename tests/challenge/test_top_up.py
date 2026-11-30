@@ -38,6 +38,7 @@ from tests.challenge.writer import (
     condition_unasked,
     focal_length_backbone,
     one_version_backbone,
+    plain_intents,
 )
 from tests.packs.base.behaviour import (
     LOGBOOK,
@@ -45,7 +46,6 @@ from tests.packs.base.behaviour import (
     REPAIR_OR_RETIRE,
     SCOPE,
     SEND_FOR_REPAIR,
-    with_intents,
 )
 from tests.packs.base.pack import (
     ASTRONOMER,
@@ -229,7 +229,7 @@ def test_the_injected_action_type_is_the_one_found_for_the_write() -> None:
 
 
 def test_the_mirrored_step_is_logged_and_frames_the_injected_command() -> None:
-    pack = condition_unasked(with_intents(OBSERVATORY_REFOCUS))
+    pack = condition_unasked(plain_intents(OBSERVATORY_REFOCUS))
     base, _ = one_version_backbone()
 
     framings: set[tuple[str, str | None]] = set()

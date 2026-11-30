@@ -232,6 +232,12 @@ class ChallengeNumbers:
     # The most far holders a hops 1 lure tries, each replacing one that
     # failed, before it takes a fresh holder instead.
     far_holders: int
+    # The most far bindings a decoy tries, each replacing one that failed,
+    # before its slot is left empty: a decoy never fails its target.
+    decoy_bindings: int
+    # How many structural links from the named entity's path or a
+    # lookalike's an entity must be for a decoy to touch it.
+    decoy_radius: int
     # The chance each injected lure gets one more write on the asked
     # relation, the same in every cell, so its chain says nothing of the cell.
     lure_update_probability: float
@@ -258,6 +264,12 @@ class ChallengeNumbers:
             )
         if self.far_holders < 0:
             raise BadConfig("challenge.far_holders", "needs 0 or more holders")
+        if self.decoy_radius < 0:
+            raise BadConfig("challenge.decoy_radius", "needs 0 or more hops")
+        if self.decoy_bindings < 0:
+            raise BadConfig(
+                "challenge.decoy_bindings", "needs 0 or more bindings"
+            )
         if self.lure_rebuilds < 0:
             raise BadConfig(
                 "challenge.lure_rebuilds", "needs 0 or more rebuilds"
@@ -353,6 +365,8 @@ def parse_config(text: str) -> BenchmarkConfig:
             "double_disclosure_slots",
             "near_edits",
             "far_holders",
+            "decoy_bindings",
+            "decoy_radius",
             "lure_update_probability",
             "lure_rebuilds",
             "restarts",
@@ -382,6 +396,8 @@ def parse_config(text: str) -> BenchmarkConfig:
     )
     near_edits = _integer(challenge, "challenge.near_edits")
     far_holders = _integer(challenge, "challenge.far_holders")
+    decoy_bindings = _integer(challenge, "challenge.decoy_bindings")
+    decoy_radius = _integer(challenge, "challenge.decoy_radius")
     lure_update_probability = _number(
         challenge, "challenge.lure_update_probability"
     )
@@ -413,6 +429,8 @@ def parse_config(text: str) -> BenchmarkConfig:
             double_disclosure_slots=double_disclosure_slots,
             near_edits=near_edits,
             far_holders=far_holders,
+            decoy_bindings=decoy_bindings,
+            decoy_radius=decoy_radius,
             lure_update_probability=lure_update_probability,
             lure_rebuilds=lure_rebuilds,
             restarts=restarts,

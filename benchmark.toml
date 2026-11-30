@@ -50,6 +50,12 @@ near_edits = 3
 # The existing far holders a hops 1 lure tries, each replacing one that
 # failed, before it takes a fresh holder made with it.
 far_holders = 3
+# The far bindings a decoy tries, each replacing one that failed, before its
+# slot is left empty. A decoy never fails its target.
+decoy_bindings = 3
+# A decoy touches nothing within this many structural links of the named
+# entity's path or a lookalike's.
+decoy_radius = 1
 # The chance each injected lure gets one more write on the asked relation,
 # drawn apart from the cell, so a lure's chain says nothing about it.
 lure_update_probability = 0.5

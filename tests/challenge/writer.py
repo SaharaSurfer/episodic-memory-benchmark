@@ -3,6 +3,7 @@ from dataclasses import replace
 from decimal import Decimal
 
 from mbench.core.log_builder import LogBuilder
+from mbench.core.recipes import RecipeName
 from mbench.core.records.commands import InitCommand, MutateCommand, ReadCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
@@ -50,11 +51,13 @@ from tests.packs.base.behaviour import (
     SCOPE,
     SYNTHETIC_PACK,
     unweighted,
+    with_decoy_weights,
     with_intents,
 )
 from tests.packs.base.pack import (
     ASTRONOMER,
     ATTACH_CAMERA,
+    BASE_PACK,
     CAMERA,
     CONDITION,
     FINDER_LENS,
@@ -93,6 +96,7 @@ from tests.packs.base.values import (
     A2,
     C9,
     EAST,
+    EXTREME,
     HIGH,
     LOW,
     NAMED_PINHOLE,
@@ -124,13 +128,25 @@ from tests.packs.base.values import (
     WideMountCode,
 )
 
-PACK = load(SYNTHETIC_PACK)
+# The synthetic pack with no decoy weights, so its empty mix leaves every
+# slot a cell doesn't need empty: what a test of one rule builds holds only
+# what the cell needs. Each pack below derives from it.
+PLAIN_PACK = unweighted(SYNTHETIC_PACK)
+PACK = load(PLAIN_PACK)
+# The synthetic pack with its decoy weights, for tests of decoys.
+DECOY_PACK = load(SYNTHETIC_PACK)
 
 # A role for a telescope an arc binds besides the one it installs.
 OTHER_SCOPE = "other_scope"
 
 
-def condition_unasked(pack: Pack = SYNTHETIC_PACK) -> LoadedPack:
+def plain_intents(*intents: Intent, base: Pack = BASE_PACK) -> Pack:
+    """As `with_intents`, with no decoy weights, as every pack here."""
+
+    return unweighted(with_intents(*intents, base=base))
+
+
+def condition_unasked(pack: Pack = PLAIN_PACK) -> LoadedPack:
     """The pack, loaded, with no question asking a telescope's condition."""
 
     return load(_unasked(pack, CONDITION))
@@ -189,7 +205,7 @@ def _with_focal_length() -> Pack:
     )
     stepped = with_step_sampler(TELESCOPE, FOCAL_LENGTH, REFOCUS, pack=first)
 
-    return with_intents(REFIT, base=stepped)
+    return plain_intents(REFIT, base=stepped)
 
 
 # A focal length starts at 600 mm and steps by 100 mm up to 900 mm: four
@@ -224,7 +240,9 @@ def _with_serial() -> Pack:
     stepped = with_step_sampler(TELESCOPE, SERIAL, every_serial, pack=first)
 
     return _unasked(
-        with_intents(RENUMBER, base=stepped), MAGNIFICATION, CONDITION
+        plain_intents(RENUMBER, base=stepped),
+        MAGNIFICATION,
+        CONDITION,
     )
 
 
@@ -350,14 +368,14 @@ def _camera_models_asked(pack: Pack) -> Pack:
 # A question may name a camera, by a model none looks like, and asks only
 # a telescope's relations. Write it with `Writer(NAMED_CAMERA_PACK)`, naming
 # each camera's model.
-NAMED_CAMERA_PACK = load(_cameras_named(SYNTHETIC_PACK))
+NAMED_CAMERA_PACK = load(_cameras_named(PLAIN_PACK))
 # As `NAMED_CAMERA_PACK`, asking only a telescope's condition.
 NAMED_CAMERA_CONDITION_ASKED = load(
-    asking_only(_cameras_named(SYNTHETIC_PACK), CONDITION)
+    asking_only(_cameras_named(PLAIN_PACK), CONDITION)
 )
 # As `NAMED_CAMERA_PACK`, asking only a telescope's magnification.
 NAMED_CAMERA_MAGNIFICATION_ASKED = load(
-    asking_only(_cameras_named(SYNTHETIC_PACK), MAGNIFICATION)
+    asking_only(_cameras_named(PLAIN_PACK), MAGNIFICATION)
 )
 
 
@@ -408,7 +426,7 @@ def _camera_models_copied(pack: Pack) -> Pack:
 # lookalikes, so a lure of a named camera is a new one on a new telescope.
 # Write it naming each camera's model.
 NEAR_NAMED_CAMERAS = unweighted(
-    asking_only(_cameras_named(SYNTHETIC_PACK, (P1, P2, R1, Z9)), MAGNIFICATION)
+    asking_only(_cameras_named(PLAIN_PACK, (P1, P2, R1, Z9)), MAGNIFICATION)
 )
 NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED = load(NEAR_NAMED_CAMERAS)
 # As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but each camera copies its
@@ -444,12 +462,14 @@ def _near_mounts(
 
 # A telescope's mount code may look like another's. Write it with
 # `Writer(LOOKALIKE_PACK)`, naming each mount.
-LOOKALIKE_PACK = load(_near_mounts(SYNTHETIC_PACK))
+LOOKALIKE_PACK = load(_near_mounts(PLAIN_PACK))
+# As `LOOKALIKE_PACK`, with the synthetic decoy weights.
+DECOY_LOOKALIKE_PACK = load(_near_mounts(SYNTHETIC_PACK))
 # As `LOOKALIKE_PACK`, asking a camera's model too, which, unlike its
 # optics, two cameras may differ on: so at hops 1 a lookalike telescope's
 # camera may be a lure.
 LOOKALIKE_CAMERA_MODEL_ASKED = load(
-    _camera_models_asked(_near_mounts(SYNTHETIC_PACK))
+    _camera_models_asked(_near_mounts(PLAIN_PACK))
 )
 # As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, its telescopes' mount codes
 # with lookalikes, so a telescope may be near the held one.
@@ -500,7 +520,7 @@ LOW_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED = load(_LOW_SCOPE_NAMED_CAMERAS)
 
 # A telescope's magnification may be contested: from one version, to its two
 # other values. Load it asking one relation, as `MAGNIFICATION_ASKED` does.
-CONTESTABLE = _contestable(SYNTHETIC_PACK, REFOCUS_TELESCOPE)
+CONTESTABLE = _contestable(PLAIN_PACK, REFOCUS_TELESCOPE)
 # As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but the observatory may refocus
 # a telescope at any time, not only just after its install.
 REFOCUSED_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
@@ -515,7 +535,7 @@ CONTESTABLE_SERIAL_PACK = load(_contestable(_with_serial(), RENUMBER_TELESCOPE))
 
 # The observatory retires a telescope in use on its own, outside any arc, so
 # a retirement mirrored has no window.
-_RETIRING = with_intents(RETIRE_LIVE)
+_RETIRING = plain_intents(RETIRE_LIVE)
 
 # A telescope's condition may be contested: from observing, the observatory
 # may send it for repair or retire it, neither of which the owner states.
@@ -1041,21 +1061,19 @@ def _third_camera_model(pack: Pack) -> Pack:
 # cameras of two lures and the named telescope's may all differ. Write it
 # naming each camera's model.
 THIRD_MODEL_CAMERA_MODEL_ASKED = load(
-    _third_camera_model(_camera_models_asked(_near_mounts(SYNTHETIC_PACK)))
+    _third_camera_model(_camera_models_asked(_near_mounts(PLAIN_PACK)))
 )
 # As `LOOKALIKE_CAMERA_MODEL_ASKED`, with the wider mount codes, so that
 # telescopes can crowd an anchor's every edit.
 WIDE_LOOKALIKE_CAMERA_MODEL_ASKED = load(
-    _camera_models_asked(_near_mounts(SYNTHETIC_PACK, WideMountCode))
+    _camera_models_asked(_near_mounts(PLAIN_PACK, WideMountCode))
 )
 # As `LOOKALIKE_CAMERA_MODEL_ASKED`, but no install forces a camera, so no
 # arc makes a telescope and then a camera on it.
 UNTAILED_CAMERA_MODEL_ASKED = load_disabling(
     unweighted(
         _camera_models_asked(
-            _without_intents(
-                _near_mounts(SYNTHETIC_PACK), INSTALL_AND_ATTACH.name
-            )
+            _without_intents(_near_mounts(PLAIN_PACK), INSTALL_AND_ATTACH.name)
         )
     ),
     TELESCOPE_WITH_FRESH_CAMERA,
@@ -1223,6 +1241,46 @@ def twin_backbone(*, room: bool = False) -> tuple[Log, NodeId, NodeId]:
         writer.refocus(far, 4, HIGH)
 
     return writer.log, scope, twin
+
+
+def _update_decoys(entry: RecipeName) -> LoadedPack:
+    """The synthetic pack asking only magnifications, with one update decoy."""
+
+    # A weighted mix weighs every multi-step recipe, and a fresh holder's
+    # INITs take no update slot.
+    weights: dict[str, float] = {entry: 1, RecipeName.LURE_FRESH_HOLDER: 1}
+
+    return load(
+        with_decoy_weights(
+            weights, base=asking_only(SYNTHETIC_PACK, MAGNIFICATION)
+        )
+    )
+
+
+# Each update decoy a top-up, or a lure's update. Write with `two_of_three`.
+TOP_UP_DECOYS = _update_decoys(RecipeName.TOP_UP)
+LURE_UPDATE_DECOYS = _update_decoys(RecipeName.LURE_UPDATE)
+
+
+def two_of_three() -> Log:
+    """Two telescopes far apart, each set to two of the three magnifications.
+
+    Whichever is asked, the other's one magnification left is one the asked
+    pair holds: a top-up decoy may write it, a lure's update decoy may not,
+    and once it is written the other telescope has none left. A camera on
+    the first, read in the last session, runs the log on with no telescope
+    read, so a decoy has sessions.
+    """
+
+    writer = Writer()
+    first = writer.install(1, magnification=LOW)
+    second = writer.install(2, SOUTH, magnification=LOW)
+    writer.refocus(first, 2, EXTREME)
+    writer.refocus(second, 3, HIGH)
+    camera = writer.attach(first, 4)
+    writer.read(camera, 5)
+
+    return writer.log
 
 
 def no_lookalike_backbone(

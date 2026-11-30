@@ -15,7 +15,7 @@ from mbench.challenge._merge import Origin as Origin
 from mbench.challenge._merge import Slot as Slot
 from mbench.challenge._merge import SlotKind as SlotKind
 from mbench.challenge._merge import SlotPoint as SlotPoint
-from mbench.challenge._merge import merge
+from mbench.challenge._partial_log import Decoy as Decoy
 from mbench.challenge._partial_log import Placed
 from mbench.challenge._paths import Hop as Hop
 from mbench.challenge._placement import place_injections
@@ -24,6 +24,7 @@ from mbench.challenge._recorder import ConstructionReport as ConstructionReport
 from mbench.challenge._recorder import ReadWindows as ReadWindows
 from mbench.challenge._recorder import Recorder as Recorder
 from mbench.challenge._recorder import Stratum as Stratum
+from mbench.challenge._refusals import DecoyFailure as DecoyFailure
 from mbench.challenge._refusals import FarHolderFailure as FarHolderFailure
 from mbench.challenge._refusals import NearEditFailure as NearEditFailure
 from mbench.challenge._refusals import PlacementRefusal as PlacementRefusal
@@ -250,6 +251,8 @@ def construct_challenge(
                     lookalikes,
                     gold,
                     injections,
+                    placed.empty,
+                    placed.decoys,
                     _unfinished_arcs(injections, pack),
                     g_noisy,
                     dated_log,
@@ -274,9 +277,7 @@ def _injected(
 ) -> Placed | None:
     """What the target takes to reach the cell; None if it can't."""
 
-    if _needs_no_injection(target, spec):
-        return Placed((), merge(base, ()))
-
+    # A target that needs nothing still takes its decoys, in every slot.
     # Nothing placed is undone step by step: a failed placement is thrown
     # away whole and rerun with fresh draws, up to the config's restarts.
     for restart in range(1 + config.challenge.restarts):

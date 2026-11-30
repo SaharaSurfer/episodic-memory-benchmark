@@ -1,11 +1,18 @@
 import random
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 
 from mbench.challenge._avoid import held_later
+from mbench.challenge._decoys import place_decoys
+from mbench.challenge._extensions import (
+    Extended,
+    place_extension,
+    shuffled_points,
+    top_up_pair,
+)
 from mbench.challenge._lures import place_lure
 from mbench.challenge._merge import Slot, SlotKind, SlotPoint
-from mbench.challenge._mirrored import made_in, mirror, using
+from mbench.challenge._mirrored import made_in, mirror
 from mbench.challenge._partial_log import (
     PartialMergedLog,
     Placed,
@@ -34,13 +41,11 @@ from mbench.core.folds.registry import true_value
 from mbench.core.legality.predicate import Refusal
 from mbench.core.records.commands import (
     ConflictingDoubleDisclosureCommand,
-    MutateCommand,
 )
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import IntentStep, Log
 from mbench.core.records.seeds import fork_seed, fork_stream
 from mbench.core.regeneration_log import Level
-from mbench.core.step_groups import boundaries
 from mbench.core.values.factory import ConflictDraft, FillRefusal
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import (
@@ -50,21 +55,6 @@ from mbench.packs.spec import (
     SourceKind,
     owners_speakers,
 )
-
-
-@dataclass(frozen=True)
-class _Extended:
-    """A pair an injected MUTATE moves on, and where the sampler may put it."""
-
-    entity: NodeId
-    type: str
-    relation: str
-    # The sessions it may land in, each after the pair's last write's.
-    sessions: tuple[int, ...]
-    # The slot point just after each base READ disclosing the pair.
-    reads: tuple[SlotPoint, ...]
-    # The session of the INIT that made the entity.
-    made: int
 
 
 def place_injections(
@@ -113,11 +103,11 @@ def place_injections(
     # conflict after them. No step is undone, so one that finds no point
     # fails the target.
     for index in range(missing):
-        value = _place_extension(
+        value = place_extension(
             partial,
             base,
             pack,
-            _top_up_pair(partial, base, target),
+            top_up_pair(partial, base, target),
             frozenset(earlier),
             Slot(top_up.slot, index),
             attempt_seed,
@@ -171,7 +161,20 @@ def place_injections(
         ):
             return None
 
-    return partial.placed()
+    # Last, every slot the cell left: decoys, which never fail the target.
+    decoys = place_decoys(
+        partial,
+        base,
+        pack,
+        target,
+        frozenset(held),
+        numbers,
+        task_seed,
+        attempt_seed,
+        recorder,
+    )
+
+    return replace(partial.placed(), decoys=decoys)
 
 
 def lure_updated(
@@ -260,7 +263,7 @@ def _place_lure_update(
     if trial.slots_left(update.slot) < 1:
         return LureUpdateFailure.NO_UPDATE_SLOT
 
-    value = _place_extension(
+    value = place_extension(
         trial,
         base,
         pack,
@@ -280,7 +283,7 @@ def _place_lure_update(
 
 def _lure_pair(
     trial: PartialMergedLog, base: Log, target: Candidate, end: NodeId
-) -> _Extended:
+) -> Extended:
     """The lure's end pair, as an update after its last write moves it on."""
 
     placed = trial.placed()
@@ -303,7 +306,7 @@ def _lure_pair(
 
     # Legality refuses a session its end is no longer live in. The end is of
     # the held type.
-    return _Extended(
+    return Extended(
         end,
         target.holder.type,
         target.holder.relation,
@@ -324,121 +327,6 @@ def _values(
     return frozenset(
         node.value for node in graph.update_chain((end, target.holder.relation))
     )
-
-
-def _top_up_pair(
-    partial: PartialMergedLog, base: Log, target: Candidate
-) -> _Extended:
-    """The asked pair, as a top-up after its last write moves it on."""
-
-    holder = target.holder
-    last = partial.after_last_write(target)
-
-    # A pair takes one write a session, and only a live entity is written.
-    return _Extended(
-        holder.entity,
-        holder.type,
-        holder.relation,
-        tuple(s for s in holder.live_sessions if s > last.session),
-        holder.reads,
-        made_in(base, holder.entity),
-    )
-
-
-def _place_extension(
-    partial: PartialMergedLog,
-    base: Log,
-    pack: LoadedPack,
-    pair: _Extended,
-    avoided: frozenset[ValueClass],
-    slot: Slot,
-    task_seed: int,
-    recorder: Recorder,
-) -> ValueClass | None:
-    """One more version of the pair kept off the avoided: its value, or None."""
-
-    streams = Streams(task_seed, slot, pack)
-    refused: list[PlacementRefusal] = []
-
-    for point in _shuffled_points(base, pack, pair.sessions, streams.sampler):
-        # A step is a dry run of its own, so each point opens its own.
-        run = partial.dry_run()
-        registry = run.registry_at(point)
-        entry = registry.entry(pair.entity)
-        if entry is None:
-            continue
-        current = true_value(entry, pair.relation)
-        if current is None:
-            continue
-
-        # An injection lands mid-history, so besides what its recipe rules
-        # out it avoids every identifier held after it: the registry at the
-        # point sees only those before.
-        later = held_later(
-            run.after(point), registry, pack, pair.type, pair.relation
-        )
-        avoid = {pair.relation: avoided | later}
-
-        # A fill holds only where it was drawn, so each point draws anew.
-        value = streams.factory.next_value(entry, pair.relation, avoid)
-        if value is FillRefusal.EXCLUSION_LIST_EMPTY:
-            recorder.placement_refused(PlacementRefusal.EXCLUSION_LIST_EMPTY)
-            refused.append(PlacementRefusal.EXCLUSION_LIST_EMPTY)
-            continue
-        if isinstance(value, FillRefusal):
-            continue
-        action = pack.action_for(pair.type, pair.relation, (current, value))
-        if action is None:
-            continue
-        # A point no step using the action may land at is not offered.
-        mirrored = mirror(
-            pack,
-            using(action.name),
-            run.instance,
-            pair.made,
-            point.session,
-            streams.mirror,
-        )
-        if mirrored is None:
-            continue
-        intent_step, step = mirrored
-
-        # The READ window, read off the base after the step's own
-        # constraints. The step follows the pair's last write, so no write
-        # comes between it and a later READ of the pair, whose value it
-        # would replace.
-        if any(point < read for read in pair.reads):
-            recorder.placement_refused(PlacementRefusal.READ_WINDOW)
-            refused.append(PlacementRefusal.READ_WINDOW)
-            continue
-
-        command = MutateCommand(
-            point.session,
-            step.initiator,
-            action.name,
-            referent=pair.entity,
-            # A status action writes the status it fixes, naming none.
-            value=None if action.fixes is not None else value,
-            source=step.source,
-        )
-        outcome = run.step(point, slot, command, intent_step)
-        if isinstance(outcome, Refused):
-            recorder.placement_refused(outcome.reason)
-            refused.append(outcome.reason)
-            continue
-
-        partial.keep(run)
-        retried(recorder, Level.SESSION, refused, placed=True)
-        return value
-
-    # The step is bound to its pair, so with no point left it fails. Each
-    # try is either refused or kept, so a slot with no refusal reached no
-    # check.
-    if not refused:
-        recorder.placement_refused(PlacementRefusal.NO_LEGAL_SESSION)
-    retried(recorder, Level.SESSION, refused, placed=False)
-
-    return None
 
 
 def _place_conflict(
@@ -659,24 +547,4 @@ def _points(
         session for session in holder.live_sessions if session > last.session
     ]
 
-    return _shuffled_points(base, pack, sessions, stream)
-
-
-def _shuffled_points(
-    base: Log,
-    pack: LoadedPack,
-    sessions: Sequence[int],
-    stream: random.Random,
-) -> Iterator[SlotPoint]:
-    """Every boundary of the sessions, sessions and boundaries shuffled."""
-
-    shuffled = list(sessions)
-    stream.shuffle(shuffled)
-    groups = boundaries(base, pack)
-
-    # Sessions in shuffled order; within one, its boundaries in shuffled
-    # order, so the first legal one is drawn uniformly among the legal.
-    for session in shuffled:
-        points = [SlotPoint(session, after) for after in groups[session]]
-        stream.shuffle(points)
-        yield from points
+    return shuffled_points(base, pack, sessions, stream)

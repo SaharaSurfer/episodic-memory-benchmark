@@ -1,0 +1,315 @@
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import replace
+
+from mbench.challenge.construction import (
+    Challenge,
+    DecoyFailure,
+    SlotKind,
+    construct_challenge,
+)
+from mbench.core.recipes import RecipeName
+from mbench.core.records.log import Disclosure, Log
+from mbench.core.regeneration_log import Level, Outcome
+from mbench.packs.loader import load
+from mbench.packs.spec import DecoyEntry, SingleInit
+from mbench.scenario.choosers import Uniform
+from mbench.scenario.generate import generate
+from mbench.scenario.key import ScenarioKey
+from tests.challenge.building import (
+    CONFIG,
+    ONE_VERSION,
+    TWO_VERSIONS,
+    built,
+    retries_at,
+)
+from tests.challenge.writer import (
+    DECOY_LOOKALIKE_PACK,
+    DECOY_PACK,
+    LURE_UPDATE_DECOYS,
+    PACK,
+    TOP_UP_DECOYS,
+    Writer,
+    one_version_backbone,
+    twin_backbone,
+    two_of_three,
+)
+from tests.packs.base.behaviour import DECOY_WEIGHTS, with_decoy_weights
+from tests.packs.base.pack import ATTACH_CAMERA, INSTALL_TELESCOPE
+from tests.packs.base.values import EAST, HIGH, SOUTH
+from tests.scenario.scripted import UNIFORM_TIERS
+
+# The synthetic weights with no lone install, so every INIT decoy needs an
+# existing entity to bind: a camera's telescope, or a lure's named one.
+NO_LONE_INSTALL = load(
+    with_decoy_weights({**DECOY_WEIGHTS, INSTALL_TELESCOPE: 0})
+)
+
+NUMBERS = CONFIG.challenge
+# The update and INIT slots every task has, whatever its cell.
+BUDGET = {
+    SlotKind.UPDATE: NUMBERS.update_slots,
+    SlotKind.INIT: NUMBERS.init_slots,
+}
+# The update decoys, each one MUTATE.
+UPDATE_ENTRIES = (RecipeName.TOP_UP, RecipeName.LURE_UPDATE)
+
+# Two cells on `twin_backbone(room=True)`, apart in versions and in lures:
+# the first injects a lure, the second tops the pair up.
+CELLS = (replace(ONE_VERSION, lures=2), replace(TWO_VERSIONS, lures=1))
+
+
+def _filled(challenge: Challenge) -> dict[SlotKind, int]:
+    """Per kind, the slots used and the slots left empty, together."""
+
+    report = challenge.report
+
+    return {
+        kind: report.used_slots.get(kind, 0) + report.empty_slots.get(kind, 0)
+        for kind in BUDGET
+    }
+
+
+def _needed(challenge: Challenge) -> Counter[SlotKind]:
+    """Per kind, the slots the cell's own injections took, decoys aside."""
+
+    return Counter(
+        injection.slot.kind
+        for injection in challenge.injection_log
+        if injection.decoy is None
+    )
+
+
+def _drawn(challenge: Challenge, kind: SlotKind) -> list[DecoyEntry]:
+    """The entries the kind's decoys drew, in order, placed or not."""
+
+    return [
+        decoy.entry for decoy in challenge.report.decoys if decoy.kind is kind
+    ]
+
+
+def _placed(challenge: Challenge, kind: SlotKind) -> list[bool]:
+    """Whether each of the kind's decoys was placed, in order."""
+
+    return [
+        decoy.placed for decoy in challenge.report.decoys if decoy.kind is kind
+    ]
+
+
+def _three_scopes() -> Log:
+    """Three telescopes far apart, two refocused later, over six sessions."""
+
+    writer = Writer(DECOY_PACK)
+    writer.install(1)
+    south = writer.install(2, SOUTH)
+    east = writer.install(3, EAST)
+    writer.refocus(south, 4, HIGH)
+    writer.refocus(east, 6, HIGH)
+
+    return writer.log
+
+
+def test_with_no_far_entity_every_decoy_slot_is_left_empty_and_logged() -> None:
+    # One telescope, which the question names, and its camera, one link
+    # from it: nothing is far.
+    base, _ = one_version_backbone()
+
+    challenge = built(base, ONE_VERSION, pack=NO_LONE_INSTALL)
+
+    # The cell needs nothing, so every slot drew a decoy, and each tried the
+    # config's far bindings and found none: no decoy costs the target.
+    assert challenge.injection_log == ()
+    assert challenge.report.empty_slots == BUDGET
+    decoys = challenge.report.decoys
+    assert len(decoys) == sum(BUDGET.values())
+    assert not any(decoy.placed for decoy in decoys)
+    retries = retries_at(challenge, Level.BINDING)
+    assert [retry.reason for retry in retries] == [
+        DecoyFailure.NO_FAR_BINDING
+    ] * (NUMBERS.decoy_bindings * len(decoys))
+    assert all(retry.outcome is Outcome.FAILED for retry in retries)
+    assert all(retry.changes_content for retry in retries)
+
+
+def test_with_no_binding_to_try_every_decoy_slot_is_left_empty() -> None:
+    numbers = replace(NUMBERS, decoy_bindings=0)
+    config = replace(CONFIG, challenge=numbers)
+
+    challenge = built(
+        _three_scopes(), ONE_VERSION, pack=DECOY_PACK, config=config
+    )
+
+    assert challenge.report.empty_slots == BUDGET
+    assert not any(decoy.placed for decoy in challenge.report.decoys)
+
+
+def test_a_failed_decoy_tries_each_far_binding_once() -> None:
+    base = two_of_three()
+    unplaced = NUMBERS.update_slots - 1
+
+    for seed in range(3):
+        challenge = built(
+            base, TWO_VERSIONS, pack=TOP_UP_DECOYS, task_seed=seed
+        )
+
+        # The first update decoy writes the far telescope's last value; each
+        # after finds it full, and leaves its slot empty: the cell holds.
+        assert (
+            _placed(challenge, SlotKind.UPDATE) == [True] + [False] * unplaced
+        )
+        assert challenge.report.empty_slots[SlotKind.UPDATE] == unplaced
+        # Each tries the one far binding, then has none left to draw.
+        tries = NUMBERS.decoy_bindings
+        retries = retries_at(challenge, Level.BINDING)[-unplaced * tries :]
+        assert [retry.reason for retry in retries] == (
+            [DecoyFailure.UNPLACED]
+            + [DecoyFailure.NO_FAR_BINDING] * (tries - 1)
+        ) * unplaced
+
+
+def test_a_lure_update_decoy_stays_off_the_held_pairs_values() -> None:
+    # The far telescope's one value left is one the held pair holds, which
+    # a top-up decoy writes and a lure's update decoy may not.
+    base = two_of_three()
+
+    for seed in range(3):
+        top_up = built(base, TWO_VERSIONS, pack=TOP_UP_DECOYS, task_seed=seed)
+        lure_update = built(
+            base, TWO_VERSIONS, pack=LURE_UPDATE_DECOYS, task_seed=seed
+        )
+
+        assert any(_placed(top_up, SlotKind.UPDATE))
+        assert not any(_placed(lure_update, SlotKind.UPDATE))
+
+
+def test_two_cells_apart_in_versions_and_lures_take_as_many_slots() -> None:
+    base, *_ = twin_backbone(room=True)
+
+    for seed in range(3):
+        lured, topped_up = (
+            built(base, spec, pack=DECOY_LOOKALIKE_PACK, task_seed=seed)
+            for spec in CELLS
+        )
+
+        # The cells need different slots, and decoys fill the rest of each.
+        assert _needed(lured) != _needed(topped_up)
+        assert _filled(lured) == _filled(topped_up) == BUDGET
+        assert any(decoy.placed for decoy in lured.report.decoys)
+        assert any(decoy.placed for decoy in topped_up.report.decoys)
+
+
+def test_each_placed_decoy_marks_its_injections_with_its_entry() -> None:
+    challenge = built(_three_scopes(), TWO_VERSIONS, pack=DECOY_PACK)
+
+    placed = Counter(
+        decoy.entry for decoy in challenge.report.decoys if decoy.placed
+    )
+    marked = Counter(
+        injection.decoy
+        for injection in challenge.injection_log
+        if injection.decoy is not None
+    )
+
+    # An update decoy is one MUTATE; an INIT decoy may bring forced tails.
+    assert all(placed[entry] for entry in UPDATE_ENTRIES), placed
+    assert all(marked[entry] == placed[entry] for entry in UPDATE_ENTRIES)
+    assert marked.keys() == placed.keys()
+
+
+def test_the_report_counts_the_injected_share_of_disclosures() -> None:
+    base = _three_scopes()
+    challenge = built(base, TWO_VERSIONS, pack=DECOY_PACK)
+    report = challenge.report
+
+    disclosures = [
+        record
+        for record in challenge.merged_log.records
+        if isinstance(record, Disclosure)
+    ]
+    injected = [
+        record
+        for injection in challenge.injection_log
+        for record in injection.accepted.records
+        if isinstance(record, Disclosure)
+    ]
+    assert report.disclosures == len(disclosures)
+    assert report.injected_disclosures == len(injected)
+    assert report.injected_share == len(injected) / len(disclosures)
+
+    # The decoys' disclosures count besides the cell's top-up's.
+    plain = built(base, TWO_VERSIONS, pack=PACK).report
+    assert plain.injected_disclosures < report.injected_disclosures
+
+
+def test_with_no_disclosure_there_is_no_injected_share() -> None:
+    report = built(_three_scopes(), TWO_VERSIONS).report
+
+    empty = replace(report, disclosures=0, injected_disclosures=0)
+
+    assert empty.injected_share is None
+
+
+def _assert_shares(
+    drawn: Counter[DecoyEntry], weights: Mapping[DecoyEntry, float]
+) -> None:
+    """Each entry's share of the draws within three standard deviations."""
+
+    total = drawn.total()
+    assert total > 30, drawn
+    assert set(drawn) == set(weights), drawn
+    for entry, weight in weights.items():
+        expected = weight / sum(weights.values())
+        spread = 3 * (expected * (1 - expected) / total) ** 0.5
+        assert abs(drawn[entry] / total - expected) < spread, (entry, drawn)
+
+
+def test_decoys_follow_the_mixs_weights_over_seeds() -> None:
+    updates: Counter[DecoyEntry] = Counter()
+    inits: Counter[DecoyEntry] = Counter()
+
+    for seed in range(12):
+        key = ScenarioKey(seed, num_sessions=8)
+        base = generate(key, DECOY_PACK, UNIFORM_TIERS, Uniform())[0]
+        outcome = construct_challenge(
+            base, DECOY_PACK, CONFIG, ONE_VERSION, seed
+        )
+        if isinstance(outcome, Challenge):
+            updates.update(_drawn(outcome, SlotKind.UPDATE))
+            inits.update(_drawn(outcome, SlotKind.INIT))
+
+    mix = DECOY_PACK.decoy_mix
+    _assert_shares(updates, {entry: mix[entry] for entry in UPDATE_ENTRIES})
+    # A fresh holder's two INITs don't fit the last slot, so its draws are
+    # left out; the one-slot entries keep their weights among themselves.
+    fresh = RecipeName.LURE_FRESH_HOLDER
+    assert inits.pop(fresh)
+    _assert_shares(
+        inits,
+        {
+            entry: mix[entry]
+            for entry in (
+                RecipeName.LURE,
+                SingleInit(INSTALL_TELESCOPE),
+                SingleInit(ATTACH_CAMERA),
+            )
+        },
+    )
+
+
+def test_the_decoy_draw_reads_no_challenge_spec() -> None:
+    # The k-th update decoy draws the same entry whatever the cell; a cell
+    # that needs more update slots just draws fewer decoys. INIT draws are
+    # left out: which entries fit depends on the INIT slots the cell left.
+    base, *_ = twin_backbone(room=True)
+
+    for seed in range(3):
+        lured, topped_up = (
+            _drawn(
+                built(base, spec, pack=DECOY_LOOKALIKE_PACK, task_seed=seed),
+                SlotKind.UPDATE,
+            )
+            for spec in CELLS
+        )
+        shorter, longer = sorted((lured, topped_up), key=len)
+
+        assert shorter == longer[: len(shorter)]
