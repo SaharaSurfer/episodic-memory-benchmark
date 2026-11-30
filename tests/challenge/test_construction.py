@@ -17,7 +17,7 @@ from mbench.challenge.construction import (
     construct_challenge,
 )
 from mbench.challenge.draw import EvidencePosition
-from mbench.challenge.spec import ChallengeSpec
+from mbench.challenge.spec import ChallengeSpec, Mode
 from mbench.core.folds.graph import fold_trace
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
@@ -59,6 +59,8 @@ from tests.packs.base.values import (
 # Task seeds drawn per hash seed, and the hash seeds compared.
 DETERMINISM_SEEDS = 20
 HASH_SEEDS = ("1", "2")
+# Task seeds over which a dated draw asks both a fresh and a repeated value.
+DATED_SEEDS = 20
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -197,6 +199,26 @@ def test_a_gold_value_equal_to_an_older_one_is_refused() -> None:
     # pairs need more top-ups than the one built yet, so nothing is left.
     assert isinstance(outcome, NoCandidateLeft)
     assert outcome.report.refusals[FilterReason.GOLD_REPEATS_VERSION] == 1
+
+
+def test_dated_gold_is_judged_on_the_version_the_seed_asks() -> None:
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.refocus(scope, 2, HIGH)
+    writer.refocus(scope, 3, EXTREME)
+    writer.refocus(scope, 4, HIGH)
+    dated = replace(ONE_VERSION, versions=4, mode=Mode.DATED)
+
+    refusals = {
+        construct_challenge(
+            writer.log, PACK, CONFIG, dated, seed
+        ).report.refusals[FilterReason.GOLD_REPEATS_VERSION]
+        for seed in range(DATED_SEEDS)
+    }
+
+    # The latest value repeats the second, but the first and third are
+    # fresh: which the seed asks decides whether the pair is refused.
+    assert refusals == {0, 1}
 
 
 def test_the_report_counts_every_candidate_and_the_target_is_kept() -> None:

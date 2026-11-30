@@ -250,9 +250,15 @@ def judged(
     reasons: dict[CandidateKey, FilterReason | None] = {}
     graph = fold_trace(base.records, pack)
 
+    # The latest version is asked, as under latest mode and conflicting; a
+    # dated draw would need the task seed.
+    assert spec.mode is Mode.LATEST or spec.status is Status.CONFLICTING, spec
+
     for candidate in candidates(base, graph, pack, spec.hops):
         recorder = Recorder()
-        passed = kept([candidate], spec, CONFIG.challenge, recorder)
+        passed = kept(
+            [candidate], spec, CONFIG.challenge, spec.versions - 1, recorder
+        )
         key = (candidate.named, candidate.path, candidate.holder.relation)
         # Judged alone, a refused candidate has the one reason.
         reasons[key] = (

@@ -149,10 +149,14 @@ def construct_challenge(
     recorder = Recorder()
 
     g_base = fold_trace(base.records, pack)
+    # Drawn before placement, by position, so dated position is balanced;
+    # and before the filter, whose gold row reads it.
+    asked = _version_asked(spec, fork_stream(task_seed, "version asked"))
     drawable = kept(
         candidates(base, g_base, pack, spec.hops),
         spec,
         config.challenge,
+        asked,
         recorder,
     )
     for target in drawable:
@@ -162,8 +166,6 @@ def construct_challenge(
     # Sessions are numbered from 1, so the highest is the scenario's length.
     sessions = max(base.sessions, default=0)
     perturbation = fork_stream(task_seed, "perturbation")
-    # Drawn before placement, by position, so dated position is balanced.
-    asked = _version_asked(spec, fork_stream(task_seed, "version asked"))
     # The position reads the version asked, so the order depends on the mode.
     order = stratified_order(
         drawable,

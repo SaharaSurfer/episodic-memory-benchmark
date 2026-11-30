@@ -498,14 +498,17 @@ def kept(
     listed: Sequence[Candidate],
     spec: ChallengeSpec,
     numbers: ChallengeNumbers,
+    asked: int,
     recorder: "Recorder",
 ) -> tuple[Candidate, ...]:
     """The candidates the filter keeps, in order, each judgement recorded."""
 
+    # Asked is the index on the pair's chain of the version the question
+    # asks, which the rows judging gold read.
     passed: list[Candidate] = []
 
     for candidate in listed:
-        reason = _first_refusal(candidate, spec, numbers)
+        reason = _first_refusal(candidate, spec, numbers, asked)
         recorder.judged(reason)
         if reason is None:
             passed.append(candidate)
@@ -705,12 +708,15 @@ def _contest_moves(
 
 
 def _first_refusal(
-    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+    candidate: Candidate,
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
+    asked: int,
 ) -> FilterReason | None:
     """The candidate's first failing filter row, or None if it is kept."""
 
     for row in _ROWS:
-        reason = row(candidate, spec, numbers)
+        reason = row(candidate, spec, numbers, asked)
         if reason is not None:
             return reason
 
@@ -718,7 +724,10 @@ def _first_refusal(
 
 
 def _askable(
-    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+    candidate: Candidate,
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
+    asked: int,
 ) -> FilterReason | None:
     """Refuse a relation no question may ask."""
 
@@ -726,7 +735,10 @@ def _askable(
 
 
 def _nameable(
-    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+    candidate: Candidate,
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
+    asked: int,
 ) -> FilterReason | None:
     """Refuse a named entity of a type no question may name."""
 
@@ -734,7 +746,10 @@ def _nameable(
 
 
 def _versions_fit(
-    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+    candidate: Candidate,
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
+    asked: int,
 ) -> FilterReason | None:
     """Refuse a pair the backbone already gave more values than the cell."""
 
@@ -746,7 +761,10 @@ def _versions_fit(
 
 
 def _room_for_versions(
-    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+    candidate: Candidate,
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
+    asked: int,
 ) -> FilterReason | None:
     """Refuse a short pair the top-ups the budget holds can't fill."""
 
@@ -771,7 +789,10 @@ def _room_for_versions(
 
 
 def _lures_fit(
-    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+    candidate: Candidate,
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
+    asked: int,
 ) -> FilterReason | None:
     """Refuse a named entity the backbone gave more lures than the cell."""
 
@@ -783,7 +804,10 @@ def _lures_fit(
 
 
 def _room_for_lures(
-    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+    candidate: Candidate,
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
+    asked: int,
 ) -> FilterReason | None:
     """Refuse a named entity short of lures that no enabled recipe injects."""
 
@@ -794,7 +818,10 @@ def _room_for_lures(
 
 
 def _room_for_conflict(
-    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+    candidate: Candidate,
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
+    asked: int,
 ) -> FilterReason | None:
     """Refuse a pair a conflict can't be the last word on."""
 
@@ -816,28 +843,35 @@ def _room_for_conflict(
 
 
 def _gold_fresh(
-    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+    candidate: Candidate,
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
+    asked: int,
 ) -> FilterReason | None:
-    """Refuse a backbone gold value that an older version also held."""
+    """Refuse a backbone gold value another version on the pair also holds."""
 
-    # Short of the cell, gold is a top-up, which differs from every earlier
-    # version by its recipe. Under conflicting, gold is the conflict, whose
-    # two values are new by its recipe too.
-    if (
-        len(candidate.holder.chain) < spec.versions
-        or spec.status is Status.CONFLICTING
-    ):
+    # Past the backbone's versions, gold is a top-up, which differs from
+    # every earlier version by its recipe; later top-ups differ from it in
+    # turn. Under conflicting, gold is the conflict, whose two values are
+    # new by its recipe too.
+    chain = candidate.holder.chain
+    if asked >= len(chain) or spec.status is Status.CONFLICTING:
         return None
 
-    *older, gold = candidate.holder.chain
-    if gold.value in {node.value for node in older}:
+    # Older or later: an answer naming a later version, the latest
+    # included, would otherwise score correct.
+    others = {node.value for index, node in enumerate(chain) if index != asked}
+    if chain[asked].value in others:
         return FilterReason.GOLD_REPEATS_VERSION
 
     return None
 
 
 def _gate_fixed(
-    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+    candidate: Candidate,
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
+    asked: int,
 ) -> FilterReason | None:
     """Refuse an answer a gate on the path fixes: no rule says one does yet."""
 
@@ -845,7 +879,10 @@ def _gate_fixed(
 
 
 def _single_valued(
-    candidate: Candidate, spec: ChallengeSpec, numbers: ChallengeNumbers
+    candidate: Candidate,
+    spec: ChallengeSpec,
+    numbers: ChallengeNumbers,
+    asked: int,
 ) -> FilterReason | None:
     """Refuse a path whose hops don't each reach exactly one entity."""
 
@@ -853,8 +890,9 @@ def _single_valued(
     return FilterReason.PATH_FORKS if candidate.forks else None
 
 
+# The last argument is the index of the version asked.
 type _Row = Callable[
-    [Candidate, ChallengeSpec, ChallengeNumbers], FilterReason | None
+    [Candidate, ChallengeSpec, ChallengeNumbers, int], FilterReason | None
 ]
 
 # In the order a candidate is judged: its reason is the first row it fails.
