@@ -123,8 +123,8 @@ def place_decoys(
 ) -> tuple[Decoy, ...]:
     """Every decoy drawn, each taking its slots or leaving one empty."""
 
-    # `held` is every value the held pair holds, which a recipe's `Off`
-    # keeps a decoy off as it keeps a lure. The entry a decoy draws comes
+    # `held` is every value the held pair holds, which `Off` keeps a decoy
+    # off as it keeps a lure. The entry a decoy draws comes
     # from the task seed, so it says nothing of how often the cell failed;
     # where it goes, from the attempt's, as every placement. What decoys
     # keep away from is read once, at the first draw: a decoy touches no

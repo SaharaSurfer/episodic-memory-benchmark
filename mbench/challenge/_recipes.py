@@ -17,29 +17,11 @@ class Transition(StrEnum):
 
 
 @dataclass(frozen=True)
-class Fresh:
-    """The value differs from every earlier version on its pair."""
-
-
-@dataclass(frozen=True)
-class Off:
-    """The value differs from every value on the target's held pair."""
-
-
-@dataclass(frozen=True)
-class Near:
-    """The anchor made is a near edit of the target's named entity's."""
-
-
-@dataclass(frozen=True)
 class RecipeStep:
     """One injected command of a recipe: what it writes, and its slot."""
 
     transition: Transition
-    value: Fresh | Off
     slot: SlotKind
-    # None for a step that makes no entity.
-    anchor: Near | None = None
 
 
 @dataclass(frozen=True)
@@ -61,14 +43,14 @@ class Recipe:
 # One more version on the asked pair.
 TOP_UP = Recipe(
     RecipeName.TOP_UP,
-    (RecipeStep(Transition.EXTEND, Fresh(), SlotKind.UPDATE),),
+    (RecipeStep(Transition.EXTEND, SlotKind.UPDATE),),
 )
 
 # The asked pair given two values by two sources of equal authority, after
 # its last touch, which seals it.
 CONFLICT = Recipe(
     RecipeName.CONFLICT,
-    (RecipeStep(Transition.CONTEST, Fresh(), SlotKind.DOUBLE_DISCLOSURE),),
+    (RecipeStep(Transition.CONTEST, SlotKind.DOUBLE_DISCLOSURE),),
 )
 
 # A far pair moved on to a fresh value, which two sources both state: what
@@ -76,14 +58,14 @@ CONFLICT = Recipe(
 # relation's MUTATE names the value it writes, so it is never a status.
 AGREEING_DECOY = Recipe(
     RecipeName.AGREEING_DECOY,
-    (RecipeStep(Transition.EXTEND, Fresh(), SlotKind.DOUBLE_DISCLOSURE),),
+    (RecipeStep(Transition.EXTEND, SlotKind.DOUBLE_DISCLOSURE),),
 )
 
 # A lookalike of the named entity at hops 0, holding none of the held
 # pair's values on the asked relation.
 LURE = Recipe(
     RecipeName.LURE,
-    (RecipeStep(Transition.CREATE, Off(), SlotKind.INIT, anchor=Near()),),
+    (RecipeStep(Transition.CREATE, SlotKind.INIT),),
 )
 
 # A lookalike of the named entity at hops 1 linked to a holder the backbone
@@ -93,7 +75,7 @@ LURE = Recipe(
 # lookalike: an existing holder's own links are already written.
 LURE_FAR_HOLDER = Recipe(
     RecipeName.LURE_FAR_HOLDER,
-    (RecipeStep(Transition.CREATE, Off(), SlotKind.INIT, anchor=Near()),),
+    (RecipeStep(Transition.CREATE, SlotKind.INIT),),
 )
 
 # A new holder, then a lookalike of the named entity at hops 1 on it, so
@@ -103,8 +85,8 @@ LURE_FAR_HOLDER = Recipe(
 LURE_FRESH_HOLDER = Recipe(
     RecipeName.LURE_FRESH_HOLDER,
     (
-        RecipeStep(Transition.CREATE, Off(), SlotKind.INIT),
-        RecipeStep(Transition.CREATE, Off(), SlotKind.INIT, anchor=Near()),
+        RecipeStep(Transition.CREATE, SlotKind.INIT),
+        RecipeStep(Transition.CREATE, SlotKind.INIT),
     ),
 )
 
@@ -112,5 +94,5 @@ LURE_FRESH_HOLDER = Recipe(
 # so that the named entity is not the only lookalike with a chain.
 LURE_UPDATE = Recipe(
     RecipeName.LURE_UPDATE,
-    (RecipeStep(Transition.EXTEND, Fresh(), SlotKind.UPDATE),),
+    (RecipeStep(Transition.EXTEND, SlotKind.UPDATE),),
 )
