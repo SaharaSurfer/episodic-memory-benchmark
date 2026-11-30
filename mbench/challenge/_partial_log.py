@@ -302,6 +302,19 @@ class DryRun:
             copy.copy(self._allocator),
         )
 
+    @property
+    def injections(self) -> tuple[Injection, ...]:
+        """The steps accepted so far, in recipe order."""
+
+        return self._injections
+
+    def merged(self) -> Merged:
+        """The base with the kept runs and this one's steps merged in."""
+
+        partial = self._partial
+
+        return merge(partial._base, partial._kept + self._injections)
+
     def next_slot(self, kind: SlotKind) -> Slot:
         """The kind's next slot, past the budget if the kept and run fill it."""
 

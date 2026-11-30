@@ -11,8 +11,9 @@ class PlacementRefusal(StrEnum):
     READ_WINDOW = auto()
     # The core's predicate, on the registry at the step's slot point.
     PREDICATE = auto()
-    # A decoy makes an entity whose anchor is not far from the named
-    # entity's, the holder's or a lookalike's.
+    # A decoy, or a lure besides the lure itself, makes an entity whose
+    # anchor is not far from the named entity's, the holder's or a
+    # lookalike's.
     ANCHOR_TOO_CLOSE = auto()
     # The predicate's anchor uniqueness: an anchor in another's zone.
     ANCHOR_SAME_ZONE = auto()

@@ -14,6 +14,7 @@ from mbench.challenge._anchors import (
     near_edits,
 )
 from mbench.challenge._avoid import held_later, held_later_per_relation
+from mbench.challenge._far import OnPaths, far_from, made, on_paths, too_close
 from mbench.challenge._merge import Slot, SlotPoint
 from mbench.challenge._partial_log import (
     PartialMergedLog,
@@ -39,7 +40,7 @@ from mbench.challenge._tails import (
     Unplaced,
     place_tail,
 )
-from mbench.challenge._targets import Candidate, noisy_lookalikes
+from mbench.challenge._targets import Candidate
 from mbench.challenge._tries import Streams, retried
 from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import fold_trace
@@ -68,6 +69,11 @@ class _Lure:
     held: frozenset[ValueClass]
     named: AnchorValues
     of_type: Anchors
+    # The entities on the target's path or a lookalike's, as kept so far.
+    paths: OnPaths
+    # Whether every entity it makes, besides the lure, has a far anchor: a
+    # decoy's are tested once the decoy is placed whole.
+    keep_far: bool
     slot: Slot
     streams: Streams
     recorder: Recorder
@@ -86,7 +92,17 @@ def place_lure(
 ) -> NodeId | None:
     """One more lure kept: the end of its path; None if none goes."""
 
-    lure = _lure(partial, base, pack, target, held, task_seed, recorder, build)
+    lure = _lure(
+        partial,
+        base,
+        pack,
+        target,
+        held,
+        task_seed,
+        recorder,
+        build,
+        keep_far=True,
+    )
     if lure is None:
         return None
 
@@ -131,7 +147,17 @@ def place_decoy_lure(
     # it, with no fallback to another, and `held` the target's values it
     # stays off.
 
-    lure = _lure(partial, base, pack, binding, held, task_seed, recorder, build)
+    lure = _lure(
+        partial,
+        base,
+        pack,
+        binding,
+        held,
+        task_seed,
+        recorder,
+        build,
+        keep_far=False,
+    )
     if lure is None:
         return None
 
@@ -154,6 +180,8 @@ def _lure(
     task_seed: int,
     recorder: Recorder,
     build: int,
+    *,
+    keep_far: bool,
 ) -> _Lure | None:
     """What every try of a lure of the target reads; None with no slot left."""
 
@@ -170,10 +198,13 @@ def _lure(
         return None
 
     slot = partial.next_slot(kind)
-    so_far = partial.placed().merged.log
-    of_type = anchors(so_far, fold_trace(so_far.records, pack), pack)[
-        target.named_type
-    ]
+    placed = partial.placed()
+    so_far = placed.merged.log
+    graph = fold_trace(so_far.records, pack)
+    of_type = anchors(so_far, graph, pack)[target.named_type]
+    # Read anew for each lure, so a later one stays far from an earlier
+    # one's holder.
+    paths = on_paths(target, so_far, graph, pack, made(placed.injections))
 
     return _Lure(
         partial,
@@ -183,6 +214,8 @@ def _lure(
         held,
         of_type[target.named],
         of_type,
+        paths,
+        keep_far,
         slot,
         Streams(task_seed, slot, pack, build),
         recorder,
@@ -420,7 +453,19 @@ def _placed(
         # A tail whose window lies past the last session leaves the arc
         # undone, and at hops 1 one of the lure and its end unmade.
         end = tailed.roles.get(arc.end)
-        if end is None or arc.lure.creates not in tailed.roles:
+        lure_made = tailed.roles.get(arc.lure.creates)
+        if end is None or lure_made is None:
+            continue
+        # Any other entity it makes near a path would be a lookalike the
+        # cell doesn't count: the factory draws it anew at the next point.
+        if lure.keep_far and too_close(
+            tailed.run.merged().log,
+            pack,
+            made(tailed.run.injections) - {lure_made},
+            lure.paths.anchors,
+        ):
+            recorder.placement_refused(PlacementRefusal.ANCHOR_TOO_CLOSE)
+            refused.append(PlacementRefusal.ANCHOR_TOO_CLOSE)
             continue
 
         partial.keep(tailed.run)
@@ -444,20 +489,10 @@ def _far_holders(lure: _Lure) -> list[NodeId]:
     so_far = lure.partial.placed().merged.log
     graph = fold_trace(so_far.records, pack)
     paths = Paths(graph)
-    # Every entity on the named entity's path or a lure's, injected lures'
-    # included. A far holder is none of them, and in no near or same zone of
-    # any of them of its type.
-    lookalikes = noisy_lookalikes(
-        target, so_far, graph, pack, _injected(lure.partial)
-    )
-    on_paths = {target.named, holder.entity} | {
-        entity
-        for lookalike in lookalikes
-        for entity in (lookalike.entity, lookalike.end)
-        if entity is not None
-    }
+    # A far holder is on no path, the named entity's nor a lookalike's, and
+    # in no near or same zone of any of them of its type.
     of_holder_type = anchors(so_far, graph, pack).get(holder.type, {})
-    close = [of_holder_type[e] for e in on_paths if e in of_holder_type]
+    close = lure.paths.anchors.get(holder.type, ())
     found: list[NodeId] = []
 
     # The backbone's, by creation: the base's order is fixed before any draw.
@@ -465,13 +500,11 @@ def _far_holders(lure: _Lure) -> list[NodeId]:
         if not isinstance(record, InitEvent):
             continue
         entity = record.new_id
-        if paths.type_of(entity) != holder.type or entity in on_paths:
+        if paths.type_of(entity) != holder.type:
             continue
-        mine = of_holder_type.get(entity)
-        if mine is not None and any(
-            in_near_zone(mine, theirs) or in_same_zone(mine, theirs)
-            for theirs in close
-        ):
+        if entity in lure.paths.entities:
+            continue
+        if not far_from(of_holder_type.get(entity, {}), close):
             continue
         # A value the held pair holds, or none at all, would make no lure.
         values = {
@@ -482,17 +515,6 @@ def _far_holders(lure: _Lure) -> list[NodeId]:
         found.append(entity)
 
     return found
-
-
-def _injected(partial: PartialMergedLog) -> frozenset[NodeId]:
-    """Every entity the injections kept so far made."""
-
-    return frozenset(
-        record.new_id
-        for injection in partial.placed().injections
-        for record in injection.accepted.records
-        if isinstance(record, InitEvent)
-    )
 
 
 def _identifiers_held(

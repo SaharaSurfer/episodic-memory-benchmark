@@ -482,6 +482,11 @@ NEAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
 FAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
     _near_mounts(NEAR_NAMED_CAMERAS, FarMountCode)
 )
+# As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, from the wide mount codes, so
+# two telescopes far from the held one may still look like each other.
+WIDE_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
+    _near_mounts(NEAR_NAMED_CAMERAS, WideMountCode)
+)
 
 
 def _attached_where(pack: Pack, where: Where) -> Pack:
@@ -1480,3 +1485,28 @@ UNTAILED_LOW_SCOPE_NAMED_CAMERA_MAGNIFICATION_ASKED = load_disabling(
     _without_intents(_LOW_SCOPE_NAMED_CAMERAS, INSTALL_AND_ATTACH.name),
     CAMERA_ON_FRESH_TELESCOPE,
 )
+
+
+def named_camera(
+    pack: LoadedPack = NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED,
+    *,
+    mount: MountCode = NORTH,
+    crowd: tuple[MountCode, ...] = (),
+    last: int = 7,
+) -> Log:
+    """The log of a P1 camera on a telescope at low, read up to the last.
+
+    Low telescopes at the crowd's mount codes stand beside it.
+    """
+
+    # Where cameras copy their model, the telescope is fitted for it.
+    copied = FITTED_MODEL in pack.entity_types[TELESCOPE].relations
+    writer = Writer(pack, installs_with={FITTED_MODEL: P1} if copied else None)
+    scope = writer.install(1, mount, magnification=LOW)
+    for other in crowd:
+        writer.install(1, other, magnification=LOW)
+    writer.attach(scope, 2, model=None if copied else P1)
+    for session in range(3, last + 1):
+        writer.read(scope, session)
+
+    return writer.log

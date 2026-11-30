@@ -3,12 +3,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from mbench.challenge._anchors import (
-    AnchorValues,
-    anchors,
-    in_near_zone,
-    in_same_zone,
-)
+from mbench.challenge._anchors import AnchorValues, anchors
 from mbench.challenge._avoid import held_later_per_relation
 from mbench.challenge._conflict import place_conflict
 from mbench.challenge._extensions import (
@@ -16,6 +11,7 @@ from mbench.challenge._extensions import (
     shuffled_points,
     top_up_pair,
 )
+from mbench.challenge._far import far_from, made, on_paths, too_close
 from mbench.challenge._lures import place_decoy_lure
 from mbench.challenge._merge import Injection, Slot, SlotKind
 from mbench.challenge._partial_log import (
@@ -38,7 +34,7 @@ from mbench.challenge._recipes import (
 )
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import DecoyFailure, PlacementRefusal
-from mbench.challenge._targets import Candidate, candidates, noisy_lookalikes
+from mbench.challenge._targets import Candidate, candidates
 from mbench.challenge._tries import Streams, retried
 from mbench.config import ChallengeNumbers
 from mbench.core.folds.graph import Graph, fold_trace
@@ -624,20 +620,15 @@ def _why_not_far(
     kept = len(partial.placed().injections)
     placed = trial.placed()
     added = placed.injections[kept:]
-    made = _made(added)
+    its_own = made(added)
 
     # It touches no entity within a hop of a path: none it acts on or links
     # to, besides those it made itself.
-    if not _touched(added).isdisjoint(far.near_paths - made):
+    if not _touched(added).isdisjoint(far.near_paths - its_own):
         return DecoyFailure.NEAR_A_PATH
 
-    log = placed.merged.log
-    by_type = anchors(log, fold_trace(log.records, pack), pack)
-    for entity_type, of_type in by_type.items():
-        close = far.path_anchors.get(entity_type, ())
-        for entity in made & of_type.keys():
-            if not _far_from(of_type[entity], close):
-                return DecoyFailure.ANCHOR_TOO_CLOSE
+    if too_close(placed.merged.log, pack, its_own, far.path_anchors):
+        return DecoyFailure.ANCHOR_TOO_CLOSE
 
     return None
 
@@ -654,24 +645,15 @@ def _far(
     placed = partial.placed()
     log = placed.merged.log
     graph = fold_trace(log.records, pack)
-    lookalikes = noisy_lookalikes(
-        target, log, graph, pack, _made(placed.injections)
+    # A decoy on a path could also make its lookalike a lure, or fork its
+    # hop.
+    lookalike_paths = on_paths(
+        target, log, graph, pack, made(placed.injections)
     )
-    # Every lookalike's path, a lure's or not: a decoy on one could make it
-    # a lure, or fork its hop.
-    on_paths = {target.named, target.holder.entity} | {
-        entity
-        for lookalike in lookalikes
-        for entity in (lookalike.entity, lookalike.end)
-        if entity is not None
-    }
-    near_paths = _within(graph, on_paths, radius)
+    near_paths = _within(graph, lookalike_paths.entities, radius)
+    path_anchors = lookalike_paths.anchors
 
     by_type = anchors(log, graph, pack)
-    path_anchors = {
-        entity_type: tuple(of_type[e] for e in on_paths if e in of_type)
-        for entity_type, of_type in by_type.items()
-    }
 
     # The backbone's, by creation: the base's order is fixed before any draw.
     paths = Paths(graph)
@@ -680,7 +662,7 @@ def _far(
         for record in base.records
         if isinstance(record, InitEvent)
         and (entity := record.new_id) not in near_paths
-        and _far_from(
+        and far_from(
             by_type.get(paths.type_of(entity), {}).get(entity, {}),
             path_anchors.get(paths.type_of(entity), ()),
         )
@@ -695,16 +677,6 @@ def _far(
     )
 
     return _Far(near_paths, path_anchors, entities, bindings)
-
-
-def _far_from(anchor: AnchorValues, close: Sequence[AnchorValues]) -> bool:
-    """Whether the anchor is in no near or same zone of any close one."""
-
-    # An entity with no anchor names nothing a question could confuse.
-    return not anchor or not any(
-        in_near_zone(anchor, theirs) or in_same_zone(anchor, theirs)
-        for theirs in close
-    )
 
 
 def _within(
@@ -743,17 +715,6 @@ def _touched(injections: Sequence[Injection]) -> frozenset[NodeId]:
                 found.add(record.referent)
 
     return frozenset(found)
-
-
-def _made(injections: Sequence[Injection]) -> frozenset[NodeId]:
-    """Every entity the injections made."""
-
-    return frozenset(
-        record.new_id
-        for injection in injections
-        for record in injection.accepted.records
-        if isinstance(record, InitEvent)
-    )
 
 
 def _values(

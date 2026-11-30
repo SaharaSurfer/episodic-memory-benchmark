@@ -1,7 +1,7 @@
 import datetime
 import math
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, fields, is_dataclass, replace
 from functools import cache
 from itertools import combinations, pairwise
@@ -16,6 +16,7 @@ from mbench.challenge.construction import (
     FalseAnchorRelation,
     Hop,
     Injection,
+    LookalikeOrigin,
     LureRelation,
     NoCandidateLeft,
     SlotKind,
@@ -96,6 +97,7 @@ from tests.challenge.writer import (
     LOOKALIKE_MAGNIFICATION_ASKED,
     LOOKALIKE_PACK,
     MAGNIFICATION_ASKED,
+    NEAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED,
     REPAIRED_AFTER_INSTALL,
     SERIAL_PACK,
     STATUS_CONFLICT_DECOYS,
@@ -106,6 +108,7 @@ from tests.challenge.writer import (
     contestable_scopes,
     focal_length_backbone,
     magnification_backbone,
+    named_camera,
     no_lookalike_backbone,
     serial_backbone,
     serial_left_to_contest,
@@ -114,7 +117,7 @@ from tests.challenge.writer import (
 )
 from tests.core.datings import meets
 from tests.packs.base.behaviour import REPAIR_OR_RETIRE
-from tests.packs.base.values import SERIALS
+from tests.packs.base.values import A1, SERIALS
 from tests.packs.finance.shapes import load_finance
 from tests.scenario.scripted import SEEDS, UNIFORM_TIERS
 
@@ -649,16 +652,25 @@ def used_and_empty_slots_fill_the_budget(case: Case) -> None:
         assert used + report.empty_slots.get(kind, 0) == slots, kind
 
 
-def _decoy_made(case: Case) -> set[NodeId]:
-    """Every entity a decoy made."""
+def _made(injections: Iterable[Injection]) -> set[NodeId]:
+    """Every entity the injections made."""
 
     return {
         record.new_id
-        for injection in case.challenge.injection_log
-        if injection.decoy is not None
+        for injection in injections
         for record in injection.accepted.records
         if isinstance(record, InitEvent)
     }
+
+
+def _decoy_made(case: Case) -> set[NodeId]:
+    """Every entity a decoy made."""
+
+    return _made(
+        injection
+        for injection in case.challenge.injection_log
+        if injection.decoy is not None
+    )
 
 
 def _within(graph: Graph, entities: set[NodeId], radius: int) -> set[NodeId]:
@@ -689,16 +701,22 @@ def _acted_on_or_linked(record: Record) -> set[NodeId]:
             return set()
 
 
-def every_decoy_is_far(case: Case) -> None:
+def _on_paths(case: Case) -> set[NodeId]:
+    """The named entity, the holder, and every lookalike and its end."""
+
     holder, _ = _held_pair(case)
-    on_paths = {_named(case), holder} | {
+
+    return {_named(case), holder} | {
         entity
         for lookalike in case.challenge.evaluation_key.lookalikes
         for entity in (lookalike.entity, lookalike.end)
         if entity is not None
     }
+
+
+def no_decoy_touches_a_path(case: Case) -> None:
     radius = case.config.challenge.decoy_radius
-    near_paths = _within(case.challenge.g_noisy, on_paths, radius)
+    near_paths = _within(case.challenge.g_noisy, _on_paths(case), radius)
     made = _decoy_made(case)
 
     # It acts on and links to nothing within the radius of a path.
@@ -709,14 +727,26 @@ def every_decoy_is_far(case: Case) -> None:
             touched = _acted_on_or_linked(record) - made
             assert not touched & near_paths, (record, near_paths)
 
-    # Every anchor it makes is in no near or same zone of a path's. No
-    # action extends an anchor part, so the entities it made hold them all.
-    for entity in made:
+
+def every_entity_an_injection_made_but_a_lure_is_far(case: Case) -> None:
+    on_paths = _on_paths(case)
+    # The target's lures are near the named entity by design; a decoy's
+    # lure is near only its own far entity, so it is held to this too.
+    lures = {
+        lookalike.entity
+        for lookalike in case.challenge.evaluation_key.lookalikes
+        if lookalike.origin is LookalikeOrigin.INJECTED
+    }
+    made = _made(case.challenge.injection_log)
+
+    # Its anchor is in no near or same zone of a path's, its own aside. No
+    # action extends an anchor part, so the entities made hold them all.
+    for entity in made - lures:
         entity_type = _type_of(case, entity)
         if not case.pack.entity_types[entity_type].nameable:
             continue
         of_type = _anchors_of_type(case, entity_type)
-        for other in on_paths & of_type.keys():
+        for other in (on_paths & of_type.keys()) - {entity}:
             zones = _zones(of_type[entity], of_type[other])
             assert zones is not None
             assert not _near(zones), (entity, other)
@@ -1123,7 +1153,8 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     every_injected_init_carries_its_forced_tail,
     the_slots_used_stay_within_the_budget,
     used_and_empty_slots_fill_the_budget,
-    every_decoy_is_far,
+    no_decoy_touches_a_path,
+    every_entity_an_injection_made_but_a_lure_is_far,
     decoys_fill_the_init_then_update_then_double_disclosure_slots,
     an_agreeing_double_disclosure_states_one_fresh_value_on_no_status,
     every_conflict_seals_its_pair_or_entity,
@@ -1352,6 +1383,12 @@ def _lures_topped_up() -> Log:
     return twin_backbone(room=True)[0]
 
 
+def _camera_named_on_a1() -> Log:
+    """A P1 camera on a low telescope at A1, a code with near ones."""
+
+    return named_camera(NEAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED, mount=A1)
+
+
 def _no_lookalike() -> Log:
     """A telescope at A1 with no lookalike, beside one no top-up fits."""
 
@@ -1425,12 +1462,14 @@ class Injected:
 # inject lures: the cell's two where the backbone made none, after a top-up,
 # beside a backbone lure, and under absent. The next three inject lures with
 # forced tails: a camera each, a drawn decision each after a top-up, and a
-# repair then its return. The next three fill the slots the cell leaves with
-# decoys: beside a top-up, beside two lures, and where one decoy is placed
-# and every later one fails. The next five fill double-disclosure slots:
-# with conflicts on the asked relation, beside the cell's own conflict, on
-# an asked status, which seals the entity, on another far pair, and with
-# agreeing double disclosures. The last three are asked dated.
+# repair then its return. The next injects a lure at hops 1 on a fresh
+# holder, whose mount code may look like the held one's. The next three
+# fill the slots the cell leaves with decoys: beside a top-up, beside two
+# lures, and where one decoy is placed and every later one fails. The next
+# five fill double-disclosure slots: with conflicts on the asked relation,
+# beside the cell's own conflict, on an asked status, which seals the
+# entity, on another far pair, and with agreeing double disclosures. The
+# last three are asked dated.
 INJECTED: tuple[Injected, ...] = (
     Injected(_repaired, CONDITION_UNASKED, TWO_VERSIONS),
     Injected(_read_later, CONDITION_UNASKED, TWO_VERSIONS),
@@ -1506,6 +1545,11 @@ INJECTED: tuple[Injected, ...] = (
         _no_lookalike_repaired_after_install,
         REPAIRED_AFTER_INSTALL,
         replace(ONE_VERSION, lures=1),
+    ),
+    Injected(
+        _camera_named_on_a1,
+        NEAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED,
+        replace(ONE_VERSION, hops=1, lures=1),
     ),
     Injected(_repaired, DECOY_PACK, TWO_VERSIONS),
     Injected(

@@ -1,12 +1,15 @@
+from collections import Counter
 from dataclasses import replace
 from functools import cache
 
 from mbench.challenge.construction import (
     Challenge,
+    FarHolderFailure,
     FilterReason,
     LookalikeOrigin,
     NearEditFailure,
     NoCandidateLeft,
+    PlacementRefusal,
     RecipeName,
     SlotKind,
     construct_challenge,
@@ -14,7 +17,8 @@ from mbench.challenge.construction import (
 from mbench.core.records.commands import MutateCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import InitEvent, IntentStep, Log
-from mbench.core.regeneration_log import Outcome
+from mbench.core.regeneration_log import Level, Outcome
+from mbench.core.values.protocol import Zone
 from mbench.packs.spec import LoadedPack
 from tests.challenge.building import (
     CONFIG,
@@ -26,15 +30,18 @@ from tests.challenge.building import (
     failed_edits,
     near_edits,
     refused,
+    retries_at,
 )
 from tests.challenge.writer import (
     COPIED_MODEL_MAGNIFICATION_ASKED,
-    FITTED_MODEL,
     LOOKALIKE_CAMERA_MODEL_ASKED,
+    NEAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED,
     NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED,
     UNTAILED_CAMERA_MODEL_ASKED,
     WIDE_LOOKALIKE_CAMERA_MODEL_ASKED,
+    WIDE_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED,
     Writer,
+    named_camera,
 )
 from tests.packs.base.behaviour import INSTALL_AND_ATTACH
 from tests.packs.base.pack import (
@@ -44,14 +51,13 @@ from tests.packs.base.pack import (
     MODEL,
     MOUNT_CODE,
     MOUNTED_ON,
-    TELESCOPE,
 )
 from tests.packs.base.values import (
     A1,
     A2,
     B1,
+    C9,
     LOW,
-    P1,
     P2,
     PINHOLE,
     R1,
@@ -60,7 +66,10 @@ from tests.packs.base.values import (
     WIDE_A2,
     WIDE_B1,
     WIDE_C1,
+    WIDE_D8,
+    WIDE_D9,
     MountCode,
+    WideMountCode,
 )
 
 ONE_HOP = replace(ONE_VERSION, hops=1)
@@ -89,22 +98,6 @@ def _one_camera(
     writer.attach(scope, 2, model=PINHOLE)
     # Sessions for a lure and the camera its install forces.
     for session in range(3, 8):
-        writer.read(scope, session)
-
-    return writer.log
-
-
-def _named_camera(
-    pack: LoadedPack = NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED, *, last: int = 7
-) -> Log:
-    """The log of a P1 camera on a telescope at low, read up to the last."""
-
-    # Where cameras copy their model, the telescope is fitted for it.
-    copied = FITTED_MODEL in pack.entity_types[TELESCOPE].relations
-    writer = Writer(pack, installs_with={FITTED_MODEL: P1} if copied else None)
-    scope = writer.install(1, magnification=LOW)
-    writer.attach(scope, 2, model=None if copied else P1)
-    for session in range(3, last + 1):
         writer.read(scope, session)
 
     return writer.log
@@ -236,7 +229,7 @@ def test_a_hops_1_cell_short_of_a_lure_no_arc_makes_has_no_candidate() -> None:
 
 
 def test_a_forward_hop_lure_is_a_new_camera_on_a_new_telescope() -> None:
-    base = _named_camera()
+    base = named_camera()
 
     for task_seed in range(SEEDS):
         challenge = built(
@@ -272,7 +265,7 @@ def test_a_forward_hop_lure_is_a_new_camera_on_a_new_telescope() -> None:
 def test_a_holder_whose_lure_falls_past_the_last_session_is_dropped() -> None:
     # Read to session 3 only: a telescope made late leaves its camera's
     # window past the last session, and no lure on it.
-    base = _named_camera(last=3)
+    base = named_camera(last=3)
 
     for task_seed in range(SEEDS):
         challenge = built(
@@ -292,7 +285,7 @@ def test_a_holder_whose_lure_falls_past_the_last_session_is_dropped() -> None:
 def test_a_camera_whose_lures_would_copy_its_anchor_has_no_candidate() -> None:
     # A camera's model, its anchor, is copied from its telescope, so a new
     # camera's is no edit of the named one's.
-    base = _named_camera(COPIED_MODEL_MAGNIFICATION_ASKED)
+    base = named_camera(COPIED_MODEL_MAGNIFICATION_ASKED)
 
     outcome = construct_challenge(
         base, COPIED_MODEL_MAGNIFICATION_ASKED, NO_LURE_UPDATES, ONE_HOP_LURE, 0
@@ -308,7 +301,7 @@ def test_a_camera_whose_lures_would_copy_its_anchor_has_no_candidate() -> None:
 
 
 def test_a_hops_1_lures_update_moves_its_holders_pair_on() -> None:
-    base = _named_camera(last=8)
+    base = named_camera(last=8)
 
     for task_seed in range(SEEDS):
         challenge = built(
@@ -332,3 +325,108 @@ def test_a_hops_1_lures_update_moves_its_holders_pair_on() -> None:
         assert len(chain) == 2
         # Neither version is the low held, so the lure stays one.
         assert LOW not in {node.value for node in chain}
+
+
+def _refused_close(
+    outcome: Challenge | NoCandidateLeft, *, placed: bool
+) -> int:
+    """How many points were refused for a close anchor.
+
+    A point is refused for a close anchor or for a tail that does not
+    replay. Each refusal is a session retry that fails into the next, but
+    the last where the lure was placed.
+    """
+
+    refusals = outcome.report.placement_refusals
+    assert set(refusals) <= {
+        PlacementRefusal.ANCHOR_TOO_CLOSE,
+        PlacementRefusal.DOWNSTREAM_REPLAY,
+    }
+    retries = retries_at(outcome, Level.SESSION)
+    assert Counter(retry.reason for retry in retries) == refusals
+    assert all(retry.changes_content for retry in retries)
+    assert [retry.outcome for retry in retries] == [
+        (
+            Outcome.SUCCEEDED
+            if placed and index == len(retries) - 1
+            else Outcome.FAILED
+        )
+        for index in range(len(retries))
+    ]
+
+    return refusals.get(PlacementRefusal.ANCHOR_TOO_CLOSE, 0)
+
+
+def test_a_fresh_holder_is_never_made_near_the_held_one() -> None:
+    pack = NEAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED
+    base = named_camera(pack, mount=A1)
+    refusals = 0
+
+    for task_seed in range(SEEDS):
+        challenge = built(
+            base,
+            ONE_HOP_LURE,
+            pack=pack,
+            task_seed=task_seed,
+            config=NO_LURE_UPDATES,
+        )
+
+        (lookalike,) = challenge.evaluation_key.lookalikes
+        assert lookalike.recipe is RecipeName.LURE_FRESH_HOLDER
+        assert lookalike.end is not None
+        # A2 and B1 look like the held A1, so the new telescope is at C9:
+        # else it would be a lookalike of the holder the key doesn't list.
+        telescope = _made(challenge)[lookalike.end]
+        assert telescope.writes[MOUNT_CODE] == C9
+
+        refusals += _refused_close(challenge, placed=True)
+
+    # Three codes in four are close, so some seed draws one.
+    assert refusals > 0
+
+
+def test_a_lure_whose_every_fresh_holder_is_close_fails_its_edits() -> None:
+    # C9 holds the held low, so it is no far holder, and takes the one far
+    # code: every new telescope would look like A1, or be C9 itself.
+    pack = NEAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED
+    base = named_camera(pack, mount=A1, crowd=(C9,))
+
+    outcome = construct_challenge(base, pack, NO_LURE_UPDATES, ONE_HOP_LURE, 0)
+
+    assert isinstance(outcome, NoCandidateLeft)
+    assert _refused_close(outcome, placed=False) > 0
+    # The far holder falls back to a fresh one, and every edit of the lure
+    # finds no point.
+    assert set(failed_edits(outcome)) == {
+        (FarHolderFailure.FELL_BACK_TO_FRESH_HOLDER, Outcome.FAILED),
+        (NearEditFailure.UNPLACED, Outcome.FAILED),
+    }
+
+
+def test_a_second_lures_fresh_holder_is_far_from_the_firsts() -> None:
+    pack = WIDE_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED
+    # D8 looks only like D9, so five codes are far from the held one; of
+    # those, A1 looks like A2, B1 and C1, and B2 like A2 and B1.
+    base = named_camera(pack, mount=WIDE_D8)
+
+    for task_seed in range(SEEDS):
+        challenge = built(
+            base,
+            replace(ONE_HOP_LURE, lures=2),
+            pack=pack,
+            task_seed=task_seed,
+            config=NO_LURE_UPDATES,
+        )
+
+        made = _made(challenge)
+        mounts = []
+        for lookalike in challenge.evaluation_key.lookalikes:
+            assert lookalike.recipe is RecipeName.LURE_FRESH_HOLDER
+            assert lookalike.end is not None
+            mount = made[lookalike.end].writes[MOUNT_CODE]
+            assert isinstance(mount, WideMountCode)
+            mounts.append(mount)
+        # Each far from the held D8, and the two far from each other.
+        first, second = mounts
+        assert {first, second}.isdisjoint({WIDE_D8, WIDE_D9})
+        assert second.zone(first) is Zone.FAR
