@@ -1,5 +1,5 @@
 import warnings
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from itertools import chain
 
@@ -40,7 +40,11 @@ from mbench.packs.checks._samplers import (
     sampler_read_failures,
     step_only_failures,
 )
-from mbench.packs.checks._shapes import missing_shape_failures
+from mbench.packs.checks._shapes import (
+    decoy_weight_failures,
+    missing_shape_failures,
+    unweighted_multi_step_failures,
+)
 from mbench.packs.checks._status_walk import (
     dead_one_of_failures,
     stuck_status_failures,
@@ -58,6 +62,7 @@ from mbench.packs.checks.rules import (
     PersonasBySpeaker,
 )
 from mbench.packs.declared import Pack
+from mbench.packs.decoys import mix
 from mbench.packs.resolved import ResolvedPack
 from mbench.packs.shapes import enabled
 from mbench.packs.spec import LoadedPack
@@ -91,8 +96,12 @@ def check(resolved: ResolvedPack, personas: PersonasBySpeaker) -> None:
     _run_warnings(resolved)
 
 
-def judge_shapes(loaded: LoadedPack) -> LoadedPack:
-    """The pack enabling the recipes its intents shape; warns of the rest."""
+def judge_shapes(
+    loaded: LoadedPack, decoy_weights: Mapping[str, float] | None
+) -> LoadedPack:
+    """The pack with the recipes its intents shape and its decoy mix."""
+
+    # Warns of each recipe disabled, and refuses weights the mix can't take.
 
     judged = replace(loaded, enabled_recipes=enabled(loaded))
 
@@ -101,7 +110,18 @@ def judge_shapes(loaded: LoadedPack) -> LoadedPack:
         # line loading the pack.
         warnings.warn(PackLoadWarning(failure), stacklevel=3)
 
-    return judged
+    # The mix's entries follow from the recipes enabled, so the weights are
+    # judged only now.
+    if decoy_weights is None:
+        return judged
+    _refuse(
+        chain(
+            decoy_weight_failures(judged, decoy_weights),
+            unweighted_multi_step_failures(judged, decoy_weights),
+        )
+    )
+
+    return replace(judged, decoy_mix=mix(judged, decoy_weights))
 
 
 def _run_checks(resolved: ResolvedPack, personas: PersonasBySpeaker) -> None:

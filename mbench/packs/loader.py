@@ -77,12 +77,13 @@ def load(pack: Pack) -> LoadedPack:
         step_samplers=pack.values.step_samplers,
     )
 
-    # The recipes are judged against the intents as loaded, which a pack
-    # with no behaviour block, such as a test fixture, has none of.
+    # The recipes, and the decoy weights with them, are judged against the
+    # intents as loaded, which a pack with no behaviour block, such as a
+    # test fixture, has none of.
     if pack.behaviour is None:
         return loaded
 
-    return judge_shapes(loaded)
+    return judge_shapes(loaded, pack.decoy_weights)
 
 
 def _live_cap_range(bounds: LiveCapBounds) -> LiveCapRange:

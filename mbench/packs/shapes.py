@@ -19,6 +19,15 @@ from mbench.packs.spec import (
     RecipeBinding,
 )
 
+# The recipes the shape check judges against the intents.
+JUDGED = frozenset(
+    {
+        RecipeName.LURE,
+        RecipeName.LURE_FAR_HOLDER,
+        RecipeName.LURE_FRESH_HOLDER,
+    }
+)
+
 
 @dataclass(frozen=True)
 class Arc:

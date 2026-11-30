@@ -1,5 +1,7 @@
+from collections.abc import Mapping
 from dataclasses import replace
 
+from mbench.core.recipes import RecipeName
 from mbench.packs.declared import (
     ANY,
     DROP,
@@ -192,6 +194,16 @@ INSTALL_AND_ATTACH = Intent(
     ),
 )
 
+# Distinct, so each weight shows it lands on its own entry.
+DECOY_WEIGHTS: Mapping[str, float] = {
+    RecipeName.TOP_UP: 1,
+    RecipeName.LURE: 2,
+    RecipeName.LURE_FRESH_HOLDER: 3,
+    RecipeName.LURE_UPDATE: 4,
+    INSTALL_TELESCOPE: 5,
+    ATTACH_CAMERA: 6,
+}
+
 BEHAVIOUR = Behaviour(
     intents=(
         INSTALL,
@@ -207,6 +219,7 @@ BEHAVIOUR = Behaviour(
     live_caps={TELESCOPE: (1, 3), CAMERA: None},
     # Above a day, so a gap the date bounds squeeze to one shows.
     idle_range=(2, 6),
+    decoy_weights=DECOY_WEIGHTS,
 )
 
 SYNTHETIC_PACK = replace(BASE_PACK, behaviour=BEHAVIOUR)
@@ -251,6 +264,26 @@ def with_idle_range(bounds: IdleRangeBounds) -> Pack:
     return replace(
         SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, idle_range=bounds)
     )
+
+
+def with_decoy_weights(
+    weights: Mapping[str, float] | None, base: Pack = SYNTHETIC_PACK
+) -> Pack:
+    """`base`, the synthetic pack by default, with these decoy weights."""
+
+    assert base.behaviour is not None
+
+    return replace(
+        base, behaviour=replace(base.behaviour, decoy_weights=weights)
+    )
+
+
+def unweighted(pack: Pack) -> Pack:
+    """`pack` with no decoy weights, for a fixture reshaping its recipes."""
+
+    # A weight naming a recipe the fixture's intents no longer enable would
+    # be refused, and such a fixture tests something other than decoys.
+    return with_decoy_weights(None, base=pack)
 
 
 def one_camera(base: Pack) -> Pack:

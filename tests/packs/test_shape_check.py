@@ -14,7 +14,7 @@ from mbench.packs.finance.world import (
     TRANSACTION,
 )
 from mbench.packs.loader import load
-from mbench.packs.shapes import checked
+from mbench.packs.shapes import JUDGED, checked
 from mbench.packs.spec import LoadedPack
 from tests.challenge.writer import (
     COPIED_MODEL_NAMED_CAMERAS,
@@ -23,6 +23,7 @@ from tests.challenge.writer import (
 from tests.packs.base.behaviour import (
     INSTALL_AND_ATTACH,
     SYNTHETIC_PACK,
+    unweighted,
     without_intent,
 )
 from tests.packs.base.pack import BASE_PACK
@@ -74,7 +75,7 @@ def test_the_synthetic_pack_enables_every_checked_recipe_with_no_warning() -> (
 def test_an_intent_set_lacking_a_shape_warns_and_disables_the_recipe() -> None:
     # The one arc making a telescope and then a camera on it: the shape of a
     # telescope lure with a fresh camera.
-    pack = without_intent(INSTALL_AND_ATTACH.name)
+    pack = unweighted(without_intent(INSTALL_AND_ATTACH.name))
 
     with pytest.warns(PackLoadWarning) as caught:
         loaded = load(pack)
@@ -137,3 +138,8 @@ def test_finance_cards_and_cases_keep_the_holders_their_intents_make() -> None:
         FRESH_HOLDER,
         hop(PAYMENT_CARD, HAS_CORRESPONDING_ACCOUNT, FORWARD, CARD_ACCOUNT),
     ) in enabled
+
+
+def test_the_recipes_judged_are_the_ones_the_check_lists() -> None:
+    # The decoy mix keeps an unjudged recipe whatever the check enables.
+    assert {recipe for recipe, _ in checked(load_finance())} == JUDGED

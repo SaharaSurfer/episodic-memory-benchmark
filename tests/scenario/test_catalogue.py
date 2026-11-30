@@ -32,6 +32,7 @@ from tests.packs.base.behaviour import (
     RETURN_FROM_REPAIR,
     SEND_FOR_REPAIR,
     SYNTHETIC_PACK,
+    unweighted,
     without_intent,
 )
 from tests.packs.base.pack import (
@@ -395,7 +396,8 @@ def test_the_recipes_the_pack_disables_are_listed_per_binding_type() -> None:
     # The one arc making a telescope and then a camera on it, the shape of a
     # telescope lure with a fresh camera, is left out.
     pack = load_disabling(
-        without_intent(INSTALL_AND_ATTACH.name), TELESCOPE_WITH_FRESH_CAMERA
+        unweighted(without_intent(INSTALL_AND_ATTACH.name)),
+        TELESCOPE_WITH_FRESH_CAMERA,
     )
 
     # A fact of the pack's, so an empty batch lists it too.

@@ -548,6 +548,17 @@ type RecipeBinding = tuple[RecipeName, BindingType]
 
 
 @dataclass(frozen=True)
+class SingleInit:
+    """A decoy that is one INIT, as some intent runs it alone."""
+
+    action_type: str
+
+
+# What a decoy slot may draw: a recipe's decoy form, or a single INIT.
+type DecoyEntry = RecipeName | SingleInit
+
+
+@dataclass(frozen=True)
 class LiveCapRange:
     """The fewest and most live entities a type's cap is drawn between."""
 
@@ -604,6 +615,9 @@ class LoadedPack:
     # challenge construction may fill, as the injection-shape check finds
     # them. Empty for a pack built by hand.
     enabled_recipes: frozenset[RecipeBinding] = frozenset()
+    # Per entry a decoy slot may draw, its weight, derived from the intents
+    # and the enabled recipes. Empty for a pack that weights no decoys.
+    decoy_mix: Mapping[DecoyEntry, float] = field(default_factory=dict)
 
     # The tables below are derived from the declarations on construction, so
     # a pack made by `replace` holds its own, never those of its original.

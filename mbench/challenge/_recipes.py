@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from enum import StrEnum, auto
 
 from mbench.challenge._merge import SlotKind
-from mbench.core.recipes import RecipeName
+from mbench.core.recipes import MULTI_STEP, RecipeName
 
 
 class Transition(StrEnum):
@@ -48,6 +48,14 @@ class Recipe:
 
     name: RecipeName
     steps: tuple[RecipeStep, ...]
+
+    def __post_init__(self) -> None:
+        """Refuse steps that disagree with `MULTI_STEP`."""
+
+        # The pack's load checks can't read these recipes, so they read the
+        # core's list of multi-step ones, which must agree.
+        if (len(self.steps) > 1) != (self.name in MULTI_STEP):
+            raise ValueError(f"{self.name} disagrees with MULTI_STEP")
 
 
 # One more version on the asked pair.

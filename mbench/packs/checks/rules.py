@@ -179,6 +179,16 @@ class Check(Enum):
         " alternative's included, so every ActionType can occur; judged only"
         " in a pack with a behaviour block"
     )
+    DECOY_WEIGHT_WELL_FORMED = (
+        "every decoy weight is a finite number of at least 0, so the decoy"
+        " mix can be drawn by weight"
+    )
+    MULTI_STEP_RECIPE_WEIGHTED = (
+        "every multi-step recipe in the decoy mix has a nonzero weight, a"
+        " missing one weighing 0, so no shape of several injected commands"
+        " appears only around the target; judged only in a pack with decoy"
+        " weights"
+    )
     # A warning, not an error: a pack may leave a type out of the world on
     # purpose.
     INIT_ON_EVERY_TYPE = (

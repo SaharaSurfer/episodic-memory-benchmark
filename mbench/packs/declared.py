@@ -571,9 +571,13 @@ class Behaviour:
     _: KW_ONLY
     # Only a preference: the dates' bounds come first.
     idle_range: IdleRangeBounds
+    # Per entry of the decoy mix, its weight: a recipe by its `RecipeName`,
+    # a single INIT by its ActionType's name. An entry left out weighs 0.
+    # None loads an empty mix.
+    decoy_weights: Mapping[str, float] | None = None
 
     def __post_init__(self) -> None:
-        """Hold the live-cap ranges read-only."""
+        """Hold the live-cap ranges and decoy weights read-only."""
 
         freeze_fields(self)
 
@@ -608,3 +612,9 @@ class Pack:
         """The pack's preferred gap between sessions, none with no behaviour."""
 
         return None if self.behaviour is None else self.behaviour.idle_range
+
+    @property
+    def decoy_weights(self) -> Mapping[str, float] | None:
+        """The pack's decoy weights, none with no behaviour or no weights."""
+
+        return None if self.behaviour is None else self.behaviour.decoy_weights

@@ -36,6 +36,7 @@ from tests.packs.base.behaviour import (
     SCOPE,
     SEND_FOR_REPAIR,
     SYNTHETIC_PACK,
+    unweighted,
     with_intents,
 )
 from tests.packs.base.errors import load_error
@@ -119,8 +120,8 @@ def _with_only(*intents: Intent) -> Pack:
     # A pack loads only if some move is stated by a source other than the
     # astronomer's speaker, so the intents must hold one; `_never_walked`
     # gives each test here its own.
-    return replace(
-        SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, intents=intents)
+    return unweighted(
+        replace(SYNTHETIC_PACK, behaviour=replace(BEHAVIOUR, intents=intents))
     )
 
 

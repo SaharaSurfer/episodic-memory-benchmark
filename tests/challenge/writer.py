@@ -49,6 +49,7 @@ from tests.packs.base.behaviour import (
     RETIRE_LIVE,
     SCOPE,
     SYNTHETIC_PACK,
+    unweighted,
     with_intents,
 )
 from tests.packs.base.pack import (
@@ -406,8 +407,8 @@ def _camera_models_copied(pack: Pack) -> Pack:
 # As `NAMED_CAMERA_MAGNIFICATION_ASKED`, its cameras named by models with
 # lookalikes, so a lure of a named camera is a new one on a new telescope.
 # Write it naming each camera's model.
-NEAR_NAMED_CAMERAS = asking_only(
-    _cameras_named(SYNTHETIC_PACK, (P1, P2, R1, Z9)), MAGNIFICATION
+NEAR_NAMED_CAMERAS = unweighted(
+    asking_only(_cameras_named(SYNTHETIC_PACK, (P1, P2, R1, Z9)), MAGNIFICATION)
 )
 NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED = load(NEAR_NAMED_CAMERAS)
 # As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but each camera copies its
@@ -996,15 +997,21 @@ def _installed_only_by(intent: Intent, *disabled: RecipeBinding) -> LoadedPack:
         lookalikes, behaviour=replace(behaviour, intents=(*kept, intent))
     )
 
-    return load_disabling(asking_only(pack, MAGNIFICATION), *disabled)
+    return load_disabling(
+        unweighted(asking_only(pack, MAGNIFICATION)), *disabled
+    )
 
 
 # As `LOOKALIKE_MAGNIFICATION_ASKED`, but no install forces a step after it:
 # a lure is injected alone.
 UNTAILED_LOOKALIKE_PACK = load_disabling(
-    asking_only(
-        _without_intents(_near_mounts(CONTESTABLE), INSTALL_AND_ATTACH.name),
-        MAGNIFICATION,
+    unweighted(
+        asking_only(
+            _without_intents(
+                _near_mounts(CONTESTABLE), INSTALL_AND_ATTACH.name
+            ),
+            MAGNIFICATION,
+        )
     ),
     TELESCOPE_WITH_FRESH_CAMERA,
 )
@@ -1044,8 +1051,12 @@ WIDE_LOOKALIKE_CAMERA_MODEL_ASKED = load(
 # As `LOOKALIKE_CAMERA_MODEL_ASKED`, but no install forces a camera, so no
 # arc makes a telescope and then a camera on it.
 UNTAILED_CAMERA_MODEL_ASKED = load_disabling(
-    _camera_models_asked(
-        _without_intents(_near_mounts(SYNTHETIC_PACK), INSTALL_AND_ATTACH.name)
+    unweighted(
+        _camera_models_asked(
+            _without_intents(
+                _near_mounts(SYNTHETIC_PACK), INSTALL_AND_ATTACH.name
+            )
+        )
     ),
     TELESCOPE_WITH_FRESH_CAMERA,
 )

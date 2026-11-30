@@ -10,3 +10,7 @@ class RecipeName(StrEnum):
     LURE_FAR_HOLDER = auto()
     LURE_FRESH_HOLDER = auto()
     LURE_UPDATE = auto()
+
+
+# The recipes injecting more than one command, each mirroring its own step.
+MULTI_STEP = frozenset({RecipeName.LURE_FRESH_HOLDER})
