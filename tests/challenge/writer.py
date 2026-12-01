@@ -88,8 +88,12 @@ from tests.packs.base.samplers import (
     with_step_sampler,
 )
 from tests.packs.base.shapes import (
+    CAMERA_LURE,
+    CAMERA_ON_FAR_CAMERA,
     CAMERA_ON_FAR_TELESCOPE,
+    CAMERA_ON_FRESH_CAMERA,
     CAMERA_ON_FRESH_TELESCOPE,
+    CAMERA_WITH_FRESH_CAMERA,
     TELESCOPE_LURE,
     TELESCOPE_WITH_FRESH_CAMERA,
     load_disabling,
@@ -120,8 +124,10 @@ from tests.packs.base.values import (
     THIRD_REFLEX,
     Z9,
     CameraModel,
+    Condition,
     FarMountCode,
     FocalLength,
+    Magnification,
     MountCode,
     NearCameraModel,
     NearMountCode,
@@ -382,6 +388,36 @@ NAMED_CAMERA_MAGNIFICATION_ASKED = load(
 )
 
 
+def _cameras_stated(pack: Pack) -> Pack:
+    """The pack whose camera holds an asked condition, observing from attach."""
+
+    def stated(block: TypeBlock) -> TypeBlock:
+        (attach,) = block.inits
+        condition = Rel(Condition, askable=True)
+
+        return replace(
+            block,
+            relations={**block.relations, CONDITION: condition},
+            status=CONDITION,
+            inits=(replace(attach, entry=OBSERVING),),
+        )
+
+    wording = replace(
+        pack.wording,
+        noun_phrases={
+            **pack.wording.noun_phrases,
+            (CAMERA, CONDITION): "the condition of {holder}",
+        },
+    )
+
+    return replace(_camera_changed(pack, stated), wording=wording)
+
+
+# A camera has a condition a question may ask, so an attach's filter, which
+# reads whether a live camera is on the telescope, reads the camera's.
+STATED_CAMERA_PACK = load(_cameras_stated(PLAIN_PACK))
+
+
 # The model a telescope is fitted for, which a camera mounted on it copies.
 FITTED_MODEL = "fittedModel"
 
@@ -432,6 +468,52 @@ NEAR_NAMED_CAMERAS = unweighted(
     asking_only(_cameras_named(PLAIN_PACK, (P1, P2, R1, Z9)), MAGNIFICATION)
 )
 NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED = load(NEAR_NAMED_CAMERAS)
+
+
+def _cameras_stacked(pack: Pack) -> Pack:
+    """The pack whose camera holds a magnification and mounts on a camera."""
+
+    def stacked(block: TypeBlock) -> TypeBlock:
+        (attach,) = block.inits
+        # A camera has no lens kind for one mounted on it to copy.
+        provenance = {
+            **attach.provenance,
+            OPTICS: Sampled(),
+            MAGNIFICATION: Sampled(),
+        }
+
+        return replace(
+            block,
+            relations={**block.relations, MAGNIFICATION: Rel(Magnification)},
+            links={MOUNTED_ON: frozenset({TELESCOPE, CAMERA})},
+            inits=(replace(attach, provenance=provenance),),
+        )
+
+    return with_init_sampler(
+        ATTACH_CAMERA,
+        OPTICS,
+        Choice((REFRACTOR,)),
+        with_init_sampler(
+            ATTACH_CAMERA,
+            MAGNIFICATION,
+            Choice((LOW, HIGH)),
+            _camera_changed(pack, stacked),
+        ),
+    )
+
+
+# As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but a camera may be mounted on
+# another, which holds a magnification too: a camera's path may end on
+# either type. A camera has a condition, which the attach's gate reads of
+# what it is mounted on. Write each camera naming its magnification.
+STACKED_CAMERA_PACK = load_disabling(
+    _cameras_stacked(_cameras_stated(NEAR_NAMED_CAMERAS)),
+    CAMERA_LURE,
+    CAMERA_ON_FAR_CAMERA,
+    CAMERA_ON_FRESH_CAMERA,
+    CAMERA_WITH_FRESH_CAMERA,
+)
+
 # As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but each camera copies its
 # model from its telescope, so no new camera's is an edit of another's.
 # Write it installing each telescope fitted for its camera's model.
@@ -693,14 +775,27 @@ class Writer:
         model: ValueClass | None = PINHOLE,
         # The role filter the command names for the telescope, if any.
         scope_filter: str | None = None,
+        # Under `STACKED_CAMERA_PACK`, the camera's own magnification.
+        magnification: ValueClass | None = None,
     ) -> NodeId:
         """Mount a camera, a pinhole by default, on the telescope; its id."""
+
+        action = self._pack.action_types[ATTACH_CAMERA]
+        assert isinstance(action, InitAction)
 
         command = InitCommand(
             session,
             ASTRONOMER.name,
             ATTACH_CAMERA,
-            writes={} if model is None else {MODEL: model},
+            writes={
+                **action.fixes,
+                **({} if model is None else {MODEL: model}),
+                **(
+                    {}
+                    if magnification is None
+                    else {MAGNIFICATION: magnification}
+                ),
+            },
             links={MOUNTED_ON: scope},
             filters={} if scope_filter is None else {MOUNTED_ON: scope_filter},
         )

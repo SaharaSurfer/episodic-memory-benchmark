@@ -21,6 +21,7 @@ dev = [
     "mutmut (>=3.8.1,<4.0.0)",
     "faker (==40.63.0)",
     "pytest-xdist (>=3.8.0,<4.0.0)",
+    "pytest-timeout (>=2.4.0,<3.0.0)",
 ]
 
 [tool.poetry]
@@ -74,6 +75,11 @@ source_paths = ["mbench/"]
 only_mutate = [
     "mbench/core/legality/*",
     "mbench/core/folds/*",
+    # Challenge accounting: the slot counts, the filter rows and the
+    # evaluation key.
+    "mbench/challenge/spec.py",
+    "mbench/challenge/_targets.py",
+    "mbench/challenge/_key.py",
 ]
 pytest_add_cli_args = [
     "--hypothesis-profile=mutation",
@@ -82,7 +88,15 @@ pytest_add_cli_args = [
     # Whole batches generated end to end: slow, and they test no more of
     # legality or the folds than the tests that are kept.
     "--deselect=tests/test_main.py",
+    # Built challenges over every swept cell: minutes of CPU a mutant, so
+    # the accounting's mutants are killed by hand-built cases instead.
+    "--deselect=tests/challenge/test_properties.py",
+    # A mutant that loops forever fails its first test here, where mutmut's
+    # own limit scales with every test it reaches: most of an hour. The
+    # slowest test kept takes under 30 seconds.
+    "--timeout=120",
 ]
-# The committed config, which tests of it read from the copied tree.
-also_copy = ["benchmark.toml"]
+# The committed config, which tests of it read from the copied tree, and
+# the viewer, which its tests import.
+also_copy = ["benchmark.toml", "tools/"]
 use_git_change_detection = false

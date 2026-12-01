@@ -552,15 +552,12 @@ def kept(
     return tuple(passed)
 
 
-def base_touches(
-    base: Log, pair: Pair
-) -> tuple[SlotPoint | None, tuple[SlotPoint, ...]]:
-    """Where the base last writes the pair, and where it READs it."""
+def base_reads(base: Log, pair: Pair) -> tuple[SlotPoint, ...]:
+    """The point just after each base READ disclosing the pair, in order."""
 
-    # Each the point just after; the write's None for a pair never written.
-    read = _reads(base).get(pair, _PairReads((), 0))
+    read = _reads(base).get(pair)
 
-    return last_writes(base).get(pair), read.points
+    return () if read is None else read.points
 
 
 def last_writes(base: Log) -> Mapping[Pair, SlotPoint]:

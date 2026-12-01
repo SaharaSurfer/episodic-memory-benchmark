@@ -1,34 +1,58 @@
+import pytest
+
 from mbench.challenge.construction import (
     Candidate,
     SlotPoint,
     candidates,
 )
 from mbench.core.folds.graph import fold_trace
+from mbench.core.records.commands import ReadCommand
 from mbench.core.records.ids import NodeId
+from mbench.core.records.log import AcceptedCommand, Log, SessionRow
+from mbench.packs.spec import LoadedPack
 from tests.challenge.building import backbone_lookalike
 from tests.challenge.writer import (
+    CONDITION_CONTESTABLE,
+    CONTESTABLE_SERIAL_PACK,
     LOOKALIKE_MAGNIFICATION_ASKED,
     LOOKALIKE_PACK,
     PACK,
+    SERIAL,
     Writer,
 )
+from tests.packs.base.behaviour import LOGBOOK
 from tests.packs.base.pack import (
     CONDITION,
     MAGNIFICATION,
     MIRROR_SIZE,
+    OBSERVATORY,
+    OPTICS,
     TELESCOPE,
 )
-from tests.packs.base.values import A1, A2, B1, C9, EXTREME, HIGH, LOW, SOUTH
+from tests.packs.base.values import (
+    A1,
+    A2,
+    B1,
+    C9,
+    EXTREME,
+    HIGH,
+    LOW,
+    SERIALS,
+    SOUTH,
+    Serial,
+)
 
 
 def _enumerated(writer: Writer) -> tuple[Candidate, ...]:
     """The candidates enumerated on the writer's log, in their order."""
 
-    pack = writer.pack
+    return _enumerated_on(writer.log, writer.pack)
 
-    return candidates(
-        writer.log, fold_trace(writer.log.records, pack), pack, hops=0
-    )
+
+def _enumerated_on(log: Log, pack: LoadedPack) -> tuple[Candidate, ...]:
+    """The candidates enumerated on the log under the pack, in their order."""
+
+    return candidates(log, fold_trace(log.records, pack), pack, hops=0)
 
 
 def _listed(writer: Writer) -> dict[tuple[NodeId, str], Candidate]:
@@ -274,3 +298,76 @@ def test_a_pair_is_contested_to_no_value_its_lures_hold() -> None:
     # A magnification takes one of three values; low is the pair's own and
     # high its lure's, which leaves one where a conflict needs two.
     assert candidate.holder.contest_values == 1
+
+
+def test_a_command_with_no_record_leaves_every_candidate_as_it_was() -> None:
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.read(scope, 2)
+    # Last, a write of the magnification alone: the telescope's last touch,
+    # which its condition's room reads, comes after its last READ.
+    writer.refocus(scope, 3, HIGH)
+    # A command accepted with no record, just after the install: it
+    # writes, touches and READs nothing.
+    silent = AcceptedCommand(
+        ReadCommand(1, OBSERVATORY.name, LOGBOOK, scope), ()
+    )
+    log = writer.log
+    install, *rest = log.accepted
+
+    with_silent = Log((install, silent, *rest), log.sessions)
+
+    assert _enumerated_on(with_silent, PACK) == _enumerated_on(log, PACK)
+
+
+def test_a_session_holding_no_record_is_one_the_holder_starts_live() -> None:
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.read(scope, 2)
+    # Scenario generation gives the log a row for every session, so the
+    # last may hold no record.
+    log = writer.log
+    longer = Log(log.accepted, {**log.sessions, 3: SessionRow(3)})
+
+    (candidate,) = (
+        candidate
+        for candidate in _enumerated_on(longer, PACK)
+        if candidate.holder.relation == MAGNIFICATION
+    )
+
+    assert candidate.holder.room.live_sessions == (2, 3)
+
+
+def test_a_type_no_question_names_has_no_legal_near_edit() -> None:
+    writer = Writer()
+    camera = writer.attach(writer.install(1), 2)
+
+    candidate = _listed(writer)[camera, OPTICS]
+
+    assert candidate.legal_near_edit is False
+
+
+@pytest.mark.parametrize(
+    ("pack", "serial", "relation", "count"),
+    [
+        # No step sampler moves a mirror size, so it has no value to go to.
+        pytest.param(PACK, None, MIRROR_SIZE, 0, id="no step sampler"),
+        # Four serials are left, but a conflict takes two: the count stops.
+        pytest.param(
+            CONTESTABLE_SERIAL_PACK, SERIALS[0], SERIAL, 2, id="values left"
+        ),
+        # From observing, the observatory may send it for repair or retire it.
+        pytest.param(
+            CONDITION_CONTESTABLE, None, CONDITION, 2, id="status moves"
+        ),
+    ],
+)
+def test_a_pair_counts_up_to_two_values_to_contest_to(
+    pack: LoadedPack, serial: Serial | None, relation: str, count: int
+) -> None:
+    writer = Writer(pack)
+    scope = writer.install(1, serial=serial)
+
+    candidate = _listed(writer)[scope, relation]
+
+    assert candidate.holder.contest_values == count

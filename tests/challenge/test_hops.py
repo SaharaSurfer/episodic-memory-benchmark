@@ -33,6 +33,8 @@ from tests.challenge.writer import (
     NAMED_CAMERA_MAGNIFICATION_ASKED,
     NAMED_CAMERA_PACK,
     PACK,
+    STACKED_CAMERA_PACK,
+    STATED_CAMERA_PACK,
     THIRD_MODEL_CAMERA_MODEL_ASKED,
     Writer,
 )
@@ -55,9 +57,13 @@ from tests.packs.base.values import (
     NAMED_REFLEX,
     NORTH,
     OBSERVING,
+    P1,
+    P2,
     PINHOLE,
+    R1,
     REFLEX,
     REFRACTOR,
+    SOUTH,
     THIRD_PINHOLE,
     THIRD_RANGEFINDER,
     THIRD_REFLEX,
@@ -353,3 +359,68 @@ def test_gate_fixed_refuses_nothing_and_is_counted_at_zero(
 
     assert report.refusals[FilterReason.GATE_FIXED] == 0
     assert set(report.refusals) == set(FilterReason)
+
+
+def test_a_filter_named_after_another_command_is_still_read() -> None:
+    writer = Writer(NAMED_CAMERA_PACK)
+    scope = writer.install(1)
+    # A command naming no filter comes between the install and the attach.
+    writer.read(scope, 2)
+    camera = writer.attach(
+        scope, 2, model=NAMED_PINHOLE, scope_filter=SCOPE_FILTER
+    )
+    graph = fold_trace(writer.log.records, NAMED_CAMERA_PACK)
+
+    reads = {
+        candidate.holder.relation: candidate.hop_filter_reads
+        for candidate in candidates(writer.log, graph, NAMED_CAMERA_PACK, 1)
+        if candidate.named == camera
+    }
+
+    assert reads[CONDITION] is True
+
+
+def test_a_backward_hop_reads_the_filter_its_holder_named() -> None:
+    writer = Writer(STATED_CAMERA_PACK)
+    scope = writer.install(1)
+    camera = writer.attach(scope, 2, scope_filter=SCOPE_FILTER)
+    graph = fold_trace(writer.log.records, STATED_CAMERA_PACK)
+
+    reads = {
+        (candidate.holder.entity, candidate.holder.relation): (
+            candidate.hop_filter_reads
+        )
+        for candidate in candidates(writer.log, graph, STATED_CAMERA_PACK, 1)
+        if candidate.named == scope
+    }
+
+    # Back from the telescope to its camera, which wrote the link and named
+    # the filter: in use, with no live camera on it. That reads the
+    # camera's condition, and none of its other relations.
+    assert reads[camera, CONDITION] is True
+    assert reads[camera, OPTICS] is False
+
+
+def test_a_lookalike_whose_hop_lands_on_another_type_is_no_lure() -> None:
+    writer = Writer(STACKED_CAMERA_PACK)
+    scope = writer.install(1, NORTH, magnification=LOW)
+    south = writer.install(1, SOUTH, magnification=LOW)
+    named = writer.attach(scope, 2, model=P1)
+    # A near camera is mounted on a camera, not a telescope, which holds a
+    # magnification of its own that the held pair never did.
+    carrier = writer.attach(south, 2, model=R1, magnification=HIGH)
+    near = writer.attach(carrier, 3, model=P2)
+    graph = fold_trace(writer.log.records, STACKED_CAMERA_PACK)
+
+    (candidate,) = (
+        candidate
+        for candidate in candidates(writer.log, graph, STACKED_CAMERA_PACK, 1)
+        if candidate.named == named
+        and candidate.holder.relation == MAGNIFICATION
+    )
+
+    # Its path reaches a camera, where the question asks a telescope's.
+    assert candidate.holder.entity == scope
+    assert near in {lookalike.entity for lookalike in candidate.lookalikes}
+    assert all(not lookalike.lure for lookalike in candidate.lookalikes)
+    assert candidate.lure_values == frozenset()

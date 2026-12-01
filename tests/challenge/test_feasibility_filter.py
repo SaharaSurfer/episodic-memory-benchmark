@@ -288,6 +288,13 @@ def test_a_conflict_with_two_values_and_a_session_left_is_kept() -> None:
     assert _refusal(candidate, _cell(1, Status.CONFLICTING)) is None
 
 
+def test_a_conflict_on_a_pair_meeting_the_cell_needs_one_session() -> None:
+    # No top-up comes first, so the one live session is the conflict's.
+    candidate = _candidate(LOW, HIGH, live_sessions=1)
+
+    assert _refusal(candidate, _cell(2, Status.CONFLICTING)) is None
+
+
 def test_a_conflict_with_no_untouched_live_session_has_no_room() -> None:
     # A READ of the pair in the last live session, sessions 2 to 4.
     candidate = _candidate(LOW, reads=(SlotPoint(4, 3),))

@@ -20,13 +20,16 @@ from tests.challenge.building import (
     HOP_LURE_TOP_UP,
     NO_LURE_UPDATES,
     ONE_LURE,
+    TWO_VERSIONS,
     HopLureTopUp,
     built,
 )
 from tests.challenge.writer import (
+    CONTESTABLE_SERIAL_PACK,
     LOOKALIKE_MAGNIFICATION_ASKED,
     WIDE_LOOKALIKE_PACK,
     Writer,
+    serial_left_to_contest,
 )
 from tests.packs.base.values import (
     A1,
@@ -35,7 +38,11 @@ from tests.packs.base.values import (
     HIGH,
     LOW,
     WIDE_A1,
+    WIDE_A2,
     WIDE_B1,
+    WIDE_B2,
+    WIDE_D8,
+    WIDE_D9,
 )
 
 
@@ -219,12 +226,15 @@ def test_a_dated_key_holds_the_cue_form_and_its_fallbacks() -> None:
 def test_under_absent_the_source_lure_is_scored_as_a_lure() -> None:
     writer = Writer(WIDE_LOOKALIKE_PACK)
     first = writer.install(1, WIDE_A1, magnification=LOW)
+    writer.refocus(first, 2, EXTREME)
     second = writer.install(2, WIDE_B1, magnification=HIGH)
     values: dict[NodeId, tuple[ValueClass, ...]] = {
-        first: (LOW,),
+        first: (LOW, EXTREME),
         second: (HIGH,),
     }
-    absent = replace(ONE_LURE, status=Status.ABSENT)
+    sessions = {first: (1, 2), second: (2,)}
+    # Two versions, which only the first telescope holds.
+    absent = replace(ONE_LURE, versions=2, status=Status.ABSENT)
 
     for seed in FEW_SEEDS:
         challenge = built(
@@ -241,11 +251,82 @@ def test_under_absent_the_source_lure_is_scored_as_a_lure() -> None:
             source: values[source],
         }
         assert key.appearances == {
-            lure.entity: (1 if lure.entity == first else 2,),
-            source: (1 if source == first else 2,),
+            lure.entity: sessions[lure.entity],
+            source: sessions[source],
         }
-        # The named entity doesn't exist, so it has no versions to give.
+        # The named entity doesn't exist, so it has no versions to give,
+        # though the source lure held two.
         assert key.named is None
         assert key.other_versions == ()
         assert key.status is Status.ABSENT
         assert key.covariates.coincidences is None
+
+
+def test_a_lookalike_appears_where_a_link_to_it_was_made() -> None:
+    writer = Writer(LOOKALIKE_MAGNIFICATION_ASKED)
+    first = writer.install(1, A1, magnification=LOW)
+    second = writer.install(2, A2, magnification=HIGH)
+    # A camera mounted on the second names it, though nothing of its own.
+    writer.attach(second, 3)
+    sessions = {first: (1,), second: (2, 3)}
+
+    for seed in FEW_SEEDS:
+        challenge = built(
+            writer.log,
+            ONE_LURE,
+            pack=LOOKALIKE_MAGNIFICATION_ASKED,
+            task_seed=seed,
+            config=NO_LURE_UPDATES,
+        )
+        key = challenge.evaluation_key
+
+        # Each telescope is the other's lure.
+        (lure,) = key.lookalikes
+        assert key.appearances[lure.entity] == sessions[lure.entity]
+
+
+def test_other_holders_are_listed_by_creation() -> None:
+    writer = Writer(WIDE_LOOKALIKE_PACK)
+    # D8 and D9 look alike only each other, so either is the other's lure.
+    writer.install(1, WIDE_D8, magnification=LOW)
+    writer.install(1, WIDE_D9, magnification=HIGH)
+    # Created a session apart, so their ids, drawn at random, don't order
+    # them.
+    far = [
+        writer.install(session, mount, magnification=EXTREME)
+        for session, mount in enumerate(
+            (WIDE_A1, WIDE_A2, WIDE_B1, WIDE_B2), start=2
+        )
+    ]
+    assert sorted(far) != far
+
+    for seed in FEW_SEEDS:
+        challenge = built(
+            writer.log,
+            ONE_LURE,
+            pack=WIDE_LOOKALIKE_PACK,
+            task_seed=seed,
+            config=NO_LURE_UPDATES,
+        )
+        holders = [
+            holder.entity
+            for holder in challenge.evaluation_key.other_holders
+            if holder.entity in far
+        ]
+
+        # Enough far telescopes stay other holders for an order to check.
+        assert len(holders) >= 2
+        assert holders == [entity for entity in far if entity in holders]
+
+
+def test_a_conflict_is_asked_as_the_version_after_the_cells() -> None:
+    base, _ = serial_left_to_contest()
+    # One version topped up to two, then the conflict.
+    cell = replace(TWO_VERSIONS, status=Status.CONFLICTING)
+
+    for seed in FEW_SEEDS:
+        challenge = built(
+            base, cell, pack=CONTESTABLE_SERIAL_PACK, task_seed=seed
+        )
+
+        assert challenge.evaluation_key.version_asked == 3

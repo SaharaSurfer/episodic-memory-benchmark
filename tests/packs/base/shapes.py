@@ -35,6 +35,26 @@ CAMERA_ON_FRESH_TELESCOPE: RecipeBinding = (
     RecipeName.LURE_FRESH_HOLDER,
     _CAMERA_ON_TELESCOPE,
 )
+# A camera's lure, its path ending on the lure itself.
+CAMERA_LURE: RecipeBinding = (RecipeName.LURE, BindingType(CAMERA))
+# Where a camera may be mounted on a camera: a camera's lure mounted on a
+# camera the backbone made, or on a new one, and a camera's lure with a new
+# camera mounted on it.
+_CAMERA_ON_CAMERA = BindingType(
+    CAMERA, HopType(MOUNTED_ON, Direction.FORWARD, CAMERA)
+)
+CAMERA_ON_FAR_CAMERA: RecipeBinding = (
+    RecipeName.LURE_FAR_HOLDER,
+    _CAMERA_ON_CAMERA,
+)
+CAMERA_ON_FRESH_CAMERA: RecipeBinding = (
+    RecipeName.LURE_FRESH_HOLDER,
+    _CAMERA_ON_CAMERA,
+)
+CAMERA_WITH_FRESH_CAMERA: RecipeBinding = (
+    RecipeName.LURE_FRESH_HOLDER,
+    BindingType(CAMERA, HopType(MOUNTED_ON, Direction.BACKWARD, CAMERA)),
+)
 
 
 def shape_failure(pair: RecipeBinding) -> Failure:

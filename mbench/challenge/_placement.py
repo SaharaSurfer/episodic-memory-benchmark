@@ -22,7 +22,7 @@ from mbench.challenge._recipes import (
 )
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import LureUpdateFailure
-from mbench.challenge._targets import Candidate, base_touches
+from mbench.challenge._targets import Candidate, base_reads
 from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
 from mbench.core.records.ids import NodeId
@@ -241,7 +241,7 @@ def _lure_pair(
     # A fresh end's INIT writes the pair, so some injection does; a far
     # holder's, the backbone did, which may READ it too.
     last = trial.last_write(pair)
-    _, reads = base_touches(base, pair)
+    reads = base_reads(base, pair)
     # Sessions are numbered from 1, so the highest is the scenario's length.
     sessions = max(base.sessions, default=0)
 
