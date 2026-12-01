@@ -185,6 +185,9 @@ def test_the_challenge_command_builds_one_cell_per_status_by_default(
     ]
     at = [out.index(block) for block in blocks]
     assert at == sorted(at)
+    # The lines themselves are the report's tests'; here, that each block
+    # runs to the last of them.
+    assert out.count("\n  decoy conflict steps: ") == len(blocks)
 
 
 def test_options_choose_the_cells_the_tasks_and_the_seed(
