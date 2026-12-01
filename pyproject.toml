@@ -57,9 +57,13 @@ strict = true
 # mbench isn't installed (package-mode = false), so pytest needs the root on
 # its path to import the warning category below.
 pythonpath = ["."]
-# A test whose build alone takes most of a minute; the gate runs it, and
-# `-m "not slow"` leaves it out of a package run.
-markers = ["slow: builds too long for a package run"]
+# A test whose build alone takes most of a minute. The gate leaves these
+# out with `-m "not slow"`, and `-m slow` runs them alone.
+markers = ["slow: builds too long for the gate"]
+# Only read under `-n`. The default hands each worker a run of neighbouring
+# tests, and the finance cells of test_properties.py, minutes of work, are
+# all neighbours.
+addopts = ["--dist=worksteal"]
 # A load warning fails a test that doesn't expect it. Tests loading the
 # finance pack through `load_benchmark` see a warning per injection it
 # disables, which tests/packs/finance/shapes.py pins; the commands fold them

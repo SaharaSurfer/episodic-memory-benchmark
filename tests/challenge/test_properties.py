@@ -1374,7 +1374,7 @@ def backbone_for(finance: LoadedPack) -> Callable[[ScenarioKey, int], Log]:
 
 # One test per cell, so a worker builds each of its keys once: the floor and
 # the properties read the same builds. The larger levels are `slow`, which
-# `-m "not slow"` leaves to the gate.
+# the gate leaves out and `-m slow` runs alone.
 @pytest.mark.parametrize(
     "cell",
     [
