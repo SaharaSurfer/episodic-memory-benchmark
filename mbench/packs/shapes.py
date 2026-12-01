@@ -148,6 +148,21 @@ def arcs(
     raise ValueError(f"{recipe} has no shape judged against the intents")
 
 
+def end_makers(pack: LoadedPack, arc: Arc) -> tuple[LoadedInitStep, ...]:
+    """Each INIT step of the arc's intent making its end, in any alternative."""
+
+    # None for a far holder's arc: its end exists before the lure.
+    intent = pack.intents[arc.mirrored.intent]
+
+    return tuple(
+        step
+        for top in intent.steps
+        for run in _branches(top)
+        for step in run
+        if isinstance(step, LoadedInitStep) and step.creates == arc.end
+    )
+
+
 def carriable(
     intent: LoadedIntent, bound: frozenset[str] = frozenset()
 ) -> bool:

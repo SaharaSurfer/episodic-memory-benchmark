@@ -56,6 +56,9 @@ strict = true
 # mbench isn't installed (package-mode = false), so pytest needs the root on
 # its path to import the warning category below.
 pythonpath = ["."]
+# A test whose build alone takes most of a minute; the gate runs it, and
+# `-m "not slow"` leaves it out of a package run.
+markers = ["slow: builds too long for a package run"]
 # A load warning fails a test that doesn't expect it. The CLI's own loads
 # of the finance pack warn of the recipes it disables, which
 # tests/packs/finance/shapes.py pins. A filter pytest can't apply fails the

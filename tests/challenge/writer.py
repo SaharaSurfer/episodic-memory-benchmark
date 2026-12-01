@@ -1070,6 +1070,20 @@ INSTALLED_AT_LOW = load(
         MAGNIFICATION,
     )
 )
+# As `INSTALLED_AT_LOW`, but every telescope's magnification is drawn,
+# from low alone: no INIT makes a lure of a telescope at low, though the
+# pack fixes nothing that says so.
+DRAWN_AT_LOW = load(
+    asking_only(
+        with_init_sampler(
+            INSTALL_TELESCOPE,
+            MAGNIFICATION,
+            Choice((LOW,)),
+            _near_mounts(CONTESTABLE),
+        ),
+        MAGNIFICATION,
+    )
+)
 
 
 def _without_intents(pack: Pack, *names: str) -> Pack:

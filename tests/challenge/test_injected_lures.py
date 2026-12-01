@@ -8,6 +8,7 @@ from mbench.challenge.construction import (
     LookalikeOrigin,
     NearEditFailure,
     NoCandidateLeft,
+    PlacementRefusal,
     RecipeName,
     SlotKind,
     construct_challenge,
@@ -34,6 +35,7 @@ from tests.challenge.building import (
     near_edits,
 )
 from tests.challenge.writer import (
+    DRAWN_AT_LOW,
     INSTALLED_AT_A1,
     INSTALLED_AT_LOW,
     INSTALLED_BY_ANOTHERS_REPAIR,
@@ -322,7 +324,23 @@ def test_an_edit_the_init_fixes_back_to_the_anchor_is_not_near() -> None:
 
 
 def test_an_edit_no_point_takes_is_replaced_until_the_last() -> None:
-    # Every install fixes low, the value the pair holds, so no INIT is a lure.
+    # Every install draws low, the value the pair holds, so no INIT is a
+    # lure; only a try at a point finds it.
+    base, _ = no_lookalike_backbone(DRAWN_AT_LOW)
+
+    outcome = construct_challenge(base, DRAWN_AT_LOW, NO_RESTARTS, ONE_LURE, 0)
+
+    assert isinstance(outcome, NoCandidateLeft)
+    # A1 has two near edits, each tried once.
+    assert (
+        failed_edits(outcome)
+        == [(NearEditFailure.UNPLACED, Outcome.FAILED)] * 2
+    )
+
+
+def test_a_lure_whose_init_fixes_a_held_value_tries_no_edit() -> None:
+    # Every install fixes low, the value the pair holds, so no INIT is a
+    # lure at any point: the pack says so before any is tried.
     base, _ = no_lookalike_backbone(INSTALLED_AT_LOW)
 
     outcome = construct_challenge(
@@ -330,10 +348,10 @@ def test_an_edit_no_point_takes_is_replaced_until_the_last() -> None:
     )
 
     assert isinstance(outcome, NoCandidateLeft)
-    # A1 has two near edits, each tried once.
-    assert (
-        failed_edits(outcome)
-        == [(NearEditFailure.UNPLACED, Outcome.FAILED)] * 2
+    assert outcome.report.read_windows
+    assert failed_edits(outcome) == []
+    assert PlacementRefusal.NO_LEGAL_SESSION not in (
+        outcome.report.placement_refusals
     )
 
 

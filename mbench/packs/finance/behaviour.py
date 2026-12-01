@@ -1,3 +1,4 @@
+from mbench.core.recipes import RecipeName
 from mbench.packs.declared import (
     ANY,
     DROP,
@@ -552,6 +553,29 @@ LIVE_CAPS = {
     TRANSACTION: None,
 }
 
+# Per entry of the decoy mix, its weight: every recipe's decoy form and
+# every INIT an intent runs alone, alike.
+DECOY_WEIGHTS = {
+    RecipeName.TOP_UP: 1,
+    RecipeName.LURE: 1,
+    RecipeName.LURE_FAR_HOLDER: 1,
+    # Two INITs, a card account and its card: a shape seen around lures
+    # more often than elsewhere would mark them, so it appears as often
+    # per task as a decoy as it does as a lure. Read off the challenge
+    # report over the grid; recount it when the grid or the slots change.
+    RecipeName.LURE_FRESH_HOLDER: 1,
+    RecipeName.LURE_UPDATE: 1,
+    OPEN_DEPOSIT_ACCOUNT: 1,
+    POST_CARD_TRANSACTION: 1,
+    POST_TRANSACTION: 1,
+    # A debit card issued on request, by `issue_debit_card`.
+    ISSUE_CARD: 1,
+}
+
+# Half the double-disclosure decoy slots draw a decoy conflict, the rest an
+# agreeing double disclosure.
+CONFLICT_WEIGHT = 0.5
+
 # The twenty-two errands, and `ask_about`.
 BEHAVIOUR = Behaviour(
     intents=(
@@ -565,4 +589,6 @@ BEHAVIOUR = Behaviour(
     live_caps=LIVE_CAPS,
     # A client is in touch every day or two at most weeks apart.
     idle_range=(1, 14),
+    decoy_weights=DECOY_WEIGHTS,
+    conflict_weight=CONFLICT_WEIGHT,
 )

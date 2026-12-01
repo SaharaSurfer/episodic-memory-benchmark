@@ -7,13 +7,6 @@ import pytest
 from mbench.core.recipes import RecipeName
 from mbench.packs.checks.rules import Check, Failure, PackLoadWarning
 from mbench.packs.declared import DROP, FORCE, Pack
-from mbench.packs.decoys import entries
-from mbench.packs.finance.world import (
-    ISSUE_CARD,
-    OPEN_DEPOSIT_ACCOUNT,
-    POST_CARD_TRANSACTION,
-    POST_TRANSACTION,
-)
 from mbench.packs.loader import load
 from mbench.packs.spec import SingleInit, Then
 from tests.packs.base.behaviour import (
@@ -36,7 +29,6 @@ from tests.packs.base.pack import (
     REFOCUS_TELESCOPE,
 )
 from tests.packs.base.shapes import TELESCOPE_WITH_FRESH_CAMERA, load_disabling
-from tests.packs.finance.shapes import load_finance
 
 # The synthetic pack with no arc making a telescope and then a camera on
 # it, so the shape check disables the fresh-holder recipe. It keeps the
@@ -223,21 +215,6 @@ def test_an_init_is_a_single_decoy_only_if_some_intent_may_end_on_it(
     )
 
     assert (SingleInit(INSTALL_TELESCOPE) in load(pack).decoy_mix) is single
-
-
-def test_the_finance_pack_derives_its_single_inits() -> None:
-    # The pack has no weights yet, so its mix is empty: read its entries.
-    assert {
-        entry
-        for entry in entries(load_finance())
-        if isinstance(entry, SingleInit)
-    } == {
-        SingleInit(OPEN_DEPOSIT_ACCOUNT),
-        SingleInit(POST_CARD_TRANSACTION),
-        SingleInit(POST_TRANSACTION),
-        # A debit card on request, its activation left to the client.
-        SingleInit(ISSUE_CARD),
-    }
 
 
 @pytest.mark.parametrize(

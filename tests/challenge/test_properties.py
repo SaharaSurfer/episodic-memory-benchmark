@@ -26,7 +26,7 @@ from mbench.challenge.construction import (
 from mbench.challenge.cue import CueForm
 from mbench.challenge.draw import DatedPosition, dated_position
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
-from mbench.config import BenchmarkConfig, Cell
+from mbench.config import BenchmarkConfig, Cell, load_config
 from mbench.core.dates import (
     DateConstraint,
     PlannedStep,
@@ -73,6 +73,7 @@ from mbench.packs.spec import (
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
+from mbench.startup import COMMITTED_CONFIG
 from tests.challenge.building import (
     CONFIG,
     FOUR_VERSIONS,
@@ -126,8 +127,21 @@ from tests.scenario.scripted import SEEDS, UNIFORM_TIERS
 SWEPT: tuple[Cell, ...] = tuple(CONFIG.grid.cells())
 
 
-# The test config's one level, which its tiers split.
+# The finance batch covers the committed grid, every cell of it, built under
+# the committed config. Three keys at the grid's first level, as many as its
+# tiers' cheapest backbones afford; one at each larger level, whose builds
+# take ten times as long.
+COMMITTED = load_config(COMMITTED_CONFIG)
 FINANCE_KEYS = (0, 1, 2)
+# Per cell, the scenario seeds the finance batch builds it on.
+FINANCE_BATCH: dict[Cell, tuple[int, ...]] = {
+    cell: (
+        FINANCE_KEYS
+        if cell.num_sessions == COMMITTED.grid.num_sessions[0]
+        else FINANCE_KEYS[:1]
+    )
+    for cell in COMMITTED.grid.cells()
+}
 
 
 # An entity's anchor: each part's value.
@@ -1270,9 +1284,6 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
 )
 
 
-type Built = tuple[Log, Challenge | NoCandidateLeft]
-
-
 def _built_twice(
     base: Log,
     copy: Log,
@@ -1349,55 +1360,56 @@ def finance() -> LoadedPack:
 
 
 @pytest.fixture(scope="module")
-def finance_batch(finance: LoadedPack) -> Callable[[int, Cell], Built]:
-    """What each cell builds on each finance key, made once for the module."""
+def backbone_for(finance: LoadedPack) -> Callable[[ScenarioKey, int], Log]:
+    """Each finance backbone, generated once for the module's cells."""
 
-    # The sweep and the floor read the same builds, so the floor counts what
-    # the sweep checked; each key's two backbones serve every cell.
-    builds: dict[tuple[int, Cell], Built] = {}
-
+    # Each key's two backbones serve every cell of its level.
     @cache
-    def generated(key: ScenarioKey, copy: int) -> Log:
+    def generate_for(key: ScenarioKey, copy: int) -> Log:
         # The copy only keys the cache: 0 and 1 are generated apart.
-        return generate(key, finance, CONFIG.tiers, Uniform())[0]
+        return generate(key, finance, COMMITTED.tiers, Uniform())[0]
 
-    def build_for(seed: int, cell: Cell) -> Built:
-        key = ScenarioKey(seed, num_sessions=cell.num_sessions)
-
-        if (seed, cell) not in builds:
-            base = generated(key, 0)
-            outcome = _built_twice(
-                base, generated(key, 1), finance, cell.spec, 0
-            )
-            builds[seed, cell] = base, outcome
-
-        return builds[seed, cell]
-
-    return build_for
+    return generate_for
 
 
-@pytest.mark.parametrize("cell", SWEPT, ids=lambda cell: str(cell.spec))
-@pytest.mark.parametrize("seed", FINANCE_KEYS)
-def test_every_property_holds_on_finance_backbones(
+# One test per cell, so a worker builds each of its keys once: the floor and
+# the properties read the same builds. The larger levels are `slow`, which
+# `-m "not slow"` leaves to the gate.
+@pytest.mark.parametrize(
+    "cell",
+    [
+        pytest.param(
+            cell,
+            id=f"{cell.num_sessions} {cell.spec}",
+            marks=(
+                ()
+                if cell.num_sessions == COMMITTED.grid.num_sessions[0]
+                else pytest.mark.slow
+            ),
+        )
+        for cell in FINANCE_BATCH
+    ],
+)
+def test_every_grid_cell_builds_on_finance_and_every_property_holds(
     finance: LoadedPack,
-    finance_batch: Callable[[int, Cell], Built],
-    seed: int,
+    backbone_for: Callable[[ScenarioKey, int], Log],
     cell: Cell,
 ) -> None:
-    base, outcome = finance_batch(seed, cell)
-    if isinstance(outcome, NoCandidateLeft):
-        pytest.skip("no candidate left")
+    built = 0
 
-    _check(base, finance, cell.spec, outcome)
+    for seed in FINANCE_BATCH[cell]:
+        key = ScenarioKey(seed, num_sessions=cell.num_sessions)
+        base = backbone_for(key, 0)
+        outcome = _built_twice(
+            base, backbone_for(key, 1), finance, cell.spec, 0, COMMITTED
+        )
+        # No candidate left is a legitimate outcome, not a failure.
+        if isinstance(outcome, Challenge):
+            _check(base, finance, cell.spec, outcome, COMMITTED)
+            built += 1
 
-
-@pytest.mark.parametrize("cell", SWEPT, ids=lambda cell: str(cell.spec))
-def test_every_swept_cell_builds_at_least_once_on_finance(
-    finance_batch: Callable[[int, Cell], Built], cell: Cell
-) -> None:
-    outcomes = [finance_batch(seed, cell)[1] for seed in FINANCE_KEYS]
-
-    assert any(isinstance(outcome, Challenge) for outcome in outcomes)
+    # The floor: the sweep can't pass by building nothing.
+    assert built > 0
 
 
 def _repaired() -> Log:

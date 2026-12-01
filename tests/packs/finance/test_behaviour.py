@@ -1,10 +1,21 @@
+from mbench.core.recipes import RecipeName
 from mbench.packs.finance.world import (
     CARD_ACCOUNT,
     DEPOSIT_ACCOUNT,
+    ISSUE_CARD,
+    OPEN_DEPOSIT_ACCOUNT,
     PAYMENT_CARD,
+    POST_CARD_TRANSACTION,
+    POST_TRANSACTION,
     SERVICE_CASE,
 )
-from mbench.packs.spec import Framing, IdleRange, LiveCapRange, LoadedPack
+from mbench.packs.spec import (
+    Framing,
+    IdleRange,
+    LiveCapRange,
+    LoadedPack,
+    SingleInit,
+)
 from tests.packs.finance.helpers import BANK, CLIENT, CUSTOMER, LETTER, OPERATOR
 
 # The twenty-two errands, and `ask_about`.
@@ -142,3 +153,25 @@ def test_sessions_are_preferred_one_to_fourteen_days_apart(
     loaded: LoadedPack,
 ) -> None:
     assert loaded.idle_range == IdleRange(1, 14)
+
+
+def test_every_decoy_entry_weighs_one_and_half_the_doubles_conflict(
+    loaded: LoadedPack,
+) -> None:
+    # Every recipe the shape check leaves enabled somewhere weighs 1, as
+    # does each INIT an intent runs alone; half the double-disclosure decoy
+    # slots draw a conflict, the rest agree.
+    assert loaded.decoy_mix == {
+        RecipeName.TOP_UP: 1,
+        RecipeName.LURE: 1,
+        RecipeName.LURE_FAR_HOLDER: 1,
+        RecipeName.LURE_FRESH_HOLDER: 1,
+        RecipeName.LURE_UPDATE: 1,
+        SingleInit(OPEN_DEPOSIT_ACCOUNT): 1,
+        SingleInit(POST_CARD_TRANSACTION): 1,
+        SingleInit(POST_TRANSACTION): 1,
+        # A debit card on request, its activation left to the client.
+        SingleInit(ISSUE_CARD): 1,
+        RecipeName.CONFLICT: 0.5,
+        RecipeName.AGREEING_DECOY: 0.5,
+    }

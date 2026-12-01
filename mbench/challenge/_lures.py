@@ -59,8 +59,8 @@ from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
 from mbench.core.regeneration_log import Level
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.shapes import Arc, arcs
-from mbench.packs.spec import InitAction, LoadedPack
+from mbench.packs.shapes import Arc, arcs, end_makers
+from mbench.packs.spec import InitAction, LoadedInitStep, LoadedPack
 
 
 @dataclass(frozen=True)
@@ -202,6 +202,11 @@ def _placed_on_near_edits(
     if made_with_end not in pack.enabled_recipes:
         return None
     mirrorable = arcs(pack, *made_with_end)
+    # An end made on a held value is no lure at any point, so with no other
+    # arc no edit is worth a walk.
+    relation = target.holder.relation
+    if all(_ends_on_held(pack, arc, relation, lure.held) for arc in mirrorable):
+        return None
 
     # No edit left to try fails the lure, and its target.
     return alternatives(
@@ -225,6 +230,27 @@ def _on_near_edit(
         return anchor
 
     return _placed(lure, anchor, arc, {}, recorder)
+
+
+def _ends_on_held(
+    pack: LoadedPack, arc: Arc, relation: str, held: frozenset[ValueClass]
+) -> bool:
+    """Whether each INIT making the arc's end fixes the relation as held."""
+
+    makers = end_makers(pack, arc)
+
+    return bool(makers) and all(
+        _fixed(pack, step).get(relation) in held for step in makers
+    )
+
+
+def _fixed(pack: LoadedPack, step: LoadedInitStep) -> Mapping[str, ValueClass]:
+    """The values the step's INIT writes whatever the command."""
+
+    action = pack.action_types[step.action_type]
+    assert isinstance(action, InitAction)
+
+    return action.fixes
 
 
 def _placed_on_far_holder(
