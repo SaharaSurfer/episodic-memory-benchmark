@@ -16,6 +16,17 @@ const GraphPicture = (() => {
   const sessionLabel = (index) => "S-" + String(index).padStart(2, "0");
   // A session's node id.
   const sessionId = (index) => "ses:" + index;
+  // The one shape of export this script reads; the export names its own.
+  const SCHEMA = "graph-viewer-export/2";
+  // Why the page can't draw the export, or null if it can.
+  function schemaFault(exported) {
+    const schema = exported.schema;
+    if (schema === SCHEMA) return null;
+    if (schema == null) {
+      return `the export names no schema; this page reads ${SCHEMA}`;
+    }
+    return `the export is ${schema}; this page reads ${SCHEMA}`;
+  }
 
   // The element id of each kind of edge. The ids are this script's own: the
   // page reads them only out of what the script returns.
@@ -215,5 +226,6 @@ const GraphPicture = (() => {
     };
   }
 
-  return { of, sessionId, sessionLabel, tierFill, TYPE_COLORS, TIER_FILL };
+  return { of, sessionId, sessionLabel, tierFill, schemaFault, SCHEMA,
+    TYPE_COLORS, TIER_FILL };
 })();

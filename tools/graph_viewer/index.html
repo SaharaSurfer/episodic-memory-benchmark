@@ -713,6 +713,8 @@ async function request(seed, level) {
     const r = await fetch("/export?" + query);
     if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
     D = await r.json();
+    const fault = GraphPicture.schemaFault(D);
+    if (fault) throw new Error(fault);
   } catch (err) {
     if (ticket !== latest) return;
     if (shown) showScenario(shown);

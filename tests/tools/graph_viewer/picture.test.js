@@ -231,3 +231,17 @@ test("each entity's links out and in", () => {
   assert.deepEqual(ends(picture.linksOut.b), []);
   assert.deepEqual(ends(picture.linksIn.b), ["a>b"]);
 });
+
+test("an export of the schema the page reads has no fault", () => {
+  assert.equal(GraphPicture.schemaFault({ schema: GraphPicture.SCHEMA }),
+    null);
+});
+
+test("an export of another schema, or of none, is refused with a message",
+  () => {
+    const old = GraphPicture.schemaFault({ schema: "graph-viewer-export/1" });
+
+    assert.match(old, /graph-viewer-export\/1/);
+    assert.ok(old.includes(GraphPicture.SCHEMA), old);
+    assert.match(GraphPicture.schemaFault({}), /no schema/);
+  });

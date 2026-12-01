@@ -236,8 +236,9 @@ def test_every_value_is_framed_by_a_source_and_actiontype_of_the_pack(
         assert frame["action_type"] in backbone.pack.action_types
 
 
-def test_a_backbone_has_no_roles(export: Export) -> None:
+def test_a_backbone_has_no_roles_and_no_challenge(export: Export) -> None:
     assert export["roles"] == {}
+    assert export["challenge"] is None
 
 
 def test_the_export_survives_a_json_round_trip(export: Export) -> None:

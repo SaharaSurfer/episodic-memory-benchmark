@@ -1,6 +1,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
+from enum import StrEnum, auto
 from typing import TypedDict, cast
 
 from mbench.core.folds.graph import EntityNode, Graph, Pair, fold_trace
@@ -12,7 +13,7 @@ from mbench.core.values.rendering import needs_writing_date, say
 from mbench.packs.spec import EntityType, LoadedPack
 
 # Tells a page which shape of export it reads, so a mismatch is noticed.
-SCHEMA = "graph-viewer-export/1"
+SCHEMA = "graph-viewer-export/2"
 
 # A session's tier by its position among the config's tiers, shortest first.
 TIER_NAMES = ("short", "medium", "long")
@@ -118,6 +119,49 @@ class LinkRow(TypedDict):
     session: int
 
 
+class Role(StrEnum):
+    """What a node is to a challenge, as the evaluation key has it."""
+
+    # The entity the question names.
+    NAMED = auto()
+    # The entity holding the pair asked; at hops 0, the named entity too.
+    HOLDER = auto()
+    # The entity a lookalike's path reaches, when it is not the lookalike.
+    PATH = auto()
+    LURE = auto()
+    # A lookalike that is no lure.
+    LOOKALIKE = auto()
+    # A node an injection the cell doesn't need made.
+    DECOY = auto()
+
+
+class Origin(StrEnum):
+    """Whether the backbone made a node, or challenge construction did."""
+
+    BASE = auto()
+    # Injected: part of the challenge's delta.
+    DELTA = auto()
+
+
+class RoleRow(TypedDict):
+    """One node's place in a challenge."""
+
+    # In the order `Role` lists them; empty for a node with no role.
+    roles: list[Role]
+    origin: Origin
+
+
+class ChallengeRow(TypedDict):
+    """What the challenge asks, and what the oracle scope keeps."""
+
+    # A plain rendering of the target spec for checking by eye, never the
+    # question's wording.
+    selector: str
+    # Null under latest mode, which gives no time.
+    cue: str | None
+    oracle_sessions: list[int]
+
+
 class Export(TypedDict):
     """The viewer export: one scenario's graph as JSON-ready data."""
 
@@ -128,8 +172,11 @@ class Export(TypedDict):
     entities: list[EntityRow]
     values: list[ValueRow]
     links: list[LinkRow]
-    # Filled once challenges exist, keyed by node id; empty for a backbone.
-    roles: dict[str, object]
+    # Keyed by node id, a row for every entity and value node once a
+    # challenge is exported; empty for a backbone.
+    roles: dict[str, RoleRow]
+    # Null for a backbone.
+    challenge: ChallengeRow | None
 
 
 def viewer_export(log: Log, pack: LoadedPack, facts: ScenarioFacts) -> Export:
@@ -143,7 +190,7 @@ def viewer_export(log: Log, pack: LoadedPack, facts: ScenarioFacts) -> Export:
     }
     # A value is said as of the session that wrote it, which dates a DayOffset.
     said = {
-        node.id: _say(node.value, log.sessions[created_in[node.id]].date)
+        node.id: say_as_of(node.value, log.sessions[created_in[node.id]].date)
         for node in graph.value_nodes()
     }
     entities = sorted(graph.entity_nodes(), key=lambda e: e.id)
@@ -222,6 +269,7 @@ def viewer_export(log: Log, pack: LoadedPack, facts: ScenarioFacts) -> Export:
             ),
         ),
         "roles": {},
+        "challenge": None,
     }
 
 
@@ -334,7 +382,7 @@ def _latest_said(graph: Graph, pair: Pair, said: Mapping[NodeId, str]) -> str:
     return " / ".join(sorted(said[node.id] for node in graph.latest(pair)))
 
 
-def _say(value: ValueClass, writing_date: date | None) -> str:
+def say_as_of(value: ValueClass, writing_date: date | None) -> str:
     """The value as the dialogue says it, given its session's date."""
 
     # A backbone's sessions are undated until challenges solve the dates, so

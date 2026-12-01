@@ -216,7 +216,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
     export = viewer_export(log, PACK, FACTS)
 
     assert export == {
-        "schema": "graph-viewer-export/1",
+        "schema": "graph-viewer-export/2",
         "meta": {
             "pack": "viewerpack",
             "seed": 7,
@@ -358,6 +358,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
             },
         ],
         "roles": {},
+        "challenge": None,
     }
 
 

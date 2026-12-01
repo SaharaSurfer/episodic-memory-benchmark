@@ -9,6 +9,7 @@ import pytest
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from tools.graph_viewer import routes
+from tools.graph_viewer.export import SCHEMA
 from tools.graph_viewer.routes import VENDORED, ExportCache, Viewer
 from tools.graph_viewer.scenario import ScenarioExport, scenario_export
 
@@ -23,6 +24,13 @@ def viewer() -> Viewer:
     """The viewer over the committed config and its pack."""
 
     return Viewer(load_benchmark(COMMITTED_CONFIG))
+
+
+def test_the_page_reads_the_schema_the_server_writes() -> None:
+    picture = (VIEWER_DIR / "picture.js").read_text()
+
+    (read,) = re.findall(r'const SCHEMA = "([^"]+)";', picture)
+    assert read == SCHEMA
 
 
 def test_the_root_gives_the_page(viewer: Viewer) -> None:
@@ -62,7 +70,7 @@ def test_the_export_route_gives_seed_0_at_the_smallest_level(
     assert response.status == HTTPStatus.OK
     assert response.content_type == "application/json"
     exported = json.loads(response.body)
-    assert exported["schema"] == "graph-viewer-export/1"
+    assert exported["schema"] == SCHEMA
     assert exported["meta"]["seed"] == 0
     assert exported["meta"]["num_sessions"] == min(levels)
     assert exported["entities"]
