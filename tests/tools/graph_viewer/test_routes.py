@@ -1,15 +1,32 @@
+import ast
 import json
 import re
+from collections import Counter
+from dataclasses import replace
+from functools import partial
 from http import HTTPStatus
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import pytest
 
+from mbench.challenge.construction import (
+    Challenge,
+    NoCandidateLeft,
+    construct_challenge,
+)
+from mbench.challenge.spec import ChallengeSpec, Mode, Status
+from mbench.config import BenchmarkConfig, Cell, Grid
+from mbench.core.records.log import Log
+from mbench.core.regeneration_log import RegenerationLog
+from mbench.packs.spec import LoadedPack
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
-from tools.graph_viewer import routes
-from tools.graph_viewer.export import SCHEMA
+from mbench.task import TaskParameters, seeded_task
+from mbench.task_builder import Task, UnfilledTask, build_task
+from tools.graph_viewer import challenge, routes
+from tools.graph_viewer.challenge import challenge_export
+from tools.graph_viewer.export import SCHEMA, ScenarioFacts
 from tools.graph_viewer.routes import VENDORED, ExportCache, Viewer
 from tools.graph_viewer.scenario import ScenarioExport, scenario_export
 
@@ -148,7 +165,7 @@ def test_a_scenario_asked_for_again_is_not_generated_again(
 
 
 def test_a_full_cache_drops_the_export_asked_for_longest_ago() -> None:
-    cache = ExportCache(capacity=2)
+    cache = ExportCache[ScenarioKey](capacity=2)
     one, two, three = (ScenarioKey(seed, 8) for seed in (1, 2, 3))
     cache.put(one, b"one")
     cache.put(two, b"two")
@@ -218,3 +235,276 @@ def test_any_other_path_is_not_found(viewer: Viewer, target: str) -> None:
 
     assert response.status == HTTPStatus.NOT_FOUND
     assert response.content_type == "text/plain; charset=utf-8"
+
+
+# A cell every backbone of the committed config takes at its smallest level.
+EASY = ChallengeSpec(
+    versions=1, mode=Mode.LATEST, lures=0, status=Status.ANSWERABLE, hops=0
+)
+# A harder cell, which draws a cue, injects lures and walks a hop.
+HARD = ChallengeSpec(
+    versions=2, mode=Mode.DATED, lures=1, status=Status.CONFLICTING, hops=1
+)
+
+
+def _challenge_target(task_seed: int, cell: Cell, /, **given: str) -> str:
+    """The challenge route's target for the cell's task of that seed."""
+
+    spec = cell.spec
+    query: dict[str, object] = {
+        "task_seed": task_seed,
+        "num_sessions": cell.num_sessions,
+        "versions": spec.versions,
+        "mode": spec.mode.value,
+        "lures": spec.lures,
+        "status": spec.status.value,
+        "hops": spec.hops,
+        # In place of a level or the seed, text the route may refuse.
+        **given,
+    }
+
+    return "/challenge?" + urlencode(query)
+
+
+def _smallest(viewer: Viewer, spec: ChallengeSpec) -> Cell:
+    """The cell of the spec at the config's smallest level."""
+
+    return Cell(min(viewer.benchmark.config.grid.num_sessions), spec)
+
+
+def _narrowed(benchmark: Benchmark, grid: Grid) -> Viewer:
+    """A viewer over the benchmark with the grid in place of its own."""
+
+    config = replace(benchmark.config, grid=grid)
+
+    return Viewer(replace(benchmark, config=config))
+
+
+def test_the_grid_route_gives_every_axis_levels_from_the_config(
+    viewer: Viewer,
+) -> None:
+    grid = viewer.benchmark.config.grid
+
+    response = viewer.respond("/grid")
+
+    assert response.status == HTTPStatus.OK
+    assert response.content_type == "application/json"
+    assert json.loads(response.body) == {
+        "num_sessions": list(grid.num_sessions),
+        "versions": list(grid.versions),
+        "mode": [mode.value for mode in grid.mode],
+        "lures": list(grid.lures),
+        "status": [status.value for status in grid.status],
+        "hops": list(grid.hops),
+    }
+
+
+def test_the_grid_route_follows_a_config_of_other_levels(
+    viewer: Viewer,
+) -> None:
+    grid = viewer.benchmark.config.grid
+    narrowed = _narrowed(
+        viewer.benchmark, replace(grid, lures=(0, 1), status=(Status.ABSENT,))
+    )
+
+    levels = json.loads(narrowed.respond("/grid").body)
+
+    assert levels["lures"] == [0, 1]
+    assert levels["status"] == ["absent"]
+
+
+@pytest.mark.parametrize("spec", [EASY, HARD], ids=["easy", "hard"])
+def test_the_challenge_route_gives_the_export_of_the_cells_task(
+    viewer: Viewer, spec: ChallengeSpec
+) -> None:
+    benchmark = viewer.benchmark
+    cell = _smallest(viewer, spec)
+    task = build_task(benchmark, seeded_task(cell, 3), RegenerationLog())
+    assert isinstance(task, Task), "the cell needs a task its seed fills"
+    expected = challenge_export(
+        task.challenge,
+        spec,
+        benchmark.pack,
+        ScenarioFacts(
+            pack=benchmark.config.pack,
+            seed=task.draws[-1].generation.key.seed,
+            num_sessions=cell.num_sessions,
+            levels=benchmark.config.grid.num_sessions,
+        ),
+    )
+
+    response = viewer.respond(_challenge_target(3, cell))
+
+    assert response.status == HTTPStatus.OK
+    assert response.content_type == "application/json"
+    exported = json.loads(response.body)
+    assert exported["schema"] == SCHEMA
+    # Stated here, not taken from `expected`: the levels asked are the
+    # cell's, on the level of sessions asked.
+    assert exported["challenge"]["cell"] == {
+        "versions": spec.versions,
+        "mode": spec.mode.value,
+        "lures": spec.lures,
+        "status": spec.status.value,
+        "hops": spec.hops,
+    }
+    assert exported["meta"]["num_sessions"] == cell.num_sessions
+    assert exported == json.loads(json.dumps(expected))
+
+
+def test_the_same_levels_and_seed_give_the_same_task(viewer: Viewer) -> None:
+    cell = _smallest(viewer, HARD)
+    # Each its own viewer, so neither answer is one kept by the other.
+    first = Viewer(viewer.benchmark).respond(_challenge_target(4, cell))
+    again = Viewer(viewer.benchmark).respond(_challenge_target(4, cell))
+    other = Viewer(viewer.benchmark).respond(_challenge_target(5, cell))
+
+    assert first.status == HTTPStatus.OK
+    assert again == first
+    assert other.body != first.body
+
+
+def test_a_task_asked_for_again_is_not_built_again(
+    viewer: Viewer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[TaskParameters] = []
+
+    def counted(
+        benchmark: Benchmark,
+        parameters: TaskParameters,
+        regeneration_log: RegenerationLog[TaskParameters],
+    ) -> Task | UnfilledTask:
+        built.append(parameters)
+        return build_task(benchmark, parameters, regeneration_log)
+
+    monkeypatch.setattr(challenge, "build_task", counted)
+    fresh = Viewer(viewer.benchmark)
+    cell = _smallest(viewer, EASY)
+
+    first = fresh.respond(_challenge_target(1, cell))
+    again = fresh.respond(_challenge_target(1, cell))
+
+    assert built == [seeded_task(cell, 1)]
+    assert again == first
+
+
+def _no_candidate(
+    base: Log,
+    pack: LoadedPack,
+    config: BenchmarkConfig,
+    spec: ChallengeSpec,
+    task_seed: int,
+) -> Challenge | NoCandidateLeft:
+    """Challenge construction, its every challenge reported as none left."""
+
+    outcome = construct_challenge(base, pack, config, spec, task_seed)
+
+    return NoCandidateLeft(outcome.report)
+
+
+def test_an_unfilled_task_is_refused_with_its_refusals_by_reason(
+    viewer: Viewer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    benchmark = viewer.benchmark
+    cell = _smallest(viewer, HARD)
+    unfilled = build_task(
+        benchmark,
+        seeded_task(cell, 2),
+        RegenerationLog(),
+        construction=_no_candidate,
+    )
+    assert isinstance(unfilled, UnfilledTask)
+    refusals: Counter[str] = Counter()
+    for draw in unfilled.draws:
+        refusals.update(
+            {str(reason): n for reason, n in draw.construction.refusals.items()}
+        )
+    assert +refusals, "the cell's backbones need some candidate refused"
+    monkeypatch.setattr(
+        challenge, "build_task", partial(build_task, construction=_no_candidate)
+    )
+
+    response = Viewer(benchmark).respond(_challenge_target(2, cell))
+
+    assert response.status == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.content_type == "text/plain; charset=utf-8"
+    message = response.body.decode()
+    draws = benchmark.config.challenge.backbone_draws
+    assert message.startswith(f"unfilled after {draws} backbone draws: ")
+    assert message.endswith("\n") and message.count("\n") == 1
+    candidates = sum(draw.construction.candidates for draw in unfilled.draws)
+    assert f"{candidates} candidates" in message
+    for reason, count in refusals.items():
+        # A reason no candidate was refused for is left out.
+        assert (f"{reason} {count}" in message) == (count > 0)
+
+
+@pytest.mark.parametrize(
+    ("axis", "level"),
+    [
+        ("versions", "3"),
+        ("versions", ""),
+        ("mode", "sometime"),
+        ("mode", "LATEST"),
+        ("lures", "9"),
+        ("lures", "one"),
+        ("status", "unknown"),
+        ("hops", "2"),
+        ("hops", "-1"),
+        ("num_sessions", "7"),
+    ],
+)
+def test_a_level_the_config_does_not_hold_is_refused_listing_them(
+    viewer: Viewer, axis: str, level: str
+) -> None:
+    held = json.loads(viewer.respond("/grid").body)[axis]
+    target = _challenge_target(0, _smallest(viewer, EASY), **{axis: level})
+
+    response = viewer.respond(target)
+
+    assert response.status == HTTPStatus.BAD_REQUEST
+    assert response.content_type == "text/plain; charset=utf-8"
+    listed = ", ".join(map(str, held))
+    assert response.body.decode() == (
+        f"{axis} needs one of the levels {listed}: {level!r}\n"
+    )
+
+
+def test_a_level_left_out_of_the_config_is_refused(viewer: Viewer) -> None:
+    grid = viewer.benchmark.config.grid
+    narrowed = _narrowed(viewer.benchmark, replace(grid, lures=(0, 1)))
+    cell = _smallest(viewer, replace(EASY, lures=2))
+
+    response = narrowed.respond(_challenge_target(0, cell))
+
+    assert response.status == HTTPStatus.BAD_REQUEST
+    assert response.body.decode() == "lures needs one of the levels 0, 1: '2'\n"
+
+
+@pytest.mark.parametrize("seed", ["-1", "two", ""])
+def test_a_task_seed_not_a_whole_number_is_refused(
+    viewer: Viewer, seed: str
+) -> None:
+    target = _challenge_target(0, _smallest(viewer, EASY), task_seed=seed)
+
+    response = viewer.respond(target)
+
+    assert response.status == HTTPStatus.BAD_REQUEST
+    assert response.body.decode() == (
+        f"task_seed needs a whole number of 0 or more: {seed!r}\n"
+    )
+
+
+def test_the_viewer_builds_a_challenge_only_through_the_task_builder() -> None:
+    names: set[str] = set()
+    for path in VIEWER_DIR.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Name):
+                names.add(node.id)
+            elif isinstance(node, ast.Attribute):
+                names.add(node.attr)
+            elif isinstance(node, ast.ImportFrom):
+                names.update(alias.name for alias in node.names)
+
+    assert "construct_challenge" not in names
+    assert "build_task" in names

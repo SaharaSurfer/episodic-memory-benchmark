@@ -2,7 +2,8 @@
 <!--
   The graph viewer: one scenario as a force-directed node-link picture.
   Served by the viewer's own server (python -m tools.graph_viewer), which
-  answers /export with the scenario's viewer export.
+  answers /export with the scenario's viewer export, /challenge with a
+  task's and /grid with the config's levels of every axis.
 -->
 <html lang="en">
 <head>
@@ -30,8 +31,10 @@
     border-bottom: 1px solid var(--rule);
   }
   h1 { font-size: 14px; margin: 0; }
-  #scenario { display: flex; gap: 6px; align-items: center; margin: 0; }
-  #scenario label { color: var(--ink2); }
+  #scenario, #task { display: flex; gap: 6px; align-items: center;
+    margin: 0; }
+  #scenario label, #task label { color: var(--ink2); }
+  #task { padding-left: 12px; border-left: 1px solid var(--rule); }
   button, select, input {
     font: inherit; color: var(--ink); background: var(--raised);
     border: 1px solid var(--rule); border-radius: 6px;
@@ -42,8 +45,11 @@
     border-color: #cfcec9; }
   button:focus-visible, select:focus-visible, input:focus-visible {
     outline: 2px solid var(--ink); outline-offset: 1px; }
-  /* Ten digits clear of the padding and border (box-sizing is border-box). */
-  #seed { width: calc(10ch + 24px); font-variant-numeric: tabular-nums; }
+  /* Digits clear of the padding and border (box-sizing is border-box): ten
+     for a seed typed, twenty for a redrawn backbone's forked one. */
+  #seed, #task-seed { font-variant-numeric: tabular-nums; }
+  #seed { width: calc(20ch + 24px); }
+  #task-seed { width: calc(10ch + 24px); }
   #state { color: var(--ink2); }
   #state.failed { color: #b3261e; }
   body.busy #cy { opacity: .45; }
@@ -158,6 +164,16 @@
     <label for="level">Sessions</label>
     <select id="level" title="the number of sessions"></select>
     <button type="button" id="new" title="draw a fresh seed">New backbone</button>
+  </form>
+  <!-- A task of the cell on the sessions chosen beside: one menu per axis,
+       each filled from the config's levels, and the task seed. -->
+  <form id="task" title="a task of these levels on the sessions chosen">
+    <span id="axes"></span>
+    <label for="task-seed">Task seed</label>
+    <input id="task-seed" inputmode="numeric" autocomplete="off"
+      title="type a task seed and press Enter">
+    <button type="button" id="new-task"
+      title="draw a fresh task seed">New challenge</button>
   </form>
   <span id="state" role="status"></span>
   <span class="actions">
@@ -812,8 +828,14 @@ function reportDrawn(ms, faults) {
     `${faults.before} → ${faults.after} faults`);
 }
 
-// What the page asks for, kept in its address: a seed and a level, each
-// left out when blank so the server picks its default.
+// The routes the page asks: a scenario alone, or a task of a cell.
+const EXPORT = "/export";
+const CHALLENGE = "/challenge";
+// The axes of a cell beside its sessions, in grid order: each is a menu.
+const AXES = ["versions", "mode", "lures", "status", "hops"];
+
+// What the page asks for a scenario, kept in its address: a seed and a
+// level, each left out when blank so the server picks its default.
 function scenarioQuery(seed, level) {
   const q = new URLSearchParams();
   if (seed !== "") q.set("seed", seed);
@@ -823,16 +845,44 @@ function scenarioQuery(seed, level) {
 
 const seedField = document.getElementById("seed");
 const levelMenu = document.getElementById("level");
+const taskSeedField = document.getElementById("task-seed");
 const stateLine = document.getElementById("state");
+// The menu of each axis, by its name; filled once /grid answers.
+const axisMenus = Object.fromEntries(AXES.map((axis) => {
+  const menu = document.createElement("select");
+  menu.id = `axis-${axis}`;
+  menu.title = `the challenge's ${axis}`;
+  const label = document.createElement("label");
+  label.htmlFor = menu.id;
+  label.textContent = axis;
+  document.getElementById("axes").append(label, " ", menu, " ");
+  return [axis, menu];
+}));
+
+// What the page asks for a task: the task seed, the sessions chosen and
+// each axis's level, read from levelOf, each left out when blank so the
+// server picks its default. Kept in the address while the task is shown.
+function taskQuery(taskSeed, level, levelOf) {
+  const q = new URLSearchParams();
+  if (taskSeed !== "") q.set("task_seed", taskSeed);
+  if (level !== "") q.set("num_sessions", level);
+  for (const axis of AXES) {
+    const chosen = levelOf(axis);
+    if (chosen) q.set(axis, chosen);
+  }
+  return q;
+}
+
 // The number of the latest request. Only the latest request may draw or
 // write the state line: after each await, a request whose number is no
 // longer this one returns, so an older answer arriving late is dropped.
 let latest = 0;
-// The scenario on screen, which the controls return to after a refusal.
+// The export on screen: its route and meta, which the controls return to
+// after a refusal, and the address that asks for it again.
 let shown = null;
-// Where the page's scenario request stands: "none" before the first,
-// "generating" while the server makes it, "laying out" while it is drawn,
-// "drawn" once it is, "refused" when the server turned it down.
+// Where the page's request stands: "none" before the first, "generating"
+// while the server makes it, "laying out" while it is drawn, "drawn" once
+// it is, "refused" when the server turned it down.
 let phase = "none";
 // Whether a request in this phase is out: its answer is yet to be drawn.
 const isOut = (p) => p === "generating" || p === "laying out";
@@ -847,24 +897,23 @@ function enter(next, text) {
   stateLine.textContent = text;
 }
 
-// Ask the server for the scenario and draw it in place. While it is out the
-// page says so; a refusal shows the server's message and keeps the picture.
-async function request(seed, level) {
+// Ask the server for a scenario or a task and draw it in place. While it is
+// out the page says so; a refusal, an unfilled task among them, shows the
+// server's message and keeps the picture.
+async function request(route, query) {
   const ticket = ++latest;
-  const query = scenarioQuery(seed, level);
-  enter("generating", "Generating…");
+  enter("generating", route === CHALLENGE ? "Building…" : "Generating…");
 
   let D;
   try {
-    const r = await fetch("/export?" + query);
+    const r = await fetch(route + "?" + query);
     if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
-    D = await r.json();
+    D = GraphPicture.parseExport(await r.text());
     const fault = GraphPicture.schemaFault(D);
     if (fault) throw new Error(fault);
   } catch (err) {
     if (ticket !== latest) return;
-    if (shown) showScenario(shown);
-    else offerLevels();
+    if (shown) showExport(shown);
     enter("refused", err.message);
     return;
   }
@@ -877,47 +926,76 @@ async function request(seed, level) {
   const t0 = performance.now();
   const faults = build(D);
   const ms = Math.round(performance.now() - t0);
-  showScenario(D.meta);
+  const { meta } = D;
+  // A scenario's address is the one the server read, its defaults filled;
+  // a task's is the one asked, which names every axis it was built for.
+  const address = route === CHALLENGE ? query :
+    scenarioQuery(String(meta.seed), String(meta.num_sessions));
+  showExport({ route, meta, address });
   reportDrawn(ms, faults);
 }
 
-// Put the drawn scenario in the controls and the address.
-function showScenario(meta) {
-  shown = meta;
+// Put the drawn export's backbone in the scenario controls, and what asks
+// for it again in the address.
+function showExport(drawn) {
+  shown = drawn;
+  const { meta } = drawn;
   levelMenu.replaceChildren(...meta.levels.map((n) => new Option(n, n)));
   levelMenu.value = meta.num_sessions;
   seedField.value = meta.seed;
-  const q = scenarioQuery(String(meta.seed), String(meta.num_sessions));
-  history.replaceState(null, "", "?" + q);
+  history.replaceState(null, "", "?" + drawn.address);
 }
 
-// Fill the level menu, with none chosen, when no scenario has been drawn:
-// a refused first load leaves no meta.levels to read. The levels come only
-// with an export, so the default one is fetched for them and not drawn.
-async function offerLevels() {
+// Fill every axis's menu from the config's levels, and the level menu,
+// with none chosen, if no scenario has been drawn to give its levels.
+// Each axis takes the level the address names, if it names one.
+async function offerGrid(asked) {
+  let grid;
   try {
-    const r = await fetch("/export");
+    const r = await fetch("/grid");
     if (!r.ok) return;
-    const { levels } = (await r.json()).meta;
-    if (shown) return;
-    levelMenu.replaceChildren(...levels.map((n) => new Option(n, n)));
-    levelMenu.selectedIndex = -1;
+    grid = await r.json();
   } catch {
-    // The menu stays empty; New backbone still asks at the default level.
+    // The menus stay empty; the server picks each axis's first level.
+    return;
   }
+  for (const axis of AXES) {
+    const menu = axisMenus[axis];
+    menu.replaceChildren(...grid[axis].map((l) => new Option(l, l)));
+    if (asked.has(axis)) menu.value = asked.get(axis);
+  }
+  if (shown) return;
+  levelMenu.replaceChildren(...grid.num_sessions.map((n) => new Option(n, n)));
+  levelMenu.selectedIndex = -1;
 }
 
 // Ask for what the controls say: on Enter in the seed field or a new level.
-const requestControls = () => request(seedField.value, levelMenu.value);
+const requestControls = () =>
+  request(EXPORT, scenarioQuery(seedField.value, levelMenu.value));
 document.getElementById("scenario").addEventListener("submit", (e) => {
   e.preventDefault();
   requestControls();
 });
-levelMenu.addEventListener("change", requestControls);
+// A new level asks again for what is on screen, a task or a scenario, at it.
+levelMenu.addEventListener("change", () =>
+  shown?.route === CHALLENGE ? requestTask() : requestControls());
+const freshSeed = () => String(Math.floor(Math.random() * 1000000));
 document.getElementById("new").addEventListener("click", () => {
-  const seed = String(Math.floor(Math.random() * 1000000));
-  seedField.value = seed;
-  request(seed, levelMenu.value);
+  seedField.value = freshSeed();
+  requestControls();
+});
+
+// Ask for the task the challenge controls say, on the sessions chosen: on
+// Enter in the task seed field, or with a fresh task seed at the button.
+const requestTask = () => request(CHALLENGE, taskQuery(taskSeedField.value,
+  levelMenu.value, (axis) => axisMenus[axis].value));
+document.getElementById("task").addEventListener("submit", (e) => {
+  e.preventDefault();
+  requestTask();
+});
+document.getElementById("new-task").addEventListener("click", () => {
+  taskSeedField.value = freshSeed();
+  requestTask();
 });
 
 document.getElementById("fit").addEventListener("click", () => {
@@ -936,10 +1014,19 @@ document.getElementById("relayout").addEventListener("click", () => {
   }
 });
 
-// Open the scenario the address names; what it leaves out, the server picks.
+// Open the task or the scenario the address names; what it leaves out, the
+// server picks. An address with a task seed names a task.
 const asked = new URLSearchParams(location.search);
-seedField.value = asked.get("seed") ?? "";
-request(seedField.value, asked.get("num_sessions") ?? "");
+offerGrid(asked);
+if (asked.has("task_seed")) {
+  taskSeedField.value = asked.get("task_seed");
+  request(CHALLENGE, taskQuery(taskSeedField.value,
+    asked.get("num_sessions") ?? "", (axis) => asked.get(axis) ?? ""));
+} else {
+  seedField.value = asked.get("seed") ?? "";
+  request(EXPORT, scenarioQuery(seedField.value,
+    asked.get("num_sessions") ?? ""));
+}
 </script>
 </body>
 </html>

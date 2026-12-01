@@ -246,6 +246,20 @@ test("an export of another schema, or of none, is refused with a message",
     assert.match(GraphPicture.schemaFault({}), /no schema/);
   });
 
+test("a seed too large for a number is read as its digits, exactly", () => {
+  // A redrawn backbone's seed is forked to 64 bits; a number holds 53.
+  const read = GraphPicture.parseExport(
+    '{"meta": {"seed": 16916323779412271114, "num_sessions": 8}}');
+
+  assert.equal(read.meta.seed, "16916323779412271114");
+  assert.equal(read.meta.num_sessions, 8);
+});
+
+test("a seed a number holds is read as the number", () => {
+  assert.equal(GraphPicture.parseExport('{"meta": {"seed": 7}}').meta.seed,
+    7);
+});
+
 // D as a challenge's export. The named entity a is also the holder, at hops
 // 0; b is a lure's path end. Construction injected the lure c, with its
 // values and its link to a, and a decoy update a2 of the base entity a.

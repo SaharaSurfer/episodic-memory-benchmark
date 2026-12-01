@@ -1,14 +1,20 @@
 import json
 import re
 from collections import OrderedDict
+from collections.abc import Hashable
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
+from mbench.challenge.spec import ChallengeSpec
+from mbench.config import Cell
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import Benchmark
+from mbench.task import TaskParameters, seeded_task
+from mbench.task_builder import UnfilledTask
+from tools.graph_viewer.challenge import task_export, unfilled_text
 from tools.graph_viewer.scenario import scenario_export
 
 HERE = Path(__file__).resolve().parent
@@ -36,12 +42,18 @@ FILES = {
 }
 
 EXPORT = "/export"
+CHALLENGE = "/challenge"
+GRID = "/grid"
 DEFAULT_SEED = 0
 # ASCII digits only: `int` would also take a sign, spaces and underscores.
 WHOLE_NUMBER = re.compile(r"[0-9]+")
 # The exports kept, so one asked for again is not generated again. The
 # largest level's is about 170 kB, so all of them stay within a few MB.
 EXPORTS_KEPT = 32
+
+
+class Refused(Exception):
+    """A request the server turns down; its text says why, for the page."""
 
 
 @dataclass(frozen=True)
@@ -53,18 +65,18 @@ class Response:
     body: bytes
 
 
-class ExportCache:
-    """The latest export bodies asked for, by scenario key."""
+class ExportCache[K: Hashable]:
+    """The latest export bodies asked for, by what they are the export of."""
 
     def __init__(self, capacity: int) -> None:
         """Start with none kept, to hold at most `capacity`."""
 
         self._capacity = capacity
-        self._bodies: OrderedDict[ScenarioKey, bytes] = OrderedDict()
+        self._bodies: OrderedDict[K, bytes] = OrderedDict()
         # The server answers each request on a thread of its own.
         self._lock = Lock()
 
-    def get(self, key: ScenarioKey) -> bytes | None:
+    def get(self, key: K) -> bytes | None:
         """The key's body if kept, now the last one to be dropped."""
 
         with self._lock:
@@ -74,7 +86,7 @@ class ExportCache:
 
             return body
 
-    def put(self, key: ScenarioKey, body: bytes) -> None:
+    def put(self, key: K, body: bytes) -> None:
         """Keep the key's body, dropping the one asked for longest ago."""
 
         with self._lock:
@@ -89,9 +101,15 @@ class Viewer:
     """The viewer's routes, over the benchmark loaded at start."""
 
     benchmark: Benchmark
-    # A scenario is its key's alone under one benchmark, so a kept export
-    # never goes stale.
-    _exports: ExportCache = field(
+    # A scenario is its key's alone under one benchmark, and a task its
+    # parameters', so a kept export never goes stale.
+    _exports: ExportCache[ScenarioKey] = field(
+        default_factory=lambda: ExportCache(EXPORTS_KEPT),
+        init=False,
+        repr=False,
+        compare=False,
+    )
+    _tasks: ExportCache[TaskParameters] = field(
         default_factory=lambda: ExportCache(EXPORTS_KEPT),
         init=False,
         repr=False,
@@ -104,8 +122,16 @@ class Viewer:
         parts = urlsplit(target)
         path = parts.path
 
-        if path == EXPORT:
-            return self._export(parse_qs(parts.query, keep_blank_values=True))
+        query = parse_qs(parts.query, keep_blank_values=True)
+        try:
+            if path == EXPORT:
+                return self._export(query)
+            if path == CHALLENGE:
+                return self._challenge(query)
+        except Refused as refused:
+            return _text(HTTPStatus.BAD_REQUEST, str(refused))
+        if path == GRID:
+            return self._grid()
 
         if path in FILES:
             file, content_type = FILES[path]
@@ -118,25 +144,10 @@ class Viewer:
 
         levels = self.benchmark.config.grid.num_sessions
 
-        seed_text = _first_value(query, "seed", str(DEFAULT_SEED))
-        if not WHOLE_NUMBER.fullmatch(seed_text):
-            return _text(
-                HTTPStatus.BAD_REQUEST,
-                f"seed needs a whole number of 0 or more: {seed_text!r}",
-            )
-
-        level_text = _first_value(query, "num_sessions", str(min(levels)))
-        # Not a number reads as no level, so both mistakes get the one message.
-        level = int(level_text) if WHOLE_NUMBER.fullmatch(level_text) else 0
-        if level not in levels:
-            listed = ", ".join(str(n) for n in levels)
-            return _text(
-                HTTPStatus.BAD_REQUEST,
-                f"num_sessions needs one of the levels {listed}:"
-                f" {level_text!r}",
-            )
-
-        key = ScenarioKey(int(seed_text), level)
+        key = ScenarioKey(
+            _seed(query, "seed"),
+            _level(query, "num_sessions", levels, min(levels)),
+        )
         body = self._exports.get(key)
         if body is None:
             # Outside the lock, so one slow scenario holds up no other; two
@@ -146,6 +157,82 @@ class Viewer:
             self._exports.put(key, body)
 
         return Response(HTTPStatus.OK, JSON, body)
+
+    def _challenge(self, query: dict[str, list[str]]) -> Response:
+        """The viewer export of the task the query's cell and seed decide."""
+
+        grid = self.benchmark.config.grid
+
+        task_seed = _seed(query, "task_seed")
+        # An axis left out takes its first level, and num_sessions, as the
+        # export does, its smallest.
+        spec = ChallengeSpec(
+            versions=_level(query, "versions", grid.versions, grid.versions[0]),
+            mode=_level(query, "mode", grid.mode, grid.mode[0]),
+            lures=_level(query, "lures", grid.lures, grid.lures[0]),
+            status=_level(query, "status", grid.status, grid.status[0]),
+            hops=_level(query, "hops", grid.hops, grid.hops[0]),
+        )
+        num_sessions = _level(
+            query, "num_sessions", grid.num_sessions, min(grid.num_sessions)
+        )
+        parameters = seeded_task(Cell(num_sessions, spec), task_seed)
+
+        body = self._tasks.get(parameters)
+        if body is None:
+            export = task_export(self.benchmark, parameters)
+            if isinstance(export, UnfilledTask):
+                # Not kept: the config may not change under the server, but
+                # an unfilled task is rare and its message is cheap to redo.
+                return _text(
+                    HTTPStatus.UNPROCESSABLE_ENTITY, unfilled_text(export)
+                )
+            body = json.dumps(export).encode()
+            self._tasks.put(parameters, body)
+
+        return Response(HTTPStatus.OK, JSON, body)
+
+    def _grid(self) -> Response:
+        """Every axis's levels from the config, so a page can offer them."""
+
+        grid = self.benchmark.config.grid
+        levels = {
+            "num_sessions": grid.num_sessions,
+            "versions": grid.versions,
+            "mode": grid.mode,
+            "lures": grid.lures,
+            "status": grid.status,
+            "hops": grid.hops,
+        }
+
+        return Response(HTTPStatus.OK, JSON, json.dumps(levels).encode())
+
+
+def _seed(query: dict[str, list[str]], name: str) -> int:
+    """The query's seed of that name, 0 if left out; refused if not one."""
+
+    text = _first_value(query, name, str(DEFAULT_SEED))
+    if not WHOLE_NUMBER.fullmatch(text):
+        raise Refused(f"{name} needs a whole number of 0 or more: {text!r}")
+
+    return int(text)
+
+
+def _level[L: int | str](
+    query: dict[str, list[str]], axis: str, levels: tuple[L, ...], default: L
+) -> L:
+    """The query's level of the axis, refused if the config doesn't hold it."""
+
+    text = _first_value(query, axis, str(default))
+    # A number is read by its value, so "08" names the level 8; a mode or a
+    # status by its name, as the config spells it.
+    said = str(int(text)) if WHOLE_NUMBER.fullmatch(text) else text
+    held = {str(level): level for level in levels}
+    if said not in held:
+        listed = ", ".join(str(level) for level in levels)
+        raise Refused(f"{axis} needs one of the levels {listed}: {text!r}")
+
+    return held[said]
 
 
 def _first_value(query: dict[str, list[str]], name: str, default: str) -> str:

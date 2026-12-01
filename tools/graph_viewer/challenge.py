@@ -1,11 +1,14 @@
-from collections import defaultdict
-from collections.abc import Mapping
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
+from enum import Enum
 
 from mbench.challenge.construction import (
     Absence,
     Anchor,
     Challenge,
+    FilterReason,
     Hop,
+    PlacementRefusal,
     Selector,
     Slot,
 )
@@ -14,7 +17,11 @@ from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.core.folds.graph import Pair
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Disclosure, InitEvent, Link
+from mbench.core.regeneration_log import RegenerationLog
 from mbench.packs.spec import Direction, LoadedPack
+from mbench.startup import Benchmark
+from mbench.task import TaskParameters
+from mbench.task_builder import UnfilledTask, build_task
 from tools.graph_viewer.export import (
     AbsenceRow,
     CellRow,
@@ -29,6 +36,60 @@ from tools.graph_viewer.export import (
 
 # A role's place in a node's list, so a node's roles keep one order.
 ROLE_ORDER = tuple(Role)
+
+
+def task_export(
+    benchmark: Benchmark, parameters: TaskParameters
+) -> Export | UnfilledTask:
+    """The export of the task the parameters decide, or the task unfilled."""
+
+    # Nothing here reads the redraws, so their log is dropped.
+    task = build_task(benchmark, parameters, RegenerationLog())
+    if isinstance(task, UnfilledTask):
+        return task
+
+    config = benchmark.config
+    facts = ScenarioFacts(
+        pack=config.pack,
+        # The backbone the challenge is built on: a redraw's, after one.
+        seed=task.draws[-1].generation.key.seed,
+        num_sessions=parameters.key.num_sessions,
+        levels=config.grid.num_sessions,
+    )
+
+    return challenge_export(
+        task.challenge, parameters.spec, benchmark.pack, facts
+    )
+
+
+def unfilled_text(task: UnfilledTask) -> str:
+    """Why no backbone took the task: its refusals by reason, every draw's."""
+
+    candidates = 0
+    refusals: Counter[FilterReason] = Counter()
+    placement: Counter[PlacementRefusal] = Counter()
+    for draw in task.draws:
+        candidates += draw.construction.candidates
+        refusals.update(draw.construction.refusals)
+        placement.update(draw.construction.placement_refusals)
+
+    return (
+        f"unfilled after {len(task.draws)} backbone draws:"
+        f" {candidates} candidates;"
+        f" refused: {_counts(refusals, list(FilterReason))};"
+        f" placement refused: {_counts(placement, list(PlacementRefusal))}"
+    )
+
+
+def _counts[R: Enum](counts: Counter[R], reasons: Iterable[R]) -> str:
+    """Each reason counted, in its enumeration's order; (none) for none."""
+
+    return (
+        ", ".join(
+            f"{reason} {counts[reason]}" for reason in reasons if counts[reason]
+        )
+        or "(none)"
+    )
 
 
 def challenge_export(

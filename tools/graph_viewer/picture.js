@@ -41,6 +41,13 @@ const GraphPicture = (() => {
     return `the export is ${schema}; this page reads ${SCHEMA}`;
   }
 
+  // The export from the server's text. A seed past what a number holds
+  // exactly, as a redrawn backbone's forked one is, is kept as its digits,
+  // so the page shows and asks for that seed and no neighbour of it.
+  const parseExport = (text) => JSON.parse(text, (key, value, context) =>
+    key === "seed" && !Number.isSafeInteger(value) && context?.source
+      ? context.source : value);
+
   // The element id of each kind of edge. The ids are this script's own: the
   // page reads them only out of what the script returns.
   const relId = (v) => "r:" + v;
@@ -329,6 +336,6 @@ const GraphPicture = (() => {
     };
   }
 
-  return { of, sessionId, sessionLabel, tierFill, schemaFault, SCHEMA,
-    TYPE_COLORS, TIER_FILL, ROLE_COLORS, ROLE_NAMES, NO_ROLE };
+  return { of, sessionId, sessionLabel, tierFill, schemaFault, parseExport,
+    SCHEMA, TYPE_COLORS, TIER_FILL, ROLE_COLORS, ROLE_NAMES, NO_ROLE };
 })();

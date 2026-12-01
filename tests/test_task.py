@@ -5,7 +5,7 @@ import pytest
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import Cell
 from mbench.scenario.key import ScenarioKey
-from mbench.task import TaskParameters, task_parameters
+from mbench.task import TaskParameters, seeded_task, task_parameters
 
 
 def _spec() -> ChallengeSpec:
@@ -63,3 +63,20 @@ def test_the_task_seed_and_first_backbone_follow_the_seed_cell_and_index(
 
     assert parameters.task_seed != others.task_seed
     assert parameters.key != others.key
+
+
+def test_a_seeded_task_holds_its_cell_and_task_seed() -> None:
+    parameters = seeded_task(CELL, 9)
+
+    assert parameters.cell == CELL
+    assert parameters.task_seed == 9
+
+
+def test_a_batch_task_is_the_seeded_task_of_its_task_seed() -> None:
+    parameters = task_parameters(5, CELL, 2)
+
+    assert seeded_task(CELL, parameters.task_seed) == parameters
+
+
+def test_the_first_backbone_follows_the_task_seed() -> None:
+    assert seeded_task(CELL, 9).key != seeded_task(CELL, 10).key

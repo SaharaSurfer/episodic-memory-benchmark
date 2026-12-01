@@ -38,10 +38,17 @@ def task_parameters(batch_seed: int, cell: Cell, index: int) -> TaskParameters:
         spec.hops,
         index,
     )
+
+    return seeded_task(cell, task_seed)
+
+
+def seeded_task(cell: Cell, task_seed: int) -> TaskParameters:
+    """The parameters of the cell's task with that task seed."""
+
     # Forked from the task seed, so every task, in any cell, starts on a
     # backbone of its own.
     scenario_seed = fork_seed(task_seed, "scenario")
 
     return TaskParameters(
-        ScenarioKey(scenario_seed, cell.num_sessions), spec, task_seed
+        ScenarioKey(scenario_seed, cell.num_sessions), cell.spec, task_seed
     )
