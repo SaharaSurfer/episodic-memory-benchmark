@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from tests.packs.finance.shapes import DISABLED, DISABLED_MUTATES
+
 # The committed config with only its cheapest num_sessions level, so a run
 # takes a second.
 SMALL = """\
@@ -36,6 +38,16 @@ coarse_cue_weight = 2
 exact_cue_weight = 1
 exact_cue_share = 0.2
 """
+
+# How many injections the finance pack disables, each a load warning.
+FINANCE_DISABLED = len(DISABLED) + len(DISABLED_MUTATES)
+
+# The line a start prints for those, before any other output to standard
+# error.
+FINANCE_LINE = (
+    f"warning: pack 'finance' has {FINANCE_DISABLED} injections no intent"
+    " shapes (python -m mbench catalogue).\n"
+)
 
 
 def write_config(folder: Path, text: str = SMALL) -> Path:

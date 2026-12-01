@@ -12,7 +12,7 @@ from mbench.core.regeneration_log import RegenerationLog
 from mbench.startup import COMMITTED_CONFIG, Benchmark, BenchmarkLoadError
 from mbench.task import TaskParameters
 from mbench.task_builder import Task, UnfilledTask
-from tests.benchmark_config import write_config
+from tests.benchmark_config import FINANCE_LINE, write_config
 
 # Runs the command with every open for writing recorded, wherever it points,
 # and lists them on standard error once the command is done. Bytecode is off,
@@ -96,8 +96,10 @@ def test_the_same_options_print_the_same_report_under_any_hash_seed(
     assert first.stdout == second.stdout
 
 
+# Run as a reader runs it, outside pytest's warning filters, so standard error
+# is what the reader sees.
 @pytest.mark.parametrize(("args", "line"), RUNS.values(), ids=RUNS.keys())
-def test_a_run_writes_nothing_to_disk(
+def test_a_run_writes_nothing_to_disk_and_warns_in_one_line(
     tmp_path: Path, args: list[str], line: str
 ) -> None:
     config = write_config(tmp_path)
@@ -113,7 +115,7 @@ def test_a_run_writes_nothing_to_disk(
 
     assert done.returncode == 0, done.stderr
     assert line in done.stdout
-    assert done.stderr.splitlines()[-1] == "writes: []"
+    assert done.stderr == f"{FINANCE_LINE}writes: []\n"
 
 
 def test_a_benchmark_that_fails_to_load_ends_with_its_whole_message(
@@ -122,7 +124,7 @@ def test_a_benchmark_that_fails_to_load_ends_with_its_whole_message(
     def refused(path: Path) -> None:
         raise BenchmarkLoadError("what went wrong\n- a detail")
 
-    monkeypatch.setattr(command, "load_benchmark", refused)
+    monkeypatch.setattr(command, "start_benchmark", refused)
 
     assert command.main([]) == 1
 
@@ -260,8 +262,8 @@ def test_a_cell_off_the_grid_ends_with_a_message(
 
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err == (
-        "error: versions = 3 is not a level of the grid (1, 2, 4)\n"
+    assert captured.err.splitlines()[-1] == (
+        "error: versions = 3 is not a level of the grid (1, 2, 4)"
     )
 
 
@@ -276,7 +278,9 @@ def test_a_cell_named_twice_is_refused(
 
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err.startswith("error: a cell is named twice: ")
+    assert captured.err.splitlines()[-1].startswith(
+        "error: a cell is named twice: "
+    )
 
 
 @pytest.mark.parametrize(

@@ -17,7 +17,7 @@ from mbench.startup import (
     COMMITTED_CONFIG,
     Benchmark,
     BenchmarkLoadError,
-    load_benchmark,
+    start_benchmark,
 )
 from mbench.task_builder import build_batch
 
@@ -42,7 +42,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     config_path: Path = options.config
 
     try:
-        benchmark = load_benchmark(config_path)
+        benchmark = start_benchmark(config_path)
     except BenchmarkLoadError as error:
         return _fail(str(error))
 

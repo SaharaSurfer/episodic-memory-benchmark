@@ -4,7 +4,11 @@ from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from mbench.startup import COMMITTED_CONFIG, BenchmarkLoadError, load_benchmark
+from mbench.startup import (
+    COMMITTED_CONFIG,
+    BenchmarkLoadError,
+    start_benchmark,
+)
 from tools.graph_viewer.routes import Viewer
 
 # The loopback address only, so starting the viewer exposes nothing.
@@ -21,7 +25,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     port: int = options.port
 
     try:
-        benchmark = load_benchmark(config_path)
+        benchmark = start_benchmark(config_path)
     except BenchmarkLoadError as error:
         return _fail(str(error))
 

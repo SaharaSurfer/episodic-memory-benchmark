@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from mbench.startup import BenchmarkLoadError
+from tests.benchmark_config import FINANCE_LINE
 from tools.graph_viewer import __main__ as command
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -59,6 +60,14 @@ def test_the_command_listens_on_loopback_and_prints_the_address(
     assert f"http://127.0.0.1:{port}/" in capsys.readouterr().out
 
 
+def test_starting_on_the_committed_config_warns_in_one_line(
+    bound: list[tuple[str, int]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert command.main([]) == 0
+
+    assert capsys.readouterr().err == FINANCE_LINE
+
+
 @pytest.mark.parametrize("port", ["0", "-1", "65536", "http"])
 def test_a_port_not_from_1_to_65535_is_refused(
     capsys: pytest.CaptureFixture[str], port: str
@@ -78,7 +87,7 @@ def test_a_benchmark_that_fails_to_load_ends_with_its_whole_message(
     def refused(path: Path) -> None:
         raise BenchmarkLoadError("what went wrong\n- a detail")
 
-    monkeypatch.setattr(command, "load_benchmark", refused)
+    monkeypatch.setattr(command, "start_benchmark", refused)
 
     assert command.main([]) == 1
 
