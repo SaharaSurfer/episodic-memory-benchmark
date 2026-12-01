@@ -1,25 +1,30 @@
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from enum import Enum
+from enum import Enum, StrEnum, auto
 from typing import NamedTuple
 
 from mbench.challenge._dates import span
-from mbench.challenge._merge import Injection, SlotKind
-from mbench.challenge._placed import Decoy
+from mbench.challenge._key import EvaluationKey, Provenance
+from mbench.challenge._merge import Injection, SlotKind, SlotPoint
+from mbench.challenge._placed import ConflictStep, Decoy
 from mbench.challenge._refusals import PlacementRefusal, TargetFailure
 from mbench.challenge._targets import (
     Candidate,
     FilterReason,
     Lookalike,
 )
-from mbench.challenge.cue import CueForm
-from mbench.challenge.draw import DatedPosition, EvidencePosition, position_of
+from mbench.challenge.cue import CueFallback, CueForm
+from mbench.challenge.draw import DatedPosition, EvidencePosition
 from mbench.core.folds.graph import Graph, Pair, ValueNode
-from mbench.core.records.commands import ReadCommand
+from mbench.core.records.commands import (
+    ConflictingDoubleDisclosureCommand,
+    ReadCommand,
+)
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.log import Disclosure, IntentStep, Log, written_pairs
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
+from mbench.packs.spec import LoadedPack
 
 
 @dataclass(frozen=True)
@@ -38,6 +43,37 @@ class ReadWindows:
     pair: Pair
     reads: int
     windows: int
+
+
+@dataclass(frozen=True)
+class LocalTell:
+    """How many writes the end pair of the question and of each lure holds.
+
+    A conflict's two values are one write. Rank, ties and margins follow.
+    """
+
+    # H's pair; under absent, the source lure's, which is the same.
+    target: int
+    # Per counted lure, by creation.
+    lures: tuple[int, ...]
+
+
+class Sealing(StrEnum):
+    """What a conflict seals: its pair, or the entity legality reads it on."""
+
+    PAIR = auto()
+    ENTITY = auto()
+
+
+@dataclass(frozen=True)
+class DecoyConflict:
+    """A decoy conflict placed, and where it sits beside the question."""
+
+    step: ConflictStep
+    session: int
+    # Whether its session is one the oracle set keeps.
+    in_oracle: bool
+    sealing: Sealing
 
 
 @dataclass(frozen=True)
@@ -106,6 +142,22 @@ class ConstructionReport:
     # them its injections made, whose share of the first is the second's.
     disclosures: int = 0
     injected_disclosures: int = 0
+    # Per candidate the draw tried, in its order, how many times its whole
+    # placement was run anew.
+    restarts: tuple[int, ...] = ()
+    # Per injection of the built challenge, in placement order, where in
+    # its session it went.
+    slot_points: tuple[SlotPoint, ...] = ()
+    # Per version on the built challenge's held pair, oldest first, what
+    # wrote it; under absent, the source lure's.
+    version_origins: tuple[Provenance, ...] = ()
+    # Every decoy conflict the built challenge placed, in placement order.
+    decoy_conflicts: tuple[DecoyConflict, ...] = ()
+    # The built challenge's; None if nothing was built.
+    local_tell: LocalTell | None = None
+    # Under dated mode, each form ranked above the built cue's that named no
+    # cue, with why; empty under latest, or if nothing was built.
+    cue_fallbacks: tuple[CueFallback, ...] = ()
 
     def __post_init__(self) -> None:
         """Hold the counts read-only."""
@@ -127,8 +179,8 @@ class Built:
     """The outputs of a built challenge that its report is read off."""
 
     target: Candidate
-    # The named entity's lookalikes in G_noisy, each with its origin.
-    lookalikes: tuple[Lookalike, ...]
+    # What the report shares with evaluation is read off it.
+    key: EvaluationKey
     # One node, or a conflict's two, written in one session.
     gold: frozenset[ValueNode]
     # In placement order.
@@ -140,11 +192,11 @@ class Built:
     # The mirrored steps of the injected MUTATEs that leave their arc undone.
     unfinished_arcs: tuple[IntentStep, ...]
     g_noisy: Graph
+    g_base: Graph
     dated_log: Log
-    dated_position: DatedPosition
-    # Under dated mode, the form drawn and the forms it was drawn among.
-    cue_form: CueForm | None
+    # Under dated mode, the forms the cue was drawn among.
     cue_forms: tuple[CueForm, ...]
+    pack: LoadedPack
 
 
 class _GivenUp(NamedTuple):
@@ -167,6 +219,9 @@ class Recorder:
         self._placement_refusals: Counter[PlacementRefusal] = Counter()
         self._read_windows: list[ReadWindows] = []
         self._given_up: list[_GivenUp] = []
+        # Per candidate tried, by its index in the draw, the restarts of its
+        # placement.
+        self._restarts: Counter[int] = Counter()
 
     def judged(self, reason: FilterReason | None) -> None:
         """A candidate the filter judged: refused for the reason, or kept."""
@@ -214,6 +269,9 @@ class Recorder:
     ) -> None:
         """A retry of challenge construction, in the order it happened."""
 
+        # A failed placement is the one reason a target is placed anew.
+        if reason is TargetFailure.PLACEMENT_FAILED:
+            self._restarts[len(self._read_windows) - 1] += 1
         self._retries.append(
             Retry(
                 Stage.CHALLENGE_CONSTRUCTION,
@@ -231,33 +289,61 @@ class Recorder:
 
         retries = self._settled_retries(any_built=built is not None)
 
+        if built is None:
+            return ConstructionReport(
+                candidates=self._judged.total(),
+                refusals=refusals,
+                no_injection=self._no_injection,
+                stratum=None,
+                span=None,
+                dated_position=None,
+                retries=retries,
+                placement_refusals=Counter(self._placement_refusals),
+                read_windows=tuple(self._read_windows),
+                ladder_levels=Counter(retry.level for retry in retries),
+                restarts=self._restarts_per_candidate(),
+            )
+
+        key = built.key
         return ConstructionReport(
             candidates=self._judged.total(),
             refusals=refusals,
             no_injection=self._no_injection,
-            stratum=None if built is None else _stratum(built),
-            span=None if built is None else span(built.dated_log),
-            dated_position=None if built is None else built.dated_position,
-            mirrored=() if built is None else _mirrored(built),
-            used_slots={} if built is None else _used_slots(built),
-            unfinished_arcs=() if built is None else built.unfinished_arcs,
+            stratum=_stratum(built),
+            span=span(built.dated_log),
+            dated_position=key.covariates.dated_position,
+            mirrored=_mirrored(built),
+            used_slots=_used_slots(built),
+            unfinished_arcs=built.unfinished_arcs,
             retries=retries,
             placement_refusals=Counter(self._placement_refusals),
             read_windows=tuple(self._read_windows),
-            read_gaps=() if built is None else _read_gaps(built),
-            lookalikes=() if built is None else built.lookalikes,
+            read_gaps=_read_gaps(built),
+            lookalikes=key.lookalikes,
             ladder_levels=Counter(retry.level for retry in retries),
-            cue_form=None if built is None else built.cue_form,
-            cue_forms=() if built is None else built.cue_forms,
-            hop_filter_reads=(
-                None if built is None else built.target.hop_filter_reads
+            cue_form=key.cue_form,
+            cue_forms=built.cue_forms,
+            hop_filter_reads=key.covariates.hop_filter_reads,
+            empty_slots=built.empty_slots,
+            decoys=built.decoys,
+            disclosures=_disclosures(built.dated_log),
+            injected_disclosures=_injected_disclosures(built),
+            restarts=self._restarts_per_candidate(),
+            slot_points=tuple(
+                injection.point for injection in built.injections
             ),
-            empty_slots={} if built is None else built.empty_slots,
-            decoys=() if built is None else built.decoys,
-            disclosures=0 if built is None else _disclosures(built.dated_log),
-            injected_disclosures=(
-                0 if built is None else _injected_disclosures(built)
-            ),
+            version_origins=_version_origins(built),
+            decoy_conflicts=_decoy_conflicts(built),
+            local_tell=_local_tell(built),
+            cue_fallbacks=key.cue_fallbacks,
+        )
+
+    def _restarts_per_candidate(self) -> tuple[int, ...]:
+        """Per candidate tried, in the draw's order, its restarts."""
+
+        # One window record is made per candidate tried.
+        return tuple(
+            self._restarts[index] for index in range(len(self._read_windows))
         )
 
     def _settled_retries(self, *, any_built: bool) -> tuple[Retry, ...]:
@@ -280,16 +366,84 @@ class Recorder:
 def _stratum(built: Built) -> Stratum:
     """The built challenge's stratum: gold's third read off G_noisy."""
 
-    # Sessions are numbered from 1, so the highest is the scenario's length.
-    sessions = max(built.dated_log.sessions, default=0)
-    (gold_session,) = {
-        built.g_noisy.occurred_in(node.id) for node in built.gold
-    }
-
     return Stratum(
         built.target.holder.type,
         built.target.holder.relation,
-        position_of(gold_session, sessions),
+        built.key.covariates.evidence_position,
+    )
+
+
+def _version_origins(built: Built) -> tuple[Provenance, ...]:
+    """Per version on the held pair, oldest first, what wrote it."""
+
+    holder = built.target.holder
+    base = {node.id for node in built.g_base.value_nodes()}
+
+    return tuple(
+        Provenance.BACKBONE if node.id in base else Provenance.INJECTED
+        for node in built.g_noisy.update_chain((holder.entity, holder.relation))
+    )
+
+
+def _local_tell(built: Built) -> LocalTell:
+    """The writes on the held pair, and on each counted lure's end pair."""
+
+    relation = built.target.holder.relation
+
+    return LocalTell(
+        _writes(built.g_noisy, (built.target.holder.entity, relation)),
+        tuple(
+            _writes(built.g_noisy, (lure.end, relation))
+            for lure in built.key.lookalikes
+            if lure.lure and lure.end is not None
+        ),
+    )
+
+
+def _writes(graph: Graph, pair: Pair) -> int:
+    """How many writes the pair took: a conflict's two values in one."""
+
+    # A pair takes one write a session.
+    return len(
+        {graph.occurred_in(node.id) for node in graph.update_chain(pair)}
+    )
+
+
+def _decoy_conflicts(built: Built) -> tuple[DecoyConflict, ...]:
+    """Each decoy conflict placed, with its step, session and seal."""
+
+    # Decoys are placed in the order drawn, so the conflicts placed line up
+    # with the decoys drawn as conflicts that took a far binding.
+    steps = [
+        decoy.step
+        for decoy in built.decoys
+        if decoy.placed
+        and decoy.step is not None
+        and decoy.step is not ConflictStep.AGREEING
+    ]
+    commands = [
+        command
+        for injection in built.injections
+        if injection.decoy is not None
+        and isinstance(
+            command := injection.accepted.command,
+            ConflictingDoubleDisclosureCommand,
+        )
+    ]
+    types = {node.id: node.type for node in built.g_noisy.entity_nodes()}
+    reads = built.pack.relations_legality_reads
+    oracle = set(built.key.oracle_sessions)
+
+    return tuple(
+        DecoyConflict(
+            step,
+            command.session,
+            command.session in oracle,
+            Sealing.ENTITY
+            if command.relation in reads[types[command.referent]]
+            else Sealing.PAIR,
+        )
+        for step, command in zip(steps, commands, strict=True)
     )
 
 

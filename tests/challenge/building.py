@@ -42,11 +42,21 @@ from mbench.packs.spec import (
 from tests.benchmark_config import SMALL
 from tests.challenge.writer import (
     CONDITION_UNASKED,
+    NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED,
     PACK,
     Writer,
     one_version_backbone,
 )
-from tests.packs.base.values import REFLEX
+from tests.packs.base.values import (
+    EAST,
+    EXTREME,
+    HIGH,
+    LOW,
+    NORTH,
+    P1,
+    REFLEX,
+    SOUTH,
+)
 
 CONFIG = parse_config(SMALL)
 
@@ -107,6 +117,42 @@ FOUR_VERSIONS = replace(TWO_VERSIONS, versions=4)
 
 # Task seeds a placement rule is checked over.
 SEEDS = 30
+# Task seeds a cell on a hand-written backbone is checked over, where every
+# seed builds and the check pins what was said where.
+FEW_SEEDS = range(8)
+
+# A named camera's telescope's magnification, topped up to two versions,
+# with one lure: a hop, a lure and a top-up.
+HOP_LURE_TOP_UP = replace(ONE_LURE, versions=2, hops=1)
+
+
+class HopLureTopUp:
+    """A backbone for `HOP_LURE_TOP_UP`: who is who, and what was said where.
+
+    Session 1 installs the held telescope at low and a far one at high;
+    session 2 mounts the named camera on the held one; session 3 reads the
+    far one; session 4 installs a third at extreme, read in 5 and 6. Either
+    far telescope may take the lure's camera. The pack weighs no decoy, so
+    nothing else is injected.
+    """
+
+    pack = NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED
+
+    def __init__(self) -> None:
+        """Write it."""
+
+        writer = Writer(self.pack)
+        self.held = writer.install(1, NORTH, magnification=LOW)
+        self.south = writer.install(1, SOUTH, magnification=HIGH)
+        self.camera = writer.attach(self.held, 2, model=P1)
+        writer.read(self.south, 3)
+        self.east = writer.install(4, EAST, magnification=EXTREME)
+        writer.read(self.east, 5)
+        writer.read(self.east, 6)
+        self.log = writer.log
+        # Where each far telescope's magnification was said, and its value.
+        self.said = {self.south: {1, 3}, self.east: {4, 5, 6}}
+        self.values = {self.south: HIGH, self.east: EXTREME}
 
 
 def built(

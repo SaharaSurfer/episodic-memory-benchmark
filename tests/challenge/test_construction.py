@@ -9,7 +9,6 @@ from pathlib import Path
 from mbench.challenge.construction import (
     Anchor,
     ConstructionReport,
-    EvaluationKey,
     FilterReason,
     NoCandidateLeft,
     Selector,
@@ -133,7 +132,8 @@ def test_a_pair_of_two_versions_gives_its_latest_value_and_session() -> None:
     assert challenge.target_spec.selector == Selector(
         Anchor(TELESCOPE, {MOUNT_CODE: NORTH}), MAGNIFICATION
     )
-    assert challenge.evaluation_key == EvaluationKey(gold=HIGH, evidence=(2,))
+    assert challenge.evaluation_key.gold == HIGH
+    assert challenge.evaluation_key.evidence == (2,)
 
 
 def test_a_later_mention_of_the_gold_value_is_evidence_too() -> None:

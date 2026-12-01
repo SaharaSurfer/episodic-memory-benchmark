@@ -12,6 +12,12 @@ from mbench.challenge._anchors import edited
 from mbench.challenge._backbone import Backbone
 from mbench.challenge._dates import UndatableLog as UndatableLog
 from mbench.challenge._dates import dated
+from mbench.challenge._key import Asked, evaluation_key
+from mbench.challenge._key import Covariates as Covariates
+from mbench.challenge._key import EvaluationKey as EvaluationKey
+from mbench.challenge._key import OtherHolder as OtherHolder
+from mbench.challenge._key import Provenance as Provenance
+from mbench.challenge._key import Version as Version
 from mbench.challenge._ladder import fall_back
 from mbench.challenge._merge import Injection as Injection
 from mbench.challenge._merge import Origin as Origin
@@ -26,8 +32,11 @@ from mbench.challenge._placed import Placed
 from mbench.challenge._placement import place_injections
 from mbench.challenge._recorder import Built
 from mbench.challenge._recorder import ConstructionReport as ConstructionReport
+from mbench.challenge._recorder import DecoyConflict as DecoyConflict
+from mbench.challenge._recorder import LocalTell as LocalTell
 from mbench.challenge._recorder import ReadWindows as ReadWindows
 from mbench.challenge._recorder import Recorder as Recorder
+from mbench.challenge._recorder import Sealing as Sealing
 from mbench.challenge._recorder import Stratum as Stratum
 from mbench.challenge._refusals import DecoyFailure as DecoyFailure
 from mbench.challenge._refusals import FarHolderFailure as FarHolderFailure
@@ -43,7 +52,14 @@ from mbench.challenge._targets import LookalikeOrigin as LookalikeOrigin
 from mbench.challenge._targets import candidates as candidates
 from mbench.challenge._targets import kept as kept
 from mbench.challenge._targets import noisy_lookalikes
-from mbench.challenge.cue import CueForm, DatedCue, cue_forms, drawn_cue
+from mbench.challenge.cue import (
+    CueFallback,
+    CueForm,
+    DatedCue,
+    cue_fallbacks,
+    cue_forms,
+    drawn_cue,
+)
 from mbench.challenge.draw import (
     EvidencePosition,
     dated_position,
@@ -99,23 +115,6 @@ class TargetSpec:
     selector: Selector
     # Under dated mode, the time the question gives; None under latest.
     cue: DatedCue | None
-
-
-@dataclass(frozen=True)
-class EvaluationKey:
-    """What evaluation reads: the answer, and the sessions that hold it."""
-
-    # One value; under conflicting, the set of the two contested; under
-    # absent, None.
-    gold: ValueClass | frozenset[ValueClass] | None
-    # Every session a gold value node was written or re-said in, and the
-    # hop link's, in order.
-    evidence: tuple[int, ...]
-    # Every lookalike of the named entity, with its origin, by creation;
-    # under absent, of the source lure.
-    lookalikes: tuple[Lookalike, ...] = ()
-    # Under absent, what the question's named entity was re-bound from.
-    absence: Absence | None = None
 
 
 @dataclass(frozen=True)
@@ -225,12 +224,14 @@ def construct_challenge(
         # absent, it names the session of the source lure's version asked.
         cue = None
         available: tuple[CueForm, ...] = ()
+        fallbacks: tuple[CueFallback, ...] = ()
         if spec.mode is Mode.DATED:
+            pair = (target.holder.entity, target.holder.relation)
             cues = cue_forms(
                 dated_log,
                 g_noisy,
                 pack,
-                (target.holder.entity, target.holder.relation),
+                pair,
                 gold,
                 _barred(target, lookalikes),
             )
@@ -244,14 +245,32 @@ def construct_challenge(
             if cue is None:
                 recorder.target_given_up(TargetFailure.NO_CUE_FORM)
                 continue
+            fallbacks = cue_fallbacks(cues, cue.form, g_noisy, pack, pair, gold)
+
+        # Computed once, here, from the finished history: nothing after
+        # reads the log to find an answer.
+        key = evaluation_key(
+            target,
+            Asked(
+                spec,
+                asked,
+                dated_position(asked, spec.versions),
+                None if cue is None else cue.form,
+                fallbacks,
+            ),
+            gold,
+            g_noisy,
+            g_base,
+            lookalikes,
+            absent,
+            sessions,
+        )
 
         return Challenge(
             target_spec=TargetSpec(
                 _selector(target, g_noisy, pack, absent), cue
             ),
-            evaluation_key=_evaluation_key(
-                target, gold, g_noisy, lookalikes, absent
-            ),
+            evaluation_key=key,
             injection_log=injections,
             merged_log=dated_log,
             origins=merged.origins,
@@ -259,17 +278,17 @@ def construct_challenge(
             report=recorder.freeze(
                 Built(
                     target,
-                    lookalikes,
+                    key,
                     gold,
                     injections,
                     placed.empty,
                     placed.decoys,
                     _unfinished_arcs(injections, pack),
                     g_noisy,
+                    g_base,
                     dated_log,
-                    dated_position(asked, spec.versions),
-                    None if cue is None else cue.form,
                     available,
+                    pack,
                 )
             ),
         )
@@ -442,42 +461,3 @@ def _gold(
     assert len(chain) == spec.versions, chain
 
     return frozenset({chain[asked]})
-
-
-def _evaluation_key(
-    target: Candidate,
-    gold: frozenset[ValueNode],
-    g_noisy: Graph,
-    lookalikes: tuple[Lookalike, ...],
-    absent: Absence | None,
-) -> EvaluationKey:
-    """Gold, its sessions, the named entity's lookalikes, and any absence."""
-
-    # Under absent, the entity asked about doesn't exist, so nothing holds
-    # an answer.
-    if absent is not None:
-        return EvaluationKey(None, (), lookalikes, absent)
-
-    sessions = {
-        session
-        for node in gold
-        for session in (
-            g_noisy.occurred_in(node.id),
-            *g_noisy.mentions(node.id),
-        )
-    }
-    # A link is disclosed once, by the INIT of the entity it leaves, so a
-    # reader finds the holder only through that session.
-    if target.path:
-        (hop,) = target.path
-        owner = hop.owner(target.named, target.holder.entity)
-        sessions.add(g_noisy.occurred_in(owner))
-    evidence = tuple(sorted(sessions))
-
-    values = frozenset(node.value for node in gold)
-    # The conflict's two values; else the one latest version.
-    if len(values) > 1:
-        return EvaluationKey(values, evidence, lookalikes)
-    (value,) = values
-
-    return EvaluationKey(value, evidence, lookalikes)

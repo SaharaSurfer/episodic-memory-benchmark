@@ -913,6 +913,10 @@ def the_target_spec_holds_no_field_of_the_evaluation_key(case: Case) -> None:
     held = [(type(item), item) for item in _reachable(spec)]
 
     for field in fields(key):
+        # The form is how question formulation words the cue, so the spec
+        # holds it by design; what the key adds is the form's fallbacks.
+        if field.name == "cue_form":
+            continue
         value = getattr(key, field.name)
         # A tuple's items each on their own, as the spec could hold just one.
         parts = (value, *value) if isinstance(value, tuple) else (value,)
@@ -922,6 +926,34 @@ def the_target_spec_holds_no_field_of_the_evaluation_key(case: Case) -> None:
         for part in parts:
             if part is not None and part != ():
                 assert (type(part), part) not in held, (field.name, part)
+
+
+def the_oracle_set_holds_the_evidence_and_no_lure_holds_hs_values(
+    case: Case,
+) -> None:
+    key = case.challenge.evaluation_key
+
+    assert set(key.evidence) <= set(key.oracle_sessions)
+    # Every counted lure has its values, and none is one H held.
+    lures = {lookalike.entity for lookalike in key.lookalikes if lookalike.lure}
+    source = () if key.absence is None else (key.absence.source_lure,)
+    assert set(key.lure_values) == lures | set(source)
+    # Under absent H holds nothing, so there is nothing to keep apart.
+    held = {version.value for version in key.other_versions}
+    if key.gold is not None:
+        held |= key.gold if isinstance(key.gold, frozenset) else {key.gold}
+    for lure in lures:
+        assert held.isdisjoint(key.lure_values[lure])
+
+
+def the_local_tell_counts_the_cells_versions_and_lures(case: Case) -> None:
+    tell = case.challenge.report.local_tell
+    assert tell is not None
+
+    # A conflict's two values are one write after the versions.
+    conflict = case.spec.status is Status.CONFLICTING
+    assert tell.target == case.spec.versions + conflict
+    assert len(tell.lures) == case.spec.lures
 
 
 def the_cue_picks_out_exactly_the_session_of_the_version_asked(
@@ -1224,6 +1256,8 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_dates_meet_every_constraint,
     every_read_discloses_its_pairs_current_value,
     the_target_spec_holds_no_field_of_the_evaluation_key,
+    the_oracle_set_holds_the_evidence_and_no_lure_holds_hs_values,
+    the_local_tell_counts_the_cells_versions_and_lures,
     the_cue_picks_out_exactly_the_session_of_the_version_asked,
     an_event_cue_names_no_lure_nor_contested_write,
     the_target_spec_names_no_entity_but_another_events,

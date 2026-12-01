@@ -1,0 +1,350 @@
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from enum import StrEnum, auto
+
+from mbench.challenge._absence import Absence
+from mbench.challenge._paths import Hop
+from mbench.challenge._targets import Candidate, Lookalike
+from mbench.challenge.cue import CueFallback, CueForm
+from mbench.challenge.draw import DatedPosition, EvidencePosition, position_of
+from mbench.challenge.spec import ChallengeSpec, Status
+from mbench.core.folds.graph import EdgeKind, Graph, Pair, ValueNode
+from mbench.core.records.frozen import freeze_fields
+from mbench.core.records.ids import NodeId
+from mbench.core.values.contested import Contested
+from mbench.core.values.protocol import ValueClass
+
+
+class Provenance(StrEnum):
+    """Whether the backbone made a node, or an injection did."""
+
+    BACKBONE = auto()
+    INJECTED = auto()
+
+
+@dataclass(frozen=True)
+class Version:
+    """One value a pair held, and what wrote it."""
+
+    value: ValueClass
+    origin: Provenance
+
+
+@dataclass(frozen=True)
+class OtherHolder:
+    """An entity of the held pair's type and relation, neither H nor a lure.
+
+    Made by the backbone, a far sibling or a lookalike that is no lure; made
+    by an injection, a decoy.
+    """
+
+    entity: NodeId
+    origin: Provenance
+    # Every value it held on the relation, oldest first.
+    versions: tuple[Version, ...]
+
+
+@dataclass(frozen=True)
+class Covariates:
+    """What the analysis reads accuracy against, beside the cell."""
+
+    # The third of the scenario the version asked's session is in, on the
+    # finished history; under absent, the source lure's.
+    evidence_position: EvidencePosition
+    # Where on the chain the version asked is.
+    dated_position: DatedPosition
+    # At hops 1, whether the hop link's role filter reads the asked relation;
+    # None at hops 0.
+    hop_filter_reads: bool | None
+    # How many other holders held gold, either value of a conflict's, at
+    # some version; None under absent, which has no gold.
+    coincidences: int | None
+
+
+@dataclass(frozen=True)
+class EvaluationKey:
+    """What evaluation reads: the answer, and everything it could be."""
+
+    # One value; under conflicting, the set of the two contested; under
+    # absent, None.
+    gold: ValueClass | frozenset[ValueClass] | None
+    # Every session a gold value node was written or re-said in, and the
+    # hop link's, in order.
+    evidence: tuple[int, ...]
+    # Every session disclosing H's pair, a lure's end pair, a lure's path or
+    # the hop link, in order; under absent, the source lure's as a lure's.
+    oracle_sessions: tuple[int, ...]
+    # Every lookalike of the named entity, with its origin, by creation;
+    # under absent, of the source lure.
+    lookalikes: tuple[Lookalike, ...]
+    # Per lookalike, and the source lure under absent, the sessions it
+    # appears in, in order.
+    appearances: Mapping[NodeId, tuple[int, ...]]
+    # Per lure, and the source lure under absent, the values its end pair
+    # held on the asked relation, oldest first.
+    lure_values: Mapping[NodeId, tuple[ValueClass, ...]]
+    # H's versions but the one asked, oldest first; empty under absent.
+    other_versions: tuple[Version, ...]
+    # Every other entity holding values on the asked relation of H's type,
+    # by creation.
+    other_holders: tuple[OtherHolder, ...]
+    covariates: Covariates
+    # Under dated mode, the cue's form, and each form ranked above it that
+    # named no cue; None and empty under latest.
+    cue_form: CueForm | None
+    cue_fallbacks: tuple[CueFallback, ...]
+    # The entity the question names; None under absent, where none exists.
+    named: NodeId | None
+    status: Status
+    # The version asked, counted from 1 along H's pair; under conflicting,
+    # the conflict, which follows the cell's versions.
+    version_asked: int
+    hops: int
+    # Under absent, what the question's named entity was re-bound from.
+    absence: Absence | None
+
+    def __post_init__(self) -> None:
+        """Hold the mappings read-only."""
+
+        freeze_fields(self)
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What the question asks, as challenge construction drew it."""
+
+    spec: ChallengeSpec
+    # The index on H's chain of the version asked.
+    index: int
+    dated_position: DatedPosition
+    # Under dated mode, the cue's form and its fallbacks.
+    cue_form: CueForm | None
+    cue_fallbacks: tuple[CueFallback, ...]
+
+
+def evaluation_key(
+    target: Candidate,
+    asked: Asked,
+    gold: frozenset[ValueNode],
+    g_noisy: Graph,
+    g_base: Graph,
+    lookalikes: tuple[Lookalike, ...],
+    absent: Absence | None,
+    sessions: int,
+) -> EvaluationKey:
+    """The key, read once off G_noisy, G_base for origins, and the target."""
+
+    # `sessions` is the scenario's length, which a last session holding no
+    # disclosure leaves G_noisy short of.
+
+    # `gold` is the version asked's nodes on H's pair, a conflict's two;
+    # under absent, the source lure's, which only placed the evidence.
+    graph = _Read(g_noisy, g_base)
+    holder = target.holder
+    pair = (holder.entity, holder.relation)
+    lures = tuple(lookalike for lookalike in lookalikes if lookalike.lure)
+
+    # The source lure is scored as a lure: its end pair is H's, its path
+    # the hop link.
+    oracle = {
+        *graph.said(pair),
+        *graph.link_sessions(target.path, target.named, holder.entity),
+    }
+    for lure in lures:
+        assert lure.end is not None, lure
+        oracle.update(graph.said((lure.end, holder.relation)))
+        oracle.update(graph.link_sessions(target.path, lure.entity, lure.end))
+
+    appearances = {
+        lookalike.entity: graph.appearances(lookalike.entity)
+        for lookalike in lookalikes
+    }
+    lure_values = {
+        lure.entity: graph.values((lure.end, holder.relation))
+        for lure in lures
+        if lure.end is not None
+    }
+    if absent is not None:
+        source = absent.source_lure
+        appearances[source] = graph.appearances(source)
+        lure_values[source] = graph.values(pair)
+
+    # H and the lures' ends hold what the question and its lures ask.
+    taken = {holder.entity, *(lure.end for lure in lures)}
+    others = tuple(
+        OtherHolder(entity, graph.origin(entity), versions)
+        for entity in graph.of_type(holder.type)
+        if entity not in taken
+        and (versions := graph.versions((entity, holder.relation)))
+    )
+
+    (gold_session,) = {g_noisy.occurred_in(node.id) for node in gold}
+    gold_values = {member for node in gold for member in _members(node.value)}
+    coincidences = sum(
+        not gold_values.isdisjoint(version.value for version in other.versions)
+        for other in others
+    )
+
+    return EvaluationKey(
+        gold=_gold(gold) if absent is None else None,
+        evidence=() if absent is not None else _evidence(target, gold, graph),
+        oracle_sessions=tuple(sorted(oracle)),
+        lookalikes=lookalikes,
+        appearances=appearances,
+        lure_values=lure_values,
+        other_versions=(
+            ()
+            if absent is not None
+            else tuple(
+                Version(node.value, graph.origin(node.id))
+                for node in g_noisy.update_chain(pair)
+                if node not in gold
+            )
+        ),
+        other_holders=others,
+        covariates=Covariates(
+            evidence_position=position_of(gold_session, sessions),
+            dated_position=asked.dated_position,
+            hop_filter_reads=target.hop_filter_reads,
+            coincidences=None if absent is not None else coincidences,
+        ),
+        cue_form=asked.cue_form,
+        cue_fallbacks=asked.cue_fallbacks,
+        named=None if absent is not None else target.named,
+        status=asked.spec.status,
+        version_asked=(
+            asked.spec.versions + 1
+            if asked.spec.status is Status.CONFLICTING
+            else asked.index + 1
+        ),
+        hops=asked.spec.hops,
+        absence=absent,
+    )
+
+
+def _gold(gold: frozenset[ValueNode]) -> ValueClass | frozenset[ValueClass]:
+    """The value asked; a conflict's two as their set."""
+
+    values = frozenset(node.value for node in gold)
+    if len(values) > 1:
+        return values
+    (value,) = values
+
+    return value
+
+
+def _evidence(
+    target: Candidate, gold: frozenset[ValueNode], graph: "_Read"
+) -> tuple[int, ...]:
+    """Every session a gold node was written or re-said in, and the link's."""
+
+    # A link is disclosed once, by the INIT of the entity it leaves, so a
+    # reader finds the holder only through that session.
+    sessions = {
+        *(session for node in gold for session in graph.node_said(node.id)),
+        *graph.link_sessions(target.path, target.named, target.holder.entity),
+    }
+
+    return tuple(sorted(sessions))
+
+
+def _members(value: ValueClass) -> tuple[ValueClass, ...]:
+    """The values an answer could give of it: a conflict's either side."""
+
+    if isinstance(value, Contested):
+        return tuple(value.members)
+
+    return (value,)
+
+
+class _Read:
+    """G_noisy read for the key, each node's origin told by G_base."""
+
+    def __init__(self, g_noisy: Graph, g_base: Graph) -> None:
+        """Index the edges each entity has, and what the backbone made."""
+
+        self._graph = g_noisy
+        # Node ids are kept from G_base to G_noisy, so a node G_base holds
+        # is the backbone's.
+        self._base = frozenset(
+            {node.id for node in g_base.entity_nodes()}
+            | {node.id for node in g_base.value_nodes()}
+        )
+        # Per entity, the sessions its own nodes and its links entered.
+        self._entered: dict[NodeId, set[int]] = defaultdict(set)
+        for edge in g_noisy.edges():
+            if edge.kind is EdgeKind.STRUCTURAL:
+                assert isinstance(edge.target, str), edge
+                # A link is disclosed with the INIT of the entity it leaves.
+                session = g_noisy.occurred_in(edge.source)
+                self._entered[edge.source].add(session)
+                self._entered[NodeId(edge.target)].add(session)
+            elif edge.kind is EdgeKind.VALUE:
+                assert isinstance(edge.target, str), edge
+                node = NodeId(edge.target)
+                self._entered[edge.source].update(self.node_said(node))
+
+    def origin(self, node: NodeId) -> Provenance:
+        """Whether the backbone made the node, or an injection did."""
+
+        if node in self._base:
+            return Provenance.BACKBONE
+
+        return Provenance.INJECTED
+
+    def node_said(self, node: NodeId) -> tuple[int, ...]:
+        """The session the value node was written in, then each re-saying."""
+
+        return (self._graph.occurred_in(node), *self._graph.mentions(node))
+
+    def said(self, pair: Pair) -> Iterable[int]:
+        """Every session a value of the pair was written or re-said in."""
+
+        for node in self._graph.update_chain(pair):
+            yield from self.node_said(node.id)
+
+    def link_sessions(
+        self, path: tuple[Hop, ...], start: NodeId, end: NodeId
+    ) -> tuple[int, ...]:
+        """The session the path's one link was disclosed in; none at hops 0."""
+
+        if not path:
+            return ()
+        (hop,) = path
+
+        return (self._graph.occurred_in(hop.owner(start, end)),)
+
+    def appearances(self, entity: NodeId) -> tuple[int, ...]:
+        """The sessions the entity, a value of it or a link of it entered."""
+
+        return tuple(
+            sorted({self._graph.occurred_in(entity), *self._entered[entity]})
+        )
+
+    def values(self, pair: Pair) -> tuple[ValueClass, ...]:
+        """The values the pair held, oldest first."""
+
+        return tuple(node.value for node in self._graph.update_chain(pair))
+
+    def versions(self, pair: Pair) -> tuple[Version, ...]:
+        """The values the pair held with their origins, oldest first."""
+
+        return tuple(
+            Version(node.value, self.origin(node.id))
+            for node in self._graph.update_chain(pair)
+        )
+
+    def of_type(self, entity_type: str) -> tuple[NodeId, ...]:
+        """Every entity of the type, by creation."""
+
+        return tuple(
+            sorted(
+                (
+                    entity.id
+                    for entity in self._graph.entity_nodes()
+                    if entity.type == entity_type
+                ),
+                key=lambda entity: (self._graph.occurred_in(entity), entity),
+            )
+        )

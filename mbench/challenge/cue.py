@@ -27,6 +27,29 @@ class CueForm(StrEnum):
     EXACT = auto()
 
 
+class FallbackReason(StrEnum):
+    """Why a cue form ranked above the one drawn named no cue."""
+
+    # The version asked is a status, which its own write would say.
+    STATUS_PAIR = auto()
+    # The version asked is a conflict's two values, with no one write.
+    CONTESTED = auto()
+    # The version asked's write is one the graph can't tell from another.
+    OWN_WRITE_NOT_UNIQUE = auto()
+    # No other event of the session is unique and off every path asked.
+    NO_OTHER_EVENT = auto()
+    # Another session falls in the session's month.
+    MONTH_SHARED = auto()
+
+
+@dataclass(frozen=True)
+class CueFallback:
+    """A form the drawn cue fell back past, and why it named no cue."""
+
+    form: CueForm
+    reason: FallbackReason
+
+
 # The forms that name an event, which share one weight in the draw.
 EVENT_FORMS = frozenset({CueForm.EVENT_OWN, CueForm.EVENT_OTHER})
 
@@ -170,6 +193,55 @@ def cue_forms(
     )
 
 
+def cue_fallbacks(
+    cues: tuple[DatedCue, ...],
+    drawn: CueForm,
+    graph: Graph,
+    pack: LoadedPack,
+    pair: Pair,
+    asked: frozenset[ValueNode],
+) -> tuple[CueFallback, ...]:
+    """Each form of a kind ranked above the drawn one's that had no cue."""
+
+    # Events rank above a coarse date, which ranks above an exact one. A
+    # kind with some cue left was the draw's to pass over by weight, so
+    # only a kind with none is a fallback, each of its forms logged.
+    available = {_kind(cue.form) for cue in cues}
+    above = _RANKS[: _RANKS.index(_kind(drawn))]
+
+    return tuple(
+        CueFallback(form, _why_none(form, graph, pack, pair, asked))
+        for kind in above
+        if kind not in available
+        for form in _FORMS[kind]
+    )
+
+
+def _why_none(
+    form: CueForm,
+    graph: Graph,
+    pack: LoadedPack,
+    pair: Pair,
+    asked: frozenset[ValueNode],
+) -> FallbackReason:
+    """Why the form, which named no cue, had none."""
+
+    match form:
+        case CueForm.EVENT_OWN if len(asked) > 1:
+            return FallbackReason.CONTESTED
+        case CueForm.EVENT_OWN if _is_status(graph, pack, pair):
+            return FallbackReason.STATUS_PAIR
+        case CueForm.EVENT_OWN:
+            return FallbackReason.OWN_WRITE_NOT_UNIQUE
+        case CueForm.EVENT_OTHER:
+            return FallbackReason.NO_OTHER_EVENT
+        case CueForm.COARSE:
+            return FallbackReason.MONTH_SHARED
+        case CueForm.EXACT:
+            # The lowest rank, which no drawn cue falls back past.
+            raise ValueError("an exact form is never fallen back past")
+
+
 def date_forms(log: Log, session: int) -> tuple[DatedCue, ...]:
     """Every date form naming the session of the log alone."""
 
@@ -305,6 +377,15 @@ class _Kind(StrEnum):
     EVENT = auto()
     COARSE = auto()
     EXACT = auto()
+
+
+# The kinds from the most preferred, and the forms of each.
+_RANKS = (_Kind.EVENT, _Kind.COARSE, _Kind.EXACT)
+_FORMS = {
+    _Kind.EVENT: (CueForm.EVENT_OWN, CueForm.EVENT_OTHER),
+    _Kind.COARSE: (CueForm.COARSE,),
+    _Kind.EXACT: (CueForm.EXACT,),
+}
 
 
 def _kind(form: CueForm) -> _Kind:
