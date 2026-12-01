@@ -329,3 +329,56 @@ test("a scenario with no roles gives no role colouring and no delta mark", () =>
   assert.deepEqual(plain(GraphPicture.of({ ...D, roles: {} }).elements),
     plain(picture.elements));
 });
+
+// The same three sessions, dated, with sessions 1 and 3 in the oracle
+// session set.
+const dates = { 1: "2024-11-01", 2: "2024-11-06", 3: "2024-12-02" };
+const dated = GraphPicture.of({ ...challenged.scenario,
+  sessions: D.sessions.map((s) => ({ ...s, date: dates[s.index] })),
+  challenge: { selector: "", cue: null, oracle_sessions: [1, 3] } });
+// Each session node's data and classes, by id.
+const sessionNodes = (of) => Object.fromEntries(of.elements
+  .filter((e) => e.group === "nodes" && e.classes.includes("session"))
+  .map((e) => [e.data.id, plain({ classes: e.classes, label: e.data.label })]));
+
+test("a session of the oracle session set is marked, and no other", () => {
+  assert.deepEqual(sessionNodes(dated), {
+    "ses:1": { classes: "session oracle", label: "S-01\n2024-11-01" },
+    "ses:2": { classes: "session", label: "S-02\n2024-11-06" },
+    "ses:3": { classes: "session oracle", label: "S-03\n2024-12-02" },
+  });
+  assert.deepEqual([1, 2, 3].map(dated.isOracle), [true, false, true]);
+  assert.equal(dated.hasOracle, true);
+  assert.equal(dated.oracleCount, 2);
+});
+
+test("a session's name carries its date where the export has one", () => {
+  assert.deepEqual([1, 2, 3].map(dated.sessionName),
+    ["S-01 · 2024-11-01", "S-02 · 2024-11-06", "S-03 · 2024-12-02"]);
+  assert.equal(dated.dated, true);
+});
+
+test("an undated export keeps the bare label and marks no oracle session",
+  () => {
+    // A backbone's export: every date null, no challenge.
+    const backbone = GraphPicture.of({ ...D, challenge: null,
+      sessions: D.sessions.map((s) => ({ ...s, date: null })) });
+
+    for (const of of [picture, backbone]) {
+      assert.deepEqual([1, 2, 3].map(of.sessionName), ["S-01", "S-02", "S-03"]);
+      assert.deepEqual(plain(Object.values(sessionNodes(of))
+        .map((n) => n.classes)), ["session", "session", "session"]);
+      assert.equal(of.dated, false);
+      assert.equal(of.hasOracle, false);
+      assert.equal(of.oracleCount, 0);
+      assert.equal(of.isOracle(1), false);
+    }
+    assert.deepEqual(plain(backbone.elements), plain(picture.elements));
+  });
+
+test("the strip's two lines are the canvas's label", () => {
+  for (const of of [picture, dated]) {
+    const labels = Object.values(sessionNodes(of)).map((n) => n.label);
+    assert.deepEqual([1, 2, 3].map(of.sessionLines), labels);
+  }
+});

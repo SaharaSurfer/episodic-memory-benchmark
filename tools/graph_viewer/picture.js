@@ -116,6 +116,21 @@ const GraphPicture = (() => {
       if (second) data.ring = ROLE_COLORS[second];
       return data;
     }
+    // The sessions the oracle scope keeps; none on a backbone.
+    const oracle = new Set(D.challenge?.oracle_sessions || []);
+    const dateOf = Object.fromEntries(D.sessions.map((s) =>
+      [s.index, s.date ?? null]));
+    // A challenge dates every session and a backbone none, so a picture is
+    // dated or not as a whole, and its session boxes sized to match.
+    const dated = D.sessions.some((s) => dateOf[s.index] !== null);
+    // A session's label, then its date after the separator where it has one.
+    const withDate = (index, separator) => sessionLabel(index) +
+      (dateOf[index] === null ? "" : separator + dateOf[index]);
+    // In the tip and the panels, on one line.
+    const sessionName = (index) => withDate(index, " · ");
+    // On two lines, the date under the label, for the canvas's box and the
+    // strip's, which stay narrow.
+    const sessionLines = (index) => withDate(index, "\n");
     const roleCounts = Object.fromEntries(Object.keys(ROLE_COLORS).map(
       (r) => [r, 0]));
     for (const row of Object.values(roles)) {
@@ -180,9 +195,10 @@ const GraphPicture = (() => {
     }
 
     for (const s of D.sessions) {
-      els.push({ group: "nodes", classes: "session", data: {
-        id: sessionId(s.index), label: sessionLabel(s.index),
-        fill: tierFill(s.tier_name) } });
+      els.push({ group: "nodes",
+        classes: "session" + (oracle.has(s.index) ? " oracle" : ""), data: {
+          id: sessionId(s.index), label: sessionLines(s.index),
+          fill: tierFill(s.tier_name) } });
     }
     // Drawn here, not edges of the graph: a summary of the session's block.
     const touches = Object.fromEntries(D.sessions.map((s) =>
@@ -261,6 +277,15 @@ const GraphPicture = (() => {
       // and how many nodes hold each role.
       byRole,
       roleCounts,
+      // Whether the sessions are dated, and each session's name with its date.
+      dated,
+      sessionName,
+      sessionLines,
+      // Whether the export names an oracle session set, and whether this
+      // session is in it.
+      hasOracle: oracle.size > 0,
+      oracleCount: oracle.size,
+      isOracle: (index) => oracle.has(index),
       // A node's roles and whether it was injected; null on a backbone.
       roleOf: (id) => (roles[id] ?
         { roles: roles[id].roles, injected: isDelta(id) } : null),

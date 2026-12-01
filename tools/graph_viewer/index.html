@@ -14,6 +14,8 @@
     --wash: #f4f3f0;
     --ink: #0b0b0b; --ink2: #52514e; --muted: #8a8984; --rule: #e4e3df;
     --panel: 380px;
+    /* The oracle session set's mark, on the strip and the canvas. */
+    --oracle: #6b4fd8;
   }
   * { box-sizing: border-box; }
   body {
@@ -84,10 +86,17 @@
   #sessions .session { flex: none; border: 1px solid transparent;
     border-radius: 5px; padding: 3px 7px; font-size: 11px;
     line-height: 1.25; min-width: 38px; text-align: center;
-    font-variant-numeric: tabular-nums; }
+    font-variant-numeric: tabular-nums; white-space: pre-line; }
+  /* Outside the border, so the selected session's inset mark still shows. */
+  #sessions .session.oracle { box-shadow: 0 0 0 2px var(--oracle); }
   #sessions .session:hover { border-color: var(--muted); }
   #sessions .session.on { border-color: var(--ink);
     box-shadow: inset 0 0 0 1px var(--ink); font-weight: 600; }
+  #sessions .session.oracle.on { box-shadow: inset 0 0 0 1px var(--ink),
+    0 0 0 2px var(--oracle); }
+  /* The oracle mark's key: a session box ringed as on the strip. */
+  .swatch.oracle { border-radius: 2px; width: 14px;
+    background: #dcd6c6; box-shadow: 0 0 0 2px var(--oracle); margin: 0 3px; }
   aside { grid-column: 2; grid-row: 3; border-left: 1px solid var(--rule);
     background: var(--raised); overflow: auto; padding: 18px 18px 24px;
     scrollbar-width: thin; min-height: 0; }
@@ -170,13 +179,16 @@ const SURFACE = "#fcfcfb";
 const INK = "#0b0b0b";
 const INK2 = "#52514e";
 const MUTED = "#a3a29d";
+const ORACLE = "#6b4fd8";
+// What the strip's title and the tip add for a session the oracle scope keeps.
+const ORACLE_NOTE = " · oracle session";
 // The type legend's names: "credit_card" reads "credit card".
 const typeName = (name) => name.toLowerCase().replaceAll("_", " ");
 
 // Text from the export, made safe to put into the page as HTML.
 const esc = (t) => String(t).replace(/[&<>"]/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const { sessionId, sessionLabel, tierFill, TIER_FILL, ROLE_COLORS,
+const { sessionId, tierFill, TIER_FILL, ROLE_COLORS,
   ROLE_NAMES } = GraphPicture;
 
 let cy;
@@ -238,7 +250,8 @@ function legendItem(swatchClass, color, name, count) {
 
 // The legend: each entity type in the pack's order, its colour and how many
 // entities of it the picture holds, or under the role colouring each role,
-// its colour and how many nodes hold it. A challenge adds the injected mark.
+// its colour and how many nodes hold it. A challenge adds the injected mark
+// and the oracle session set's, with how many sessions it holds.
 // A legend only, it filters nothing.
 function renderLegend() {
   const D = picture.scenario;
@@ -253,6 +266,10 @@ function renderLegend() {
   if (picture.byRole) {
     items.push(legendItem("swatch delta", null, "injected (Δ)"));
   }
+  if (picture.hasOracle) {
+    items.push(legendItem("swatch oracle", null, "oracle session",
+      picture.oracleCount));
+  }
   document.getElementById("types").replaceChildren(...items);
 }
 
@@ -264,9 +281,10 @@ roleSwitch.addEventListener("change", () => {
   renderLegend();
 });
 
-// The strip under the header: every session by index, shaded as its box on
-// the canvas is, then at its end the key to the three shades. Clicking a
-// session does what clicking its box does.
+// The strip under the header: every session by index, with its date under
+// it where it has one, shaded as its box on the canvas is and ringed if the
+// oracle scope keeps it, then at its end the key to the three shades.
+// Clicking a session does what clicking its box does.
 function renderSessions() {
   const D = picture.scenario;
   const title = document.createElement("span");
@@ -276,11 +294,13 @@ function renderSessions() {
   const items = D.sessions.map((s) => {
     const item = document.createElement("button");
     item.type = "button";
-    item.className = "session";
+    const oracle = picture.isOracle(s.index);
+    item.className = "session" + (oracle ? " oracle" : "");
     item.dataset.id = sessionId(s.index);
     item.style.background = tierFill(s.tier_name);
-    item.textContent = sessionLabel(s.index);
-    item.title = item.textContent + " · " + s.tier_name;
+    item.textContent = picture.sessionLines(s.index);
+    item.title = picture.sessionName(s.index) + " · " + s.tier_name +
+      (oracle ? ORACLE_NOTE : "");
     item.addEventListener("click", () => toggleSelection(item.dataset.id));
     return item;
   });
@@ -378,19 +398,21 @@ const elementsOf = (ids) =>
   cy.collection([...ids].map((id) => cy.getElementById(id)));
 
 // The tip says only what the node is: an entity its anchor label, type and
-// status, a value its relation, value and session, a session its label and
-// tier.
+// status, a value its relation, value and session, a session its label,
+// date, tier and whether the oracle scope keeps it.
 function tipText(id) {
   const { kind, row } = picture.records[id];
   if (kind === "session") {
-    return `<b>${sessionLabel(row.index)}</b> · ${esc(row.tier_name)}`;
+    return `<b>${esc(picture.sessionName(row.index))}</b> · ` +
+      esc(row.tier_name) +
+      (picture.isOracle(row.index) ? ORACLE_NOTE : "");
   }
   if (kind === "entity") {
     return `<b>${esc(row.label)}</b> · ${esc(typeName(row.type))}` +
       (row.status ? ` · ${esc(row.status)}` : "") + roleText(id);
   }
   return `${esc(row.relation)}: <b>${esc(row.value)}</b> · ` +
-    sessionLabel(row.session) + roleText(id);
+    esc(picture.sessionName(row.session)) + roleText(id);
 }
 
 // Whether a node of a challenge was injected and, under the role colouring,
@@ -426,15 +448,16 @@ function entityLink(id) {
     `<a data-id="${esc(id)}">${esc(row.label || id)}</a>`;
 }
 
-// A session named in the panel, which selects it when clicked.
+// A session named in the panel, with its date, which selects it when
+// clicked.
 const sessionLink = (index) =>
-  `<a data-session="${esc(index)}">${sessionLabel(index)}</a>`;
+  `<a data-session="${esc(index)}">${esc(picture.sessionName(index))}</a>`;
 
 // One version of a chain: its value, which selects it, and its session; bold
 // if latest, grey if a later one replaced it.
 const versionText = (v) =>
   `<span class="${v.latest ? "latest" : "stale"}"><a data-id="${esc(v.id)}">` +
-  `${esc(v.value)}</a> (${sessionLabel(v.session)})</span>`;
+  `${esc(v.value)}</a> (${esc(picture.sessionName(v.session))})</span>`;
 
 // The export's own record, folded away under the detail.
 const exportRecord = (row) => `<details><summary>export record</summary>` +
@@ -449,7 +472,8 @@ function entityPanel(e) {
   const rows = type.relations.filter((r) => chains[r]).map((r) => {
     const chain = chains[r].map((v) => {
       const said = v.said_in.length ? ` <span class="stale">re-said ` +
-        `${v.said_in.map(sessionLabel).join(", ")}</span>` : "";
+        `${v.said_in.map((s) => esc(picture.sessionName(s))).join(", ")}` +
+        `</span>` : "";
       return versionText(v) + said;
     }).join(" → ");
     const anchor = chains[r][0].anchor_part ? " ⚓" : "";
@@ -498,7 +522,8 @@ function valuePanel(v) {
     ${exportRecord(v)}`;
 }
 
-// A session's label, tier and date, if it has one, then its session block
+// A session's label with its date, if it has one, its tier and whether the
+// oracle scope keeps it, then its session block
 // as the selection lights it: the entities it created and the links out of
 // them, the values it created and the values it mentioned, each value with
 // its entity.
@@ -506,7 +531,7 @@ function sessionPanel(s) {
   const i = s.index;
   const block = picture.blocks[i];
   const rowOf = (id) => picture.records[id].row;
-  const date = s.date == null ? "" : ` · date ${esc(s.date)}`;
+  const oracle = picture.isOracle(i) ? " · in the oracle session set" : "";
   const heading = (text, n) =>
     `<tr><td colspan="2"><b>${text} (${n})</b></td></tr>`;
   const linkRow = (l) => `<tr><td>${entityLink(l.source)}</td>` +
@@ -515,8 +540,8 @@ function sessionPanel(s) {
     `<span class="${v.latest ? "latest" : "stale"}"><a data-id="` +
     `${esc(v.id)}">${esc(v.relation)}: ${esc(v.value)}</a></span></td></tr>`;
 
-  return `<h2>${sessionLabel(i)}</h2>
-    <div class="sub">tier ${esc(s.tier_name)}${date}</div>
+  return `<h2>${esc(picture.sessionName(i))}</h2>
+    <div class="sub">tier ${esc(s.tier_name)}${oracle}</div>
     <table>
       ${heading("new entities", block.entities.length)}
       ${block.entities.map((id) =>
@@ -627,9 +652,10 @@ panel.addEventListener("click", (ev) => {
 // (.faded), down to nothing for the session edges and the chain arrows.
 // Under the role colouring a node takes its role's colour, ringed by its
 // second role's, and a value's edges go grey; in either colouring what was
-// injected (.delta) sits on a grey halo.
+// injected (.delta) sits on a grey halo. A dated session's box is larger and
+// holds its date under its label; one the oracle scope keeps is ringed.
 function styles() {
-  const box = GraphLayout.SESSION_BOX;
+  const box = GraphLayout.sessionBox(picture);
   const fill = byRole() ? "data(roleColor)" : "data(color)";
   const line = byRole() ? MUTED : "data(color)";
   return [
@@ -658,7 +684,10 @@ function styles() {
       width: box.w, height: box.h, "background-color": "data(fill)",
       "border-width": 1, "border-color": INK2, "z-index": 25,
       label: "data(label)", "font-size": 8, color: INK,
-      "text-valign": "center", "text-halign": "center" } },
+      "text-valign": "center", "text-halign": "center",
+      "text-wrap": "wrap", "line-height": 1.15 } },
+    { selector: "node.session.oracle", style: { "outline-width": 2.5,
+      "outline-color": ORACLE, "outline-offset": 1 } },
     { selector: "edge.rel", style: { "line-color": line, width: 1,
       opacity: 0.55, "z-index": 7 } },
     { selector: "edge.link", style: { "line-color": INK2, width: 1.1,

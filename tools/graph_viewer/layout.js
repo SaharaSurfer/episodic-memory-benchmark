@@ -2,8 +2,8 @@
 
 // The graph viewer's layout, as functions of plain data that return
 // positions: the page hands in the picture and the canvas's size and applies
-// what comes back. Of the picture it reads only `rings`, `links` and
-// `sessions`, so any object with those three will do.
+// what comes back. Of the picture it reads only `rings`, `links`, `sessions`
+// and `dated`, so any object with those will do.
 const GraphLayout = (() => {
   const RING_GAP = 14;     // px between neighbouring values on a ring
   const RING_MARGIN = 12;  // px of an entity's disc beyond its ring
@@ -16,6 +16,11 @@ const GraphLayout = (() => {
   const SESSION_PULL = 0.03;
   const PULL_LENGTH = 120;  // px a session's pull would rest at
   const SESSION_BOX = { w: 30, h: 16 };  // px of a session's drawn box
+  // A dated session's box holds its date under its label: two lines of the
+  // 8 px label, as wide as the date's ten characters.
+  const DATED_BOX = { w: 52, h: 26 };
+  // The box every session of the picture is drawn as.
+  const sessionBox = (picture) => (picture.dated ? DATED_BOX : SESSION_BOX);
   const SESSION_ROOM = 4;   // px a session takes beyond its drawn box
   const GRID_MARGIN = 120;  // px the grid of spots reaches past the entities
   const SESSION_STEP = 16;  // px between the grid spots a session may take
@@ -302,9 +307,10 @@ const GraphLayout = (() => {
   // nothing goes to the grid's corner; one with no free spot left keeps the
   // place physics gave it.
   // sessions: [{ id, touched: [{ entity, w }] }], at: { id: { x, y } },
-  // discs: [{ x, y, r }], segs: [[{ x, y }, { x, y }]] → { id: { x, y } }
-  function placeSessions(sessions, at, discs, segs) {
-    const W = SESSION_BOX.w + SESSION_ROOM, H = SESSION_BOX.h + SESSION_ROOM;
+  // discs: [{ x, y, r }], segs: [[{ x, y }, { x, y }]], box: { w, h }
+  // → { id: { x, y } }
+  function placeSessions(sessions, at, discs, segs, box = SESSION_BOX) {
+    const W = box.w + SESSION_ROOM, H = box.h + SESSION_ROOM;
     const PAD = SESSION_PAD;
     const xs = discs.map((d) => d.x), ys = discs.map((d) => d.y);
     const x0 = Math.min(...xs) - GRID_MARGIN;
@@ -362,12 +368,14 @@ const GraphLayout = (() => {
   // swapped for another of force's shape, so a test can place by hand.
   // picture: { rings: [{ id, values: [value id in chain order] }],
   //   links: [{ source, target }],
-  //   sessions: [{ id, reach: [{ entity, how: "made" | "mentioned" }] }] },
+  //   sessions: [{ id, reach: [{ entity, how: "made" | "mentioned" }] }],
+  //   dated: whether the sessions are drawn with their dates },
   // canvas: { w, h }, options: { force }
   // → { at: { id: { x, y } } for every entity, value and session,
   //   faults: { before, after } untangle }
   function layout(picture, canvas, { force: spread = force } = {}) {
     const { rings: entities, links } = picture;
+    const box = sessionBox(picture);
     const sessions = weigh(picture.sessions);
     const linksOf = Object.fromEntries(entities.map((e) => [e.id, []]));
     for (const l of links) {
@@ -381,7 +389,7 @@ const GraphLayout = (() => {
         SLOTS_PER_LINK * linksOf[e.id].length) + RING_MARGIN)]));
     const at = spread(entities.map((e) => ({ id: e.id, size: sizes[e.id] }))
       .concat(sessions.map((s) => ({ id: s.id,
-        size: SESSION_BOX.w + SESSION_ROOM }))), links, pulls);
+        size: box.w + SESSION_ROOM }))), links, pulls);
 
     const discsOf = () => entities.map((e) => ({ id: e.id,
       x: at[e.id].x, y: at[e.id].y, r: sizes[e.id] / 2 }));
@@ -399,13 +407,14 @@ const GraphLayout = (() => {
       discs.push({ x: p.x, y: p.y, r });
     }
     const segs = links.map((l) => [at[l.source], at[l.target]]);
-    Object.assign(at, placeSessions(sessions, at, discs, segs));
+    Object.assign(at, placeSessions(sessions, at, discs, segs, box));
     return { at, faults: { before, after } };
   }
 
   return {
-    // For the page, which draws the boxes the layout places.
-    layout, SESSION_BOX,
+    // For the page, which draws the boxes the layout places; the two sizes
+    // for the tests.
+    layout, sessionBox, SESSION_BOX, DATED_BOX,
     // For the stage tests, whose geometry fill and untangle would disturb.
     ringSlots, placeSessions, fillFrame, untangle,
     LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST,

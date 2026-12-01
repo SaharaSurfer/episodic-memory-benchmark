@@ -29,7 +29,7 @@ function loadScripts() {
 }
 
 const { GraphLayout, GraphPicture } = loadScripts();
-const { layout, SESSION_BOX, ringSlots, placeSessions, fillFrame, untangle,
+const { layout, sessionBox, SESSION_BOX, DATED_BOX, ringSlots, placeSessions, fillFrame, untangle,
   LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST } = GraphLayout;
 
 // Any canvas, for the tests that don't look at the picture's shape.
@@ -330,8 +330,8 @@ const hand = {
 const handSpots = { a: { x: -130, y: 0 }, b: { x: 130, y: 0 },
   c: { x: 0, y: -120 }, d: { x: 0, y: 120 },
   s1: { x: 0, y: 0 }, s0: { x: 0, y: 0 } };
-const layOutByHand = () => layout(hand, { w: 3000, h: 600 },
-  { force: placedAt(handSpots) });
+const layOutByHand = (picture = hand) => layout(picture,
+  { w: 3000, h: 600 }, { force: placedAt(handSpots) });
 
 // Each entity's ring: its centre and the radius its values sit at.
 const ringsOf = (at) => hand.rings.map((e) => ({ e, c: at[e.id],
@@ -370,25 +370,36 @@ test("each value sits on its entity's ring, clear of its links", () => {
   }
 });
 
-test("no session box covers a ring, a link or another box", () => {
-  const { at } = layOutByHand();
-  // A box reaches this far from its centre at its corners.
-  const reach = Math.hypot(SESSION_BOX.w, SESSION_BOX.h) / 2;
-
-  for (const s of hand.sessions) {
-    const p = at[s.id];
-    for (const { c, r } of ringsOf(at)) assert.ok(far(p, c) >= r + reach);
-    for (const l of hand.links) {
-      assert.ok(toSegment(p, at[l.source], at[l.target]) >= reach);
-    }
-    for (const o of hand.sessions) {
-      if (o === s) continue;
-      const q = at[o.id];
-      assert.ok(Math.abs(p.x - q.x) >= SESSION_BOX.w ||
-        Math.abs(p.y - q.y) >= SESSION_BOX.h);
-    }
-  }
+test("a dated picture's session box is the larger, to hold the date", () => {
+  assert.equal(sessionBox(hand), SESSION_BOX);
+  assert.equal(sessionBox({ ...hand, dated: true }), DATED_BOX);
+  assert.ok(DATED_BOX.w > SESSION_BOX.w && DATED_BOX.h > SESSION_BOX.h);
 });
+
+for (const dated of [false, true]) {
+  test(`no session box covers a ring, a link or another box${dated ?
+    ", dated" : ""}`, () => {
+    const picture = { ...hand, dated };
+    const box = sessionBox(picture);
+    const { at } = layOutByHand(picture);
+    // A box reaches this far from its centre at its corners.
+    const reach = Math.hypot(box.w, box.h) / 2;
+
+    for (const s of hand.sessions) {
+      const p = at[s.id];
+      for (const { c, r } of ringsOf(at)) assert.ok(far(p, c) >= r + reach);
+      for (const l of hand.links) {
+        assert.ok(toSegment(p, at[l.source], at[l.target]) >= reach);
+      }
+      for (const o of hand.sessions) {
+        if (o === s) continue;
+        const q = at[o.id];
+        assert.ok(Math.abs(p.x - q.x) >= box.w ||
+          Math.abs(p.y - q.y) >= box.h);
+      }
+    }
+  });
+}
 
 test("the entities take the shape of a wide canvas", () => {
   const { at } = layOutByHand();
