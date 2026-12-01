@@ -30,7 +30,7 @@ const GraphPicture = (() => {
   // A session's node id.
   const sessionId = (index) => "ses:" + index;
   // The one shape of export this script reads; the export names its own.
-  const SCHEMA = "graph-viewer-export/2";
+  const SCHEMA = "graph-viewer-export/3";
   // Why the page can't draw the export, or null if it can.
   function schemaFault(exported) {
     const schema = exported.schema;
@@ -89,6 +89,29 @@ const GraphPicture = (() => {
       if (!how.has(entityOf[v])) how.set(entityOf[v], "mentioned");
     }
     return [...how].map(([entity, h]) => ({ entity, how: h }));
+  }
+
+  // The cell's axes, in the order the grid lists them.
+  const AXES = ["versions", "mode", "lures", "status", "hops"];
+
+  // The challenge row as the panel reads it: the levels in the grid's order,
+  // "latest" for a missing cue, and each gold node's value looked up; null
+  // with no challenge.
+  function challengePanel(row, records) {
+    if (!row) return null;
+    const absence = row.absence && { sourceLure: row.absence.source_lure,
+      falseAnchor: row.absence.false_anchor,
+      editedPart: row.absence.edited_part };
+    return {
+      levels: AXES.map((axis) => [axis, row.cell[axis]]),
+      selector: row.selector,
+      cue: row.cue ?? "latest",
+      named: row.named,
+      holder: row.holder,
+      gold: row.gold.map((id) => ({ id, value: records[id].row.value,
+        session: records[id].row.session })),
+      absence,
+    };
   }
 
   // The picture of one viewer export: what to draw, the records behind it,
@@ -286,6 +309,8 @@ const GraphPicture = (() => {
       hasOracle: oracle.size > 0,
       oracleCount: oracle.size,
       isOracle: (index) => oracle.has(index),
+      // What the challenge panel shows; null with no challenge.
+      challenge: challengePanel(D.challenge, records),
       // A node's roles and whether it was injected; null on a backbone.
       roleOf: (id) => (roles[id] ?
         { roles: roles[id].roles, injected: isDelta(id) } : null),

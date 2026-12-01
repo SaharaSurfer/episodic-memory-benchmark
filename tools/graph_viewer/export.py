@@ -13,7 +13,7 @@ from mbench.core.values.rendering import needs_writing_date, say
 from mbench.packs.spec import EntityType, LoadedPack
 
 # Tells a page which shape of export it reads, so a mismatch is noticed.
-SCHEMA = "graph-viewer-export/2"
+SCHEMA = "graph-viewer-export/3"
 
 # A session's tier by its position among the config's tiers, shortest first.
 TIER_NAMES = ("short", "medium", "long")
@@ -151,15 +151,47 @@ class RoleRow(TypedDict):
     origin: Origin
 
 
-class ChallengeRow(TypedDict):
-    """What the challenge asks, and what the oracle scope keeps."""
+class CellRow(TypedDict):
+    """The five axis levels of the cell the challenge was built for."""
 
+    versions: int
+    # A mode's and a status's name, as the config writes them.
+    mode: str
+    lures: int
+    status: str
+    hops: int
+
+
+class AbsenceRow(TypedDict):
+    """What an absent question's named entity was re-bound from."""
+
+    # The entity whose anchor was edited, scored as a lure.
+    source_lure: str
+    # The anchor the question names, which no entity holds, said as the
+    # selector says it.
+    false_anchor: str
+    # The one part the edit changed.
+    edited_part: str
+
+
+class ChallengeRow(TypedDict):
+    """What the challenge asks, its answer, and what the oracle scope keeps."""
+
+    cell: CellRow
     # A plain rendering of the target spec for checking by eye, never the
     # question's wording.
     selector: str
     # Null under latest mode, which gives no time.
     cue: str | None
     oracle_sessions: list[int]
+    # N and H by node id; both null under absent, where no entity is named.
+    named: str | None
+    holder: str | None
+    # The gold value nodes on H's pair: one, a conflict's two, none under
+    # absent.
+    gold: list[str]
+    # Null unless the status is absent.
+    absence: AbsenceRow | None
 
 
 class Export(TypedDict):

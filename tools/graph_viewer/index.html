@@ -97,12 +97,20 @@
   /* The oracle mark's key: a session box ringed as on the strip. */
   .swatch.oracle { border-radius: 2px; width: 14px;
     background: #dcd6c6; box-shadow: 0 0 0 2px var(--oracle); margin: 0 3px; }
+  /* The challenge on top, which stays put as the selection changes, and
+     the detail of what is selected under it. */
   aside { grid-column: 2; grid-row: 3; border-left: 1px solid var(--rule);
-    background: var(--raised); overflow: auto; padding: 18px 18px 24px;
+    background: var(--raised); min-height: 0; display: flex;
+    flex-direction: column; }
+  #challenge { flex: none; max-height: 50%; overflow: auto;
+    padding: 18px 18px 4px; border-bottom: 1px solid var(--rule);
+    scrollbar-width: thin; }
+  #panel { flex: 1; overflow: auto; padding: 18px 18px 24px;
     scrollbar-width: thin; min-height: 0; }
-  /* The counts and the key fit the panel, so they don't scroll; a node's or
-     a session's detail can run longer and does. */
-  aside.overview { overflow: hidden; }
+  /* The counts and the key fit the panel alone, so they don't scroll; a
+     node's or a session's detail can run longer and does, and so do the
+     counts under a challenge. */
+  aside:has(#challenge[hidden]) #panel.overview { overflow: hidden; }
   aside h2 { font-size: 16px; line-height: 1.3; margin: 0 0 4px;
     display: flex; gap: 8px; align-items: center; }
   aside .sub { color: var(--ink2); margin: 0 0 12px; }
@@ -164,7 +172,10 @@
 </header>
 <div id="sessions"></div>
 <div id="cy"></div>
-<aside id="panel"></aside>
+<aside>
+  <section id="challenge" hidden></section>
+  <div id="panel"></div>
+</aside>
 <div id="tip"></div>
 
 <script src="/vendor/cytoscape.min.js"></script>
@@ -215,6 +226,7 @@ function build(D) {
   roleSwitch.checked &&= picture.byRole;
   renderLegend();
   renderSessions();
+  renderChallenge();
   if (cy) cy.destroy();
   cy = cytoscape({
     container: document.getElementById("cy"), elements: picture.elements,
@@ -459,6 +471,46 @@ const versionText = (v) =>
   `<span class="${v.latest ? "latest" : "stale"}"><a data-id="${esc(v.id)}">` +
   `${esc(v.value)}</a> (${esc(picture.sessionName(v.session))})</span>`;
 
+// The challenge the export is of, above the detail so it stays as the
+// selection changes. Gold is shown, as a question never would, because this
+// is a development tool. Under absent no entity is named, so the false anchor
+// and the source lure it was made from stand where N and H would. Hidden with
+// no challenge.
+function renderChallenge() {
+  const section = document.getElementById("challenge");
+  const c = picture.challenge;
+  section.hidden = c === null;
+  if (c === null) {
+    section.replaceChildren();
+    return;
+  }
+
+  const row = (name, body) => `<tr><td>${name}</td><td>${body}</td></tr>`;
+  const gold = c.gold.map((v) => `<span class="latest"><a data-id=` +
+    `"${esc(v.id)}">${esc(v.value)}</a></span> ` +
+    `(${esc(picture.sessionName(v.session))})`).join(" and ");
+  const answer = c.absence ? [
+    row("false anchor", `${esc(c.absence.falseAnchor)} <span class="stale">` +
+      `(${esc(c.absence.editedPart)} edited)</span>`),
+    row("source lure", entityLink(c.absence.sourceLure)),
+    row("gold", "none: no entity holds the false anchor"),
+  ] : [
+    row(esc(ROLE_NAMES.named), entityLink(c.named)),
+    row(esc(ROLE_NAMES.holder), entityLink(c.holder) +
+      (c.holder === c.named ? ' <span class="stale">(N itself)</span>' : "")),
+    row(c.gold.length > 1 ? "gold, both" : "gold", gold),
+  ];
+
+  section.innerHTML = `<h2>Challenge</h2>
+    <div class="sub">${c.levels.map(([axis, level]) =>
+      `${esc(axis)} <b>${esc(level)}</b>`).join(" · ")}</div>
+    <table>
+      ${row("selector", esc(c.selector))}
+      ${row("cue", esc(c.cue))}
+      ${answer.join("")}
+    </table>`;
+}
+
 // The export's own record, folded away under the detail.
 const exportRecord = (row) => `<details><summary>export record</summary>` +
   `<pre>${esc(JSON.stringify(row, null, 1))}</pre></details>`;
@@ -628,9 +680,10 @@ const HELP = `
     <dd>Old value to the one that replaced it</dd>
   </dl>`;
 
-// A name in the panel selects what it names; an entity or a value is also
-// brought to the centre of the canvas.
-panel.addEventListener("click", (ev) => {
+// A name in the challenge or the detail selects what it names, as a click on
+// the canvas does; an entity or a value is also brought to the centre of the
+// canvas.
+document.querySelector("aside").addEventListener("click", (ev) => {
   const named = ev.target.closest("[data-id]");
   if (named) {
     select(named.dataset.id);

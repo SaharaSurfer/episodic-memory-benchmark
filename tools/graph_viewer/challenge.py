@@ -1,13 +1,23 @@
 from collections import defaultdict
 from collections.abc import Mapping
 
-from mbench.challenge.construction import Challenge, Hop, Selector, Slot
+from mbench.challenge.construction import (
+    Absence,
+    Anchor,
+    Challenge,
+    Hop,
+    Selector,
+    Slot,
+)
 from mbench.challenge.cue import EVENT_FORMS, CueForm, DatedCue
+from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.core.folds.graph import Pair
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Disclosure, InitEvent, Link
 from mbench.packs.spec import Direction, LoadedPack
 from tools.graph_viewer.export import (
+    AbsenceRow,
+    CellRow,
     ChallengeRow,
     Export,
     Origin,
@@ -22,13 +32,27 @@ ROLE_ORDER = tuple(Role)
 
 
 def challenge_export(
-    challenge: Challenge, pack: LoadedPack, facts: ScenarioFacts
+    challenge: Challenge,
+    cell: ChallengeSpec,
+    pack: LoadedPack,
+    facts: ScenarioFacts,
 ) -> Export:
-    """The viewer export of the challenge's history, with its roles."""
+    """The viewer export of the challenge built for the cell, with its roles."""
 
     export = viewer_export(challenge.merged_log, pack, facts)
     made_by = _made_by(challenge)
-    roles = _roles(challenge, made_by)
+    # Under absent no entity is named, so none holds the pair asked.
+    named = challenge.evaluation_key.named
+    holder = (
+        None
+        if named is None
+        else _path_end(
+            challenge.g_noisy.links(),
+            named,
+            challenge.target_spec.selector.path,
+        )
+    )
+    roles = _roles(challenge, holder, made_by)
 
     nodes = [
         *(entity["id"] for entity in export["entities"]),
@@ -43,13 +67,15 @@ def challenge_export(
         }
         for node in nodes
     }
-    export["challenge"] = _challenge_row(challenge)
+    export["challenge"] = _challenge_row(challenge, cell, holder)
 
     return export
 
 
 def _roles(
-    challenge: Challenge, made_by: Mapping[NodeId, Slot | None]
+    challenge: Challenge,
+    holder: NodeId | None,
+    made_by: Mapping[NodeId, Slot | None],
 ) -> defaultdict[NodeId, set[Role]]:
     """Each node's roles, from the evaluation key and the decoys."""
 
@@ -58,9 +84,9 @@ def _roles(
     path = challenge.target_spec.selector.path
     roles: defaultdict[NodeId, set[Role]] = defaultdict(set)
 
-    if key.named is not None:
+    if key.named is not None and holder is not None:
         roles[key.named].add(Role.NAMED)
-        roles[_path_end(links, key.named, path)].add(Role.HOLDER)
+        roles[holder].add(Role.HOLDER)
 
     # Under absent no entity is named: the one that was is scored as a lure,
     # and the entity it reaches is a lure's holder.
@@ -137,33 +163,88 @@ def _path_end(
     return entity
 
 
-def _challenge_row(challenge: Challenge) -> ChallengeRow:
-    """What the challenge asks, as plain text, and its oracle sessions."""
+def _challenge_row(
+    challenge: Challenge, cell: ChallengeSpec, holder: NodeId | None
+) -> ChallengeRow:
+    """What the challenge asks, as plain text, its answer and its sessions."""
 
-    spec = challenge.target_spec
+    target = challenge.target_spec
+    key = challenge.evaluation_key
+    levels: CellRow = {
+        "versions": cell.versions,
+        "mode": cell.mode,
+        "lures": cell.lures,
+        "status": cell.status,
+        "hops": cell.hops,
+    }
 
     return {
-        "selector": selector_text(spec.selector),
-        "cue": None if spec.cue is None else cue_text(spec.cue),
-        "oracle_sessions": list(challenge.evaluation_key.oracle_sessions),
+        "cell": levels,
+        "selector": selector_text(target.selector),
+        "cue": None if target.cue is None else cue_text(target.cue),
+        "oracle_sessions": list(key.oracle_sessions),
+        "named": key.named,
+        "holder": holder,
+        "gold": (
+            []
+            if holder is None
+            else _gold_nodes(challenge, (holder, target.selector.relation))
+        ),
+        "absence": (
+            None
+            if key.absence is None
+            else _absence_row(key.absence, target.selector.anchor)
+        ),
+    }
+
+
+def _gold_nodes(challenge: Challenge, pair: Pair) -> list[str]:
+    """The gold value nodes on H's pair, in the order the fold made them."""
+
+    key = challenge.evaluation_key
+    chain = challenge.g_noisy.update_chain(pair)
+
+    # A conflict's two end the chain, so the latest are both of them.
+    if key.status is Status.CONFLICTING:
+        latest = challenge.g_noisy.latest(pair)
+        return [node.id for node in chain if node in latest]
+
+    return [chain[key.version_asked - 1].id]
+
+
+def _absence_row(absence: Absence, anchor: Anchor) -> AbsenceRow:
+    """The source lure, and the false anchor the selector names in its place."""
+
+    return {
+        "source_lure": absence.source_lure,
+        "false_anchor": anchor_text(anchor),
+        "edited_part": absence.edit.part,
     }
 
 
 def selector_text(selector: Selector) -> str:
     """The anchor named, each hop, then the relation asked."""
 
-    # An anchor part is never a date counted from its session, but a
-    # DayOffset one would still be said, as days.
-    anchor = " · ".join(
-        f"{part} {say_as_of(value, None)}"
-        for part, value in selector.anchor.values.items()
-    )
     hops = "".join(
         f" {'→' if hop.direction is Direction.FORWARD else '←'} {hop.link}"
         for hop in selector.path
     )
 
-    return f"{selector.anchor.type} ({anchor}){hops} · {selector.relation}"
+    return (
+        f"{selector.anchor.type} ({anchor_text(selector.anchor)}){hops}"
+        f" · {selector.relation}"
+    )
+
+
+def anchor_text(anchor: Anchor) -> str:
+    """Each part of the anchor and its value, as the dialogue says it."""
+
+    # An anchor part is never a date counted from its session, but a
+    # DayOffset one would still be said, as days.
+    return " · ".join(
+        f"{part} {say_as_of(value, None)}"
+        for part, value in anchor.values.items()
+    )
 
 
 def cue_text(cue: DatedCue) -> str:

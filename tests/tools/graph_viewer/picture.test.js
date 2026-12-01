@@ -330,12 +330,83 @@ test("a scenario with no roles gives no role colouring and no delta mark", () =>
     plain(picture.elements));
 });
 
+// The challenge row of an answerable cell at hops 0 that asks a's name at
+// its second version, under latest, unless told otherwise.
+const challengeRow = (over = {}) => ({
+  cell: { versions: 2, mode: "latest", lures: 1, status: "answerable",
+    hops: 0 },
+  selector: "person (name A2) · name", cue: null, oracle_sessions: [],
+  named: "a", holder: "a", gold: ["a2"], absence: null, ...over,
+});
+// A challenge's picture, from D with its roles and this row.
+const challengeOf = (row) =>
+  GraphPicture.of({ ...challenged.scenario, challenge: row }).challenge;
+
+test("the challenge panel names the cell's five levels in the grid's order",
+  () => {
+    const panel = plain(challengeOf(challengeRow()));
+
+    assert.deepEqual(panel.levels, [["versions", 2], ["mode", "latest"],
+      ["lures", 1], ["status", "answerable"], ["hops", 0]]);
+    assert.equal(panel.selector, "person (name A2) · name");
+  });
+
+test("the challenge panel says latest where there is no cue, else the cue",
+  () => {
+    assert.equal(challengeOf(challengeRow()).cue, "latest");
+    assert.equal(challengeOf(challengeRow({ cue: "exact: 2024-11-06" })).cue,
+      "exact: 2024-11-06");
+  });
+
+test("the challenge panel gives N and H by id, one entity at hops 0", () => {
+  const panel = plain(challengeOf(challengeRow({ holder: "b" })));
+
+  assert.equal(panel.named, "a");
+  assert.equal(panel.holder, "b");
+  assert.equal(plain(challengeOf(challengeRow())).holder, "a");
+});
+
+test("the challenge panel's gold is each value node with its value", () => {
+  const one = plain(challengeOf(challengeRow()));
+  const two = plain(challengeOf(challengeRow({
+    cell: { ...challengeRow().cell, status: "conflicting" },
+    named: "c", holder: "c", gold: ["c1", "c2"] })));
+
+  assert.deepEqual(one.gold, [{ id: "a2", value: "A2", session: 2 }]);
+  // Under conflicting, both values.
+  assert.deepEqual(two.gold, [{ id: "c1", value: "C1", session: 2 },
+    { id: "c2", value: "C2", session: 3 }]);
+  assert.equal(two.absence, null);
+});
+
+test("under absent the panel names no N, H or gold, and gives the false " +
+  "anchor and the source lure", () => {
+  const panel = plain(challengeOf(challengeRow({
+    cell: { ...challengeRow().cell, status: "absent" },
+    named: null, holder: null, gold: [],
+    absence: { source_lure: "c", false_anchor: "name C3",
+      edited_part: "name" } })));
+
+  assert.equal(panel.named, null);
+  assert.equal(panel.holder, null);
+  assert.deepEqual(panel.gold, []);
+  assert.deepEqual(panel.absence,
+    { sourceLure: "c", falseAnchor: "name C3", editedPart: "name" });
+});
+
+test("with no challenge there is no challenge panel", () => {
+  assert.equal(picture.challenge, null);
+  assert.equal(GraphPicture.of({ ...D, challenge: null }).challenge, null);
+  // Roles alone are not a challenge's row.
+  assert.equal(challenged.challenge, null);
+});
+
 // The same three sessions, dated, with sessions 1 and 3 in the oracle
 // session set.
 const dates = { 1: "2024-11-01", 2: "2024-11-06", 3: "2024-12-02" };
 const dated = GraphPicture.of({ ...challenged.scenario,
   sessions: D.sessions.map((s) => ({ ...s, date: dates[s.index] })),
-  challenge: { selector: "", cue: null, oracle_sessions: [1, 3] } });
+  challenge: { ...challengeRow(), oracle_sessions: [1, 3] } });
 // Each session node's data and classes, by id.
 const sessionNodes = (of) => Object.fromEntries(of.elements
   .filter((e) => e.group === "nodes" && e.classes.includes("session"))
