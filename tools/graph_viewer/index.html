@@ -52,6 +52,13 @@
   #legend { flex-basis: 100%; display: flex; gap: 8px 24px;
     flex-wrap: wrap; align-items: center; }
   #types { display: flex; gap: 8px; flex-wrap: wrap; }
+  #role-switch { display: inline-flex; gap: 6px; align-items: center;
+    color: var(--ink2); }
+  #role-switch:has(input:disabled) { color: var(--muted); }
+  #role-switch input { margin: 0; padding: 0; }
+  /* The injected mark's key: a disc with the halo the canvas draws. */
+  .swatch.delta { background: var(--ink2);
+    box-shadow: 0 0 0 4px rgba(11, 11, 11, .18); margin: 0 3px; }
   .type { display: inline-flex; gap: 7px; align-items: center;
     padding: 4px 11px 4px 9px; border-radius: 999px; background: var(--wash);
     white-space: nowrap; }
@@ -137,6 +144,8 @@
   </form>
   <span id="state" role="status"></span>
   <span class="actions">
+    <label id="role-switch" title="colour nodes by their role in the challenge">
+      <input type="checkbox" id="by-role" disabled> Colour by role</label>
     <button type="button" id="fit" title="fit the whole graph in view">Fit</button>
     <button type="button" id="relayout" title="run the layout again">Re-layout</button>
   </span>
@@ -167,7 +176,8 @@ const typeName = (name) => name.toLowerCase().replaceAll("_", " ");
 // Text from the export, made safe to put into the page as HTML.
 const esc = (t) => String(t).replace(/[&<>"]/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const { sessionId, sessionLabel, tierFill, TIER_FILL } = GraphPicture;
+const { sessionId, sessionLabel, tierFill, TIER_FILL, ROLE_COLORS,
+  ROLE_NAMES } = GraphPicture;
 
 let cy;
 // What the page draws of the export on screen, with the records and lookups
@@ -176,6 +186,9 @@ let picture;
 // The id of the selected node, or null: one selection at a time, whether an
 // entity, a value or a session.
 let selectedId = null;
+const roleSwitch = document.getElementById("by-role");
+// Whether the nodes are coloured by role: only a challenge has roles.
+const byRole = () => picture.byRole && roleSwitch.checked;
 
 // Draw the export's entities as discs, each value a small disc joined to
 // its entity, each link a line between two entities and each session a
@@ -184,7 +197,11 @@ let selectedId = null;
 // enters the layout. Returns the faults untangle found and left.
 function build(D) {
   picture = GraphPicture.of(D);
-  renderTypes();
+  // The switch keeps its place from one challenge to the next, and a
+  // backbone turns it off.
+  roleSwitch.disabled = !picture.byRole;
+  roleSwitch.checked &&= picture.byRole;
+  renderLegend();
   renderSessions();
   if (cy) cy.destroy();
   cy = cytoscape({
@@ -202,27 +219,50 @@ function build(D) {
   return layout();
 }
 
+// One item of the legend: a swatch, a name and, if given, a count.
+function legendItem(swatchClass, color, name, count) {
+  const item = document.createElement("span");
+  item.className = "type";
+  const swatch = document.createElement("span");
+  swatch.className = swatchClass;
+  if (color) swatch.style.background = color;
+  item.append(swatch, name);
+  if (count !== undefined) {
+    const n = document.createElement("span");
+    n.className = "count";
+    n.textContent = count;
+    item.append(n);
+  }
+  return item;
+}
+
 // The legend: each entity type in the pack's order, its colour and how many
-// entities of it the picture holds. A legend only, it filters nothing.
-function renderTypes() {
+// entities of it the picture holds, or under the role colouring each role,
+// its colour and how many nodes hold it. A challenge adds the injected mark.
+// A legend only, it filters nothing.
+function renderLegend() {
   const D = picture.scenario;
   const counts = {};
   for (const e of D.entities) counts[e.type] = (counts[e.type] || 0) + 1;
 
-  document.getElementById("types").replaceChildren(...D.entity_types.map(
-    (t) => {
-      const item = document.createElement("span");
-      item.className = "type";
-      const swatch = document.createElement("span");
-      swatch.className = "swatch";
-      swatch.style.background = picture.typeColor[t.name];
-      const count = document.createElement("span");
-      count.className = "count";
-      count.textContent = counts[t.name] || 0;
-      item.append(swatch, typeName(t.name), count);
-      return item;
-    }));
+  const items = byRole() ?
+    Object.entries(ROLE_COLORS).map(([r, color]) => legendItem("swatch",
+      color, ROLE_NAMES[r], picture.roleCounts[r])) :
+    D.entity_types.map((t) => legendItem("swatch", picture.typeColor[t.name],
+      typeName(t.name), counts[t.name] || 0));
+  if (picture.byRole) {
+    items.push(legendItem("swatch delta", null, "injected (Δ)"));
+  }
+  document.getElementById("types").replaceChildren(...items);
 }
+
+// The switch recolours the canvas and swaps the legend, leaving the layout
+// and the selection as they are.
+roleSwitch.addEventListener("change", () => {
+  if (!cy) return;
+  cy.style(styles());
+  renderLegend();
+});
 
 // The strip under the header: every session by index, shaded as its box on
 // the canvas is, then at its end the key to the three shades. Clicking a
@@ -347,10 +387,21 @@ function tipText(id) {
   }
   if (kind === "entity") {
     return `<b>${esc(row.label)}</b> · ${esc(typeName(row.type))}` +
-      (row.status ? ` · ${esc(row.status)}` : "");
+      (row.status ? ` · ${esc(row.status)}` : "") + roleText(id);
   }
   return `${esc(row.relation)}: <b>${esc(row.value)}</b> · ` +
-    sessionLabel(row.session);
+    sessionLabel(row.session) + roleText(id);
+}
+
+// Whether a node of a challenge was injected and, under the role colouring,
+// its roles, which the colour alone may not tell apart; nothing on a
+// backbone.
+function roleText(id) {
+  const row = picture.roleOf(id);
+  if (!row) return "";
+  const names = byRole() ? row.roles.map((r) => esc(ROLE_NAMES[r])) : [];
+  if (row.injected) names.push("injected");
+  return names.length ? " · " + names.join(", ") : "";
 }
 
 const panel = document.getElementById("panel");
@@ -574,8 +625,13 @@ panel.addEventListener("click", (ev) => {
 // edges and the chain arrows are there but invisible until their node is
 // hovered (.peek) or selected (.on). A selection fades all it doesn't keep
 // (.faded), down to nothing for the session edges and the chain arrows.
+// Under the role colouring a node takes its role's colour, ringed by its
+// second role's, and a value's edges go grey; in either colouring what was
+// injected (.delta) sits on a grey halo.
 function styles() {
   const box = GraphLayout.SESSION_BOX;
+  const fill = byRole() ? "data(roleColor)" : "data(color)";
+  const line = byRole() ? MUTED : "data(color)";
   return [
     // No grey disc where the background is pressed; overlay-opacity 0 below
     // takes the halo off a pressed node or edge.
@@ -586,16 +642,16 @@ function styles() {
     { selector: "edge", style: { "z-index-compare": "manual", "z-index": 5,
       "overlay-opacity": 0, "curve-style": "straight", width: 1.25 } },
     { selector: "node.entity", style: { width: 22, height: 22,
-      "background-color": "data(color)", "border-width": 1.5,
+      "background-color": fill, "border-width": 1.5,
       "border-color": SURFACE, "z-index": 20 } },
     { selector: "node.entity.terminal", style: {
       "background-color": SURFACE, "border-width": 3.5,
-      "border-color": "data(color)" } },
+      "border-color": fill } },
     { selector: "node.value", style: { width: 7, height: 7,
       "background-color": SURFACE, "border-width": 1.5,
-      "border-color": "data(color)", "z-index": 15 } },
+      "border-color": fill, "z-index": 15 } },
     { selector: "node.value.latest", style: {
-      "background-color": "data(color)" } },
+      "background-color": fill } },
     { selector: "node.value.mentioned", style: { "border-style": "double",
       "border-width": 3, width: 9, height: 9 } },
     { selector: "node.session", style: { shape: "round-rectangle",
@@ -603,7 +659,7 @@ function styles() {
       "border-width": 1, "border-color": INK2, "z-index": 25,
       label: "data(label)", "font-size": 8, color: INK,
       "text-valign": "center", "text-halign": "center" } },
-    { selector: "edge.rel", style: { "line-color": "data(color)", width: 1,
+    { selector: "edge.rel", style: { "line-color": line, width: 1,
       opacity: 0.55, "z-index": 7 } },
     { selector: "edge.link", style: { "line-color": INK2, width: 1.1,
       opacity: 0.45, "curve-style": "bezier", "target-arrow-shape":
@@ -621,9 +677,9 @@ function styles() {
       opacity: 0, "z-index": 4 } },
     { selector: "edge.said", style: { "line-color": INK2, width: 0.8,
       "line-style": "dotted", opacity: 0, "z-index": 4 } },
-    { selector: "edge.chain", style: { "line-color": "data(color)",
+    { selector: "edge.chain", style: { "line-color": line,
       opacity: 0, width: 1.2, "line-style": "dashed",
-      "target-arrow-shape": "triangle", "target-arrow-color": "data(color)",
+      "target-arrow-shape": "triangle", "target-arrow-color": line,
       "arrow-scale": 0.5, "z-index": 8 } },
     { selector: "edge.touch.on, edge.occ.on, edge.said.on, edge.chain.on, " +
       "edge.touch.peek, edge.occ.peek, edge.said.peek, edge.chain.peek",
@@ -631,6 +687,14 @@ function styles() {
     // In a session's selection, a value only re-said there hangs off a dotted
     // edge from its entity.
     { selector: "edge.rel.said-here", style: { "line-style": "dotted" } },
+    // The mark of what construction injected, the same in either colouring.
+    { selector: "node.delta", style: { "underlay-color": INK,
+      "underlay-opacity": 0.18, "underlay-padding": 4,
+      "underlay-shape": "ellipse" } },
+    { selector: "edge.delta", style: { "underlay-color": INK,
+      "underlay-opacity": 0.18, "underlay-padding": 2.5 } },
+    ...(byRole() ? [{ selector: "node[ring]", style: { "outline-width": 2.5,
+      "outline-color": "data(ring)", "outline-offset": 1 } }] : []),
     { selector: "node.hover", style: { "border-color": INK,
       "border-width": 2, "z-index": 45 } },
     { selector: ".faded", style: { opacity: 0.08 } },

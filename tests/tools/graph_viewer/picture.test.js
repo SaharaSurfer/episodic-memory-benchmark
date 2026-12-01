@@ -245,3 +245,87 @@ test("an export of another schema, or of none, is refused with a message",
     assert.ok(old.includes(GraphPicture.SCHEMA), old);
     assert.match(GraphPicture.schemaFault({}), /no schema/);
   });
+
+// D as a challenge's export. The named entity a is also the holder, at hops
+// 0; b is a lure's path end. Construction injected the lure c, with its
+// values and its link to a, and a decoy update a2 of the base entity a.
+// A node's row of the export's roles.
+const role = (roles, origin = "base") => ({ roles, origin });
+const challenged = GraphPicture.of({ ...D, roles: {
+  a: role(["named", "holder"]), b: role(["path"]),
+  c: role(["lure"], "delta"),
+  a1: role([]), a2: role(["decoy"], "delta"), ap1: role([]), b1: role([]),
+  c1: role([], "delta"), c2: role([], "delta"),
+} });
+// Each entity's and value's data, by id.
+const nodeData = (of) => Object.fromEntries(of.elements
+  .filter((e) => e.group === "nodes" && !e.classes.includes("session"))
+  .map((e) => [e.data.id, plain(e.data)]));
+
+test("a challenge's node takes its first role's colour, ringed by a second", () => {
+  const { named, holder, path, lure, decoy } = GraphPicture.ROLE_COLORS;
+  const none = GraphPicture.NO_ROLE;
+  const data = nodeData(challenged);
+  const colours = Object.fromEntries(Object.entries(data).map(([id, d]) =>
+    [id, [d.roleColor, d.ring ?? null]]));
+
+  assert.deepEqual(colours, {
+    a: [named, holder], b: [path, null], c: [lure, null],
+    a1: [none, null], a2: [decoy, null], ap1: [none, null], b1: [none, null],
+    c1: [none, null], c2: [none, null],
+  });
+  // The default colouring is still there for the switch to go back to.
+  assert.equal(data.c.color, GraphPicture.TYPE_COLORS[0]);
+  assert.equal(challenged.byRole, true);
+});
+
+test("each role has a colour of its own, and a name for the legend", () => {
+  const roles = Object.keys(GraphPicture.ROLE_COLORS);
+  const colours = Object.values(GraphPicture.ROLE_COLORS);
+
+  assert.deepEqual(roles,
+    ["named", "holder", "path", "lure", "lookalike", "decoy"]);
+  assert.equal(new Set([...colours, GraphPicture.NO_ROLE]).size, 7);
+  assert.deepEqual(Object.keys(GraphPicture.ROLE_NAMES), roles);
+});
+
+test("a challenge's roles are counted, a node once in each role it holds", () => {
+  assert.deepEqual(plain(challenged.roleCounts), {
+    named: 1, holder: 1, path: 1, lure: 1, lookalike: 0, decoy: 1,
+  });
+});
+
+test("a node's roles and origin are found by its id, and none on a backbone", () => {
+  assert.deepEqual(plain(challenged.roleOf("a")),
+    { roles: ["named", "holder"], injected: false });
+  assert.deepEqual(plain(challenged.roleOf("a2")),
+    { roles: ["decoy"], injected: true });
+  assert.equal(picture.roleOf("a"), null);
+});
+
+test("injected nodes, and the edges of what was injected, are marked delta", () => {
+  const delta = challenged.elements
+    .filter((e) => e.classes.split(" ").includes("delta"))
+    .map((e) => e.data.id);
+
+  assert.deepEqual(sorted(delta), sorted([
+    "c", "c1", "c2", "a2",
+    // A value's edges go with the value, the chain arrow to it too.
+    "r:c1", "oc:c1", "sd:c1:3", "r:c2", "oc:c2", "ch:c2",
+    "r:a2", "oc:a2", "sd:a2:3", "ch:a2",
+    // A link with the entity whose INIT wrote it.
+    "l:c:knows",
+    // A session's edge to an entity it made, or re-said an injected value of.
+    "t:2:c", "t:3:c", "t:3:a",
+  ]));
+});
+
+test("a scenario with no roles gives no role colouring and no delta mark", () => {
+  const data = nodeData(picture);
+
+  assert.equal(picture.byRole, false);
+  assert.ok(Object.values(data).every((d) => !("roleColor" in d)));
+  assert.ok(picture.elements.every((e) => !e.classes.includes("delta")));
+  assert.deepEqual(plain(GraphPicture.of({ ...D, roles: {} }).elements),
+    plain(picture.elements));
+});
