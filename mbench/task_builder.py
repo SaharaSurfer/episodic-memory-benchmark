@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum, auto
 
@@ -139,18 +139,44 @@ def build_batch(
 
     regeneration_log = RegenerationLog[TaskParameters]()
     tasks = tuple(
-        build_task(
+        task
+        for _, task in build_tasks(
             benchmark,
-            task_parameters(seed, cell, index),
+            cells,
+            tasks_per_cell,
+            seed,
             regeneration_log,
             generation,
             construction,
         )
-        for cell in cells
-        for index in range(tasks_per_cell)
     )
 
     return tasks, regeneration_log
+
+
+def build_tasks(
+    benchmark: Benchmark,
+    cells: Iterable[Cell],
+    tasks_per_cell: int,
+    seed: int,
+    regeneration_log: RegenerationLog[TaskParameters],
+    generation: ScenarioGeneration = generate_backbone,
+    construction: ChallengeConstruction = construct_challenge,
+) -> Iterator[tuple[int, Task | UnfilledTask]]:
+    """A batch's tasks one at a time, cell by cell, each with its index."""
+
+    # Built only when asked for, so a caller can keep each task before the
+    # next is begun.
+    for cell in cells:
+        for index in range(tasks_per_cell):
+            task = build_task(
+                benchmark,
+                task_parameters(seed, cell, index),
+                regeneration_log,
+                generation,
+                construction,
+            )
+            yield index, task
 
 
 def _backbone_key(parameters: TaskParameters, draw: int) -> ScenarioKey:

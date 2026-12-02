@@ -1,5 +1,6 @@
 import datetime
 import json
+import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import fields, replace
 from decimal import Decimal
@@ -27,19 +28,23 @@ from mbench.packs.finance import values as finance
 from mbench.packs.finance.values import LastFour, MonetaryAmount
 from mbench.packs.spec import Direction, LoadedPack
 from mbench.saved_task import (
+    BatchRefusedError,
+    ListedTask,
     SavedTask,
     SavedTaskError,
     UnfilledSavedTask,
     contested_form,
     contested_of,
+    list_batch,
     read_task,
     value_form,
     value_of,
+    write_batch,
     write_task,
 )
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import task_on, task_parameters
-from mbench.task_builder import Task, UnfilledTask, build_task
+from mbench.task_builder import Task, UnfilledTask, build_batch, build_task
 from tests.testpack import values as testpack
 from tests.testpack.pack import LOADED_PACK as TEST_PACK
 from tests.valuegate.pack import LOADED_PACK as VALUE_GATE_PACK
@@ -1038,3 +1043,314 @@ def test_an_unfilled_task_ended_on_a_seed_is_refused(
         tmp_path,
         f"{path}: metadata.ended_on_scenario_seed needs null",
     )
+
+
+# A cell whose tasks no backbone takes in the batch tests.
+REFUSED = Cell(num_sessions=8, spec=replace(SIMPLEST.spec, versions=2))
+
+
+def _refusing_one_cell(
+    base: Log,
+    pack: LoadedPack,
+    config: BenchmarkConfig,
+    spec: ChallengeSpec,
+    task_seed: int,
+) -> Challenge | NoCandidateLeft:
+    """Construction, finding no candidate for the refused cell only."""
+
+    outcome = construct_challenge(base, pack, config, spec, task_seed)
+    if spec == REFUSED.spec:
+        return NoCandidateLeft(outcome.report)
+
+    return outcome
+
+
+def _write_mixed_batch(benchmark: Benchmark, out: Path) -> None:
+    """Write a batch of a filled cell and an unfilled one, two tasks each."""
+
+    write_batch(
+        benchmark,
+        [SIMPLEST, REFUSED],
+        2,
+        BATCH_SEED,
+        out,
+        construction=_refusing_one_cell,
+    )
+
+
+@pytest.fixture(scope="module")
+def batch(
+    benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """A written batch of a filled cell and an unfilled one, two tasks each."""
+
+    out = tmp_path_factory.mktemp("batch") / "out"
+    _write_mixed_batch(benchmark, out)
+
+    return out
+
+
+def _files(directory: Path) -> dict[str, bytes]:
+    """Every file under the directory by its relative path, with its bytes."""
+
+    return {
+        str(path.relative_to(directory)): path.read_bytes()
+        for path in sorted(directory.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_a_written_batch_reads_back_equal_to_one_built_in_memory(
+    benchmark: Benchmark, batch: Path
+) -> None:
+    built, _ = build_batch(
+        benchmark,
+        [SIMPLEST, REFUSED],
+        2,
+        BATCH_SEED,
+        construction=_refusing_one_cell,
+    )
+    places = [(SIMPLEST, 0), (SIMPLEST, 1), (REFUSED, 0), (REFUSED, 1)]
+
+    assert [isinstance(task, Task) for task in built] == [
+        True,
+        True,
+        False,
+        False,
+    ]
+    for (cell, index), task in zip(places, built, strict=True):
+        saved = read_task(benchmark, batch, cell, index)
+        assert saved.metadata.parameters == task.parameters
+        if isinstance(task, Task):
+            assert isinstance(saved, SavedTask)
+            assert saved.target_spec == task.challenge.target_spec
+            assert saved.evaluation_key == task.challenge.evaluation_key
+        else:
+            assert isinstance(saved, UnfilledSavedTask)
+
+
+def test_a_batch_file_holds_its_seed_cells_and_tasks_per_cell(
+    batch: Path,
+) -> None:
+    def levels(versions: int) -> dict[str, object]:
+        """A cell of the batch as written, by its levels."""
+
+        return {
+            "num_sessions": 8,
+            "versions": versions,
+            "mode": "latest",
+            "lures": 0,
+            "status": "answerable",
+            "hops": 0,
+        }
+
+    document = json.loads((batch / "batch.json").read_text())
+
+    assert document == {
+        "batch_seed": 7,
+        "cells": [levels(1), levels(2)],
+        "tasks_per_cell": 2,
+    }
+
+
+def test_a_batch_is_marked_partial_until_its_last_task_is_written(
+    benchmark: Benchmark, tmp_path: Path
+) -> None:
+    markers: list[tuple[bool, bool]] = []
+
+    def watching(
+        base: Log,
+        pack: LoadedPack,
+        config: BenchmarkConfig,
+        spec: ChallengeSpec,
+        task_seed: int,
+    ) -> Challenge | NoCandidateLeft:
+        """Construction, noting which marker the batch has as it builds."""
+
+        markers.append(
+            (
+                (tmp_path / "batch.partial.json").exists(),
+                (tmp_path / "batch.json").exists(),
+            )
+        )
+
+        return construct_challenge(base, pack, config, spec, task_seed)
+
+    write_batch(
+        benchmark, [SIMPLEST], 2, BATCH_SEED, tmp_path, construction=watching
+    )
+
+    assert markers == [(True, False), (True, False)]
+    assert (tmp_path / "batch.json").is_file()
+    assert not (tmp_path / "batch.partial.json").exists()
+
+
+def test_a_listing_gives_every_task_and_says_the_batch_is_complete(
+    benchmark: Benchmark, batch: Path
+) -> None:
+    listing = list_batch(benchmark, batch)
+
+    assert listing.complete
+    assert listing.batch_seed == 7
+    assert listing.tasks == (
+        ListedTask(SIMPLEST, 0, filled=True),
+        ListedTask(SIMPLEST, 1, filled=True),
+        ListedTask(REFUSED, 0, filled=False),
+        ListedTask(REFUSED, 1, filled=False),
+    )
+
+
+def test_a_partial_batch_lists_the_tasks_present_as_incomplete(
+    benchmark: Benchmark, batch: Path, tmp_path: Path
+) -> None:
+    copy = tmp_path / "batch"
+    shutil.copytree(batch, copy)
+    (copy / "batch.json").rename(copy / "batch.partial.json")
+    shutil.rmtree(copy / "tasks" / "8-1-latest-0-answerable-0")
+
+    listing = list_batch(benchmark, copy)
+
+    assert not listing.complete
+    assert listing.tasks == (
+        ListedTask(REFUSED, 0, filled=False),
+        ListedTask(REFUSED, 1, filled=False),
+    )
+
+
+def test_a_complete_batch_missing_a_task_is_refused_naming_it(
+    benchmark: Benchmark, batch: Path, tmp_path: Path
+) -> None:
+    copy = tmp_path / "batch"
+    shutil.copytree(batch, copy)
+    shutil.rmtree(copy / "tasks" / "8-2-latest-0-answerable-0")
+
+    with pytest.raises(
+        SavedTaskError,
+        match=r"8-2-latest-0-answerable-0/0/task\.json: No such file",
+    ):
+        list_batch(benchmark, copy)
+
+
+@pytest.mark.parametrize("marker", ["batch.json", "batch.partial.json"])
+def test_a_batch_file_with_an_unknown_field_is_refused_by_name(
+    benchmark: Benchmark, tmp_path: Path, marker: str
+) -> None:
+    (tmp_path / marker).write_text(
+        '{"batch_seed": 7, "cells": [], "tasks_per_cell": 1, "colour": 1}'
+    )
+
+    with pytest.raises(
+        SavedTaskError, match=rf"{marker}: colour is not a field"
+    ):
+        list_batch(benchmark, tmp_path)
+
+
+def _holding(directory: Path, name: str) -> None:
+    """Put the named file, or the directory a trailing slash names, there."""
+
+    if name.endswith("/"):
+        (directory / name).mkdir()
+    else:
+        (directory / name).write_text("mine")
+
+
+@pytest.mark.parametrize("contents", [[], ["notes.txt"], ["tasks/"]])
+def test_a_path_that_is_no_batch_is_refused_when_listed(
+    benchmark: Benchmark, tmp_path: Path, contents: list[str]
+) -> None:
+    for name in contents:
+        _holding(tmp_path, name)
+
+    with pytest.raises(SavedTaskError, match=f"{tmp_path}: no batch here"):
+        list_batch(benchmark, tmp_path)
+
+
+def test_a_missing_path_is_refused_when_listed(
+    benchmark: Benchmark, tmp_path: Path
+) -> None:
+    with pytest.raises(SavedTaskError, match="no batch here"):
+        list_batch(benchmark, tmp_path / "nowhere")
+
+
+def _never_built(
+    base: Log,
+    pack: LoadedPack,
+    config: BenchmarkConfig,
+    spec: ChallengeSpec,
+    task_seed: int,
+) -> NoCandidateLeft:
+    """Construction that a refused batch must never reach."""
+
+    raise AssertionError("a refused batch built a task")
+
+
+@pytest.mark.parametrize("held", ["notes.txt", ".hidden", "tasks/"])
+def test_a_directory_holding_anything_is_refused_before_writing(
+    benchmark: Benchmark, tmp_path: Path, held: str
+) -> None:
+    _holding(tmp_path, held)
+    before = sorted(tmp_path.rglob("*"))
+
+    with pytest.raises(BatchRefusedError, match=f"{tmp_path}: holds files"):
+        write_batch(
+            benchmark,
+            [SIMPLEST],
+            1,
+            BATCH_SEED,
+            tmp_path,
+            construction=_never_built,
+        )
+
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_a_file_is_refused_as_a_batch_directory(
+    benchmark: Benchmark, tmp_path: Path
+) -> None:
+    out = tmp_path / "out"
+    out.write_text("mine")
+
+    with pytest.raises(BatchRefusedError, match=f"{out}: is no directory"):
+        write_batch(
+            benchmark, [SIMPLEST], 1, BATCH_SEED, out, construction=_never_built
+        )
+
+    assert out.read_text() == "mine"
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_an_empty_or_missing_directory_takes_a_batch(
+    benchmark: Benchmark, tmp_path: Path, exists: bool
+) -> None:
+    out = tmp_path / "a" / "out"
+    if exists:
+        out.mkdir(parents=True)
+
+    # No task, so the test builds none.
+    write_batch(benchmark, [SIMPLEST], 0, BATCH_SEED, out)
+
+    assert _files(out) == {
+        "batch.json": (
+            b'{\n  "batch_seed": 7,\n  "cells": [\n    {\n'
+            b'      "num_sessions": 8,\n      "versions": 1,\n'
+            b'      "mode": "latest",\n      "lures": 0,\n'
+            b'      "status": "answerable",\n      "hops": 0\n    }\n'
+            b'  ],\n  "tasks_per_cell": 0\n}\n'
+        )
+    }
+
+
+def test_a_batch_written_twice_gives_the_same_bytes(
+    benchmark: Benchmark, batch: Path, tmp_path: Path
+) -> None:
+    again = tmp_path / "again"
+    _write_mixed_batch(benchmark, again)
+
+    assert _files(again) == _files(batch)
+    assert sorted(_files(batch)) == [
+        "batch.json",
+        "tasks/8-1-latest-0-answerable-0/0/task.json",
+        "tasks/8-1-latest-0-answerable-0/1/task.json",
+        "tasks/8-2-latest-0-answerable-0/0/task.json",
+        "tasks/8-2-latest-0-answerable-0/1/task.json",
+    ]

@@ -2,7 +2,7 @@ import datetime
 import json
 import os
 import types
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, fields, is_dataclass
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -18,20 +18,36 @@ from typing import (
     get_type_hints,
 )
 
-from mbench.challenge.construction import EvaluationKey, TargetSpec
+from mbench.challenge.construction import (
+    EvaluationKey,
+    TargetSpec,
+    construct_challenge,
+)
 from mbench.challenge.spec import ChallengeSpec
 from mbench.config import CELL_AXES, Cell
 from mbench.core.records.ids import NodeId
+from mbench.core.regeneration_log import RegenerationLog
 from mbench.core.values.contested import Contested
 from mbench.core.values.protocol import ValueClass
 from mbench.startup import Benchmark
 from mbench.task import TaskParameters, task_on
-from mbench.task_builder import Task, UnfilledTask
+from mbench.task_builder import (
+    ChallengeConstruction,
+    ScenarioGeneration,
+    Task,
+    UnfilledTask,
+    build_tasks,
+    generate_backbone,
+)
 
 # A JSON document as the standard library reads and writes it.
 type Json = None | bool | int | str | list[Json] | dict[str, Json]
 
 _TASK_FILE = "task.json"
+# A batch is opened by its partial file, renamed to the whole one when its
+# last task is written, so a batch without the whole one is incomplete.
+_BATCH_FILE = "batch.json"
+_PARTIAL_BATCH_FILE = "batch.partial.json"
 # A file is written under its name with this suffix and then renamed, so a
 # file under its own name is whole.
 _TEMPORARY = ".tmp"
@@ -39,6 +55,10 @@ _TEMPORARY = ".tmp"
 
 class SavedTaskError(ValueError):
     """A saved task that can't be read as one; names the file and field."""
+
+
+class BatchRefusedError(ValueError):
+    """A batch that can't be written to its directory; names the directory."""
 
 
 @dataclass(frozen=True)
@@ -82,6 +102,112 @@ class UnfilledSavedTask:
     metadata: Metadata
 
 
+@dataclass(frozen=True)
+class ListedTask:
+    """One task of a batch as its listing gives it."""
+
+    cell: Cell
+    index: int
+    # Whether a backbone took the task: unfilled tasks are saved too.
+    filled: bool
+
+
+@dataclass(frozen=True)
+class BatchListing:
+    """What a batch directory says of itself, and the tasks it holds."""
+
+    batch_seed: int
+    # In the order the batch was given them.
+    cells: tuple[Cell, ...]
+    tasks_per_cell: int
+    # Whether every task is written; if not, the tasks are those present.
+    complete: bool
+    # By cell, then index.
+    tasks: tuple[ListedTask, ...]
+
+
+def write_batch(
+    benchmark: Benchmark,
+    cells: Iterable[Cell],
+    tasks_per_cell: int,
+    seed: int,
+    out: Path,
+    generation: ScenarioGeneration = generate_backbone,
+    construction: ChallengeConstruction = construct_challenge,
+) -> None:
+    """Build each cell's tasks and save them to the batch directory."""
+
+    # Refused before anything is written, so two batches never mix.
+    if out.exists() and not out.is_dir():
+        raise BatchRefusedError(f"{out}: is no directory")
+    if out.exists() and any(out.iterdir()):
+        raise BatchRefusedError(f"{out}: holds files already")
+
+    cells = tuple(cells)
+    document: dict[str, Json] = {
+        "batch_seed": seed,
+        "cells": [_cell_form(cell) for cell in cells],
+        "tasks_per_cell": tasks_per_cell,
+    }
+
+    _write_whole(out / _PARTIAL_BATCH_FILE, _json_text(document))
+    # Each task is saved before the next is built.
+    for index, task in build_tasks(
+        benchmark,
+        cells,
+        tasks_per_cell,
+        seed,
+        RegenerationLog(),
+        generation,
+        construction,
+    ):
+        write_task(out, seed, index, task)
+    os.replace(out / _PARTIAL_BATCH_FILE, out / _BATCH_FILE)
+
+
+def list_batch(benchmark: Benchmark, batch: Path) -> BatchListing:
+    """The batch's tasks, each read, and whether the batch is complete."""
+
+    complete = (batch / _BATCH_FILE).is_file()
+    path = batch / (_BATCH_FILE if complete else _PARTIAL_BATCH_FILE)
+    if not path.is_file():
+        raise SavedTaskError(f"{batch}: no batch here")
+
+    # The batch file holds no value, so its reader needs no value classes.
+    reader = _Reader(path, {})
+    found = reader.fields(
+        _json_of(path), "", ("batch_seed", "cells", "tasks_per_cell")
+    )
+    cells = tuple(
+        reader.cell(form, f"cells[{position}]")
+        for position, form in enumerate(reader.list_of(found["cells"], "cells"))
+    )
+    tasks_per_cell = reader.read(found["tasks_per_cell"], int, "tasks_per_cell")
+
+    # A complete batch holds every task, so a missing one is the reader's
+    # error; an incomplete one holds those written so far.
+    tasks = tuple(
+        ListedTask(
+            cell,
+            index,
+            filled=isinstance(
+                read_task(benchmark, batch, cell, index), SavedTask
+            ),
+        )
+        for cell in cells
+        for index in range(tasks_per_cell)
+        if complete or _task_path(batch, cell, index).is_file()
+    )
+
+    return BatchListing(
+        batch_seed=reader.read(found["batch_seed"], int, "batch_seed"),
+        cells=cells,
+        tasks_per_cell=tasks_per_cell,
+        complete=complete,
+        tasks=tasks,
+    )
+
+
 def _task_path(batch: Path, cell: Cell, index: int) -> Path:
     """Where the batch saves the cell's task of that index."""
 
@@ -118,7 +244,7 @@ def write_task(
         document["evaluation_key"] = _form(task.challenge.evaluation_key)
     path = _task_path(batch, parameters.cell, index)
 
-    _write_whole(path, json.dumps(document, indent=2, ensure_ascii=False))
+    _write_whole(path, _json_text(document))
 
     return path
 
@@ -129,12 +255,7 @@ def read_task(
     """The batch's saved task of that index in the cell, as typed objects."""
 
     path = _task_path(batch, cell, index)
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except OSError as error:
-        raise SavedTaskError(f"{path}: {error.strerror or error}") from error
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
-        raise SavedTaskError(f"{path}: not JSON: {error}") from error
+    document = _json_of(path)
 
     reader = _Reader(path, benchmark.pack.value_classes)
     # Only the metadata alone marks an unfilled task; a file holding one of
@@ -223,6 +344,23 @@ def contested_of(
     )
 
 
+def _json_of(path: Path) -> Json:
+    """The JSON document the file holds."""
+
+    try:
+        return cast(Json, json.loads(path.read_text(encoding="utf-8")))
+    except OSError as error:
+        raise SavedTaskError(f"{path}: {error.strerror or error}") from error
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise SavedTaskError(f"{path}: not JSON: {error}") from error
+
+
+def _json_text(document: Json) -> str:
+    """The document as written: keys in order, indented, the same each run."""
+
+    return json.dumps(document, indent=2, ensure_ascii=False)
+
+
 def _write_whole(path: Path, text: str) -> None:
     """Write the text to the path, which never holds only part of it."""
 
@@ -237,10 +375,15 @@ def _metadata_form(metadata: Metadata) -> dict[str, Json]:
 
     form = _form(metadata)
     assert isinstance(form, dict), form
-    cell = metadata.cell
-    form["cell"] = {axis: _form(cell.level(axis)) for axis in CELL_AXES}
+    form["cell"] = _cell_form(metadata.cell)
 
     return form
+
+
+def _cell_form(cell: Cell) -> dict[str, Json]:
+    """The cell as written: its levels by axis, in the order of the axes."""
+
+    return {axis: _form(cell.level(axis)) for axis in CELL_AXES}
 
 
 def _form(value: object, hint: Any = object) -> Json:
@@ -305,14 +448,7 @@ class _Reader:
         found = self.fields(
             form, "metadata", tuple(field.name for field in fields(Metadata))
         )
-        # The levels but the number of sessions are the spec's fields.
-        levels = self.fields(found.pop("cell"), "metadata.cell", CELL_AXES)
-        num_sessions = self.read(
-            levels.pop("num_sessions"), int, "metadata.cell.num_sessions"
-        )
-        cell = Cell(
-            num_sessions, self.read(levels, ChallengeSpec, "metadata.cell")
-        )
+        cell = self.cell(found.pop("cell"), "metadata.cell")
         # Every other field is a whole number; the ended-on seed is one only
         # in a filled task, and null in an unfilled one.
         ended_on = found.pop("ended_on_scenario_seed")
@@ -331,6 +467,17 @@ class _Reader:
             ),
             **numbers,
         )
+
+    def cell(self, form: Json, at: str) -> Cell:
+        """The cell its levels by axis give."""
+
+        # The levels but the number of sessions are the spec's fields.
+        levels = self.fields(form, at, CELL_AXES)
+        num_sessions = self.read(
+            levels.pop("num_sessions"), int, f"{at}.num_sessions"
+        )
+
+        return Cell(num_sessions, self.read(levels, ChallengeSpec, at))
 
     def fields(
         self, form: Json, at: str, names: tuple[str, ...]
@@ -369,7 +516,7 @@ class _Reader:
             (item, _) = get_args(hint)
             return tuple(
                 self._read(entry, item, f"{at}[{position}]")
-                for position, entry in enumerate(self._list(form, at))
+                for position, entry in enumerate(self.list_of(form, at))
             )
         if origin is Mapping:
             return self._mapping(form, hint, at)
@@ -430,7 +577,7 @@ class _Reader:
 
         members = [
             self._read(entry, item, f"{at}[{position}]")
-            for position, entry in enumerate(self._list(form, at))
+            for position, entry in enumerate(self.list_of(form, at))
         ]
         found = frozenset(members)
         # A repeat would be read as a smaller set than was written.
@@ -455,7 +602,7 @@ class _Reader:
             ]
         else:
             pairs = []
-            for position, entry in enumerate(self._list(form, at)):
+            for position, entry in enumerate(self.list_of(form, at)):
                 if not isinstance(entry, list) or len(entry) != 2:
                     raise self._error(
                         f"{at}[{position}]",
@@ -483,7 +630,7 @@ class _Reader:
 
         return self._read(form, fitting[0], at)
 
-    def _list(self, form: Json, at: str) -> list[Json]:
+    def list_of(self, form: Json, at: str) -> list[Json]:
         """The form, which must be a list."""
 
         if not isinstance(form, list):
