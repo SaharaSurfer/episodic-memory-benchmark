@@ -13,6 +13,7 @@ import pytest
 
 from mbench.challenge.construction import (
     Challenge,
+    EvaluationKey,
     NoCandidateLeft,
     construct_challenge,
 )
@@ -20,8 +21,16 @@ from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, Cell, Grid
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import RegenerationLog
+from mbench.packs.finance.values import ProductName
 from mbench.packs.spec import LoadedPack
-from mbench.saved_task import SavedTask, read_task, write_batch, write_task
+from mbench.saved_task import (
+    SavedTask,
+    SavedTaskError,
+    UnfilledSavedTask,
+    read_task,
+    write_batch,
+    write_task,
+)
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import TaskParameters, task_on
@@ -33,7 +42,12 @@ from mbench.task_builder import (
     build_task,
     generate_backbone,
 )
-from tests.batches import SIMPLEST, write_mixed_batch
+from tests.batches import (
+    REFUSED,
+    SIMPLEST,
+    refusing_one_cell,
+    write_mixed_batch,
+)
 from tools.graph_viewer import challenge, routes, scenario, timing
 from tools.graph_viewer.challenge import challenge_export
 from tools.graph_viewer.export import SCHEMA, ScenarioFacts
@@ -872,7 +886,13 @@ def test_a_stray_file_in_a_batch_leaves_its_listing_as_it_was(
 def _refused_with(response: routes.Response) -> str:
     """The refusal's line of text, once checked to be one."""
 
-    assert response.status == HTTPStatus.BAD_REQUEST
+    return _line_with(response, HTTPStatus.BAD_REQUEST)
+
+
+def _line_with(response: routes.Response, status: HTTPStatus) -> str:
+    """The response's line of text, once checked to be one of that status."""
+
+    assert response.status == status
     assert response.content_type == "text/plain; charset=utf-8"
     text = response.body.decode()
     assert text.endswith("\n")
@@ -1014,28 +1034,56 @@ def test_a_task_that_redrew_its_backbone_is_rebuilt_in_one_draw_on_its_last(
     assert answer["export"]["meta"]["seed"] == ended_on
 
 
-def test_the_comparison_follows_the_saved_file_though_the_rebuild_is_kept(
-    viewer: Viewer,
-    listed: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    benchmark = viewer.benchmark
+@pytest.fixture
+def copied(listed: Path, tmp_path: Path) -> Path:
+    """A copy of the listed batch, for a test to alter."""
+
     copy = tmp_path / "batch"
     shutil.copytree(listed, copy)
-    built = _patch_build(monkeypatch)
-    fresh = Viewer(benchmark)
-    target = _saved_target(copy, SIMPLEST, 0)
-    first = fresh.respond(target)
-    saved = _saved(viewer, copy, SIMPLEST, 0)
+
+    return copy
+
+
+def _resave(
+    benchmark: Benchmark,
+    directory: Path,
+    index: int,
+    alter: Callable[[Challenge], Challenge],
+) -> None:
+    """Write the batch's task of the simplest cell again, altered, as built."""
+
+    saved = read_task(benchmark, directory, SIMPLEST, index)
     task = build_task(benchmark, saved.metadata.parameters, RegenerationLog())
     assert isinstance(task, Task), task
-    challenge_built = task.challenge
-    key = replace(challenge_built.evaluation_key, oracle_sessions=())
-    altered = replace(
-        task, challenge=replace(challenge_built, evaluation_key=key)
+    altered = replace(task, challenge=alter(task.challenge))
+
+    write_task(directory, LISTED_SEED, index, altered, ())
+
+
+def _keyed(
+    alter: Callable[[EvaluationKey], EvaluationKey],
+) -> Callable[[Challenge], Challenge]:
+    """The alteration of a challenge by that of its evaluation key."""
+
+    return lambda built: replace(
+        built, evaluation_key=alter(built.evaluation_key)
     )
-    write_task(copy, LISTED_SEED, 0, altered, ())
+
+
+def test_the_comparison_follows_the_saved_file_though_the_rebuild_is_kept(
+    viewer: Viewer, copied: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    benchmark = viewer.benchmark
+    built = _patch_build(monkeypatch)
+    fresh = Viewer(benchmark)
+    target = _saved_target(copied, SIMPLEST, 0)
+    first = fresh.respond(target)
+    _resave(
+        benchmark,
+        copied,
+        0,
+        _keyed(lambda key: replace(key, oracle_sessions=())),
+    )
 
     again = fresh.respond(target)
 
@@ -1061,3 +1109,192 @@ def test_a_saved_task_named_without_every_level_of_its_cell_is_refused(
     assert _refused_with(response) == (
         "a saved task needs every level of its cell: versions, hops left out"
     )
+
+
+def _comparison(viewer: Viewer, directory: Path) -> object:
+    """The comparison the saved-task route gives for the copy's first task."""
+
+    response = Viewer(viewer.benchmark).respond(
+        _saved_target(directory, SIMPLEST, 0)
+    )
+    assert response.status == HTTPStatus.OK, response.body
+
+    return json.loads(response.body)["comparison"]
+
+
+def test_a_task_saved_with_another_gold_differs_in_gold(
+    viewer: Viewer, copied: Path
+) -> None:
+    saved = _saved(viewer, copied, SIMPLEST, 0)
+    gold = saved.evaluation_key.gold
+    assert isinstance(gold, ProductName), gold
+    other = min(ProductName.MEMBERS - {gold.payload})
+    _resave(
+        viewer.benchmark,
+        copied,
+        0,
+        _keyed(lambda key: replace(key, gold=replace(gold, payload=other))),
+    )
+
+    assert _comparison(viewer, copied) == {
+        "matches": False,
+        "target_spec": [],
+        "evaluation_key": ["gold"],
+    }
+
+
+def _anchored_elsewhere(built: Challenge) -> Challenge:
+    """The challenge with its question's anchor naming no entity it names."""
+
+    selector = built.target_spec.selector
+    anchor = replace(selector.anchor, values={})
+    target_spec = replace(
+        built.target_spec, selector=replace(selector, anchor=anchor)
+    )
+
+    return replace(built, target_spec=target_spec)
+
+
+def test_a_task_saved_with_another_target_spec_differs_in_its_field(
+    viewer: Viewer, copied: Path
+) -> None:
+    _resave(viewer.benchmark, copied, 0, _anchored_elsewhere)
+
+    assert _comparison(viewer, copied) == {
+        "matches": False,
+        "target_spec": ["selector"],
+        "evaluation_key": [],
+    }
+
+
+def test_every_differing_field_is_named_under_its_own_object(
+    viewer: Viewer, copied: Path
+) -> None:
+    rekeyed = _keyed(
+        lambda key: replace(key, gold=None, evidence=(), cue_fallbacks=())
+    )
+
+    _resave(
+        viewer.benchmark,
+        copied,
+        0,
+        lambda built: rekeyed(_anchored_elsewhere(built)),
+    )
+
+    # cue_fallbacks was empty already, so it is not named.
+    assert _comparison(viewer, copied) == {
+        "matches": False,
+        "target_spec": ["selector"],
+        "evaluation_key": ["gold", "evidence"],
+    }
+
+
+def _unfilled_with(response: routes.Response) -> str:
+    """The unfilled task's line of text, once checked to be one."""
+
+    return _line_with(response, HTTPStatus.UNPROCESSABLE_ENTITY)
+
+
+def test_a_saved_task_whose_rebuild_is_unfilled_no_longer_builds(
+    viewer: Viewer, listed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    benchmark = viewer.benchmark
+    saved = _saved(viewer, listed, SIMPLEST, 0)
+    parameters = task_on(SIMPLEST, _ended_on(saved), saved.metadata.task_seed)
+    unfilled = build_task(
+        benchmark,
+        parameters,
+        RegenerationLog(),
+        construction=_no_candidate,
+        draws=1,
+    )
+    assert isinstance(unfilled, UnfilledTask), unfilled
+    _patch_build(monkeypatch, lambda: _no_candidate)
+
+    response = Viewer(benchmark).respond(_saved_target(listed, SIMPLEST, 0))
+
+    assert _unfilled_with(response) == (
+        f"no longer builds: {challenge.unfilled_text(unfilled)}"
+    )
+
+
+def _unfilled_saved(
+    viewer: Viewer, directory: Path, index: int
+) -> UnfilledSavedTask:
+    """The batch's saved task of the refused cell, as the reader gives it."""
+
+    saved = read_task(viewer.benchmark, directory, REFUSED, index)
+    assert isinstance(saved, UnfilledSavedTask), saved
+
+    return saved
+
+
+def test_a_saved_unfilled_task_answers_as_challenge_does_at_the_draw_cap(
+    viewer: Viewer, listed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    benchmark = viewer.benchmark
+    cap = benchmark.config.challenge.backbone_draws
+    metadata = _unfilled_saved(viewer, listed, 1).metadata
+    built = _patch_build(monkeypatch, lambda: refusing_one_cell)
+    asked = _challenge_target(
+        metadata.task_seed,
+        REFUSED,
+        seed=str(metadata.first_scenario_seed),
+        draws=str(cap),
+    )
+    challenge_answer = Viewer(benchmark).respond(asked)
+
+    response = Viewer(benchmark).respond(_saved_target(listed, REFUSED, 1))
+
+    assert built[-1] == (metadata.parameters, cap)
+    assert _unfilled_with(response) == _unfilled_with(challenge_answer)
+    assert _unfilled_with(response).startswith(
+        f"unfilled after {cap} backbone draws: "
+    )
+
+
+def test_a_saved_unfilled_task_that_builds_now_differs(
+    viewer: Viewer, listed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_build(monkeypatch)
+
+    response = Viewer(viewer.benchmark).respond(
+        _saved_target(listed, REFUSED, 0)
+    )
+
+    assert _line_with(response, HTTPStatus.CONFLICT) == (
+        "unfilled when saved, but its rebuild builds"
+    )
+
+
+def test_a_saved_task_of_a_level_the_config_lacks_is_refused_naming_it(
+    viewer: Viewer, listed: Path
+) -> None:
+    grid = viewer.benchmark.config.grid
+    narrowed = _narrowed(viewer.benchmark, replace(grid, versions=(1,)))
+
+    response = narrowed.respond(_saved_target(listed, REFUSED, 0))
+
+    assert _refused_with(response) == "versions needs one of the levels 1: '2'"
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "{not json",
+        '{"metadata": {}}',
+        '{"metadata": {}, "target_spec": {}}',
+    ],
+    ids=["not_json", "bad_metadata", "no_key"],
+)
+def test_a_saved_task_the_reader_refuses_is_refused_with_its_message(
+    viewer: Viewer, copied: Path, document: str
+) -> None:
+    path = copied / "tasks" / "8-1-latest-0-answerable-0" / "0" / "task.json"
+    path.write_text(document)
+    with pytest.raises(SavedTaskError) as refused:
+        read_task(viewer.benchmark, copied, SIMPLEST, 0)
+
+    response = viewer.respond(_saved_target(copied, SIMPLEST, 0))
+
+    assert _refused_with(response) == str(refused.value)

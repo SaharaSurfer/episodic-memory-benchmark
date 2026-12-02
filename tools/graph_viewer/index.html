@@ -1249,7 +1249,8 @@ const STEPS = { [EXPORT]: "generating backbone…",
 // With notice given, the bar gives it as a refusal in place of the cost
 // once the answer is drawn. A saved task is drawn from its rebuild, which
 // its answer holds beside its metadata and comparison, and named by
-// savedName; any other answer clears the banner.
+// savedName, in the banner or, with no rebuild to draw, in the refusal;
+// any other answer clears the banner.
 async function request(route, query,
   { onUnfilled = null, notice = null, savedName = null } = {}) {
   const ticket = ++latest;
@@ -1264,7 +1265,8 @@ async function request(route, query,
         if (ticket === latest) onUnfilled(message);
         return;
       }
-      throw new Error(message);
+      throw new Error(savedName === null ? message :
+        StatusLine.savedRefusal(savedName, message));
     }
     server = StatusLine.serverTiming(r.headers.get("Server-Timing"));
     D = GraphPicture.parseExport(await r.text());
@@ -1277,7 +1279,11 @@ async function request(route, query,
     if (fault) throw new Error(fault);
   } catch (err) {
     if (ticket !== latest) return;
-    if (shown) showExport(shown);
+    // A saved task asked for and not drawn leaves the picture no longer
+    // the saved task the banner named, so the banner goes.
+    if (shown) {
+      showExport(savedName === null ? shown : { ...shown, saved: null });
+    }
     enter("refused", err.message);
     return;
   }
@@ -1322,6 +1328,7 @@ function showExport(drawn) {
   const named = StatusLine.savedBanner(drawn.saved);
   banner.hidden = named.hidden;
   banner.textContent = named.text;
+  banner.title = named.text;
   chipText(backboneText, TopChips.backboneText(drawn.meta));
   chipText(challengeText,
     TopChips.challengeText(drawn.taskSeed, drawn.cell, drawn.draws));
@@ -1493,6 +1500,8 @@ document.getElementById("new-task").addEventListener("click", () => {
 // to its values, and the banner naming it.
 function openSaved(cell, index) {
   popovers.close();
+  // No onUnfilled: an unfilled answer here is the saved task's, with no
+  // backbone of its own to draw instead, so it is a refusal.
   request(SAVED, savedQuery(listedPath, cell, index),
     { savedName: TopChips.taskName(cell, index) });
 }

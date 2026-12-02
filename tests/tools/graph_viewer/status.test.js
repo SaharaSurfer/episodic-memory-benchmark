@@ -82,3 +82,27 @@ test("any control's answer opens no saved task, so the banner clears", () => {
   assert.deepEqual(plain(StatusLine.savedBanner(null)),
     { hidden: true, text: "" });
 });
+
+test("a saved task whose rebuild differs names each field, by its object",
+  () => {
+    const comparison = { matches: false, target_spec: ["selector"],
+      evaluation_key: ["gold", "evidence"] };
+
+    assert.deepEqual(
+      plain(StatusLine.savedBanner({ name: "8-1-latest-0-answerable-0/3",
+        comparison })),
+      { hidden: false, text: "saved task 8-1-latest-0-answerable-0/3: " +
+        "differs in target_spec.selector, evaluation_key.gold, " +
+        "evaluation_key.evidence" });
+  });
+
+// The server's line says whether the saved task no longer builds, why it
+// was unfilled or why it is refused; the bar names the task before it.
+test("a saved task with no rebuild to draw is named before the server's line",
+  () => {
+    assert.equal(
+      StatusLine.savedRefusal("8-1-latest-0-answerable-0/3",
+        "no longer builds: unfilled after 1 backbone draw: 0 candidates"),
+      "saved task 8-1-latest-0-answerable-0/3: no longer builds: " +
+      "unfilled after 1 backbone draw: 0 candidates");
+  });

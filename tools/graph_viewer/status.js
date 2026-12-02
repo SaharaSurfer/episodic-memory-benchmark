@@ -47,14 +47,28 @@ const StatusLine = (() => {
   const redrawNote = (asked, endedOn) =>
     `backbone redrawn: seed ${asked} → ${endedOn}`;
 
+  // The objects a saved task is compared on, in the order the banner names
+  // their fields.
+  const COMPARED = ["target_spec", "evaluation_key"];
+
   // The banner beside the line: with a saved task on screen, its name and
-  // whether its rebuild matches what was saved; hidden with none, as after
-  // any control's answer, which is a new generation.
+  // whether its rebuild matches what was saved, else each field it differs
+  // in, under its object; hidden with none, as after any control's answer,
+  // which is a new generation.
   function savedBanner(saved) {
     if (saved === null) return { hidden: true, text: "" };
-    const said = saved.comparison.matches ? "matches" : "differs";
+    const { comparison } = saved;
+    const fields = COMPARED.flatMap((object) =>
+      comparison[object].map((field) => `${object}.${field}`));
+    const said = comparison.matches ? "matches" :
+      `differs in ${fields.join(", ")}`;
     return { hidden: false, text: `saved task ${saved.name}: ${said}` };
   }
 
-  return { serverTiming, timingLine, redrawNote, savedBanner };
+  // What the bar says of a saved task with no rebuild to draw: the
+  // server's line, which says it no longer builds, why it was unfilled or
+  // why it is refused, after the task's name.
+  const savedRefusal = (name, message) => `saved task ${name}: ${message}`;
+
+  return { serverTiming, timingLine, redrawNote, savedBanner, savedRefusal };
 })();

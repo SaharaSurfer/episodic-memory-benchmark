@@ -15,6 +15,7 @@ from mbench.saved_task import (
     Json,
     SavedTask,
     SavedTaskError,
+    UnfilledSavedTask,
     cell_form,
     json_form,
     list_batch,
@@ -251,10 +252,8 @@ class Viewer:
             saved = read_task(self.benchmark, directory, cell, index)
         except SavedTaskError as error:
             raise Refused(str(error)) from error
-        # Neither an unfilled saved task nor a rebuild left unfilled has a
-        # picture to draw, so each is refused, saying which it is.
         if not isinstance(saved, SavedTask):
-            raise Refused(f"saved task {_cell_name(cell)}/{index}: unfilled")
+            return self._saved_unfilled(saved)
         metadata = saved.metadata
         assert metadata.ended_on_scenario_seed is not None, metadata
 
@@ -264,10 +263,11 @@ class Viewer:
             cell, metadata.ended_on_scenario_seed, metadata.task_seed
         )
         built = self._task(parameters, 1)
+        # A mismatch with no picture to draw, so its text says why.
         if isinstance(built, UnfilledTask):
-            raise Refused(
-                f"saved task {_cell_name(cell)}/{index} no longer builds:"
-                f" {unfilled_text(built)}"
+            return _text(
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+                f"no longer builds: {unfilled_text(built)}",
             )
         kept, cached = built
 
@@ -291,6 +291,21 @@ class Viewer:
         )
 
         return answer.response(cached)
+
+    def _saved_unfilled(self, saved: UnfilledSavedTask) -> Response:
+        """Why no backbone took the saved task, rebuilt as its batch was."""
+
+        # From its first backbone at the config's cap, as the challenge route
+        # answers the same task, and kept if it now builds.
+        cap = self.benchmark.config.challenge.backbone_draws
+        built = self._task(saved.metadata.parameters, cap)
+        if isinstance(built, UnfilledTask):
+            return _text(HTTPStatus.UNPROCESSABLE_ENTITY, unfilled_text(built))
+
+        # A mismatch too, but the saved file holds no key to name fields of.
+        return _text(
+            HTTPStatus.CONFLICT, "unfilled when saved, but its rebuild builds"
+        )
 
     def _cell(self, query: dict[str, list[str]]) -> Cell:
         """The query's cell; an axis left out takes its first level."""
@@ -408,12 +423,6 @@ def _differing[T: TargetSpec | EvaluationKey](
         for each in fields(saved)
         if getattr(saved, each.name) != getattr(rebuilt, each.name)
     ]
-
-
-def _cell_name(cell: Cell) -> str:
-    """The cell as the page names it: its levels joined, num_sessions first."""
-
-    return "-".join(str(level) for level in cell_form(cell).values())
 
 
 def _directory(query: dict[str, list[str]]) -> Path:
