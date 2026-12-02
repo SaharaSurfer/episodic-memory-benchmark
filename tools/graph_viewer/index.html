@@ -17,6 +17,9 @@
     --panel: 380px;
     /* The oracle session set's mark, on the strip and the canvas. */
     --oracle: #6b4fd8;
+    /* A session box's corner, 15 % of its height: on the strip a box is
+       about 34 px tall; the canvas's boxes round theirs in styles(). */
+    --session-radius: 5px;
     --error: #b3261e;
   }
   * { box-sizing: border-box; }
@@ -150,22 +153,23 @@
     border: 1px solid var(--ink2); }
   /* One row that scrolls sideways, so however many sessions there are, they
      never take height from the canvas. */
-  #sessions { grid-column: 1 / 3; display: flex; gap: 4px; padding: 8px 16px;
+  #sessions { grid-column: 1 / 3; display: flex; gap: 9px; padding: 8px 16px;
     border-bottom: 1px solid var(--rule); overflow-x: auto;
     scrollbar-width: thin; }
   #sessions .title { color: var(--ink2); font-size: 11px; align-self: center;
-    margin-right: 8px; white-space: nowrap; }
-  #sessions .session { flex: none; border: 1px solid transparent;
-    border-radius: 5px; padding: 3px 7px; font-size: 11px;
+    margin-right: 2px; white-space: nowrap; }
+  /* The oracle's border is a pixel wider, so its padding is a pixel less
+     and both boxes are the same size. Hovered or selected, a session is
+     ringed outside its border, so an oracle session keeps its purple. */
+  #sessions .session { flex: none; border: 1px solid var(--ink2);
+    border-radius: var(--session-radius); padding: 3px 7px; font-size: 11px;
     line-height: 1.25; min-width: 38px; text-align: center;
     font-variant-numeric: tabular-nums; white-space: pre-line; }
-  /* Outside the border, so the selected session's inset mark still shows. */
-  #sessions .session.oracle { box-shadow: 0 0 0 2px var(--oracle); }
-  #sessions .session:hover { border-color: var(--muted); }
-  #sessions .session.on { border-color: var(--ink);
-    box-shadow: inset 0 0 0 1px var(--ink); font-weight: 600; }
-  #sessions .session.oracle.on { box-shadow: inset 0 0 0 1px var(--ink),
-    0 0 0 2px var(--oracle); }
+  #sessions .session.oracle { border: 2px solid var(--oracle);
+    padding: 2px 6px; }
+  #sessions .session:hover { box-shadow: 0 0 0 1px var(--muted); }
+  #sessions .session.on { box-shadow: 0 0 0 2px var(--ink);
+    font-weight: 600; }
   /* The tabs on top, and under them a tab's content or the detail of what
      is selected. */
   aside { grid-column: 2; grid-row: 3; border-left: 1px solid var(--rule);
@@ -322,6 +326,9 @@ const INK2 = "#52514e";
 const TRAIL_WIDTH = 1.8;
 const MUTED = "#a3a29d";
 const ORACLE = "#6b4fd8";
+// A session box's corner radius, as a share of its height, on the canvas and
+// in the key; the strip's --session-radius is the same share of its box.
+const SESSION_CORNER_SHARE = 0.15;
 // What the strip's title and the tip add for a session the oracle scope keeps.
 const ORACLE_NOTE = " · oracle session";
 // An entity type's name as the page says it: "credit_card" reads "credit
@@ -800,9 +807,9 @@ const goldMark = mark(`<path d="M2 9H20" stroke="${INK}"
 // of them are.
 function keyHtml() {
   const oracle = picture?.hasOracle ? `<dt>${mark(`<rect x="3" y="3"
-    width="24" height="12" rx="3" fill="${TIER_FILL.medium}"
-    stroke-width="1"/><rect x="1" y="1" width="28" height="16" rx="4.5"
-    stroke="${ORACLE}" stroke-width="2"/>`)}</dt><dd>Oracle session</dd>` : "";
+    width="24" height="12" rx="${SESSION_CORNER_SHARE * 12}"
+    fill="${TIER_FILL.medium}" stroke="${ORACLE}" stroke-width="2"/>`)}</dt>
+    <dd>Oracle session</dd>` : "";
   const challenge = picture && picture.challenge !== null ? `<h4>Challenge
     roles</h4><dl>${ROLES.map((r) => `<dt>${badge(r)}</dt>` +
       `<dd>${esc(ROLE_NAMES[r])}</dd>`).join("")}
@@ -826,8 +833,9 @@ function keyHtml() {
       <dt>${mark('<circle cx="15" cy="9" r="5" stroke-width="1"/>' +
         `<circle cx="15" cy="9" r="2.5" fill="${INK2}" stroke-width="1"/>`)}
       </dt><dd>Value said again later</dd>
-      <dt>${mark(`<rect x="3" y="3" width="24" height="12" rx="3"
-        fill="${TIER_FILL.medium}" stroke-width="1"/>`)}</dt><dd>Session</dd>
+      <dt>${mark(`<rect x="3" y="3" width="24" height="12"
+        rx="${SESSION_CORNER_SHARE * 12}" fill="${TIER_FILL.medium}"
+        stroke-width="1"/>`)}</dt><dd>Session</dd>
       ${oracle}
     </dl>
     <h4>Edges</h4><dl>
@@ -922,8 +930,10 @@ document.querySelector("aside").addEventListener("click", (ev) => {
 // node of its own that takes no events, so the pointer reaches the node
 // beneath, and drawn above any node, hovered or selected. The answer trail
 // runs in heavy ink from N to H and on to each gold value. A dated session's
-// box is larger and holds its date under its label; one the oracle scope
-// keeps is ringed.
+// box is larger and holds its date under its label. A session box has one
+// border, as on the strip: grey, or purple if the oracle scope keeps it.
+// Hovered or selected, it is ringed in ink outside that border, so an oracle
+// session keeps its purple.
 function styles() {
   const box = GraphLayout.sessionBox(picture);
   const { entity, value, mentioned } = GraphPicture.NODE_SIZE;
@@ -950,13 +960,14 @@ function styles() {
     { selector: "node.value.mentioned", style: { "border-style": "double",
       "border-width": 3, width: mentioned, height: mentioned } },
     { selector: "node.session", style: { shape: "round-rectangle",
+      "corner-radius": SESSION_CORNER_SHARE * box.h,
       width: box.w, height: box.h, "background-color": "data(fill)",
       "border-width": 1, "border-color": INK2, "z-index": 25,
       label: "data(label)", "font-size": 8, color: INK,
       "text-valign": "center", "text-halign": "center",
       "text-wrap": "wrap", "line-height": 1.15 } },
-    { selector: "node.session.oracle", style: { "outline-width": 2.5,
-      "outline-color": ORACLE, "outline-offset": 1 } },
+    { selector: "node.session.oracle", style: { "border-width": 2,
+      "border-color": ORACLE } },
     { selector: "edge.rel", style: { "line-color": "data(color)", width: 1,
       opacity: 0.55, "z-index": 7 } },
     { selector: "edge.link", style: { "line-color": INK2, width: 1.1,
@@ -1006,15 +1017,19 @@ function styles() {
       width: "data(size)", height: "data(size)", "background-color": INK,
       "border-width": (n) => n.data("size") * 0.16, "border-color": SURFACE,
       "z-index": 60 } },
-    { selector: "node.hover", style: { "border-color": INK,
-      "border-width": 2, "z-index": 45 } },
+    { selector: "node.entity.hover, node.value.hover", style: {
+      "border-color": INK, "border-width": 2, "z-index": 45 } },
     { selector: ".faded", style: { opacity: 0.08 } },
     { selector: "edge.touch.faded, edge.occ.faded, edge.said.faded, " +
       "edge.chain.faded", style: { opacity: 0 } },
     // A node hovered outside the selection still shows its edges, dimmed.
     { selector: "edge.peek.faded", style: { opacity: 0.5 } },
-    { selector: "node.picked", style: { "border-color": INK,
-      "border-width": 2.5, "z-index": 40 } },
+    { selector: "node.entity.picked, node.value.picked", style: {
+      "border-color": INK, "border-width": 2.5, "z-index": 40 } },
+    { selector: "node.session.hover", style: { "outline-width": 1.5,
+      "outline-color": INK, "outline-offset": 1, "z-index": 45 } },
+    { selector: "node.session.picked", style: { "outline-width": 2.5,
+      "outline-color": INK, "outline-offset": 1, "z-index": 40 } },
   ];
 }
 
