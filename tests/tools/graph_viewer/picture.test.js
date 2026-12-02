@@ -493,6 +493,68 @@ test("with no challenge there is no challenge panel", () => {
   assert.equal(challenged.challenge, null);
 });
 
+// The ids of the edges on the answer trail of a challenge with this row.
+const trailOf = (row) => sorted(GraphPicture.of({ ...challenged.scenario,
+  challenge: row }).elements.filter((e) =>
+  e.classes.split(" ").includes("trail")).map((e) => e.data.id));
+
+test("at hops 0 the trail runs from N, which is H, to its gold value", () => {
+  assert.deepEqual(trailOf(challengeRow()), ["r:a2"]);
+});
+
+test("at hops 1 the trail runs along the link from N to H, then to gold",
+  () => {
+    const row = challengeRow({ cell: { ...challengeRow().cell, hops: 1 },
+      named: "c", holder: "a" });
+
+    // Not a's link to b, though b holds a challenge role: b is a lure's
+    // path end, off the answer's way.
+    assert.deepEqual(trailOf(row), ["l:c:knows", "r:a2"]);
+  });
+
+test("at hops 1 the trail takes the link against its arrow too", () => {
+  const row = challengeRow({ cell: { ...challengeRow().cell, hops: 1 },
+    named: "a", holder: "c", gold: ["c2"] });
+
+  assert.deepEqual(trailOf(row), ["l:c:knows", "r:c2"]);
+});
+
+test("a dated question's trail runs to its gold, a stale value or not",
+  () => {
+    const row = challengeRow({ cue: "exact: 2024-11-01", gold: ["a1"] });
+
+    assert.deepEqual(trailOf(row), ["r:a1"]);
+  });
+
+test("under conflicting the trail runs from H to each of its two gold " +
+  "values", () => {
+  const row = challengeRow({ cell: { ...challengeRow().cell,
+    status: "conflicting" }, named: "c", holder: "c", gold: ["c1", "c2"] });
+
+  assert.deepEqual(trailOf(row), ["r:c1", "r:c2"]);
+});
+
+test("under absent, and on a backbone, there is no gold and no trail", () => {
+  const absent = challengeRow({ cell: { ...challengeRow().cell,
+    status: "absent" }, named: null, holder: null, gold: [],
+    absence: { source_lure: "c", false_anchor: "name C3",
+      edited_part: "name" } });
+
+  assert.deepEqual(trailOf(absent), []);
+  assert.deepEqual(trailOf(null), []);
+});
+
+test("a type's or a challenge role's selection keeps the gold values lit, " +
+  "and a node's doesn't", () => {
+  const of = GraphPicture.of({ ...challenged.scenario,
+    challenge: challengeRow() });
+  const kept = (key) => of.selection(key).ids.has("a2");
+
+  assert.ok(kept(GraphPicture.typeKey("card")));
+  assert.ok(kept(GraphPicture.roleKey("lure")));
+  assert.ok(!kept("b"));
+});
+
 // The same three sessions, dated, with sessions 1 and 3 in the oracle
 // session set.
 const dates = { 1: "2024-11-01", 2: "2024-11-06", 3: "2024-12-02" };

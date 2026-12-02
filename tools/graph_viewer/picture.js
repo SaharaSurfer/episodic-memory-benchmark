@@ -178,6 +178,16 @@ const GraphPicture = (() => {
     const isDelta = (id) => roles[id]?.origin === "delta";
     // The sessions the oracle scope keeps; none on a backbone.
     const oracle = new Set(D.challenge?.oracle_sessions || []);
+    // The answer trail: N along the path's links to H, and H to each gold
+    // value, two of them under conflicting. Under absent there is no H and
+    // no gold, and so no trail; on a backbone no challenge. A path has at
+    // most one hop and so no entity between N and H: it is the link joining
+    // them, whichever way it points, and none at hops 0, where N is H.
+    const gold = new Set(D.challenge?.gold || []);
+    const ends = new Set([D.challenge?.named, D.challenge?.holder]);
+    // Whether a link joins N and H.
+    const onTrail = (l) => l.source !== l.target && ends.has(l.source) &&
+      ends.has(l.target);
     const dateOf = Object.fromEntries(D.sessions.map((s) =>
       [s.index, s.date ?? null]));
     // A challenge dates every session and a backbone none, so a picture is
@@ -226,12 +236,14 @@ const GraphPicture = (() => {
     const ringOf = Object.fromEntries(rings.map((r) => [r.id, r]));
     for (const v of D.values) {
       const color = colorOf[v.entity];
+      const isGold = gold.has(v.id);
       ringOf[v.entity].values.push(v.id);
       els.push({ group: "nodes",
         classes: "value" + (v.latest ? " latest" : "") +
           (v.said_in.length ? " mentioned" : ""),
         data: { id: v.id, color } });
-      els.push({ group: "edges", classes: "rel",
+      els.push({ group: "edges",
+        classes: "rel" + (isGold ? " trail" : ""),
         data: { id: relId(v.id), source: v.entity, target: v.id, color } });
       els.push({ group: "edges", classes: "occ", data: {
         id: occId(v.id), source: sessionId(v.session), target: v.id } });
@@ -261,7 +273,8 @@ const GraphPicture = (() => {
     for (const l of D.links) {
       linksOut[l.source].push(l);
       linksIn[l.target].push(l);
-      els.push({ group: "edges", classes: "link", data: {
+      els.push({ group: "edges",
+        classes: "link" + (onTrail(l) ? " trail" : ""), data: {
         id: linkId(l), source: l.source, target: l.target } });
     }
 
@@ -370,17 +383,20 @@ const GraphPicture = (() => {
     // What selecting this key keeps lit, as element ids. An entity or a
     // value brings its edges and the nodes at their far ends, nothing further
     // out; a session brings its block; a type brings its entities and their
-    // values; a challenge role the nodes holding it, with no edge. A key of
-    // none of these kinds keeps nothing.
+    // values; a challenge role the nodes holding it, with no edge. A type or
+    // a challenge role keeps the gold values too, so a filter never hides
+    // the answer. A key of none of these kinds keeps nothing.
     // → { ids: Set, saidHere: Set of value edges reached by a mention }
     function selection(key) {
       const none = new Set();
       if (!isNode(key)) {
         let ids = none;
         if (key.startsWith(TYPE_KEY)) {
-          ids = typeSelection(key.slice(TYPE_KEY.length));
+          ids = new Set([...typeSelection(key.slice(TYPE_KEY.length)),
+            ...gold]);
         } else if (key.startsWith(ROLE_KEY)) {
-          ids = roleSelection(key.slice(ROLE_KEY.length));
+          ids = new Set([...roleSelection(key.slice(ROLE_KEY.length)),
+            ...gold]);
         }
         return { ids, saidHere: none };
       }

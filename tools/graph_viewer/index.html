@@ -318,6 +318,8 @@
 const SURFACE = "#fcfcfb";
 const INK = "#0b0b0b";
 const INK2 = "#52514e";
+// The answer trail's width, on the canvas and in its mark.
+const TRAIL_WIDTH = 1.8;
 const MUTED = "#a3a29d";
 const ORACLE = "#6b4fd8";
 // What the strip's title and the tip add for a session the oracle scope keeps.
@@ -634,7 +636,8 @@ function challengeTab() {
     tableRow(esc(ROLE_NAMES.named), entityLink(c.named)),
     tableRow(esc(ROLE_NAMES.holder), entityLink(c.holder) +
       (c.holder === c.named ? ' <span class="stale">(N itself)</span>' : "")),
-    tableRow(c.gold.length > 1 ? "gold, both" : "gold", gold),
+    tableRow(`<span class="marked">${goldMark}` +
+      `${c.gold.length > 1 ? "gold, both" : "gold"}</span>`, gold),
   ];
 
   const roles = ROLES.map((r) => filterButton({
@@ -783,9 +786,16 @@ function scenarioTab() {
 const mark = (body) => `<svg width="30" height="18" viewBox="0 0 30 18"
   fill="none" stroke="${INK2}" stroke-width="1.5">${body}</svg>`;
 
+// The answer trail's mark, in the key and on the panel's gold row: its ink
+// line, run to a value.
+const goldMark = mark(`<path d="M2 9H20" stroke="${INK}"
+  stroke-width="${TRAIL_WIDTH}"/>
+  <circle cx="23" cy="9" r="3.5" fill="${INK2}" stroke="none"/>`);
+
 // The key to every mark on the canvas, then how to work it: the oracle
-// session's mark only while the oracle scope keeps one, and the challenge
-// roles' badges and the injected dot only with a challenge. A mention never
+// session's mark only while the oracle scope keeps one, the challenge
+// roles' badges and the injected dot only with a challenge, and the answer
+// trail only with gold, which absent has none of. A mention never
 // lights a superseded value, so the mentioned mark is drawn filled, as most
 // of them are.
 function keyHtml() {
@@ -799,6 +809,8 @@ function keyHtml() {
       <dt>${mark(`<circle cx="15" cy="9" r="7" fill="${INK2}" stroke="none"/>
         <circle cx="15" cy="9" r="2.6" fill="${INK}" stroke="${SURFACE}"
         stroke-width="1"/>`)}</dt><dd>Injected by construction</dd>
+      ${picture.challenge.gold.length ? `<dt>${goldMark}</dt>` +
+        "<dd>Gold, and the route to it from N</dd>" : ""}
     </dl>` : "";
   const arrow = (fill) =>
     `<path d="M28 9l-6-3v6z" fill="${fill}" stroke="none"/>`;
@@ -908,7 +920,8 @@ document.querySelector("aside").addEventListener("click", (ev) => {
 // A challenge keeps the type colours: a node with a challenge role carries
 // its letter badge, and one an injection made a dot at its centre, each a
 // node of its own that takes no events, so the pointer reaches the node
-// beneath, and drawn above any node, hovered or selected. A dated session's
+// beneath, and drawn above any node, hovered or selected. The answer trail
+// runs in heavy ink from N to H and on to each gold value. A dated session's
 // box is larger and holds its date under its label; one the oracle scope
 // keeps is ringed.
 function styles() {
@@ -952,6 +965,10 @@ function styles() {
       "z-index": 6 } },
     { selector: "edge.link.on", style: { opacity: 1, width: 1.6,
       "z-index": 30 } },
+    // The answer trail: N along the path's links to H, and H to each gold
+    // value, in heavy ink over every other edge. Gold keeps its size.
+    { selector: "edge.trail", style: { "line-color": INK, width: TRAIL_WIDTH,
+      opacity: 1, "target-arrow-color": INK, "z-index": 32 } },
     // Session to entity: solid if created there, dotted if re-said there.
     { selector: "edge.touch", style: { "line-color": MUTED, width: 0.7,
       opacity: 0, "z-index": 4 } },
