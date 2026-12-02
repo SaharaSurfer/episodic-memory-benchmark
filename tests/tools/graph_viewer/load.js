@@ -15,9 +15,10 @@ function runScript(page, file, name) {
     page);
 }
 
-// A page of its own holding one script that needs no library.
-function loadScript(file, name) {
-  const page = vm.createContext({});
+// A page of its own holding one script that needs no library, with any of
+// the browser's globals it uses beside the language's own.
+function loadScript(file, name, globals = {}) {
+  const page = vm.createContext({ ...globals });
   runScript(page, file, name);
   return page;
 }

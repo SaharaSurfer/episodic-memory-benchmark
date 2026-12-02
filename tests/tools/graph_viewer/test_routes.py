@@ -4,7 +4,6 @@ import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
-from functools import partial
 from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -23,8 +22,9 @@ from mbench.core.regeneration_log import RegenerationLog
 from mbench.packs.spec import LoadedPack
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
-from mbench.task import TaskParameters, seeded_task
+from mbench.task import TaskParameters, task_on
 from mbench.task_builder import (
+    ChallengeConstruction,
     ScenarioGeneration,
     Task,
     UnfilledTask,
@@ -34,7 +34,13 @@ from mbench.task_builder import (
 from tools.graph_viewer import challenge, routes, scenario, timing
 from tools.graph_viewer.challenge import challenge_export
 from tools.graph_viewer.export import SCHEMA, ScenarioFacts
-from tools.graph_viewer.routes import VENDORED, ExportCache, Kept, Viewer
+from tools.graph_viewer.routes import (
+    DEFAULT_SEED,
+    VENDORED,
+    ExportCache,
+    Kept,
+    Viewer,
+)
 from tools.graph_viewer.scenario import ScenarioExport, scenario_export
 from tools.graph_viewer.timing import Stopwatch
 
@@ -113,6 +119,7 @@ def test_the_page_loads_the_library_then_its_own_scripts() -> None:
         "/picture.js",
         "/status.js",
         "/chips.js",
+        "/address.js",
         "/layout.js",
     ]
 
@@ -299,6 +306,10 @@ def test_any_other_path_is_not_found(viewer: Viewer, target: str) -> None:
     assert response.content_type == "text/plain; charset=utf-8"
 
 
+# A backbone named in the query, other than the default. Every backbone
+# takes EASY with one draw; this one also takes HARD's task of task seed 3,
+# as some others don't.
+SEED = 4
 # A cell every backbone of the committed config takes at its smallest level.
 EASY = ChallengeSpec(
     versions=1, mode=Mode.LATEST, lures=0, status=Status.ANSWERABLE, hops=0
@@ -342,6 +353,38 @@ def _narrowed(benchmark: Benchmark, grid: Grid) -> Viewer:
     return Viewer(replace(benchmark, config=config))
 
 
+def _patch_build(
+    monkeypatch: pytest.MonkeyPatch,
+    construction: Callable[[], ChallengeConstruction] = lambda: (
+        construct_challenge
+    ),
+) -> list[tuple[TaskParameters, int]]:
+    """Build the viewer's tasks with fresh constructions, recording each."""
+
+    built: list[tuple[TaskParameters, int]] = []
+
+    def build(
+        benchmark: Benchmark,
+        parameters: TaskParameters,
+        regeneration_log: RegenerationLog[TaskParameters],
+        generation: ScenarioGeneration,
+        draws: int,
+    ) -> Task | UnfilledTask:
+        built.append((parameters, draws))
+        return build_task(
+            benchmark,
+            parameters,
+            regeneration_log,
+            generation,
+            construction=construction(),
+            draws=draws,
+        )
+
+    monkeypatch.setattr(challenge, "build_task", build)
+
+    return built
+
+
 def test_the_grid_route_gives_every_axis_levels_from_the_config(
     viewer: Viewer,
 ) -> None:
@@ -358,6 +401,7 @@ def test_the_grid_route_gives_every_axis_levels_from_the_config(
         "lures": list(grid.lures),
         "status": [status.value for status in grid.status],
         "hops": list(grid.hops),
+        "backbone_draws": viewer.benchmark.config.challenge.backbone_draws,
     }
 
 
@@ -375,27 +419,41 @@ def test_the_grid_route_follows_a_config_of_other_levels(
     assert levels["status"] == ["absent"]
 
 
+def test_the_grid_route_gives_the_configs_cap_of_backbone_draws(
+    viewer: Viewer,
+) -> None:
+    benchmark = viewer.benchmark
+    config = benchmark.config
+    challenge_config = replace(config.challenge, backbone_draws=2)
+    capped = Viewer(
+        replace(benchmark, config=replace(config, challenge=challenge_config))
+    )
+
+    assert json.loads(capped.respond("/grid").body)["backbone_draws"] == 2
+
+
 @pytest.mark.parametrize("spec", [EASY, HARD], ids=["easy", "hard"])
 def test_the_challenge_route_gives_the_export_of_the_cells_task(
     viewer: Viewer, spec: ChallengeSpec
 ) -> None:
     benchmark = viewer.benchmark
     cell = _smallest(viewer, spec)
-    task = build_task(benchmark, seeded_task(cell, 3), RegenerationLog())
-    assert isinstance(task, Task), "the cell needs a task its seed fills"
+    parameters = task_on(cell, SEED, 3)
+    task = build_task(benchmark, parameters, RegenerationLog(), draws=1)
+    assert isinstance(task, Task), "the cell needs a task its backbone fits"
     expected = challenge_export(
         task.challenge,
         spec,
         benchmark.pack,
         ScenarioFacts(
             pack=benchmark.config.pack,
-            seed=task.draws[-1].generation.key.seed,
+            seed=SEED,
             num_sessions=cell.num_sessions,
             levels=benchmark.config.grid.num_sessions,
         ),
     )
 
-    response = viewer.respond(_challenge_target(3, cell))
+    response = viewer.respond(_challenge_target(3, cell, seed=str(SEED)))
 
     assert response.status == HTTPStatus.OK
     assert response.content_type == "application/json"
@@ -411,6 +469,7 @@ def test_the_challenge_route_gives_the_export_of_the_cells_task(
         "hops": spec.hops,
     }
     assert exported["meta"]["num_sessions"] == cell.num_sessions
+    assert exported["meta"]["seed"] == SEED
     assert exported == json.loads(json.dumps(expected))
 
 
@@ -430,24 +489,9 @@ def test_the_same_levels_and_seed_give_the_same_task(viewer: Viewer) -> None:
 def test_a_task_asked_for_again_is_not_built_again_but_keeps_its_times(
     viewer: Viewer, monkeypatch: pytest.MonkeyPatch, clock: Clock
 ) -> None:
-    built: list[TaskParameters] = []
-
-    def counted(
-        benchmark: Benchmark,
-        parameters: TaskParameters,
-        regeneration_log: RegenerationLog[TaskParameters],
-        generation: ScenarioGeneration,
-    ) -> Task | UnfilledTask:
-        built.append(parameters)
-        return build_task(
-            benchmark,
-            parameters,
-            regeneration_log,
-            generation,
-            construction=clock.taking(0.1, construct_challenge),
-        )
-
-    monkeypatch.setattr(challenge, "build_task", counted)
+    built = _patch_build(
+        monkeypatch, lambda: clock.taking(0.1, construct_challenge)
+    )
     # Unequal times, so a figure for both together, or the two swapped,
     # shows.
     monkeypatch.setattr(
@@ -459,7 +503,7 @@ def test_a_task_asked_for_again_is_not_built_again_but_keeps_its_times(
     first = fresh.respond(_challenge_target(1, cell))
     again = fresh.respond(_challenge_target(1, cell))
 
-    assert built == [seeded_task(cell, 1)]
+    assert built == [(task_on(cell, DEFAULT_SEED, 1), 1)]
     # The cell takes the first backbone, so one of each ran.
     assert first.headers == (
         ("Server-Timing", "backbone;dur=500.0, challenge;dur=100.0"),
@@ -493,9 +537,10 @@ def test_an_unfilled_task_is_refused_with_its_refusals_by_reason(
 ) -> None:
     benchmark = viewer.benchmark
     cell = _smallest(viewer, HARD)
+    draws = benchmark.config.challenge.backbone_draws
     unfilled = build_task(
         benchmark,
-        seeded_task(cell, 2),
+        task_on(cell, DEFAULT_SEED, 2),
         RegenerationLog(),
         construction=_no_candidate,
     )
@@ -506,16 +551,15 @@ def test_an_unfilled_task_is_refused_with_its_refusals_by_reason(
             {str(reason): n for reason, n in draw.construction.refusals.items()}
         )
     assert +refusals, "the cell's backbones need some candidate refused"
-    monkeypatch.setattr(
-        challenge, "build_task", partial(build_task, construction=_no_candidate)
-    )
+    _patch_build(monkeypatch, lambda: _no_candidate)
 
-    response = Viewer(benchmark).respond(_challenge_target(2, cell))
+    response = Viewer(benchmark).respond(
+        _challenge_target(2, cell, draws=str(draws))
+    )
 
     assert response.status == HTTPStatus.UNPROCESSABLE_ENTITY
     assert response.content_type == "text/plain; charset=utf-8"
     message = response.body.decode()
-    draws = benchmark.config.challenge.backbone_draws
     assert message.startswith(f"unfilled after {draws} backbone draws: ")
     assert message.endswith("\n") and message.count("\n") == 1
     candidates = sum(draw.construction.candidates for draw in unfilled.draws)
@@ -594,3 +638,124 @@ def test_the_viewer_builds_a_challenge_only_through_the_task_builder() -> None:
 
     assert "construct_challenge" not in names
     assert "build_task" in names
+
+
+@pytest.mark.parametrize("task_seed", [1, 2])
+def test_a_challenge_is_built_on_the_backbone_asked(
+    viewer: Viewer, task_seed: int
+) -> None:
+    cell = _smallest(viewer, EASY)
+    backbone = json.loads(viewer.respond(f"/export?seed={SEED}").body)
+
+    target = _challenge_target(task_seed, cell, seed=str(SEED))
+    task = json.loads(viewer.respond(target).body)
+
+    # Node ids are drawn from the backbone's seed, so another backbone's
+    # would not match.
+    nodes = {row["id"] for row in [*backbone["entities"], *backbone["values"]]}
+    base = {
+        node for node, row in task["roles"].items() if row["origin"] == "base"
+    }
+    assert base == nodes
+    # A task dates the sessions its own way, but their tiers are the
+    # backbone's.
+    assert [s["tier_name"] for s in task["sessions"]] == [
+        s["tier_name"] for s in backbone["sessions"]
+    ]
+
+
+def _refusing_the_first_backbone() -> ChallengeConstruction:
+    """Challenge construction that finds none left on its first backbone."""
+
+    first = True
+
+    def construction(
+        base: Log,
+        pack: LoadedPack,
+        config: BenchmarkConfig,
+        spec: ChallengeSpec,
+        task_seed: int,
+    ) -> Challenge | NoCandidateLeft:
+        nonlocal first
+        if first:
+            first = False
+            return _no_candidate(base, pack, config, spec, task_seed)
+        return construct_challenge(base, pack, config, spec, task_seed)
+
+    return construction
+
+
+def test_with_draws_left_out_a_misfit_backbone_is_unfilled_after_one_draw(
+    viewer: Viewer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_build(monkeypatch, _refusing_the_first_backbone)
+    target = _challenge_target(1, _smallest(viewer, EASY), seed=str(SEED))
+
+    response = Viewer(viewer.benchmark).respond(target)
+
+    assert response.status == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.body.decode().startswith("unfilled after 1 backbone draw: ")
+
+
+def test_with_draws_at_the_cap_a_misfit_backbone_is_redrawn(
+    viewer: Viewer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    benchmark = viewer.benchmark
+    cap = benchmark.config.challenge.backbone_draws
+    cell = _smallest(viewer, EASY)
+    task = build_task(
+        benchmark,
+        task_on(cell, SEED, 1),
+        RegenerationLog(),
+        construction=_refusing_the_first_backbone(),
+        draws=cap,
+    )
+    assert isinstance(task, Task) and len(task.draws) == 2, task
+    redrawn = task.draws[-1].generation.key.seed
+    assert redrawn != SEED
+    _patch_build(monkeypatch, _refusing_the_first_backbone)
+
+    response = Viewer(benchmark).respond(
+        _challenge_target(1, cell, seed=str(SEED), draws=str(cap))
+    )
+
+    assert response.status == HTTPStatus.OK
+    assert json.loads(response.body)["meta"]["seed"] == redrawn
+
+
+# The draws asked, given the config's cap. A seed's tests cover the other
+# ways text is not a whole number.
+@pytest.mark.parametrize(
+    "draws_of",
+    [lambda _cap: "0", lambda cap: str(cap + 1), lambda _cap: "two"],
+    ids=["none", "above_the_cap", "not_a_number"],
+)
+def test_draws_outside_one_to_the_cap_are_refused_naming_the_range(
+    viewer: Viewer, draws_of: Callable[[int], str]
+) -> None:
+    cap = viewer.benchmark.config.challenge.backbone_draws
+    asked = draws_of(cap)
+    target = _challenge_target(0, _smallest(viewer, EASY), draws=asked)
+
+    response = viewer.respond(target)
+
+    assert response.status == HTTPStatus.BAD_REQUEST
+    assert response.content_type == "text/plain; charset=utf-8"
+    assert response.body.decode() == (
+        f"draws needs a whole number from 1 to {cap}: {asked!r}\n"
+    )
+
+
+def test_a_task_asked_with_other_draws_is_built_again(
+    viewer: Viewer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = _patch_build(monkeypatch)
+    fresh = Viewer(viewer.benchmark)
+    cell = _smallest(viewer, EASY)
+
+    for draws in ("1", "2", "2", "01"):
+        response = fresh.respond(_challenge_target(1, cell, draws=draws))
+        assert response.status == HTTPStatus.OK
+
+    # "01" is 1 again, kept.
+    assert [draws for _, draws in built] == [1, 2]

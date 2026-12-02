@@ -14,22 +14,22 @@ const TopChips = (() => {
     ["hops", (n) => `h${n}`],
   ];
 
-  // The backbone chip's text: the pack, the seed and the sessions.
+  // Between a chip's build settings and its axes, as the popover groups them.
+  const SEPARATOR = " │ ";
+
+  // The backbone chip's text: the pack and the seed, then the sessions.
   const backboneText = (meta) =>
-    `${meta.pack} · seed ${meta.seed} · ${meta.num_sessions} sessions`;
+    `${meta.pack} · seed ${meta.seed}${SEPARATOR}${meta.num_sessions} sessions`;
 
-  // The challenge chip's text: the task seed, then the cell's levels, or
-  // "none" with no challenge on screen.
-  function challengeText(taskSeed, cell) {
+  // The challenge chip's text: the task seed, and the draws if above 1, then
+  // the cell's levels; "none" with no challenge on screen.
+  function challengeText(taskSeed, cell, draws) {
     if (cell === null) return "none";
-    return [`task ${taskSeed}`,
-      ...LEVEL_TEXT.map(([axis, text]) => text(cell[axis]))].join(" · ");
+    const settings = [`task ${taskSeed}`,
+      ...(draws > 1 ? [`${draws} draws`] : [])];
+    const axes = LEVEL_TEXT.map(([axis, text]) => text(cell[axis]));
+    return settings.join(" · ") + SEPARATOR + axes.join(" · ");
   }
-
-  // The task seed as the server reads it from the address's task_seed, or
-  // null if it has none: "007" is 7, and none asked is the server's task
-  // seed 0. BigInt keeps a long seed whole.
-  const readTaskSeed = (asked) => String(BigInt(asked ?? "0"));
 
   // A seed a die draws.
   const freshSeed = () => String(Math.floor(Math.random() * 1000000));
@@ -75,5 +75,5 @@ const TopChips = (() => {
     return { close, discard, toggle, escape };
   }
 
-  return { backboneText, challengeText, readTaskSeed, freshSeed, popovers };
+  return { SEPARATOR, backboneText, challengeText, freshSeed, popovers };
 })();

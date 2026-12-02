@@ -40,9 +40,12 @@ ROLE_ORDER = tuple(Role)
 
 
 def task_export(
-    benchmark: Benchmark, parameters: TaskParameters, stopwatch: Stopwatch
+    benchmark: Benchmark,
+    parameters: TaskParameters,
+    stopwatch: Stopwatch,
+    draws: int,
 ) -> Export | UnfilledTask:
-    """The export of the task the parameters decide, or the task unfilled."""
+    """The task's export after up to that many draws, or the task unfilled."""
 
     # The viewer reaches challenge construction only through the task
     # builder, so its time is the build's less the backbones' within it.
@@ -53,6 +56,7 @@ def task_export(
             # Nothing here reads the redraws, so their log is dropped.
             RegenerationLog(),
             stopwatch.timed(Step.BACKBONE, generate_backbone),
+            draws=draws,
         )
 
     if isinstance(task, UnfilledTask):
@@ -83,8 +87,10 @@ def unfilled_text(task: UnfilledTask) -> str:
         refusals.update(draw.construction.refusals)
         placement.update(draw.construction.placement_refusals)
 
+    drawn = len(task.draws)
+
     return (
-        f"unfilled after {len(task.draws)} backbone draws:"
+        f"unfilled after {drawn} backbone draw{'' if drawn == 1 else 's'}:"
         f" {candidates} candidates;"
         f" refused: {_counts(refusals, list(FilterReason))};"
         f" placement refused: {_counts(placement, list(PlacementRefusal))}"

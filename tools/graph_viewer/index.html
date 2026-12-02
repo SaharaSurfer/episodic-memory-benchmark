@@ -60,6 +60,8 @@
   .chip .main { padding: 5px 10px 5px 12px; }
   .chip .main b { font-weight: 600; font-variant-numeric: tabular-nums; }
   .chip .caret { color: var(--ink2); font-size: 10px; }
+  /* Between a chip's build settings and its axes. */
+  .chip .sep { color: var(--muted); font-weight: 400; }
   .chip .new { border-left: 1px solid #d9d8d3; padding: 5px 11px 5px 9px;
     color: var(--ink2); }
   .chip .new:hover { color: var(--ink); }
@@ -72,6 +74,11 @@
     align-items: center; }
   .popover[hidden] { display: none; }
   .popover label, .popover .label { color: var(--ink2); }
+  /* A group's heading, Build or Axes, across both columns, as the key's. */
+  .popover h4 { grid-column: 1 / 3; margin: 6px 0 -2px; font-size: 10.5px;
+    letter-spacing: .07em; text-transform: uppercase; color: var(--muted);
+    font-weight: 600; }
+  .popover h4:first-child { margin-top: 0; }
   .popover select { justify-self: start; }
   #axes { display: contents; }
   /* Twenty digits clear of the padding and border (box-sizing is
@@ -251,6 +258,7 @@
         title="a fresh seed, loaded at once"></button>
     </span>
     <form id="scenario" class="popover" hidden>
+      <h4>Build</h4>
       <label for="seed">Seed</label>
       <span class="seed">
         <input id="seed" inputmode="numeric" autocomplete="off"
@@ -259,6 +267,7 @@
           fresh seed into the field; nothing loads until Load"></button>
       </span>
       <span class="label">Pack</span><span id="pack"></span>
+      <h4>Axes</h4>
       <label for="level">Sessions</label>
       <select id="level" title="the number of sessions"></select>
       <div class="row-end">
@@ -267,8 +276,9 @@
       </div>
     </form>
   </span>
-  <!-- A task of the cell on the sessions on screen: the task seed, then one
-       menu per axis, each filled from the config's levels. -->
+  <!-- A task of the cell on the backbone on screen: the task seed and the
+       backbone draws, then one menu per axis, each filled from the
+       config. -->
   <span class="wrap">
     <span class="chip">
       <button type="button" class="main" data-pop="task"
@@ -279,7 +289,8 @@
         title="a fresh task seed, built at once"></button>
     </span>
     <form id="task" class="popover" hidden
-      title="a task of these levels on the sessions on screen">
+      title="a task of these levels on the backbone on screen">
+      <h4>Build</h4>
       <label for="task-seed">Task seed</label>
       <span class="seed">
         <input id="task-seed" inputmode="numeric" autocomplete="off"
@@ -287,9 +298,15 @@
         <button type="button" class="die" data-fill="task-seed" title="draw a
           fresh task seed into the field; nothing builds until Build"></button>
       </span>
+      <label for="draws">Backbone draws</label>
+      <select id="draws" title="how many backbones the task may try: the one
+        on screen, then redraws of it"></select>
+      <h4>Axes</h4>
       <span id="axes"></span>
       <div class="row-end">
         <button type="button" data-close>Cancel</button>
+        <button type="button" id="clear" hidden title="show the backbone
+          alone; Build brings the challenge back">Clear</button>
         <button type="submit" class="primary">Build challenge</button>
       </div>
     </form>
@@ -321,6 +338,7 @@
 <script src="/picture.js"></script>
 <script src="/status.js"></script>
 <script src="/chips.js"></script>
+<script src="/address.js"></script>
 <script src="/layout.js"></script>
 <script>
 "use strict";
@@ -1082,7 +1100,8 @@ function fit() {
 // drawing took and how much untangle undid, for checking the layout by eye.
 let timing = null;
 
-// Note the drawing's time and faults, keeping the server's, and show them.
+// Note the drawing's time and faults, keeping the server's and any note of a
+// redraw, and show them.
 function reportDrawn(ms, faults) {
   timing = { ...timing, drawn: ms, faults };
   enter("drawn");
@@ -1091,21 +1110,18 @@ function reportDrawn(ms, faults) {
 // The routes the page asks: a scenario alone, or a task of a cell.
 const EXPORT = "/export";
 const CHALLENGE = "/challenge";
-// The axes of a cell beside its sessions, in grid order: each is a menu.
-const AXES = ["versions", "mode", "lures", "status", "hops"];
-
-// What the page asks for a scenario, kept in its address: a seed and a
-// level, each left out when blank so the server picks its default.
-function scenarioQuery(seed, level) {
-  const q = new URLSearchParams();
-  if (seed !== "") q.set("seed", seed);
-  if (level !== "") q.set("num_sessions", level);
-  return q;
-}
+// The status the server answers a task no backbone draw took with.
+const UNFILLED = 422;
+// What the page asks and keeps in its address, and the axes of a cell, each
+// a menu below.
+const { AXES, readSeed, readDraws, scenarioQuery, taskQuery, challengeOn,
+  addressOf } = PageAddress;
 
 const seedField = document.getElementById("seed");
 const levelMenu = document.getElementById("level");
 const taskSeedField = document.getElementById("task-seed");
+const drawsMenu = document.getElementById("draws");
+const clearButton = document.getElementById("clear");
 const backboneText = document.getElementById("backbone-text");
 const challengeText = document.getElementById("challenge-text");
 const packText = document.getElementById("pack");
@@ -1122,27 +1138,12 @@ const axisMenus = Object.fromEntries(AXES.map((axis) => {
   return [axis, menu];
 }));
 
-// What the page asks for a task: the task seed, the sessions chosen and
-// each axis's level, read from levelOf, each left out when blank so the
-// server picks its default. Kept in the address while the task is shown.
-function taskQuery(taskSeed, level, levelOf) {
-  const q = new URLSearchParams();
-  if (taskSeed !== "") q.set("task_seed", taskSeed);
-  if (level !== "") q.set("num_sessions", level);
-  for (const axis of AXES) {
-    const chosen = levelOf(axis);
-    if (chosen) q.set(axis, chosen);
-  }
-  return q;
-}
-
 // The number of the latest request. Only the latest request may draw or
 // write the status bar: after each await, a request whose number is no
 // longer this one returns, so an older answer arriving late is dropped.
 let latest = 0;
-// The export on screen: its route and meta, a task's seed and cell (null
-// for a scenario), which the controls return to after a refusal, and the
-// address that asks for it again.
+// The export on screen: its meta, and a task's seed, cell and backbone draws
+// (each null for a scenario), which the controls return to after a refusal.
 let shown = null;
 // Where the page's request stands: "none" before the first, "generating"
 // while the server makes it, "laying out" while it is drawn, "drawn" once
@@ -1166,15 +1167,19 @@ function enter(next, text) {
     step.textContent = text;
     statusBar.replaceChildren(step);
   } else {
-    statusBar.textContent =
-      next === "drawn" ? StatusLine.timingLine(timing) : text;
+    statusBar.textContent = next !== "drawn" ? text :
+      [timing.note, StatusLine.timingLine(timing)].filter(Boolean).join(" · ");
   }
 }
 
 // Ask the server for a scenario or a task and draw it in place. While it is
-// out the page says so; a refusal, an unfilled task among them, shows the
-// server's message and keeps the picture.
-async function request(route, query) {
+// out the page says so; a refusal shows the server's message and keeps the
+// picture. An unfilled task is a refusal too, unless onUnfilled is given:
+// then onUnfilled takes the server's message instead. With notice given,
+// the bar gives it as a refusal in place of the cost once the answer is
+// drawn.
+async function request(route, query,
+  { onUnfilled = null, notice = null } = {}) {
   const ticket = ++latest;
   enter("generating", route === CHALLENGE ?
     "building challenge…" : "generating backbone…");
@@ -1182,7 +1187,14 @@ async function request(route, query) {
   let D, server;
   try {
     const r = await fetch(route + "?" + query);
-    if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
+    if (!r.ok) {
+      const message = (await r.text()).trim() || r.statusText;
+      if (r.status === UNFILLED && onUnfilled) {
+        if (ticket === latest) onUnfilled(message);
+        return;
+      }
+      throw new Error(message);
+    }
     server = StatusLine.serverTiming(r.headers.get("Server-Timing"));
     D = GraphPicture.parseExport(await r.text());
     const fault = GraphPicture.schemaFault(D);
@@ -1202,52 +1214,78 @@ async function request(route, query) {
   const t0 = performance.now();
   const faults = build(D);
   const ms = performance.now() - t0;
-  timing = { server };
   const { meta } = D;
-  // A scenario's address is the one the server read, its defaults filled;
-  // a task's is the one asked, which names every axis it was built for.
-  const address = route === CHALLENGE ? query :
-    scenarioQuery(String(meta.seed), String(meta.num_sessions));
   const task = route === CHALLENGE ? { cell: D.challenge.cell,
-    taskSeed: TopChips.readTaskSeed(query.get("task_seed")) } :
-    { taskSeed: null, cell: null };
-  showExport({ route, meta, ...task, address });
-  reportDrawn(ms, faults);
+    taskSeed: readSeed(query.get("task_seed")),
+    draws: readDraws(query.get("draws")) } :
+    { taskSeed: null, cell: null, draws: null };
+  showExport({ meta, ...task });
+  // A task may end on a backbone redrawn from the one asked: the chip says
+  // the one it ended on, and the bar the one asked.
+  const seedAsked = readSeed(query.get("seed"));
+  const redrawn = route === CHALLENGE && String(meta.seed) !== seedAsked;
+  timing = { server,
+    note: redrawn ? StatusLine.redrawNote(seedAsked, meta.seed) : null };
+  if (notice === null) {
+    reportDrawn(ms, faults);
+  } else {
+    timing = { ...timing, drawn: ms, faults };
+    enter("refused", notice);
+  }
 }
 
-// Say the drawn export on the chips and in the forms, and put what asks for
-// it again in the address.
+// Say the drawn export on the chips and in the forms, offer Clear while a
+// challenge is on screen, and put what asks for it again in the address.
 function showExport(drawn) {
   shown = drawn;
-  backboneText.textContent = TopChips.backboneText(drawn.meta);
-  challengeText.textContent =
-    TopChips.challengeText(drawn.taskSeed, drawn.cell);
+  chipText(backboneText, TopChips.backboneText(drawn.meta));
+  chipText(challengeText,
+    TopChips.challengeText(drawn.taskSeed, drawn.cell, drawn.draws));
+  clearButton.hidden = drawn.cell === null;
   fillForms();
-  history.replaceState(null, "", "?" + drawn.address);
+  history.replaceState(null, "", "?" + addressOf(drawn));
+}
+
+// Put a chip's text in its place, the separator between its build settings
+// and its axes drawn lighter.
+function chipText(place, text) {
+  const [build, ...axes] = text.split(TopChips.SEPARATOR);
+  if (!axes.length) {
+    place.textContent = text;
+    return;
+  }
+  const separator = document.createElement("span");
+  separator.className = "sep";
+  separator.textContent = TopChips.SEPARATOR;
+  place.replaceChildren(build, separator, axes.join(TopChips.SEPARATOR));
 }
 
 // Put the export on screen in the forms: its backbone in the backbone's,
-// and a task's seed and levels in the challenge's. With a scenario on
-// screen the challenge's form keeps what it holds.
+// and a task's seed, draws and levels in the challenge's. With a scenario
+// on screen the challenge's form keeps what it holds, so Build brings back
+// a challenge cleared or one its new backbone didn't fit.
 function fillForms() {
-  const { meta, taskSeed, cell } = shown;
+  const { meta, taskSeed, cell, draws } = shown;
   levelMenu.replaceChildren(...meta.levels.map((n) => new Option(n, n)));
   levelMenu.value = meta.num_sessions;
   seedField.value = meta.seed;
   packText.textContent = meta.pack;
   if (cell === null) return;
   taskSeedField.value = taskSeed;
+  // Before /grid answers a menu has no levels to choose among.
+  if (drawsMenu.options.length) drawsMenu.value = String(draws);
   for (const axis of AXES) {
-    // Before /grid answers a menu has no levels to choose among.
     if (axisMenus[axis].options.length) {
       axisMenus[axis].value = String(cell[axis]);
     }
   }
 }
 
-// Fill every axis's menu from the config's levels, and the level menu,
-// with none chosen, if no scenario has been drawn to give its levels.
-// Each axis takes the level the address names, if it names one.
+// Fill every axis's menu from the config's levels, the draws menu from 1 to
+// the config's cap, and the level menu, with none chosen, if no scenario
+// has been drawn to give its levels. Each menu takes what the address
+// names, if it names it and the menu offers it; the draws menu is 1
+// otherwise.
 async function offerGrid(asked) {
   let grid;
   try {
@@ -1263,6 +1301,11 @@ async function offerGrid(asked) {
     menu.replaceChildren(...grid[axis].map((l) => new Option(l, l)));
     if (asked.has(axis)) menu.value = asked.get(axis);
   }
+  const draws = Array.from({ length: grid.backbone_draws }, (_, i) => i + 1);
+  drawsMenu.replaceChildren(...draws.map((n) => new Option(n, n)));
+  drawsMenu.value = String(readDraws(asked.get("draws")));
+  // Draws the menu doesn't offer, which the server refused, leave it on 1.
+  if (drawsMenu.selectedIndex === -1) drawsMenu.value = "1";
   if (shown) return;
   levelMenu.replaceChildren(...grid.num_sessions.map((n) => new Option(n, n)));
   levelMenu.selectedIndex = -1;
@@ -1305,9 +1348,24 @@ for (const fill of document.querySelectorAll("[data-fill]")) {
   });
 }
 
-// Ask for what the backbone's form says: at Load, or Enter in its seed field.
-const requestControls = () =>
-  request(EXPORT, scenarioQuery(seedField.value, levelMenu.value));
+// Show the backbone alone after a task it didn't fit, the bar giving why.
+const backboneInstead = (seed, level) => (message) =>
+  request(EXPORT, scenarioQuery(seed, level),
+    { notice: `challenge not rebuilt: ${message}` });
+
+// Ask for the backbone the backbone's form says: at Load, or Enter in its
+// seed field. With a challenge on screen it is rebuilt there, of its own
+// task seed, levels and draws; with none, the backbone alone.
+function requestControls() {
+  const seed = seedField.value;
+  const level = levelMenu.value;
+  if (shown?.cell == null) {
+    request(EXPORT, scenarioQuery(seed, level));
+    return;
+  }
+  request(CHALLENGE, challengeOn(seed, level, shown),
+    { onUnfilled: backboneInstead(seed, level) });
+}
 document.getElementById("scenario").addEventListener("submit", (e) => {
   e.preventDefault();
   popovers.close();
@@ -1320,10 +1378,15 @@ document.getElementById("new").addEventListener("click", () => {
   requestControls();
 });
 
-// Ask for the task the challenge's form says, on the sessions on screen: at
-// Build, or Enter in its task seed field.
-const requestTask = () => request(CHALLENGE, taskQuery(taskSeedField.value,
-  levelMenu.value, (axis) => axisMenus[axis].value));
+// Ask for the task the challenge's form says, on the backbone on screen: at
+// Build, or Enter in its task seed field. Before any backbone is drawn it
+// is the backbone's form's.
+function requestTask() {
+  const seed = shown ? String(shown.meta.seed) : seedField.value;
+  const level = shown ? String(shown.meta.num_sessions) : levelMenu.value;
+  request(CHALLENGE, taskQuery({ seed, level, taskSeed: taskSeedField.value,
+    draws: drawsMenu.value, levelOf: (axis) => axisMenus[axis].value }));
+}
 document.getElementById("task").addEventListener("submit", (e) => {
   e.preventDefault();
   popovers.close();
@@ -1335,6 +1398,15 @@ document.getElementById("new-task").addEventListener("click", () => {
   popovers.discard();
   taskSeedField.value = TopChips.freshSeed();
   requestTask();
+});
+
+// Clear shows the backbone on screen alone; the challenge's form keeps its
+// task seed, levels and draws, so Build brings the challenge back.
+clearButton.addEventListener("click", () => {
+  fillForms();
+  popovers.close();
+  const { meta } = shown;
+  request(EXPORT, scenarioQuery(String(meta.seed), String(meta.num_sessions)));
 });
 
 document.getElementById("fit").addEventListener("click", () => {
@@ -1352,17 +1424,21 @@ document.getElementById("relayout").addEventListener("click", () => {
 });
 
 // Open the task or the scenario the address names; what it leaves out, the
-// server picks. An address with a task seed names a task.
+// server picks. An address with a task seed names a task, built on the
+// address's seed; one that backbone doesn't fit shows the backbone alone.
 const asked = new URLSearchParams(location.search);
 offerGrid(asked);
+const addressSeed = asked.get("seed") ?? "";
+const addressLevel = asked.get("num_sessions") ?? "";
+seedField.value = addressSeed;
 if (asked.has("task_seed")) {
   taskSeedField.value = asked.get("task_seed");
-  request(CHALLENGE, taskQuery(taskSeedField.value,
-    asked.get("num_sessions") ?? "", (axis) => asked.get(axis) ?? ""));
+  request(CHALLENGE, taskQuery({ seed: addressSeed, level: addressLevel,
+    taskSeed: taskSeedField.value, draws: asked.get("draws") ?? "",
+    levelOf: (axis) => asked.get(axis) ?? "" }),
+  { onUnfilled: backboneInstead(addressSeed, addressLevel) });
 } else {
-  seedField.value = asked.get("seed") ?? "";
-  request(EXPORT, scenarioQuery(seedField.value,
-    asked.get("num_sessions") ?? ""));
+  request(EXPORT, scenarioQuery(addressSeed, addressLevel));
 }
 </script>
 </body>

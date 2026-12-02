@@ -12,7 +12,7 @@ from mbench.challenge.spec import ChallengeSpec
 from mbench.config import Cell
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import Benchmark
-from mbench.task import TaskParameters, seeded_task
+from mbench.task import TaskParameters, task_on
 from mbench.task_builder import UnfilledTask
 from tools.graph_viewer.challenge import task_export, unfilled_text
 from tools.graph_viewer.scenario import scenario_export
@@ -40,6 +40,7 @@ FILES = {
     "/picture.js": (HERE / "picture.js", SCRIPT),
     "/status.js": (HERE / "status.js", SCRIPT),
     "/chips.js": (HERE / "chips.js", SCRIPT),
+    "/address.js": (HERE / "address.js", SCRIPT),
     "/layout.js": (HERE / "layout.js", SCRIPT),
     **{f"/vendor/{name}": (VENDOR / name, SCRIPT) for name in VENDORED},
 }
@@ -48,6 +49,9 @@ EXPORT = "/export"
 CHALLENGE = "/challenge"
 GRID = "/grid"
 DEFAULT_SEED = 0
+# The backbone draws a task gets when the query names none: the backbone on
+# screen alone.
+DEFAULT_DRAWS = 1
 # ASCII digits only: `int` would also take a sign, spaces and underscores.
 WHOLE_NUMBER = re.compile(r"[0-9]+")
 # The exports kept, so one asked for again is not generated again. The
@@ -122,14 +126,14 @@ class Viewer:
 
     benchmark: Benchmark
     # A scenario is its key's alone under one benchmark, and a task its
-    # parameters', so a kept export never goes stale.
+    # parameters' and backbone draws', so a kept export never goes stale.
     _exports: ExportCache[ScenarioKey] = field(
         default_factory=lambda: ExportCache(EXPORTS_KEPT),
         init=False,
         repr=False,
         compare=False,
     )
-    _tasks: ExportCache[TaskParameters] = field(
+    _tasks: ExportCache[tuple[TaskParameters, int]] = field(
         default_factory=lambda: ExportCache(EXPORTS_KEPT),
         init=False,
         repr=False,
@@ -182,11 +186,15 @@ class Viewer:
         return made.response(cached=False)
 
     def _challenge(self, query: dict[str, list[str]]) -> Response:
-        """The viewer export of the task the query's cell and seed decide."""
+        """The export of the query's task, built on the backbone it names."""
 
-        grid = self.benchmark.config.grid
+        config = self.benchmark.config
+        grid = config.grid
 
+        # The backbone on screen, read as the export reads it.
+        seed = _seed(query, "seed")
         task_seed = _seed(query, "task_seed")
+        draws = _draws(query, config.challenge.backbone_draws)
         # An axis left out takes its first level, and num_sessions, as the
         # export does, its smallest.
         spec = ChallengeSpec(
@@ -199,27 +207,28 @@ class Viewer:
         num_sessions = _level(
             query, "num_sessions", grid.num_sessions, min(grid.num_sessions)
         )
-        parameters = seeded_task(Cell(num_sessions, spec), task_seed)
+        parameters = task_on(Cell(num_sessions, spec), seed, task_seed)
 
-        kept = self._tasks.get(parameters)
+        kept = self._tasks.get((parameters, draws))
         if kept is not None:
             return kept.response(cached=True)
 
         stopwatch = Stopwatch()
-        export = task_export(self.benchmark, parameters, stopwatch)
+        export = task_export(self.benchmark, parameters, stopwatch, draws)
         if isinstance(export, UnfilledTask):
             # Not kept: the config may not change under the server, but an
             # unfilled task is rare and its message is cheap to redo.
             return _text(HTTPStatus.UNPROCESSABLE_ENTITY, unfilled_text(export))
         made = Kept(json.dumps(export).encode(), stopwatch.spent)
-        self._tasks.put(parameters, made)
+        self._tasks.put((parameters, draws), made)
 
         return made.response(cached=False)
 
     def _grid(self) -> Response:
-        """Every axis's levels from the config, so a page can offer them."""
+        """Every axis's levels and the draws cap, so a page can offer them."""
 
-        grid = self.benchmark.config.grid
+        config = self.benchmark.config
+        grid = config.grid
         levels = {
             "num_sessions": grid.num_sessions,
             "versions": grid.versions,
@@ -227,6 +236,7 @@ class Viewer:
             "lures": grid.lures,
             "status": grid.status,
             "hops": grid.hops,
+            "backbone_draws": config.challenge.backbone_draws,
         }
 
         return Response(HTTPStatus.OK, JSON, json.dumps(levels).encode())
@@ -238,6 +248,16 @@ def _seed(query: dict[str, list[str]], name: str) -> int:
     text = _first_value(query, name, str(DEFAULT_SEED))
     if not WHOLE_NUMBER.fullmatch(text):
         raise Refused(f"{name} needs a whole number of 0 or more: {text!r}")
+
+    return int(text)
+
+
+def _draws(query: dict[str, list[str]], cap: int) -> int:
+    """The query's backbone draws, 1 if left out; refused outside 1 to cap."""
+
+    text = _first_value(query, "draws", str(DEFAULT_DRAWS))
+    if not WHOLE_NUMBER.fullmatch(text) or not 1 <= int(text) <= cap:
+        raise Refused(f"draws needs a whole number from 1 to {cap}: {text!r}")
 
     return int(text)
 

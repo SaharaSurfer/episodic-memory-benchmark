@@ -13,29 +13,26 @@ const { TopChips } = loadChips();
 const CELL = { versions: 3, mode: "dated", lures: 1, status: "conflicting",
   hops: 1 };
 
-test("the backbone chip names the pack, the seed and the sessions", () => {
-  const meta = { pack: "finance", seed: 7, num_sessions: 8 };
+test("the backbone chip gives the pack and the seed, then the sessions",
+  () => {
+    const meta = { pack: "finance", seed: 958577, num_sessions: 8 };
 
-  assert.equal(TopChips.backboneText(meta), "finance · seed 7 · 8 sessions");
+    assert.equal(TopChips.backboneText(meta),
+      "finance · seed 958577 │ 8 sessions");
+  });
+
+test("the challenge chip gives the task seed, then the cell's levels", () => {
+  assert.equal(TopChips.challengeText("7", CELL, 1),
+    "task 7 │ v3 · dated · L1 · conflicting · h1");
 });
 
-test("the challenge chip gives the task seed first, then the cell", () => {
-  assert.equal(TopChips.challengeText("7", CELL),
-    "task 7 · v3 · dated · L1 · conflicting · h1");
+test("the challenge chip gives draws above 1 beside the task seed", () => {
+  assert.equal(TopChips.challengeText("197956", CELL, 5),
+    "task 197956 · 5 draws │ v3 · dated · L1 · conflicting · h1");
 });
 
 test("the challenge chip says none with no challenge", () => {
-  assert.equal(TopChips.challengeText(null, null), "none");
-});
-
-test("a task seed is read as the server reads it", () => {
-  assert.equal(TopChips.readTaskSeed("007"), "7");
-  assert.equal(TopChips.readTaskSeed("18446744073709551615"),
-    "18446744073709551615");
-});
-
-test("no task seed asked is the server's task seed 0", () => {
-  assert.equal(TopChips.readTaskSeed(null), "0");
+  assert.equal(TopChips.challengeText(null, null, 1), "none");
 });
 
 // The seed a die draws when the page's random number is this one.

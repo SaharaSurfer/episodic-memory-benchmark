@@ -61,3 +61,8 @@ test("a scenario's line has no challenge figure", () => {
 
   assert.equal(line, "backbone 12 ms · drawn 3 ms · untangle 0 fixed / 0 left");
 });
+
+test("a redraw names the seed asked and the one the task ended on", () => {
+  assert.equal(StatusLine.redrawNote("1", "10090048240918203643"),
+    "backbone redrawn: seed 1 → 10090048240918203643");
+});

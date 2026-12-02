@@ -41,5 +41,10 @@ const StatusLine = (() => {
       .join(" · ");
   }
 
-  return { serverTiming, timingLine };
+  // What the bar says of a task that ended on a backbone redrawn from the
+  // one asked.
+  const redrawNote = (asked, endedOn) =>
+    `backbone redrawn: seed ${asked} → ${endedOn}`;
+
+  return { serverTiming, timingLine, redrawNote };
 })();
