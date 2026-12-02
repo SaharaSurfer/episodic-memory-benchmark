@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { loadScript } = require("./load.js");
+const { loadScript, plain } = require("./load.js");
 
 // The picture script alone, as the page loads it: it needs no library.
 const { GraphPicture } = loadScript("picture.js", "GraphPicture");
@@ -36,9 +36,7 @@ const D = {
 };
 
 const picture = GraphPicture.of(D);
-// The script's objects fail a strict compare with ours, so each is copied
-// into this realm first; a set of ids becomes a sorted array.
-const plain = (x) => JSON.parse(JSON.stringify(x));
+// A set of ids as a sorted array.
 const sorted = (ids) => [...ids].sort();
 const edgesOf = (cls, of = picture) => of.elements
   .filter((e) => e.group === "edges" && e.classes.split(" ").includes(cls))

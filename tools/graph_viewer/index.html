@@ -1170,7 +1170,7 @@ const UNFILLED = 422;
 // What the page asks and keeps in its address, and the axes of a cell, each
 // a menu below.
 const { AXES, readSeed, readDraws, scenarioQuery, taskQuery, challengeOn,
-  addressOf, savedQuery } = PageAddress;
+  addressOf, savedQuery, savedAsked } = PageAddress;
 
 const seedField = document.getElementById("seed");
 const levelMenu = document.getElementById("level");
@@ -1209,7 +1209,8 @@ const axisMenus = Object.fromEntries(AXES.map((axis) => {
 let latest = 0;
 // The export on screen: its meta, a task's seed, cell and backbone draws
 // (each null for a scenario), which the controls return to after a refusal,
-// and the saved task it is the rebuild of, by name and comparison, or null.
+// and the saved task it is the rebuild of, by its batch, cell and index,
+// name and comparison, or null.
 let shown = null;
 // Where the page's request stands: "none" before the first, "generating"
 // while the server makes it, "laying out" while it is drawn, "drawn" once
@@ -1247,16 +1248,18 @@ const STEPS = { [EXPORT]: "generating backbone…",
 // message and keeps the picture. An unfilled task is a refusal too, unless
 // onUnfilled is given: then onUnfilled takes the server's message instead.
 // With notice given, the bar gives it as a refusal in place of the cost
-// once the answer is drawn. A saved task is drawn from its rebuild, which
-// its answer holds beside its metadata and comparison, and named by
-// savedName, in the banner or, with no rebuild to draw, in the refusal;
-// any other answer clears the banner.
+// once the answer is drawn. A saved task, given as savedTask, its batch,
+// cell and index, is drawn from its rebuild, which its answer holds beside
+// its metadata and comparison, and named in the banner or, with no rebuild
+// to draw, in the refusal; any other answer clears the banner.
 async function request(route, query,
-  { onUnfilled = null, notice = null, savedName = null } = {}) {
+  { onUnfilled = null, notice = null, savedTask = null } = {}) {
   const ticket = ++latest;
   enter("generating", STEPS[route]);
+  const savedName = savedTask &&
+    TopChips.taskName(savedTask.cell, savedTask.index);
 
-  let D, server, saved = null;
+  let D, server, saved = null, savedSeed = null;
   try {
     const r = await fetch(route + "?" + query);
     if (!r.ok) {
@@ -1271,8 +1274,8 @@ async function request(route, query,
     server = StatusLine.serverTiming(r.headers.get("Server-Timing"));
     D = GraphPicture.parseExport(await r.text());
     if (route === SAVED) {
-      saved = { name: savedName, comparison: D.comparison,
-        taskSeed: String(D.metadata.task_seed) };
+      saved = { ...savedTask, name: savedName, comparison: D.comparison };
+      savedSeed = String(D.metadata.task_seed);
       D = D.export;
     }
     const fault = GraphPicture.schemaFault(D);
@@ -1280,9 +1283,10 @@ async function request(route, query,
   } catch (err) {
     if (ticket !== latest) return;
     // A saved task asked for and not drawn leaves the picture no longer
-    // the saved task the banner named, so the banner goes.
+    // the saved task the banner named, so the banner goes, and the address
+    // with it.
     if (shown) {
-      showExport(savedName === null ? shown : { ...shown, saved: null });
+      showExport(savedTask === null ? shown : { ...shown, saved: null });
     }
     enter("refused", err.message);
     return;
@@ -1299,8 +1303,7 @@ async function request(route, query,
   const { meta } = D;
   // A saved task is rebuilt in one draw on the backbone it ended on.
   const task = route === SAVED ? { cell: D.challenge.cell,
-    taskSeed: saved.taskSeed, draws: 1,
-    saved: { name: saved.name, comparison: saved.comparison } } :
+    taskSeed: savedSeed, draws: 1, saved } :
     route === CHALLENGE ? { cell: D.challenge.cell,
       taskSeed: readSeed(query.get("task_seed")),
       draws: readDraws(query.get("draws")), saved: null } :
@@ -1322,7 +1325,7 @@ async function request(route, query,
 
 // Say the drawn export on the chips and in the forms, name a saved task in
 // the banner, offer Clear while a challenge is on screen, and put what asks
-// for it again in the address.
+// for it again in the address: the saved task while one is named.
 function showExport(drawn) {
   shown = drawn;
   const named = StatusLine.savedBanner(drawn.saved);
@@ -1397,7 +1400,8 @@ async function offerGrid(asked) {
   drawsMenu.value = String(readDraws(asked.get("draws")));
   // Draws the menu doesn't offer, which the server refused, leave it on 1.
   if (drawsMenu.selectedIndex === -1) drawsMenu.value = "1";
-  if (grid.batch !== null) {
+  // A batch the address names is listed in place of the server's.
+  if (grid.batch !== null && savedAsked(asked) === null) {
     batchField.value = grid.batch;
     listBatch(grid.batch);
   }
@@ -1502,8 +1506,8 @@ function openSaved(cell, index) {
   popovers.close();
   // No onUnfilled: an unfilled answer here is the saved task's, with no
   // backbone of its own to draw instead, so it is a refusal.
-  request(SAVED, savedQuery(listedPath, cell, index),
-    { savedName: TopChips.taskName(cell, index) });
+  const savedTask = { dir: listedPath, cell, index };
+  request(SAVED, savedQuery(savedTask), { savedTask });
 }
 
 // List the batch at the path, in the popover, which stays open: the
@@ -1567,15 +1571,28 @@ document.getElementById("relayout").addEventListener("click", () => {
   if (phase === "drawn") reportDrawn(performance.now() - t0, faults);
 });
 
-// Open the task or the scenario the address names; what it leaves out, the
-// server picks. An address with a task seed names a task, built on the
-// address's seed; one that backbone doesn't fit shows the backbone alone.
+// Open the saved task, the task or the scenario the address names; what it
+// leaves out, the server picks. An address with a batch lists it; with a
+// task too it opens that saved task, and with none it opens the batch's
+// list, beside whatever else it names. An address with a task seed names a
+// task, built on the address's seed; one that backbone doesn't fit shows
+// the backbone alone.
 const asked = new URLSearchParams(location.search);
 offerGrid(asked);
 const addressSeed = asked.get("seed") ?? "";
 const addressLevel = asked.get("num_sessions") ?? "";
 seedField.value = addressSeed;
-if (asked.has("task_seed")) {
+const addressSaved = savedAsked(asked);
+if (addressSaved !== null) {
+  batchField.value = addressSaved.dir;
+  listBatch(addressSaved.dir);
+  if (addressSaved.index === null) {
+    popovers.toggle(document.querySelector('[data-pop="batch"]'));
+  }
+}
+if (addressSaved !== null && addressSaved.index !== null) {
+  request(SAVED, savedQuery(addressSaved), { savedTask: addressSaved });
+} else if (asked.has("task_seed")) {
   taskSeedField.value = asked.get("task_seed");
   request(CHALLENGE, taskQuery({ seed: addressSeed, level: addressLevel,
     taskSeed: taskSeedField.value, draws: asked.get("draws") ?? "",

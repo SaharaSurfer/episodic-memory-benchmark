@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { loadScript } = require("./load.js");
+const { loadScript, plain } = require("./load.js");
 
 // The status script alone, as the page loads it: it needs no library.
 const { StatusLine } = loadScript("status.js", "StatusLine");
@@ -11,9 +11,6 @@ const { StatusLine } = loadScript("status.js", "StatusLine");
 const FRESH = "backbone;dur=1204.6, challenge;dur=340.2";
 const CACHED = 'backbone;dur=1204.6;desc="cached", ' +
   'challenge;dur=340.2;desc="cached"';
-
-// The values come from another context, so compare them as plain JSON.
-const plain = (value) => JSON.parse(JSON.stringify(value));
 
 test("a fresh header gives each step's milliseconds, not cached", () => {
   assert.deepEqual(plain(StatusLine.serverTiming(FRESH)),

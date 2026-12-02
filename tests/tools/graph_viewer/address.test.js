@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { loadScript } = require("./load.js");
+const { loadScript, plain } = require("./load.js");
 
 // The address script alone, as the page loads it, with the browser's
 // URLSearchParams.
@@ -13,6 +13,10 @@ const { PageAddress } = loadScript("address.js", "PageAddress",
 const CELL = { versions: 3, mode: "dated", lures: 1, status: "conflicting",
   hops: 1 };
 const CELL_QUERY = "versions=3&mode=dated&lures=1&status=conflicting&hops=1";
+// A saved task as the page keeps it on screen: its batch directory, its
+// cell's sessions and levels, and its index.
+const SAVED = { dir: "/runs/b 1", cell: { num_sessions: 8, ...CELL },
+  index: 4 };
 // A backbone's meta as the page parses it: a seed past 2^53 stays text.
 const META = { pack: "finance", seed: "10090048240918203643", num_sessions: 8,
   levels: [8, 20, 32] };
@@ -97,8 +101,58 @@ test("draws are read as the server reads them, 1 when none are asked", () => {
 
 test("a saved task's query names its batch, its cell's levels and its index",
   () => {
-    const cell = { num_sessions: 8, ...CELL };
-
-    assert.equal(String(PageAddress.savedQuery("/runs/b 1", cell, 4)),
+    assert.equal(String(PageAddress.savedQuery(SAVED)),
       "dir=%2Fruns%2Fb+1&num_sessions=8&" + CELL_QUERY + "&index=4");
   });
+
+test("a saved task's address holds its batch, cell and index, and reads " +
+  "back as the same three", () => {
+  const drawn = { meta: META, taskSeed: "3", cell: CELL, draws: 1,
+    saved: { ...SAVED, name: "8-3-dated-1-conflicting-1/4",
+      comparison: { matches: true } } };
+
+  const address = PageAddress.addressOf(drawn);
+
+  assert.equal(String(address),
+    "dir=%2Fruns%2Fb+1&num_sessions=8&" + CELL_QUERY + "&index=4");
+  assert.deepEqual(plain(PageAddress.savedAsked(address)),
+    { dir: "/runs/b 1", index: "4", cell: { num_sessions: "8", versions: "3",
+      mode: "dated", lures: "1", status: "conflicting", hops: "1" } });
+});
+
+test("a batch path with spaces and non-ASCII characters survives the " +
+  "address", () => {
+  const dir = "/home/ü ser/runs/批次 #1&x=%2F?";
+  const drawn = { meta: META, taskSeed: "3", cell: CELL, draws: 1,
+    saved: { ...SAVED, dir, name: "", comparison: { matches: true } } };
+
+  const read = new URLSearchParams(`?${PageAddress.addressOf(drawn)}`);
+
+  assert.equal(PageAddress.savedAsked(read).dir, dir);
+});
+
+test("an address with a batch and no task names the batch alone", () => {
+  const read = PageAddress.savedAsked(
+    new URLSearchParams("dir=%2Fruns%2Fb+1&seed=7"));
+
+  assert.deepEqual(plain(read), { dir: "/runs/b 1", cell: null,
+    index: null });
+});
+
+test("an address with no batch names no saved task", () => {
+  assert.equal(PageAddress.savedAsked(
+    new URLSearchParams("seed=7&index=4")), null);
+});
+
+test("after a control's answer the address holds the generation and no " +
+  "saved task", () => {
+  const savedShown = { meta: META, taskSeed: "3", cell: CELL, draws: 1,
+    saved: { ...SAVED, name: "8-3-dated-1-conflicting-1/4",
+      comparison: { matches: true } } };
+
+  const address = PageAddress.addressOf({ ...savedShown, saved: null });
+
+  assert.equal(String(address),
+    `seed=10090048240918203643&num_sessions=8&task_seed=3&${CELL_QUERY}`);
+  assert.equal(PageAddress.savedAsked(address), null);
+});

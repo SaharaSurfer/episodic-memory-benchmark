@@ -23,4 +23,8 @@ function loadScript(file, name, globals = {}) {
   return page;
 }
 
-module.exports = { runScript, loadScript };
+// A value a script made, copied into this context as plain JSON: its
+// objects fail a strict compare with ours, which have other prototypes.
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+module.exports = { runScript, loadScript, plain };

@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const vm = require("node:vm");
-const { runScript } = require("./load.js");
+const { runScript, plain } = require("./load.js");
 
 // The page's scripts, run in the order the page loads them. The library's
 // animation loop needs timers even with animation off.
@@ -504,9 +504,6 @@ const boxCoversDisc = (box, c, r) => Math.hypot(
 const coveredBy = ({ at, sizes }, box) => Object.keys(sizes)
   .filter((id) => boxCoversDisc(box, at[id], sizes[id] / 2));
 const close = (a, b) => Math.abs(a - b) < 1e-9;
-// The script's objects fail a strict compare with ours, so each is copied
-// into this realm first.
-const plain = (x) => JSON.parse(JSON.stringify(x));
 
 test("a dot sits at its node's centre", () => {
   const s = scene({ entities: { e: { x: 5, y: 7, angles: [0] } },
