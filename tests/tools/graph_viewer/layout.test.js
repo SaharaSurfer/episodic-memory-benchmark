@@ -23,7 +23,7 @@ function loadScripts() {
 
 const { GraphLayout, GraphPicture } = loadScripts();
 const { layout, sessionBox, SESSION_BOX, DATED_BOX, ringSlots, placeSessions, fillFrame, untangle,
-  LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST, fitInto } = GraphLayout;
+  placeMarks, LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST, fitInto } = GraphLayout;
 
 // Any canvas, for the tests that don't look at the picture's shape.
 const CANVAS = { w: 1600, h: 1000 };
@@ -417,7 +417,8 @@ test("a session pulls an entity it only re-said more weakly", () => {
 
 // --- layout: with fCoSE ---
 
-test("the layout places every node the picture draws, and nothing else", () => {
+test("the layout places every node the picture draws, marks too, and " +
+  "nothing else", () => {
   // Two sessions: the first makes a and b, linked, the second makes c and
   // re-says a's value. The one test of fCoSE itself: only the keys are
   // checked, so its randomness doesn't matter.
@@ -432,6 +433,10 @@ test("the layout places every node the picture draws, and nothing else", () => {
       { id: "c1", entity: "c", relation: "name", session: 2, said_in: [] },
     ],
     links: [{ source: "a", target: "b", relation: "knows", session: 1 }],
+    // As a challenge's: a is N and H, and c an injected lure with its value.
+    roles: { a: { roles: ["named", "holder"], origin: "base" },
+      c: { roles: ["lure"], origin: "delta" },
+      c1: { roles: [], origin: "delta" } },
   };
   const picture = GraphPicture.of(D);
   const nodes = picture.elements.filter((e) => e.group === "nodes")
@@ -440,6 +445,226 @@ test("the layout places every node the picture draws, and nothing else", () => {
   const { at } = layout(picture, CANVAS);
 
   assert.deepEqual(Object.keys(at).sort(), nodes.sort());
+});
+
+// --- placeMarks ---
+
+// Entity and value widths, and the badge a single letter makes.
+const ENTITY = 22, VALUE = 7;
+const BADGE = { w: GraphPicture.badgeWidth(1), h: 11 };
+// How far from a node's centre the near side of the badge nearest it
+// sits: the node's reach and the badge's gap beyond its drawn edge.
+const clearOf = (size) => size / 2 + GraphLayout.NODE_CLEAR +
+  GraphLayout.BADGE_GAP;
+
+// A hand-placed scene for placeMarks: each entity's centre and its values'
+// angles and distance, the links, the badges as [node id, strong, letters],
+// and the nodes with a dot. A value's id is its entity's and its index.
+function scene({ entities, links = [], badges, dots = [], sessions = [],
+  dated = false }) {
+  const at = {}, sizes = {}, rings = [];
+  for (const [id, { x, y, angles = [], r = 40 }] of Object.entries(entities)) {
+    at[id] = { x, y };
+    sizes[id] = ENTITY;
+    const values = angles.map((a, i) => {
+      const v = id + i;
+      at[v] = { x: x + r * Math.cos(a), y: y + r * Math.sin(a) };
+      sizes[v] = VALUE;
+      return v;
+    });
+    rings.push({ id, values });
+  }
+  for (const s of sessions) at[s.id] = s.at;
+  const picture = { rings, links, sizes, dated,
+    sessions: sessions.map((s) => ({ id: s.id, reach: [] })),
+    marks: { badges: badges.map(([of, strong = false, letters = 1]) => ({
+      id: "bdg:" + of, of, w: GraphPicture.badgeWidth(letters), h: BADGE.h,
+      strong })), dots: dots.map((of) => ({ id: "dot:" + of, of })) } };
+  return { at, sizes, picture, placed: placeMarks(picture, at) };
+}
+
+const deg = (d) => d * Math.PI / 180;
+// Every 15 degrees round, but for these.
+const everyFifteen = (but = []) => Array.from({ length: 24 }, (_, i) => i * 15)
+  .filter((d) => !but.includes(d)).map(deg);
+// A badge's box from its centre.
+const boxAt = (c, { w, h } = BADGE) => ({ x0: c.x - w / 2, x1: c.x + w / 2,
+  y0: c.y - h / 2, y1: c.y + h / 2 });
+// How far out from p the box's near side lies, in the direction of the
+// box's centre: the distance to the nearest line square to that direction
+// that touches the box.
+function nearEdge(p, c, { w, h } = BADGE) {
+  const d = Math.hypot(c.x - p.x, c.y - p.y);
+  const ux = (c.x - p.x) / d, uy = (c.y - p.y) / d;
+  return d - Math.abs(ux) * w / 2 - Math.abs(uy) * h / 2;
+}
+// Whether the box covers any point of the segment a to b, by stepping
+// along it finely.
+function boxCrosses(box, a, b) {
+  for (let i = 0; i <= 1000; i++) {
+    const x = a.x + (b.x - a.x) * i / 1000, y = a.y + (b.y - a.y) * i / 1000;
+    if (x > box.x0 && x < box.x1 && y > box.y0 && y < box.y1) return true;
+  }
+  return false;
+}
+// Whether the box covers any of a disc.
+const boxCoversDisc = (box, c, r) => Math.hypot(
+  Math.max(box.x0, Math.min(c.x, box.x1)) - c.x,
+  Math.max(box.y0, Math.min(c.y, box.y1)) - c.y) < r;
+// Each node's disc the box covers, by id.
+const coveredBy = ({ at, sizes }, box) => Object.keys(sizes)
+  .filter((id) => boxCoversDisc(box, at[id], sizes[id] / 2));
+const close = (a, b) => Math.abs(a - b) < 1e-9;
+// The script's objects fail a strict compare with ours, so each is copied
+// into this realm first.
+const plain = (x) => JSON.parse(JSON.stringify(x));
+
+test("a dot sits at its node's centre", () => {
+  const s = scene({ entities: { e: { x: 5, y: 7, angles: [0] } },
+    badges: [], dots: ["e", "e0"] });
+
+  assert.deepEqual(plain(s.placed), { "dot:e": { x: 5, y: 7 },
+    "dot:e0": plain(s.at.e0) });
+});
+
+test("a value's badge goes outward along its spoke", () => {
+  const s = scene({ entities: { e: { x: 0, y: 0, angles: [0] } },
+    badges: [["e0"]] });
+  const c = s.placed["bdg:e0"];
+
+  assert.ok(close(c.y, 0));
+  assert.ok(close(nearEdge(s.at.e0, c), clearOf(VALUE)), c.x);
+});
+
+test("a two-letter badge keeps the same gap from its value, its width " +
+  "along the axis it is wide on", () => {
+  // A slanting spoke, where a box wider than it is tall reaches further
+  // along x than along y.
+  const s = scene({ entities: { e: { x: 0, y: 0, angles: [deg(30)] } },
+    badges: [["e0", true, 2]] });
+  const size = { w: GraphPicture.badgeWidth(2), h: BADGE.h };
+  const c = s.placed["bdg:e0"];
+
+  assert.ok(close(nearEdge(s.at.e0, c, size), clearOf(VALUE)),
+    nearEdge(s.at.e0, c, size));
+  assert.ok(close(Math.atan2(c.y - s.at.e0.y, c.x - s.at.e0.x), deg(30)));
+});
+
+test("a value's badge fans off its spoke, at most 60 degrees, when the " +
+  "way out is taken", () => {
+  // Another entity just beyond the value, on its spoke.
+  const s = scene({ entities: { e: { x: 0, y: 0, angles: [0] },
+    f: { x: 62, y: 0 } }, badges: [["e0"]] });
+  const c = s.placed["bdg:e0"];
+  const turn = Math.abs(Math.atan2(c.y - s.at.e0.y, c.x - s.at.e0.x));
+
+  assert.ok(turn > 0 && turn <= deg(60) + 1e-9, turn);
+  assert.deepEqual(coveredBy(s, boxAt(c)), []);
+});
+
+test("an entity's badge takes a clear spot touching it, between its spokes",
+  () => {
+    const s = scene({ entities: { e: { x: 0, y: 0,
+      angles: [0, 90, 180, 270].map(deg) } }, badges: [["e"]] });
+    const c = s.placed["bdg:e"];
+    const box = boxAt(c);
+
+    assert.ok(nearEdge(s.at.e, c) <= clearOf(ENTITY) + GraphLayout.BADGE_TOUCH);
+    assert.deepEqual(coveredBy(s, box), []);
+    for (const v of s.picture.rings[0].values) {
+      assert.ok(!boxCrosses(box, s.at.e, s.at[v]), v);
+    }
+    // Of four like gaps, the upper right's.
+    assert.ok(c.x > 0 && c.y < 0);
+  });
+
+// An entity whose spokes, 15 degrees apart, leave no gap a badge fits in
+// touching it, and from it a link to each of these entities, far off.
+const crowded = ({ but = [], to = {}, from = {}, dots = [] }) => scene({
+  entities: { e: { x: 0, y: 0, angles: everyFifteen(but) },
+    ...to, ...from },
+  links: Object.keys(to).map((t) => ({ source: "e", target: t }))
+    .concat(Object.keys(from).map((f) => ({ source: f, target: "e" }))),
+  badges: [["e"]], dots });
+
+test("with no gap clear, an entity's badge lies over its link, as near " +
+  "as it covers nothing but thin spokes", () => {
+  const s = crowded({ but: [0], to: { f: { x: 300, y: 0 } } });
+  const c = s.placed["bdg:e"];
+  const box = boxAt(c);
+
+  assert.ok(close(c.y, 0));
+  assert.ok(close(nearEdge(s.at.e, c), clearOf(ENTITY)));
+  assert.deepEqual(coveredBy(s, box), []);
+  // The spokes either side of the link run under it.
+  assert.ok(s.picture.rings[0].values.some((v) =>
+    boxCrosses(box, s.at.e, s.at[v])));
+});
+
+test("a badge over a link that ends at its entity stays past the arrowhead",
+  () => {
+    const s = crowded({ but: [0], from: { f: { x: 300, y: 0 } } });
+    const c = s.placed["bdg:e"];
+
+    assert.ok(close(c.y, 0));
+    assert.ok(nearEdge(s.at.e, c) >= clearOf(ENTITY) + GraphLayout.ARROW_CLEAR);
+  });
+
+test("of two links, the badge takes the one with the widest room", () => {
+  // The link to the left has 30 degrees to each neighbouring spoke, the one
+  // to the right 15.
+  const s = crowded({ but: [0, 165, 180, 195],
+    to: { f: { x: 300, y: 0 }, g: { x: -300, y: 0 } } });
+  const c = s.placed["bdg:e"];
+
+  assert.ok(close(c.y, 0) && c.x < 0, c.x);
+});
+
+test("with no gap and no link, an entity's badge goes inside it", () => {
+  assert.deepEqual(plain(crowded({}).placed["bdg:e"]), { x: 0, y: 0 });
+});
+
+test("inside an entity with a dot, its badge takes the spot covering " +
+  "least, never beyond the ring of values", () => {
+  const s = crowded({ dots: ["e"] });
+  const c = s.placed["bdg:e"];
+  const ringEdge = 40 + VALUE / 2;
+
+  // Between two spokes, over neither value nor the entity and its dot.
+  assert.deepEqual(coveredBy(s, boxAt(c)), []);
+  assert.ok(nearEdge(s.at.e, c) <= ringEdge, nearEdge(s.at.e, c));
+});
+
+test("an entity with no values keeps its badge near, if inside it can't go",
+  () => {
+    // Its dot inside, and a dated session's box over every spot touching it.
+    const s = scene({ entities: { e: { x: 0, y: 0 } }, badges: [["e"]],
+      dots: ["e"], sessions: [{ id: "s", at: { x: 0, y: 0 } }], dated: true });
+
+    assert.ok(nearEdge(s.at.e, s.placed["bdg:e"]) <=
+      clearOf(ENTITY) + GraphLayout.ARROW_CLEAR + 1e-9);
+  });
+
+test("a badge on a link stays inside the ring of values, going inside its " +
+  "entity rather than out past it", () => {
+  // A tight ring: along the link, past the arrowhead, the spokes' values
+  // leave room only beyond the ring.
+  const s = scene({ entities: { e: { x: 0, y: 0, r: 20,
+    angles: everyFifteen([0]) }, f: { x: 300, y: 0 } },
+    links: [{ source: "f", target: "e" }], badges: [["e"]] });
+
+  assert.deepEqual(plain(s.placed["bdg:e"]), { x: 0, y: 0 });
+});
+
+test("two badges side by side don't overlap, N's placed first", () => {
+  const s = scene({ entities: { e: { x: 0, y: 0, r: 30,
+    angles: [0, 15].map(deg) } }, badges: [["e1"], ["e0", true]] });
+  const a = boxAt(s.placed["bdg:e0"]), b = boxAt(s.placed["bdg:e1"]);
+  const overlap = a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+
+  assert.ok(!overlap);
+  // The strong one kept its spoke.
+  assert.ok(close(s.placed["bdg:e0"].y, 0));
 });
 
 // The rendered rectangle a model box takes under a viewport.

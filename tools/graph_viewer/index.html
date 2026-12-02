@@ -132,11 +132,14 @@
   #status .phase { color: var(--ink); font-weight: 600; }
   #status.error { color: var(--error); font-weight: 600;
     border-color: #e8c4c1; background: #fdf3f2; }
-  #role-switch { display: inline-flex; gap: 6px; align-items: center;
-    color: var(--ink2); border: 1px solid var(--rule); border-radius: 6px;
-    padding: 5px 11px; line-height: 1.3; cursor: pointer; }
-  #role-switch:has(input:disabled) { color: var(--muted); }
-  #role-switch input { margin: 0; padding: 0; }
+  /* A challenge role's badge, in the key and the panel, as the canvas draws
+     it: ink-edged on white, or solid ink for N and H. */
+  .badge { display: inline-block; flex: none; min-width: 14px; height: 14px;
+    padding: 0 2px; border: 1px solid var(--ink); border-radius: 3px;
+    background: var(--raised); color: var(--ink); text-align: center;
+    font: 700 9px/12px ui-monospace, Menlo, Consolas, monospace;
+    letter-spacing: .04em; }
+  .badge.strong { background: var(--ink); color: #fff; }
   .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
     flex: none; }
   #sessions .tiers { margin-left: auto; padding-left: 16px; display: flex;
@@ -287,8 +290,6 @@
 <div id="stage">
   <div id="cy"></div>
   <div class="floating">
-    <label id="role-switch" title="colour nodes by their role in the challenge">
-      <input type="checkbox" id="by-role" disabled> Colour by role</label>
     <button type="button" id="fit" title="fit the whole graph in view">Fit</button>
     <button type="button" id="relayout" title="run the layout again">Re-layout</button>
   </div>
@@ -328,8 +329,8 @@ const typeName = (name) => name.toLowerCase().replaceAll("_", " ");
 // Text from the export, made safe to put into the page as HTML.
 const esc = (t) => String(t).replace(/[&<>"]/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const { sessionId, tierFill, TIER_FILL, ROLE_COLORS,
-  ROLE_NAMES } = GraphPicture;
+const { sessionId, tierFill, TIER_FILL, ROLES, ROLE_NAMES, ROLE_LETTERS,
+  STRONG_ROLES } = GraphPicture;
 
 let cy;
 // What the page draws of the export on screen, with the records and lookups
@@ -342,21 +343,15 @@ let selectedKey = null;
 // The side panel's tab, "scenario" or "challenge": what the panel shows
 // while no node is selected. It changes the panel alone, never the canvas.
 let tab = "scenario";
-const roleSwitch = document.getElementById("by-role");
-// Whether the nodes are coloured by role: only a challenge has roles.
-const byRole = () => picture.byRole && roleSwitch.checked;
 
 // Draw the export's entities as discs, each value a small disc joined to
 // its entity, each link a line between two entities and each session a
-// labelled box, then lay them out. The session edges and the chain arrows
-// are drawn too, hidden until a node is hovered or selected; none of them
-// enters the layout. Returns the faults untangle found and left.
+// labelled box, with a challenge's badges and dots over them, then lay them
+// out. The session edges and the chain arrows are drawn too, hidden until a
+// node is hovered or selected; none of them enters the layout. Returns the
+// faults untangle found and left.
 function build(D) {
   picture = GraphPicture.of(D);
-  // The switch keeps its place from one challenge to the next, and a
-  // backbone turns it off.
-  roleSwitch.disabled = !picture.byRole;
-  roleSwitch.checked &&= picture.byRole;
   // A challenge opens on its own tab; a backbone has none to open.
   tab = picture.challenge === null ? "scenario" : "challenge";
   renderSessions();
@@ -376,15 +371,6 @@ function build(D) {
   selecting();
   return layout();
 }
-
-// The switch recolours the canvas, and the challenge roles' buttons show
-// their colours only under it, leaving the layout and the selection as
-// they are.
-roleSwitch.addEventListener("change", () => {
-  if (!cy) return;
-  cy.style(styles());
-  renderPanel();
-});
 
 // The strip under the header: every session by index, with its date under
 // it where it has one, shaded as its box on the canvas is and ringed if the
@@ -495,7 +481,9 @@ function select(key) {
     if (key === null) return;
     const { ids, saidHere } = picture.selection(key);
     const set = elementsOf(ids);
-    cy.elements().not(set).addClass("faded");
+    // A badge or a dot fades with its node.
+    const marks = cy.nodes(".badge, .dot").filter((m) => ids.has(m.data("of")));
+    cy.elements().not(set).not(marks).addClass("faded");
     if (!picture.isNode(key)) return;
     set.edges().addClass("on");
     elementsOf(saidHere).addClass("said-here");
@@ -513,7 +501,8 @@ const elementsOf = (ids) =>
   cy.collection([...ids].map((id) => cy.getElementById(id)));
 
 // The tip says only what the node is: an entity its anchor label, type and
-// status, a value its relation, value and session, a session its label,
+// status, a value its relation, value and session, either with its
+// challenge roles and origin under a challenge, and a session its label,
 // date, tier and whether the oracle scope keeps it.
 function tipText(id) {
   const { kind, row } = picture.records[id];
@@ -530,15 +519,30 @@ function tipText(id) {
     esc(picture.sessionName(row.session)) + roleText(id);
 }
 
-// Whether a node of a challenge was injected and, under the role colouring,
-// its roles, which the colour alone may not tell apart; nothing on a
-// backbone.
+// A node's challenge roles, and "injected" if an injection made it; nothing
+// for a node roleOf has nothing on.
 function roleText(id) {
   const row = picture.roleOf(id);
   if (!row) return "";
-  const names = byRole() ? row.roles.map((r) => esc(ROLE_NAMES[r])) : [];
+  const names = row.roles.map((r) => esc(ROLE_NAMES[r]));
   if (row.injected) names.push("injected");
-  return names.length ? " · " + names.join(", ") : "";
+  return " · " + names.join(", ");
+}
+
+// A challenge role's badge, as the canvas draws it.
+const badge = (r) => `<span class="badge${STRONG_ROLES.has(r) ? " strong" :
+  ""}">${ROLE_LETTERS[r]}</span>`;
+
+// A detail's rows for a node with a challenge role or made by an injection:
+// its challenge roles, each with its badge, and its origin; none for a node
+// roleOf has nothing on.
+function roleRows(id) {
+  const row = picture.roleOf(id);
+  if (!row) return "";
+  const roles = row.roles.map((r) => `<span class="marked">${badge(r)}` +
+    `${esc(ROLE_NAMES[r])}</span>`).join(" ");
+  return tableRow("challenge roles", roles || "none") +
+    tableRow("origin", row.injected ? "injected by construction" : "base");
 }
 
 const panel = document.getElementById("panel");
@@ -612,11 +616,10 @@ const chainText = (chain, extra = () => "") =>
   GraphPicture.chainText(chain, (v) => versionText(v) + extra(v));
 
 // The Challenge tab: the challenge the export is of, then a button per
-// challenge role with how many nodes hold it. Gold is shown, as a question
-// never would, because this is a development tool. Under absent no entity is
-// named, so the false anchor and the source lure it was made from stand where
-// N and H would. A role's button shows its colour only under the role
-// colouring, the one view that draws it.
+// challenge role, with its badge and how many nodes hold it. Gold is shown,
+// as a question never would, because this is a development tool. Under
+// absent no entity is named, so the false anchor and the source lure it was
+// made from stand where N and H would.
 function challengeTab() {
   const c = picture.challenge;
   const gold = c.gold.map((v) => `<span class="latest"><a data-id=` +
@@ -634,10 +637,8 @@ function challengeTab() {
     tableRow(c.gold.length > 1 ? "gold, both" : "gold", gold),
   ];
 
-  const roles = Object.entries(ROLE_COLORS).map(([r, color]) => filterButton({
-    key: GraphPicture.roleKey(r),
-    swatch: byRole() ?
-      `<span class="swatch" style="background:${color}"></span>` : "",
+  const roles = ROLES.map((r) => filterButton({
+    key: GraphPicture.roleKey(r), swatch: badge(r),
     name: ROLE_NAMES[r], count: picture.roleCounts[r],
     none: "none in this challenge" }));
 
@@ -655,9 +656,10 @@ function challengeTab() {
 const exportRecord = (row) => `<details><summary>export record</summary>` +
   `<pre>${esc(JSON.stringify(row, null, 1))}</pre></details>`;
 
-// An entity's type, label, id, status and where and how it was created; then
-// every pair of it with its whole update chain, in the type's relation order
-// with the anchor's marked, then its links out and in.
+// An entity's type, label, id, status and where and how it was created; under
+// a challenge its challenge roles and origin; then every pair of it with its
+// whole update chain, in the type's relation order with the anchor's marked,
+// then its links out and in.
 function entityPanel(e) {
   const type = picture.scenario.entity_types.find((t) => t.name === e.type);
   const chains = picture.chains[e.id];
@@ -677,7 +679,7 @@ function entityPanel(e) {
     `</span>${esc(e.label)}</h2>
     <div class="sub">${esc(typeName(e.type))} · id ${esc(e.id)} · from
     ${sessionLink(e.session)}${by} · status ${esc(e.status ?? "–")}</div>
-    <table>${rows}
+    <table>${roleRows(e.id)}${rows}
     ${picture.linksOut[e.id].map((l) => `<tr><td>${esc(l.relation)} →</td>` +
       `<td>${entityLink(l.target)}</td></tr>`).join("")}
     ${picture.linksIn[e.id].map((l) => `<tr><td>← ${esc(l.relation)}</td>` +
@@ -686,9 +688,10 @@ function entityPanel(e) {
     ${exportRecord(e)}`;
 }
 
-// A value's id, relation and value, where it stands in its chain, the
-// sessions that made and re-said it, its class, and the frame it was first
-// said in: who said it under which ActionType, which is no fact of the value.
+// A value's id, relation and value, under a challenge its challenge roles and
+// origin, where it stands in its chain, the sessions that made and re-said
+// it, its class, and the frame it was first said in: who said it under which
+// ActionType, which is no fact of the value.
 function valuePanel(v) {
   const chain = picture.chains[v.entity][v.relation];
   const f = v.frame;
@@ -696,6 +699,7 @@ function valuePanel(v) {
   return `${backLink()}<h2>${esc(v.relation)}: ${esc(v.value)}</h2>
     <div class="sub">of ${entityLink(v.entity)} · id ${esc(v.id)}</div>
     <table>
+      ${roleRows(v.id)}
       <tr><td>version</td><td>${picture.standing(v, (other) =>
         `<a data-id="${esc(other.id)}">${esc(other.value)}</a>`)}</td></tr>
       <tr><td>occurred in</td><td>${sessionLink(v.session)}</td></tr>
@@ -780,22 +784,26 @@ const mark = (body) => `<svg width="30" height="18" viewBox="0 0 30 18"
   fill="none" stroke="${INK2}" stroke-width="1.5">${body}</svg>`;
 
 // The key to every mark on the canvas, then how to work it: the oracle
-// session's mark only while the oracle scope keeps one, the injected one only with
-// a challenge. A mention never lights a superseded value, so the mentioned
-// mark is drawn filled, as most of them are.
+// session's mark only while the oracle scope keeps one, and the challenge
+// roles' badges and the injected dot only with a challenge. A mention never
+// lights a superseded value, so the mentioned mark is drawn filled, as most
+// of them are.
 function keyHtml() {
   const oracle = picture?.hasOracle ? `<dt>${mark(`<rect x="3" y="3"
     width="24" height="12" rx="3" fill="${TIER_FILL.medium}"
     stroke-width="1"/><rect x="1" y="1" width="28" height="16" rx="4.5"
     stroke="${ORACLE}" stroke-width="2"/>`)}</dt><dd>Oracle session</dd>` : "";
-  const injected = picture && picture.challenge !== null ? `<dt>${mark(`<circle
-    cx="15" cy="9" r="8.5" fill="${INK}" fill-opacity=".18" stroke="none"/>
-    <circle cx="15" cy="9" r="4.5" fill="${INK2}" stroke="none"/>`)}</dt>
-    <dd>Injected by construction</dd>` : "";
+  const challenge = picture && picture.challenge !== null ? `<h4>Challenge
+    roles</h4><dl>${ROLES.map((r) => `<dt>${badge(r)}</dt>` +
+      `<dd>${esc(ROLE_NAMES[r])}</dd>`).join("")}
+      <dt>${mark(`<circle cx="15" cy="9" r="7" fill="${INK2}" stroke="none"/>
+        <circle cx="15" cy="9" r="2.6" fill="${INK}" stroke="${SURFACE}"
+        stroke-width="1"/>`)}</dt><dd>Injected by construction</dd>
+    </dl>` : "";
   const arrow = (fill) =>
     `<path d="M28 9l-6-3v6z" fill="${fill}" stroke="none"/>`;
 
-  return `<h4>Nodes</h4><dl>
+  return `${challenge}<h4>Nodes</h4><dl>
       <dt>${mark(`<circle cx="15" cy="9" r="7" fill="${INK2}"
         stroke="none"/>`)}</dt><dd>Entity, live</dd>
       <dt>${mark('<circle cx="15" cy="9" r="5.5" stroke-width="3"/>')}</dt>
@@ -808,7 +816,7 @@ function keyHtml() {
       </dt><dd>Value said again later</dd>
       <dt>${mark(`<rect x="3" y="3" width="24" height="12" rx="3"
         fill="${TIER_FILL.medium}" stroke-width="1"/>`)}</dt><dd>Session</dd>
-      ${oracle}${injected}
+      ${oracle}
     </dl>
     <h4>Edges</h4><dl>
       <dt>${mark('<path d="M2 9H28" stroke-width="1"/>')}</dt>
@@ -897,14 +905,15 @@ document.querySelector("aside").addEventListener("click", (ev) => {
 // edges and the chain arrows are there but invisible until their node is
 // hovered (.peek) or selected (.on). A selection fades all it doesn't keep
 // (.faded), down to nothing for the session edges and the chain arrows.
-// Under the role colouring a node takes its role's colour, ringed by its
-// second role's, and a value's edges go grey; in either colouring what was
-// injected (.delta) sits on a grey halo. A dated session's box is larger and
-// holds its date under its label; one the oracle scope keeps is ringed.
+// A challenge keeps the type colours: a node with a challenge role carries
+// its letter badge, and one an injection made a dot at its centre, each a
+// node of its own that takes no events, so the pointer reaches the node
+// beneath, and drawn above any node, hovered or selected. A dated session's
+// box is larger and holds its date under its label; one the oracle scope
+// keeps is ringed.
 function styles() {
   const box = GraphLayout.sessionBox(picture);
-  const fill = byRole() ? "data(roleColor)" : "data(color)";
-  const line = byRole() ? MUTED : "data(color)";
+  const { entity, value, mentioned } = GraphPicture.NODE_SIZE;
   return [
     // No grey disc where the background is pressed; overlay-opacity 0 below
     // takes the halo off a pressed node or edge.
@@ -914,19 +923,19 @@ function styles() {
       "border-width": 0, "overlay-opacity": 0 } },
     { selector: "edge", style: { "z-index-compare": "manual", "z-index": 5,
       "overlay-opacity": 0, "curve-style": "straight", width: 1.25 } },
-    { selector: "node.entity", style: { width: 22, height: 22,
-      "background-color": fill, "border-width": 1.5,
+    { selector: "node.entity", style: { width: entity, height: entity,
+      "background-color": "data(color)", "border-width": 1.5,
       "border-color": SURFACE, "z-index": 20 } },
     { selector: "node.entity.terminal", style: {
       "background-color": SURFACE, "border-width": 3.5,
-      "border-color": fill } },
-    { selector: "node.value", style: { width: 7, height: 7,
+      "border-color": "data(color)" } },
+    { selector: "node.value", style: { width: value, height: value,
       "background-color": SURFACE, "border-width": 1.5,
-      "border-color": fill, "z-index": 15 } },
+      "border-color": "data(color)", "z-index": 15 } },
     { selector: "node.value.latest", style: {
-      "background-color": fill } },
+      "background-color": "data(color)" } },
     { selector: "node.value.mentioned", style: { "border-style": "double",
-      "border-width": 3, width: 9, height: 9 } },
+      "border-width": 3, width: mentioned, height: mentioned } },
     { selector: "node.session", style: { shape: "round-rectangle",
       width: box.w, height: box.h, "background-color": "data(fill)",
       "border-width": 1, "border-color": INK2, "z-index": 25,
@@ -935,7 +944,7 @@ function styles() {
       "text-wrap": "wrap", "line-height": 1.15 } },
     { selector: "node.session.oracle", style: { "outline-width": 2.5,
       "outline-color": ORACLE, "outline-offset": 1 } },
-    { selector: "edge.rel", style: { "line-color": line, width: 1,
+    { selector: "edge.rel", style: { "line-color": "data(color)", width: 1,
       opacity: 0.55, "z-index": 7 } },
     { selector: "edge.link", style: { "line-color": INK2, width: 1.1,
       opacity: 0.45, "curve-style": "bezier", "target-arrow-shape":
@@ -953,9 +962,9 @@ function styles() {
       opacity: 0, "z-index": 4 } },
     { selector: "edge.said", style: { "line-color": INK2, width: 0.8,
       "line-style": "dotted", opacity: 0, "z-index": 4 } },
-    { selector: "edge.chain", style: { "line-color": line,
+    { selector: "edge.chain", style: { "line-color": "data(color)",
       opacity: 0, width: 1.2, "line-style": "dashed",
-      "target-arrow-shape": "triangle", "target-arrow-color": line,
+      "target-arrow-shape": "triangle", "target-arrow-color": "data(color)",
       "arrow-scale": 0.5, "z-index": 8 } },
     { selector: "edge.touch.on, edge.occ.on, edge.said.on, edge.chain.on, " +
       "edge.touch.peek, edge.occ.peek, edge.said.peek, edge.chain.peek",
@@ -963,14 +972,23 @@ function styles() {
     // In a session's selection, a value only re-said there hangs off a dotted
     // edge from its entity.
     { selector: "edge.rel.said-here", style: { "line-style": "dotted" } },
-    // The mark of what construction injected, the same in either colouring.
-    { selector: "node.delta", style: { "underlay-color": INK,
-      "underlay-opacity": 0.18, "underlay-padding": 4,
-      "underlay-shape": "ellipse" } },
-    { selector: "edge.delta", style: { "underlay-color": INK,
-      "underlay-opacity": 0.18, "underlay-padding": 2.5 } },
-    ...(byRole() ? [{ selector: "node[ring]", style: { "outline-width": 2.5,
-      "outline-color": "data(ring)", "outline-offset": 1 } }] : []),
+    // In the graph's units, so a badge and a dot scale with the zoom.
+    { selector: "node.badge", style: { events: "no",
+      shape: "round-rectangle", "corner-radius": 2, width: "data(w)",
+      height: "data(h)", "background-color": SURFACE, "border-width": 0.8,
+      "border-color": INK, label: "data(text)", color: INK,
+      "font-size": 7.5, "font-weight": 700,
+      "font-family": "ui-monospace, Menlo, Consolas, monospace",
+      "text-valign": "center", "text-halign": "center",
+      "min-zoomed-font-size": 0, "z-index": 60 } },
+    { selector: "node.badge.strong", style: { "background-color": INK,
+      color: "#fff" } },
+    // Ringed thinly in the surface colour, a sixth of its width, so it holds
+    // on a dark fill and inside a hollow shape without hiding much of it.
+    { selector: "node.dot", style: { events: "no", shape: "ellipse",
+      width: "data(size)", height: "data(size)", "background-color": INK,
+      "border-width": (n) => n.data("size") * 0.16, "border-color": SURFACE,
+      "z-index": 60 } },
     { selector: "node.hover", style: { "border-color": INK,
       "border-width": 2, "z-index": 45 } },
     { selector: ".faded", style: { opacity: 0.08 } },

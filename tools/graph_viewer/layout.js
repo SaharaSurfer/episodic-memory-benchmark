@@ -3,7 +3,8 @@
 // The graph viewer's layout, as functions of plain data that return
 // positions: the page hands in the picture and the canvas's size and applies
 // what comes back. Of the picture it reads only `rings`, `links`, `sessions`
-// and `dated`, so any object with those will do.
+// and `dated`, and `sizes` and `marks` for a challenge's marks, so any object
+// with those will do.
 const GraphLayout = (() => {
   const RING_GAP = 14;     // px between neighbouring values on a ring
   const RING_MARGIN = 12;  // px of an entity's disc beyond its ring
@@ -48,6 +49,51 @@ const GraphLayout = (() => {
   const OVERLAP_COST = 3;
   // How hard a session pulls an entity, by how it reached it.
   const PULL = { made: CREATE_PULL, mentioned: MENTION_PULL };
+  // The px every node is taken to reach beyond its drawn edge, and the px
+  // further out a badge keeps from its own node.
+  const NODE_CLEAR = 1;
+  const BADGE_GAP = 1;
+  // The px a badge's box is grown by in what it covers: half a line's
+  // stroke, so a badge never rests on a line's edge.
+  const STROKE_PAD = 0.5;
+  // How far out a badge in a gap may sit and still touch its node.
+  const BADGE_TOUCH = 3;
+  // The px a badge on a link keeps from its node where the link ends there,
+  // clear of the arrowhead; how much further out it may look along the link,
+  // and in what steps. An entity with no values may hold its badge as far
+  // out as past the arrowhead, and no further.
+  const ARROW_CLEAR = 6;
+  const LINK_REACH = 6;
+  const LINK_STEP = 1.5;
+  // The px a badge's near edge keeps inside the outer edge of its entity's
+  // ring of values.
+  const RING_INSET = 2;
+  // A value's badge fans out from its spoke in these steps, at most three a
+  // side, and steps out from the value by these px if every angle is taken.
+  const FAN_STEP = Math.PI / 9;
+  const FAN_TURNS = [0, 1, -1, 2, -2, 3, -3];
+  const FAN_OUT = [0, 4, 9];
+  // What a spot costs for each thing it covers: a node or a session's box,
+  // a badge placed before it, a line. A badge hides more than a node does,
+  // and a thin line less than either, so a value's badge may lie over one
+  // rather than step out.
+  const COVER_NODE = 10;
+  const COVER_BADGE = 12;
+  const COVER_LINE = 3;
+  // What a value's badge pays per fan step off its spoke, and per px out:
+  // far less than covering anything, so they only break ties.
+  const FAN_TURN_COST = 0.4;
+  const FAN_OUT_COST = 0.5;
+  // What an entity's badge in a gap pays per px out from its node and per
+  // radian off the upper right, and earns per radian of the gap's width:
+  // near, upper right and roomy, in that order of weight.
+  const GAP_OUT_COST = 0.15;
+  const GAP_TURN_COST = 0.3;
+  const GAP_ROOM_GAIN = 0.2;
+  // Angles closer than this are the same angle.
+  const SAME_ANGLE = 1e-6;
+  // Where a badge sits when nothing else tells: the upper right.
+  const UPPER_RIGHT = -Math.PI / 4;
 
   // Each session with the weight of its pull on each entity it reached.
   // sessions: [{ id, reach: [{ entity, how }] }]
@@ -362,16 +408,18 @@ const GraphLayout = (() => {
   // as the disc its ring will occupy, and the rings are placed afterwards.
   // A link takes room on the ring, so each one makes the disc larger.
   // Sessions join the simulation, pulling on the entities they reached, and
-  // are moved last to free spots near those entities. Before the rings go
+  // are moved after the rings to free spots near those entities; a
+  // challenge's marks go last, over the nodes they mark. Before the rings go
   // on, the entities are shaped to the canvas's proportions, then untangled;
   // the sessions are not, as they are placed afresh. The force stage can be
   // swapped for another of force's shape, so a test can place by hand.
   // picture: { rings: [{ id, values: [value id in chain order] }],
   //   links: [{ source, target }],
   //   sessions: [{ id, reach: [{ entity, how: "made" | "mentioned" }] }],
-  //   dated: whether the sessions are drawn with their dates },
+  //   dated: whether the sessions are drawn with their dates,
+  //   sizes, marks: a challenge's, as placeMarks reads them, if any },
   // canvas: { w, h }, options: { force }
-  // → { at: { id: { x, y } } for every entity, value and session,
+  // → { at: { id: { x, y } } for every entity, value, session and mark,
   //   faults: { before, after } untangle }
   function layout(picture, canvas, { force: spread = force } = {}) {
     const { rings: entities, links } = picture;
@@ -408,7 +456,203 @@ const GraphLayout = (() => {
     }
     const segs = links.map((l) => [at[l.source], at[l.target]]);
     Object.assign(at, placeSessions(sessions, at, discs, segs, box));
+    if (picture.marks) Object.assign(at, placeMarks(picture, at));
     return { at, faults: { before, after } };
+  }
+
+  // Whether the segment a to b crosses the box, by clipping it to the box's
+  // four sides in turn.
+  function segmentHitsBox(box, a, b) {
+    let t0 = 0, t1 = 1;
+    const dx = b.x - a.x, dy = b.y - a.y;
+    for (const [p, q] of [[-dx, a.x - box.x0], [dx, box.x1 - a.x],
+      [-dy, a.y - box.y0], [dy, box.y1 - a.y]]) {
+      if (p === 0) {
+        if (q < 0) return false;
+        continue;
+      }
+      const t = q / p;
+      if (p < 0) {
+        if (t > t1) return false;
+        t0 = Math.max(t0, t);
+      } else {
+        if (t < t0) return false;
+        t1 = Math.min(t1, t);
+      }
+    }
+    return true;
+  }
+
+  // Whether two boxes overlap, and whether a box and a disc do.
+  const boxesHit = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 &&
+    b.y0 < a.y1;
+  const discHitsBox = (box, d) => Math.hypot(
+    Math.max(box.x0, Math.min(d.x, box.x1)) - d.x,
+    Math.max(box.y0, Math.min(d.y, box.y1)) - d.y) < d.r;
+  // The angle from a to b, and how far apart two angles are, either way.
+  const angleTo = (a, b) => Math.atan2(b.y - a.y, b.x - a.x);
+  const angleOff = (a, b) => Math.abs(Math.atan2(Math.sin(a - b),
+    Math.cos(a - b)));
+
+  // The box of this width and height around a centre.
+  const boxAround = (c, w, h) => ({ x0: c.x - w / 2, x1: c.x + w / 2,
+    y0: c.y - h / 2, y1: c.y + h / 2 });
+
+  // Where each mark goes, once the nodes are placed. A dot sits at its
+  // node's centre. A badge goes where it covers the least, N's and H's
+  // first, then the other entities', then the values'. A value's goes
+  // outward along its spoke, fanning up to 60 degrees either way if that is
+  // taken. An entity's goes to the first of: a clear spot touching it in a
+  // gap between its spokes; over the grey link with the widest room on
+  // either side, as near as it covers nothing but thin spokes, past the
+  // arrowhead; inside the node, if no dot is there; else the spot in a gap
+  // covering least. Never beyond the entity's ring of values.
+  // picture: { rings, links, sessions, dated, sizes: { id: width },
+  //   marks: { badges: [{ id, of, w, h, strong }], dots: [{ id, of }] } },
+  // at: { id: { x, y } } of every entity, value and session
+  // → { id: { x, y } } of every mark
+  function placeMarks(picture, at) {
+    const { rings, links, sizes, marks } = picture;
+    const box = sessionBox(picture);
+    const out = Object.fromEntries(marks.dots.map((d) => [d.id,
+      { ...at[d.of] }]));
+    const dotted = new Set(marks.dots.map((d) => d.of));
+    const entityOf = {};
+    for (const e of rings) for (const v of e.values) entityOf[v] = e.id;
+    // How far out a node reaches, as what a badge must clear.
+    const radius = (id) => sizes[id] / 2 + NODE_CLEAR;
+
+    const discs = Object.keys(sizes).map((id) => ({ ...at[id],
+      r: radius(id) }));
+    const rects = picture.sessions.map((s) => boxAround(at[s.id], box.w,
+      box.h));
+    // Only the edges always drawn: the spokes and the links.
+    const segs = rings.flatMap((e) => e.values.map((v) => ({ spoke: true,
+      ends: [at[e.id], at[v]] }))).concat(links.map((l) => ({ link: l,
+      spoke: false, ends: [at[l.source], at[l.target]] })));
+    const placed = [];
+
+    // The badge's box at this angle from p, its near edge `dist` out, and
+    // what it covers there: skipping the link it lies on, and the spokes if
+    // they may run under it.
+    function spot(p, ang, dist, { w, h }, { skip = null, spokes = true } = {}) {
+      const ux = Math.cos(ang), uy = Math.sin(ang);
+      const reach = dist + Math.abs(ux) * w / 2 + Math.abs(uy) * h / 2;
+      const c = { x: p.x + ux * reach, y: p.y + uy * reach };
+      const rc = boxAround(c, w, h);
+      const hit = boxAround(c, w + 2 * STROKE_PAD, h + 2 * STROKE_PAD);
+      let cost = 0;
+      for (const d of discs) if (discHitsBox(hit, d)) cost += COVER_NODE;
+      for (const q of rects) if (boxesHit(hit, q)) cost += COVER_NODE;
+      for (const q of placed) if (boxesHit(hit, q)) cost += COVER_BADGE;
+      for (const g of segs) {
+        if (g.link === skip || (g.spoke && !spokes)) continue;
+        if (segmentHitsBox(hit, ...g.ends)) cost += COVER_LINE;
+      }
+      return { cost, c, rc, dist };
+    }
+
+    // A value's badge: outward from its entity, fanned, and stepped out
+    // only if every angle covers more than a thin line.
+    function valueSpot(id, size) {
+      const p = at[id];
+      const away = angleTo(at[entityOf[id]], p);
+      let best = null;
+      for (const extra of FAN_OUT) {
+        for (const turn of FAN_TURNS) {
+          const s = spot(p, away + turn * FAN_STEP,
+            radius(id) + BADGE_GAP + extra, size);
+          const score = s.cost + Math.abs(turn) * FAN_TURN_COST +
+            extra * FAN_OUT_COST;
+          if (!best || score < best.score) best = { ...s, score };
+        }
+        if (best.cost <= COVER_LINE) break;
+      }
+      return best;
+    }
+
+    // An entity's badge, by the rules above.
+    function entitySpot(id, size) {
+      const p = at[id];
+      const r = radius(id) + BADGE_GAP;
+      const ring = rings.find((e) => e.id === id).values;
+      // Each edge out of the entity, by its angle, in order round.
+      const edges = ring.map((v) => ({ ang: angleTo(p, at[v]), link: null }))
+        .concat(links.filter((l) => l.source === id || l.target === id)
+          .map((l) => ({ link: l,
+            ang: angleTo(p, at[l.source === id ? l.target : l.source]) })))
+        .sort((a, b) => a.ang - b.ang);
+      // The angles before and after the edge at index i, the way round.
+      const before = (i) => (i > 0 ? edges[i - 1].ang :
+        edges.at(-1).ang - 2 * Math.PI);
+      const after = (i) => (i + 1 < edges.length ? edges[i + 1].ang :
+        edges[0].ang + 2 * Math.PI);
+      // The farthest out the badge's near edge may be: inside the ring, or
+      // just past the arrowhead for an entity with no values.
+      const cap = ring.length ? Math.max(r + BADGE_TOUCH, ...ring.map((v) =>
+        Math.hypot(at[v].x - p.x, at[v].y - p.y) + radius(v) - RING_INSET)) :
+        r + ARROW_CLEAR;
+      const gaps = edges.length ? edges.map((e, i) => ({
+        mid: (e.ang + after(i)) / 2, width: after(i) - e.ang })) :
+        [{ mid: UPPER_RIGHT, width: 2 * Math.PI }];
+
+      // 1. A clear spot in a gap, touching the node; else the gap spot that
+      // covers least, kept for rule 3.
+      const rho = Math.hypot(size.w, size.h) / 2;
+      let clear = null, fallback = null;
+      for (const g of gaps) {
+        const fits = g.width >= Math.PI ? 0 : rho / Math.sin(g.width / 2) - rho;
+        const dists = new Set([r, Math.min(cap, Math.max(r, fits)),
+          (r + cap) / 2]);
+        for (const dist of dists) {
+          const s = spot(p, g.mid, dist, size);
+          const bias = (dist - r) * GAP_OUT_COST +
+            angleOff(g.mid, UPPER_RIGHT) * GAP_TURN_COST -
+            g.width * GAP_ROOM_GAIN;
+          if (s.cost === 0 && dist <= r + BADGE_TOUCH &&
+            (!clear || bias < clear.bias)) clear = { ...s, bias };
+          if (!fallback || s.cost + bias < fallback.score) {
+            fallback = { ...s, score: s.cost + bias };
+          }
+        }
+      }
+      if (clear) return clear;
+
+      // 2. Over a link: the one with the most room to its neighbouring
+      // edges, as near as it covers nothing.
+      let onLink = null;
+      edges.forEach((e, i) => {
+        if (!e.link) return;
+        const room = edges.length > 1 ?
+          Math.min(e.ang - before(i), after(i) - e.ang) : Math.PI;
+        const from = e.link.target === id ? r + ARROW_CLEAR : r;
+        for (let dist = from; dist <= Math.min(cap, from + LINK_REACH);
+          dist += LINK_STEP) {
+          const s = spot(p, e.ang, dist, size, { skip: e.link, spokes: false });
+          if (s.cost > 0) continue;
+          const roomier = !onLink || room > onLink.room + SAME_ANGLE;
+          const nearer = onLink && Math.abs(room - onLink.room) <= SAME_ANGLE &&
+            dist < onLink.dist;
+          if (roomier || nearer) onLink = { ...s, room };
+          break;
+        }
+      });
+      if (onLink) return onLink;
+
+      // 3. Inside the node, unless its dot is there.
+      if (dotted.has(id)) return fallback;
+      return { c: { ...p }, rc: boxAround(p, size.w, size.h) };
+    }
+
+    const isValue = (b) => (b.of in entityOf ? 1 : 0);
+    const order = [...marks.badges].sort((a, b) => b.strong - a.strong ||
+      isValue(a) - isValue(b));
+    for (const b of order) {
+      const s = isValue(b) ? valueSpot(b.of, b) : entitySpot(b.of, b);
+      placed.push(s.rc);
+      out[b.id] = s.c;
+    }
+    return out;
   }
 
   // The viewport that puts a model box in the middle of an area of the
@@ -428,7 +672,8 @@ const GraphLayout = (() => {
     // view; the two sizes for the tests.
     layout, sessionBox, fitInto, SESSION_BOX, DATED_BOX,
     // For the stage tests, whose geometry fill and untangle would disturb.
-    ringSlots, placeSessions, fillFrame, untangle,
+    ringSlots, placeSessions, fillFrame, untangle, placeMarks,
+    NODE_CLEAR, BADGE_GAP, BADGE_TOUCH, ARROW_CLEAR,
     LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST,
   };
 })();

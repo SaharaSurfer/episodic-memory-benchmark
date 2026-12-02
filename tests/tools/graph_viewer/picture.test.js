@@ -285,32 +285,80 @@ const nodeData = (of) => Object.fromEntries(of.elements
   .filter((e) => e.group === "nodes" && !e.classes.includes("session"))
   .map((e) => [e.data.id, plain(e.data)]));
 
-test("a challenge's node takes its first role's colour, ringed by a second", () => {
-  const { named, holder, path, lure, decoy } = GraphPicture.ROLE_COLORS;
-  const none = GraphPicture.NO_ROLE;
-  const data = nodeData(challenged);
-  const colours = Object.fromEntries(Object.entries(data).map(([id, d]) =>
-    [id, [d.roleColor, d.ring ?? null]]));
+// Each mark node of a picture, by id: its classes and data.
+const markNodes = (of) => Object.fromEntries(of.elements
+  .filter((e) => e.group === "nodes" && /^(bdg|dot):/.test(e.data.id))
+  .map((e) => [e.data.id, plain({ classes: e.classes, ...e.data })]));
 
-  assert.deepEqual(colours, {
-    a: [named, holder], b: [path, null], c: [lure, null],
-    a1: [none, null], a2: [decoy, null], ap1: [none, null], b1: [none, null],
-    c1: [none, null], c2: [none, null],
+// A picture's records, by id, copied into this realm.
+const byId = (rows) => Object.fromEntries(plain(rows).map((r) => [r.id, r]));
+// A picture's elements other than its marks.
+const unmarked = (of) => plain(of.elements
+  .filter((e) => !/^(bdg|dot):/.test(e.data.id)));
+
+test("the layout is handed every mark, each badge's size, and every " +
+  "node's width", () => {
+  const { entity, value, mentioned } = GraphPicture.NODE_SIZE;
+
+  // A badge is 11 tall, and wider only for a second letter.
+  assert.deepEqual(byId(challenged.marks.badges), byId([
+    { id: "bdg:a", of: "a", w: 16, h: 11, strong: true },
+    { id: "bdg:b", of: "b", w: 11, h: 11, strong: false },
+    { id: "bdg:c", of: "c", w: 11, h: 11, strong: false },
+    { id: "bdg:a2", of: "a2", w: 11, h: 11, strong: false }]));
+  assert.deepEqual(byId(challenged.marks.dots), byId([
+    { id: "dot:c", of: "c" }, { id: "dot:a2", of: "a2" },
+    { id: "dot:c1", of: "c1" }, { id: "dot:c2", of: "c2" }]));
+  assert.deepEqual(plain(challenged.sizes), { a: entity, b: entity,
+    c: entity, a1: value, a2: mentioned, ap1: value, b1: mentioned,
+    c1: mentioned, c2: value });
+});
+
+test("each badge is drawn as a node with its node's letters, solid for N " +
+  "or H", () => {
+  const letters = { a: "NH", b: "P", c: "L", a2: "D" };
+  const badges = Object.fromEntries(Object.entries(markNodes(challenged))
+    .filter(([id]) => id.startsWith("bdg:")));
+
+  // None on a node with no role, injected or not.
+  assert.deepEqual(badges, Object.fromEntries(plain(challenged.marks.badges)
+    .map((b) => [b.id, { classes: b.strong ? "badge strong" : "badge", ...b,
+      text: letters[b.of] }])));
+});
+
+test("every injected node is drawn a dot, sized to its node, and none " +
+  "smaller than 3 units", () => {
+  const dots = Object.values(markNodes(challenged))
+    .filter((m) => m.classes === "dot");
+  const sizes = Object.fromEntries(dots.map((m) =>
+    [m.of, Math.round(m.size * 100) / 100]));
+
+  // A third of an entity's 22; nearly half a value's 7, or 9 re-said.
+  assert.deepEqual(sizes, { c: 7.48, a2: 4.05, c1: 4.05, c2: 3.15 });
+  assert.ok(dots.every((m) => m.size >= 3));
+});
+
+test("a lookalike's badge says K", () => {
+  const lookalike = GraphPicture.of({ ...D, roles: { a: role(["named",
+    "holder"]), b: role(["lookalike"], "delta") } });
+
+  assert.deepEqual(plain(markNodes(lookalike)["bdg:b"]), { classes: "badge",
+    id: "bdg:b", of: "b", w: 11, h: 11, strong: false, text: "K" });
+  // The challenge above has none to count.
+  assert.equal(lookalike.roleCounts.lookalike, 1);
+});
+
+test("each challenge role has a letter of its own and a name for the key",
+  () => {
+    const letters = Object.values(GraphPicture.ROLE_LETTERS);
+
+    assert.deepEqual(Object.keys(GraphPicture.ROLE_LETTERS),
+      plain(GraphPicture.ROLES));
+    assert.deepEqual(Object.keys(GraphPicture.ROLE_NAMES),
+      plain(GraphPicture.ROLES));
+    assert.equal(new Set(letters).size, letters.length);
+    assert.ok(letters.every((l) => /^[A-Z]$/.test(l)));
   });
-  // The default colouring is still there for the switch to go back to.
-  assert.equal(data.c.color, GraphPicture.TYPE_COLORS[0]);
-  assert.equal(challenged.byRole, true);
-});
-
-test("each role has a colour of its own, and a name for the legend", () => {
-  const roles = Object.keys(GraphPicture.ROLE_COLORS);
-  const colours = Object.values(GraphPicture.ROLE_COLORS);
-
-  assert.deepEqual(roles,
-    ["named", "holder", "path", "lure", "lookalike", "decoy"]);
-  assert.equal(new Set([...colours, GraphPicture.NO_ROLE]).size, 7);
-  assert.deepEqual(Object.keys(GraphPicture.ROLE_NAMES), roles);
-});
 
 test("a challenge's roles are counted, a node once in each role it holds", () => {
   assert.deepEqual(plain(challenged.roleCounts), {
@@ -355,39 +403,23 @@ test("injected nodes are counted, and none on a backbone", () => {
   assert.equal(picture.injectedCount, 0);
 });
 
-test("a node's roles and origin are found by its id, and none on a backbone", () => {
+test("a node's roles and origin are found by its id; none for a base node " +
+  "with no role, nor on a backbone", () => {
   assert.deepEqual(plain(challenged.roleOf("a")),
     { roles: ["named", "holder"], injected: false });
   assert.deepEqual(plain(challenged.roleOf("a2")),
     { roles: ["decoy"], injected: true });
+  assert.deepEqual(plain(challenged.roleOf("c1")),
+    { roles: [], injected: true });
+  assert.equal(challenged.roleOf("a1"), null);
   assert.equal(picture.roleOf("a"), null);
 });
 
-test("injected nodes, and the edges of what was injected, are marked delta", () => {
-  const delta = challenged.elements
-    .filter((e) => e.classes.split(" ").includes("delta"))
-    .map((e) => e.data.id);
-
-  assert.deepEqual(sorted(delta), sorted([
-    "c", "c1", "c2", "a2",
-    // A value's edges go with the value, the chain arrow to it too.
-    "r:c1", "oc:c1", "sd:c1:3", "r:c2", "oc:c2", "ch:c2",
-    "r:a2", "oc:a2", "sd:a2:3", "ch:a2",
-    // A link with the entity whose INIT wrote it.
-    "l:c:knows",
-    // A session's edge to an entity it made, or re-said an injected value of.
-    "t:2:c", "t:3:c", "t:3:a",
-  ]));
-});
-
-test("a scenario with no roles gives no role colouring and no delta mark", () => {
-  const data = nodeData(picture);
-
-  assert.equal(picture.byRole, false);
-  assert.ok(Object.values(data).every((d) => !("roleColor" in d)));
-  assert.ok(picture.elements.every((e) => !e.classes.includes("delta")));
+test("a scenario with no roles has no badge and no dot", () => {
+  assert.deepEqual(markNodes(picture), {});
   assert.deepEqual(plain(GraphPicture.of({ ...D, roles: {} }).elements),
     plain(picture.elements));
+  assert.deepEqual(plain(picture.marks), { badges: [], dots: [] });
 });
 
 // The challenge row of an answerable cell at hops 0 that asks a's name at
@@ -527,7 +559,7 @@ const fork = (other) => ({ version: 2, versions: 2, latest: true,
   contested: other });
 const firstFork = (other) => ({ version: 1, versions: 1, latest: true,
   contested: other });
-const forked = GraphPicture.of({
+const FORKED = {
   sessions: [{ index: 1, tier_name: "short" },
     { index: 2, tier_name: "short" }],
   entity_types: [{ name: "card", relations: ["rate"] }],
@@ -545,7 +577,8 @@ const forked = GraphPicture.of({
     k: role([]), h1: role([]), h2: role([]), h3: role([]),
     d1: role(["decoy"], "delta"), d2: role(["decoy"], "delta"),
     d3: role(["decoy"], "delta"), k1: role([]), k2: role([]) },
-});
+};
+const forked = GraphPicture.of(FORKED);
 // The chain arrows into the entity's values.
 const arrowsInto = (entity) => edgesOf("chain", forked)
   .filter((e) => e.target.startsWith(entity));
@@ -556,13 +589,27 @@ test("a contested pair forks: an arrow from the version before to each " +
   assert.deepEqual(ends(arrowsInto("h")), [["h1", "h2"], ["h1", "h3"]]);
 });
 
-test("a decoy conflict forks the same way, its arrows injected with it",
-  () => {
-    const decoy = arrowsInto("d");
+test("a decoy conflict forks the same way", () => {
+  assert.deepEqual(ends(arrowsInto("d")), [["d1", "d2"], ["d1", "d3"]]);
+});
 
-    assert.deepEqual(ends(decoy), [["d1", "d2"], ["d1", "d3"]]);
-    assert.ok(decoy.every((e) => e.classes.split(" ").includes("delta")));
+test("a decoy entity and each of its values carry their own badge and dot",
+  () => {
+    const of = (marks) => sorted(marks.map((m) => m.of));
+    const decoy = ["d", "d1", "d2", "d3"];
+
+    assert.deepEqual(of(forked.marks.dots), decoy);
+    assert.deepEqual(of(forked.marks.badges), [...decoy, "h"]);
   });
+
+test("a challenge's roles change no node or edge of the picture, only add " +
+  "its marks", () => {
+  // Every node keeps its entity type's colour, and no edge says what was
+  // injected: its nodes do.
+  assert.deepEqual(unmarked(challenged), plain(picture.elements));
+  assert.deepEqual(unmarked(forked), plain(GraphPicture.of({ ...FORKED,
+    roles: {} }).elements));
+});
 
 test("a pair contested from its first write has no arrow at all", () => {
   assert.deepEqual(ends(arrowsInto("k")), []);

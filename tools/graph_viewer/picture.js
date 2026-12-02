@@ -8,19 +8,32 @@ const GraphPicture = (() => {
   // Five hues far apart, one per entity type in the pack's declared order,
   // so a type keeps its colour from one scenario to the next.
   const TYPE_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4"];
-  // A colour per role, in the order the export lists a node's roles. No six
-  // hues stay apart from each other for every reader, so the closest pair
-  // goes to named, which is one entity, and decoy; the tip names a node's
-  // roles too.
-  const ROLE_COLORS = { named: "#e34948", holder: "#eda100",
-    path: "#1baf7a", lure: "#2a78d6", lookalike: "#008300",
-    decoy: "#e87ba4" };
-  // The legend's name for each role: N and H are the letters a challenge's
-  // named entity and holder go by.
+  // The challenge roles, in the order the export lists a node's roles, and
+  // the legend's name for each: N and H are the letters a challenge's named
+  // entity and holder go by.
   const ROLE_NAMES = { named: "N · named", holder: "H · holder",
     path: "path", lure: "lure", lookalike: "lookalike", decoy: "decoy" };
-  // A node with no role recedes under the role colouring.
-  const NO_ROLE = "#c9c8c3";
+  const ROLES = Object.keys(ROLE_NAMES);
+  // Each challenge role's letter on its badge.
+  const ROLE_LETTERS = { named: "N", holder: "H", path: "P", lure: "L",
+    lookalike: "K", decoy: "D" };
+  // The roles whose badge is drawn solid: the two the answer starts from.
+  const STRONG_ROLES = new Set(["named", "holder"]);
+  // Each node's drawn width: an entity, a value, and a value a later session
+  // re-said, which is ringed twice and so a little larger.
+  const NODE_SIZE = { entity: 22, value: 7, mentioned: 9 };
+  // A badge's height, and how much wider it grows for each letter after the
+  // first, in the graph's units, so it scales with the nodes as they zoom.
+  const BADGE_HEIGHT = 11;
+  const BADGE_STEP = 5;
+  // The injected dot's width as a share of its node's. A value's share is
+  // the larger so its dot, the smallest, still comes to 3 units or more.
+  const DOT_SHARE = { entity: 0.34, value: 0.45 };
+  // A badge's width for this many letters.
+  const badgeWidth = (letters) => BADGE_HEIGHT + BADGE_STEP * (letters - 1);
+  // The element id of a node's badge and of its dot.
+  const badgeId = (id) => "bdg:" + id;
+  const dotId = (id) => "dot:" + id;
   // One hue, light to dark: a longer session is darker.
   const TIER_FILL = { short: "#f7f5ef", medium: "#dcd6c6", long: "#b3aa93" };
   // A tier the page doesn't know is drawn grey, on the canvas and the strip.
@@ -162,20 +175,7 @@ const GraphPicture = (() => {
     const blocks = blocksOf(D);
     // A backbone's export has no roles; a hand-built one may lack the key.
     const roles = D.roles || {};
-    const byRole = Object.keys(roles).length > 0;
     const isDelta = (id) => roles[id]?.origin === "delta";
-    // " delta" for an element of what challenge construction injected.
-    const deltaClass = (injected) => (injected ? " delta" : "");
-    // A node's colours under the role colouring: its first role's, and its
-    // second's as a ring; none at all for a backbone. A rare third, as a
-    // decoy-made lure's path end, shows only in the tip.
-    function roleData(id) {
-      if (!byRole) return {};
-      const [first, second] = roles[id]?.roles || [];
-      const data = { roleColor: ROLE_COLORS[first] || NO_ROLE };
-      if (second) data.ring = ROLE_COLORS[second];
-      return data;
-    }
     // The sessions the oracle scope keeps; none on a backbone.
     const oracle = new Set(D.challenge?.oracle_sessions || []);
     const dateOf = Object.fromEntries(D.sessions.map((s) =>
@@ -191,8 +191,7 @@ const GraphPicture = (() => {
     // On two lines, the date under the label, for the canvas's box and the
     // strip's, which stay narrow.
     const sessionLines = (index) => withDate(index, "\n");
-    const roleCounts = Object.fromEntries(Object.keys(ROLE_COLORS).map(
-      (r) => [r, 0]));
+    const roleCounts = Object.fromEntries(ROLES.map((r) => [r, 0]));
     for (const row of Object.values(roles)) {
       for (const r of row.roles) roleCounts[r] += 1;
     }
@@ -208,10 +207,15 @@ const GraphPicture = (() => {
     }
     for (const l of D.links) records[linkId(l)] = { kind: "link", row: l };
 
+    // Each entity's and value's drawn width, for the dots and the badges'
+    // placement.
+    const sizes = Object.fromEntries(D.entities.map((e) =>
+      [e.id, NODE_SIZE.entity]).concat(D.values.map((v) => [v.id,
+      v.said_in.length ? NODE_SIZE.mentioned : NODE_SIZE.value])));
+
     const els = D.entities.map((e) => ({ group: "nodes",
-      classes: "entity" + (e.terminal ? " terminal" : "") +
-        deltaClass(isDelta(e.id)),
-      data: { id: e.id, color: colorOf[e.id], ...roleData(e.id) } }));
+      classes: "entity" + (e.terminal ? " terminal" : ""),
+      data: { id: e.id, color: colorOf[e.id] } }));
     // Every version is its own node, in the export's order: by relation, then
     // along the update chain. Each hangs off its entity, off the session it
     // occurred in and off each session that mentioned it, and a dashed arrow
@@ -222,20 +226,17 @@ const GraphPicture = (() => {
     const ringOf = Object.fromEntries(rings.map((r) => [r.id, r]));
     for (const v of D.values) {
       const color = colorOf[v.entity];
-      // A value's edges are injected with it. A base value re-said by an
-      // injected record keeps a base edge: the export doesn't tell them apart.
-      const delta = deltaClass(isDelta(v.id));
       ringOf[v.entity].values.push(v.id);
       els.push({ group: "nodes",
         classes: "value" + (v.latest ? " latest" : "") +
-          (v.said_in.length ? " mentioned" : "") + delta,
-        data: { id: v.id, color, ...roleData(v.id) } });
-      els.push({ group: "edges", classes: "rel" + delta,
+          (v.said_in.length ? " mentioned" : ""),
+        data: { id: v.id, color } });
+      els.push({ group: "edges", classes: "rel",
         data: { id: relId(v.id), source: v.entity, target: v.id, color } });
-      els.push({ group: "edges", classes: "occ" + delta, data: {
+      els.push({ group: "edges", classes: "occ", data: {
         id: occId(v.id), source: sessionId(v.session), target: v.id } });
       for (const s of v.said_in) {
-        els.push({ group: "edges", classes: "said" + delta, data: {
+        els.push({ group: "edges", classes: "said", data: {
           id: saidId(v.id, s), source: v.id, target: sessionId(s) } });
       }
 
@@ -247,8 +248,7 @@ const GraphPicture = (() => {
         for (let i = 1; i < places.length; i++) {
           const before = places[i - 1].at(-1);
           for (const v of places[i]) {
-            els.push({ group: "edges",
-              classes: "chain" + deltaClass(isDelta(v.id)), data: {
+            els.push({ group: "edges", classes: "chain", data: {
                 id: chainId(v.id), source: before.id, target: v.id,
                 color: colorOf[v.entity] } });
           }
@@ -261,9 +261,7 @@ const GraphPicture = (() => {
     for (const l of D.links) {
       linksOut[l.source].push(l);
       linksIn[l.target].push(l);
-      // A link is written by its source's INIT, so it was injected with it.
-      els.push({ group: "edges", classes: "link" + deltaClass(
-        isDelta(l.source)), data: {
+      els.push({ group: "edges", classes: "link", data: {
         id: linkId(l), source: l.source, target: l.target } });
     }
 
@@ -277,24 +275,42 @@ const GraphPicture = (() => {
     const touches = Object.fromEntries(D.sessions.map((s) =>
       [s.index, touchesOf(blocks[s.index], entityOf)]));
     for (const s of D.sessions) {
-      const mentions = blocks[s.index].mentions;
       for (const t of touches[s.index]) {
-        // Injected if the entity was, or if what the session re-said of it
-        // was: an injected value is only ever re-said by an injected record.
-        const injected = isDelta(t.entity) || mentions.some((v) =>
-          entityOf[v] === t.entity && isDelta(v));
-        els.push({ group: "edges", classes: "touch " + t.how +
-          deltaClass(injected), data: {
+        els.push({ group: "edges", classes: "touch " + t.how, data: {
           id: touchId(s.index, t.entity), source: sessionId(s.index),
           target: t.entity } });
       }
     }
 
-    // Every element's edges, by the id of a node at either end.
-    const edgesAt = {};
-    for (const el of els) {
-      if (el.group === "nodes") edgesAt[el.data.id] = [];
+    // The marks of a challenge, each a node of its own that the page lays
+    // over its node: a letter badge on each node with a challenge role, a
+    // letter per role, and a dot at the centre of each node an injection
+    // made. Every injected node carries its own, a decoy entity and each of
+    // its values alike; an edge carries none, as its nodes say its origin.
+    const marks = { badges: [], dots: [] };
+    for (const [id, row] of Object.entries(roles)) {
+      if (row.roles.length) {
+        const text = row.roles.map((r) => ROLE_LETTERS[r]).join("");
+        const strong = row.roles.some((r) => STRONG_ROLES.has(r));
+        const badge = { id: badgeId(id), of: id, w: badgeWidth(text.length),
+          h: BADGE_HEIGHT, strong };
+        marks.badges.push(badge);
+        els.push({ group: "nodes", classes: "badge" + (strong ? " strong" : ""),
+          data: { ...badge, text } });
+      }
+      if (row.origin === "delta") {
+        const share = records[id].kind === "entity" ? DOT_SHARE.entity :
+          DOT_SHARE.value;
+        const dot = { id: dotId(id), of: id };
+        marks.dots.push(dot);
+        els.push({ group: "nodes", classes: "dot", data: { ...dot,
+          size: sizes[id] * share } });
+      }
     }
+
+    // Every element's edges, by the id of a node at either end.
+    const edgesAt = Object.fromEntries(Object.keys(records).map((id) =>
+      [id, []]));
     for (const el of els) {
       if (el.group !== "edges") continue;
       edgesAt[el.data.source].push(el.data);
@@ -383,9 +399,7 @@ const GraphPicture = (() => {
       elements: els,
       records,
       typeColor,
-      // Whether the export is a challenge's, so the page can colour by role,
-      // and how many nodes hold each role.
-      byRole,
+      // How many nodes hold each challenge role.
       roleCounts,
       // How many entities each type holds, and how many nodes construction
       // injected; none on a backbone.
@@ -402,8 +416,10 @@ const GraphPicture = (() => {
       isOracle: (index) => oracle.has(index),
       // What the challenge panel shows; null with no challenge.
       challenge: challengePanel(D.challenge, records),
-      // A node's roles and whether it was injected; null on a backbone.
-      roleOf: (id) => (roles[id] ?
+      // A node's roles and whether it was injected; null for a base node
+      // with no role, which most nodes of a challenge are, and on a
+      // backbone.
+      roleOf: (id) => (roles[id]?.roles.length || isDelta(id) ?
         { roles: roles[id].roles, injected: isDelta(id) } : null),
       chains,
       // Where a value stands in its chain, as the value panel says it: its
@@ -419,6 +435,11 @@ const GraphPicture = (() => {
       // which the ring keeps; the links; and the entities each session
       // reached and how.
       rings,
+      // For the layout too: each entity's and value's drawn width, and the
+      // marks it places, each badge with its size and whether it is N's or
+      // H's, which go first.
+      sizes,
+      marks,
       links: D.links.map((l) => ({ source: l.source, target: l.target })),
       sessions: D.sessions.map((s) => ({ id: sessionId(s.index),
         reach: reachOf(blocks[s.index], entityOf) })),
@@ -429,5 +450,6 @@ const GraphPicture = (() => {
 
   return { of, chainText, sessionId, sessionLabel, tierFill, schemaFault,
     parseExport, typeKey, roleKey,
-    SCHEMA, TYPE_COLORS, TIER_FILL, ROLE_COLORS, ROLE_NAMES, NO_ROLE };
+    SCHEMA, TYPE_COLORS, TIER_FILL, ROLES, ROLE_NAMES, ROLE_LETTERS,
+    STRONG_ROLES, NODE_SIZE, badgeWidth };
 })();
