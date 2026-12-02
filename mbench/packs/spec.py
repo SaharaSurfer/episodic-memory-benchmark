@@ -1,6 +1,6 @@
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from enum import Enum, auto
+from enum import Enum, StrEnum, auto
 from functools import cached_property
 from typing import Any
 
@@ -526,7 +526,7 @@ class LoadedIntent:
         return tuple(tail)
 
 
-class Direction(Enum):
+class Direction(StrEnum):
     """Which way a question's hop walks a link."""
 
     # From the type declaring the link to the type it points at.
@@ -561,7 +561,7 @@ class BindingType:
         if hop is None:
             return (self.named,)
 
-        return (self.named, hop.link, hop.direction.name.lower(), hop.holder)
+        return (self.named, hop.link, hop.direction.value, hop.holder)
 
 
 # A recipe and the binding type it is filled for.

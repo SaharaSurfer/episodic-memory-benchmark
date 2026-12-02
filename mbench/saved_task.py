@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import types
@@ -194,6 +195,8 @@ def _form(value: object, hint: Any = object) -> Json:
         return _form(value.value)
     if value is None or isinstance(value, bool | int | str):
         return value
+    if isinstance(value, datetime.date):
+        return value.isoformat()
     # A class with a tag is a value class, or a conflict, which has no
     # written form yet.
     if hasattr(type(value), "tag"):
@@ -292,12 +295,12 @@ class _Reader:
         if origin is Mapping:
             return self._mapping(form, hint, at)
         if isinstance(hint, type) and issubclass(hint, Enum):
-            try:
-                return hint(form)
-            except ValueError:
-                raise self._error(
-                    at, f"is no {hint.__name__}: {form!r}"
-                ) from None
+            member = _member(hint, form)
+            if member is None:
+                raise self._error(at, f"is no {hint.__name__}: {form!r}")
+            return member
+        if hint is datetime.date:
+            return self._date(form, at)
         if hint is bool or hint is int or hint is str:
             # A bool is an int to Python, never to a field of either.
             if type(form) is not hint:
@@ -307,6 +310,21 @@ class _Reader:
             return self._dataclass(form, hint, at)
 
         raise TypeError(f"no written form for {hint!r} at {at}")
+
+    def _date(self, form: Json, at: str) -> datetime.date:
+        """The date an ISO string gives."""
+
+        if isinstance(form, str):
+            try:
+                date = datetime.date.fromisoformat(form)
+            except ValueError:
+                pass
+            else:
+                # As written, never another ISO spelling such as 20220501.
+                if date.isoformat() == form:
+                    return date
+
+        raise self._error(at, f"needs an ISO date: {form!r}")
 
     def _dataclass(self, form: Json, cls: type, at: str) -> object:
         """The dataclass the object gives, field by declared field."""
@@ -396,7 +414,9 @@ def _fits(form: Json, hint: Any) -> bool:
         return isinstance(form, dict if get_args(hint)[0] is NodeId else list)
     if hint is ValueClass or is_dataclass(hint):
         return isinstance(form, dict)
-    if isinstance(hint, type) and issubclass(hint, Enum | str):
+    if isinstance(hint, type) and issubclass(hint, Enum):
+        return _member(hint, form) is not None
+    if hint is datetime.date or hint is str:
         return isinstance(form, str)
     if hint is int:
         return type(form) is int
@@ -404,6 +424,16 @@ def _fits(form: Json, hint: Any) -> bool:
         return type(form) is bool
 
     return False
+
+
+def _member[E: Enum](enum: type[E], form: Json) -> E | None:
+    """The member the form is the value of; None if it is of none."""
+
+    for member in enum:
+        if member.value == form:
+            return member
+
+    return None
 
 
 def _joined(at: str, name: str) -> str:

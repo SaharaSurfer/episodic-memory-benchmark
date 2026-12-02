@@ -1,25 +1,36 @@
+import datetime
 import json
-from dataclasses import replace
+from collections.abc import Sequence
+from dataclasses import fields, replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
 from mbench.challenge.construction import (
     Challenge,
     NoCandidateLeft,
+    Provenance,
     construct_challenge,
 )
+from mbench.challenge.cue import CueForm
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, Cell
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.finance.values import LastFour, MonetaryAmount
-from mbench.packs.spec import LoadedPack
-from mbench.saved_task import read_task, value_form, value_of, write_task
+from mbench.packs.spec import Direction, LoadedPack
+from mbench.saved_task import (
+    SavedTask,
+    SavedTaskError,
+    read_task,
+    value_form,
+    value_of,
+    write_task,
+)
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import task_on, task_parameters
 from mbench.task_builder import Task, UnfilledTask, build_task
@@ -244,3 +255,180 @@ class _StandIn:
         """Keep the payload."""
 
         self.payload = payload
+
+
+# A dated cell of four versions asked through a hop, with two lures: its
+# tasks fill the path, the lookalikes and the versions.
+DATED_HOP_LURES = Cell(
+    num_sessions=8,
+    spec=ChallengeSpec(
+        versions=4,
+        mode=Mode.DATED,
+        lures=2,
+        status=Status.ANSWERABLE,
+        hops=1,
+    ),
+)
+# The plainest dated cell, whose task of index 31 is the batch's first
+# with a coarse cue: the finance pack's months rarely hold one session.
+DATED = replace(SIMPLEST, spec=replace(SIMPLEST.spec, mode=Mode.DATED))
+
+# A task of each cue form the finance pack gives, by its cell and index.
+#
+# Every field of the target spec and the key is filled in one of them, or in
+# a conflicting or an absent task:
+# - event_own (DATED_HOP_LURES, 6): the selector's path, the cue's own
+#   event, the lookalikes with their recipes and ends, the appearances,
+#   the lure values, the other versions, the other holders of either
+#   origin, the hop filter covariate, the named entity, hops.
+# - event_other (DATED_HOP_LURES, 3): a cue event's entity, relation and
+#   status value.
+# - exact (DATED_HOP_LURES, 2): the cue fallbacks.
+# - coarse (DATED, 31): the coarse form.
+# - a conflicting task: a gold set; an absent task: the absence.
+CUE_FORMS = {
+    CueForm.EVENT_OWN: (DATED_HOP_LURES, 6),
+    CueForm.EVENT_OTHER: (DATED_HOP_LURES, 3),
+    CueForm.EXACT: (DATED_HOP_LURES, 2),
+    CueForm.COARSE: (DATED, 31),
+}
+# The key's fields that only an absent task fills.
+FILLED_BY_ABSENT_TASKS = {"absence"}
+
+
+@pytest.fixture(scope="module")
+def dated(benchmark: Benchmark) -> dict[CueForm, Task]:
+    """A task of each cue form, built once for the module."""
+
+    return {
+        form: _built(
+            build_task(
+                benchmark,
+                task_parameters(BATCH_SEED, cell, index),
+                RegenerationLog(),
+            )
+        )
+        for form, (cell, index) in CUE_FORMS.items()
+    }
+
+
+def _written(dated: dict[CueForm, Task], form: CueForm, batch: Path) -> Path:
+    """The file the task of the cue form is written to in the batch."""
+
+    _, index = CUE_FORMS[form]
+
+    return write_task(batch, BATCH_SEED, index, dated[form])
+
+
+def _read(benchmark: Benchmark, form: CueForm, batch: Path) -> SavedTask:
+    """The task of the cue form, as read back from the batch."""
+
+    return read_task(benchmark, batch, *CUE_FORMS[form])
+
+
+@pytest.mark.parametrize("form", CueForm)
+def test_a_dated_task_reads_back_equal_with_each_cue_form(
+    benchmark: Benchmark,
+    dated: dict[CueForm, Task],
+    form: CueForm,
+    tmp_path: Path,
+) -> None:
+    challenge = dated[form].challenge
+    _written(dated, form, tmp_path)
+
+    saved = _read(benchmark, form, tmp_path)
+
+    assert challenge.target_spec.cue is not None
+    assert challenge.target_spec.cue.form is form
+    assert saved.target_spec == challenge.target_spec
+    assert saved.evaluation_key == challenge.evaluation_key
+    assert saved.target_spec.cue is not None
+    assert type(saved.target_spec.cue.date) is datetime.date
+
+
+def test_a_cues_date_is_written_iso(
+    dated: dict[CueForm, Task], tmp_path: Path
+) -> None:
+    path = _written(dated, CueForm.COARSE, tmp_path)
+
+    cue = json.loads(path.read_text())["target_spec"]["cue"]
+
+    assert cue == {"form": "coarse", "date": "2022-05-01", "event": None}
+
+
+def test_every_field_is_filled_by_a_dated_task_or_another_status(
+    dated: dict[CueForm, Task],
+) -> None:
+    def filled(value: object) -> bool:
+        """Whether the field holds something to write."""
+
+        return value is not None and value != () and value != {}
+
+    def unfilled(objects: Sequence[object]) -> set[str]:
+        """The fields no one of the objects fills."""
+
+        return {
+            field.name
+            for field in fields(cast(Any, objects[0]))
+            if not any(filled(getattr(each, field.name)) for each in objects)
+        }
+
+    specs = [task.challenge.target_spec for task in dated.values()]
+    keys = [task.challenge.evaluation_key for task in dated.values()]
+    cues = [spec.cue for spec in specs if spec.cue]
+    events = [cue.event for cue in cues if cue.event]
+    holders = [each for key in keys for each in key.other_holders]
+    kinds: dict[str, Sequence[object]] = {
+        "target spec": specs,
+        "selector": [spec.selector for spec in specs],
+        "hop": [hop for spec in specs for hop in spec.selector.path],
+        "cue": cues,
+        "cue event": events,
+        "cue fallback": [each for key in keys for each in key.cue_fallbacks],
+        "lookalike": [each for key in keys for each in key.lookalikes],
+        "other holder": holders,
+        "version": [
+            *(each for key in keys for each in key.other_versions),
+            *(each for holder in holders for each in holder.versions),
+        ],
+        "covariates": [key.covariates for key in keys],
+    }
+
+    assert {kind: unfilled(objects) for kind, objects in kinds.items()} == {
+        kind: set() for kind in kinds
+    }
+    assert unfilled(keys) == FILLED_BY_ABSENT_TASKS
+    # Every origin a holder or a version can have.
+    assert {holder.origin for holder in holders} == set(Provenance)
+
+
+def test_a_backward_hop_reads_back_backward(
+    benchmark: Benchmark, dated: dict[CueForm, Task], tmp_path: Path
+) -> None:
+    # The finance pack's hops walk their links forward, so the backward
+    # direction is written into the file by hand.
+    path = _written(dated, CueForm.EVENT_OWN, tmp_path)
+    document = json.loads(path.read_text())
+    hop = document["target_spec"]["selector"]["path"][0]
+    assert hop["direction"] == "forward"
+    hop["direction"] = "backward"
+    path.write_text(json.dumps(document))
+
+    saved = _read(benchmark, CueForm.EVENT_OWN, tmp_path)
+
+    assert saved.target_spec.selector.path[0].direction is Direction.BACKWARD
+
+
+def test_a_date_in_another_iso_spelling_is_refused(
+    benchmark: Benchmark, dated: dict[CueForm, Task], tmp_path: Path
+) -> None:
+    path = _written(dated, CueForm.EVENT_OWN, tmp_path)
+    document = json.loads(path.read_text())
+    assert document["target_spec"]["cue"]["date"] == "2024-11-03"
+    document["target_spec"]["cue"]["date"] = "20241103"
+    path.write_text(json.dumps(document))
+
+    with pytest.raises(
+        SavedTaskError, match=r"task\.json: target_spec\.cue\.date"
+    ):
+        _read(benchmark, CueForm.EVENT_OWN, tmp_path)
