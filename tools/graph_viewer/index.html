@@ -801,24 +801,25 @@ const goldMark = mark(`<path d="M2 9H20" stroke="${INK}"
 
 // The key to every mark on the canvas, then how to work it: the oracle
 // session's mark only while the oracle scope keeps one, the challenge
-// roles' badges and the injected dot only with a challenge, and the answer
-// trail only with gold, which absent has none of. A mention never
-// lights a superseded value, so the mentioned mark is drawn filled, as most
-// of them are.
+// roles' badges and, among the nodes, the injected dot only with a
+// challenge, and among the edges the answer trail only with gold, which
+// absent has none of. A mention never lights a superseded value, so the
+// mentioned mark is drawn filled, as most of them are.
 function keyHtml() {
   const oracle = picture?.hasOracle ? `<dt>${mark(`<rect x="3" y="3"
     width="24" height="12" rx="${SESSION_CORNER_SHARE * 12}"
     fill="${TIER_FILL.medium}" stroke="${ORACLE}" stroke-width="2"/>`)}</dt>
     <dd>Oracle session</dd>` : "";
-  const challenge = picture && picture.challenge !== null ? `<h4>Challenge
-    roles</h4><dl>${ROLES.map((r) => `<dt>${badge(r)}</dt>` +
-      `<dd>${esc(ROLE_NAMES[r])}</dd>`).join("")}
-      <dt>${mark(`<circle cx="15" cy="9" r="7" fill="${INK2}" stroke="none"/>
-        <circle cx="15" cy="9" r="2.6" fill="${INK}" stroke="${SURFACE}"
-        stroke-width="1"/>`)}</dt><dd>Injected by construction</dd>
-      ${picture.challenge.gold.length ? `<dt>${goldMark}</dt>` +
-        "<dd>Gold, and the route to it from N</dd>" : ""}
-    </dl>` : "";
+  const hasChallenge = Boolean(picture && picture.challenge !== null);
+  const challenge = hasChallenge ? `<h4>Challenge roles</h4><dl>${
+    ROLES.map((r) => `<dt>${badge(r)}</dt>` +
+      `<dd>${esc(ROLE_NAMES[r])}</dd>`).join("")}</dl>` : "";
+  const injected = hasChallenge ? `<dt>${mark(`<circle cx="15" cy="9" r="7"
+    fill="${INK2}" stroke="none"/><circle cx="15" cy="9" r="2.6"
+    fill="${INK}" stroke="${SURFACE}" stroke-width="1"/>`)}</dt>
+    <dd>Injected by construction</dd>` : "";
+  const gold = hasChallenge && picture.challenge.gold.length ?
+    `<dt>${goldMark}</dt><dd>Gold, and the route to it from N</dd>` : "";
   const arrow = (fill) =>
     `<path d="M28 9l-6-3v6z" fill="${fill}" stroke="none"/>`;
 
@@ -837,6 +838,7 @@ function keyHtml() {
         rx="${SESSION_CORNER_SHARE * 12}" fill="${TIER_FILL.medium}"
         stroke-width="1"/>`)}</dt><dd>Session</dd>
       ${oracle}
+      ${injected}
     </dl>
     <h4>Edges</h4><dl>
       <dt>${mark('<path d="M2 9H28" stroke-width="1"/>')}</dt>
@@ -849,6 +851,7 @@ function keyHtml() {
         ' stroke-dasharray="3 2"/>')}</dt><dd>Fork: a contested pair</dd>
       <dt>${mark('<path d="M2 9H28" stroke-dasharray="1.5 3"/>')}</dt>
       <dd>Session to what it said again</dd>
+      ${gold}
     </dl>
     <h4>Controls</h4><div class="controls">
       <b>Hover</b><span>what a node is, its session edges</span>
