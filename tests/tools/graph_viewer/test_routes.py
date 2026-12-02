@@ -2,6 +2,7 @@ import ast
 import json
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from http import HTTPStatus
@@ -23,12 +24,19 @@ from mbench.packs.spec import LoadedPack
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import TaskParameters, seeded_task
-from mbench.task_builder import Task, UnfilledTask, build_task
-from tools.graph_viewer import challenge, routes
+from mbench.task_builder import (
+    ScenarioGeneration,
+    Task,
+    UnfilledTask,
+    build_task,
+    generate_backbone,
+)
+from tools.graph_viewer import challenge, routes, scenario, timing
 from tools.graph_viewer.challenge import challenge_export
 from tools.graph_viewer.export import SCHEMA, ScenarioFacts
-from tools.graph_viewer.routes import VENDORED, ExportCache, Viewer
+from tools.graph_viewer.routes import VENDORED, ExportCache, Kept, Viewer
 from tools.graph_viewer.scenario import ScenarioExport, scenario_export
+from tools.graph_viewer.timing import Stopwatch
 
 VIEWER_DIR = Path(__file__).resolve().parents[3] / "tools" / "graph_viewer"
 PAGE = (VIEWER_DIR / "index.html").read_text()
@@ -41,6 +49,47 @@ def viewer() -> Viewer:
     """The viewer over the committed config and its pack."""
 
     return Viewer(load_benchmark(COMMITTED_CONFIG))
+
+
+def _untimed(response: routes.Response) -> routes.Response:
+    """The response without its headers, which a kept answer marks cached."""
+
+    return replace(response, headers=())
+
+
+class Clock:
+    """A clock for the stopwatch that moves only when the test moves it."""
+
+    def __init__(self) -> None:
+        """Start at 0 seconds."""
+
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        """The time in seconds."""
+
+        return self.now
+
+    def taking[**P, R](
+        self, seconds: float, work: Callable[P, R]
+    ) -> Callable[P, R]:
+        """The work, each run of it taking the seconds on this clock."""
+
+        def run(*args: P.args, **kwargs: P.kwargs) -> R:
+            self.now += seconds
+            return work(*args, **kwargs)
+
+        return run
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    """The stopwatch's clock, standing still unless a test moves it."""
+
+    clock = Clock()
+    monkeypatch.setattr(timing, "perf_counter", clock)
+
+    return clock
 
 
 def test_the_page_reads_the_schema_the_server_writes() -> None:
@@ -58,10 +107,11 @@ def test_the_root_gives_the_page(viewer: Viewer) -> None:
     assert response.body == PAGE.encode()
 
 
-def test_the_page_loads_the_library_then_the_picture_then_the_layout() -> None:
+def test_the_page_loads_the_library_then_its_own_scripts() -> None:
     assert PAGE_SCRIPTS == [
         *(f"/vendor/{name}" for name in VENDORED),
         "/picture.js",
+        "/status.js",
         "/layout.js",
     ]
 
@@ -102,7 +152,7 @@ def test_a_named_seed_and_level_give_that_scenarios_export(
     # read; it is the cheapest to generate of the others.
     assert len(levels) > 1, "the config needs a level beside the default"
     key = ScenarioKey(seed=7, num_sessions=levels[1])
-    expected = scenario_export(viewer.benchmark, key).export
+    expected = scenario_export(viewer.benchmark, key, Stopwatch()).export
 
     response = viewer.respond(
         f"/export?seed={key.seed}&num_sessions={key.num_sessions}"
@@ -140,16 +190,21 @@ def test_leading_zeros_name_the_same_seed_and_level(viewer: Viewer) -> None:
     assert exported["meta"]["num_sessions"] == 8
 
 
-def test_a_scenario_asked_for_again_is_not_generated_again(
-    viewer: Viewer, monkeypatch: pytest.MonkeyPatch
+def test_a_scenario_asked_for_again_is_not_generated_again_but_keeps_its_time(
+    viewer: Viewer, monkeypatch: pytest.MonkeyPatch, clock: Clock
 ) -> None:
     generated: list[ScenarioKey] = []
 
-    def counted(benchmark: Benchmark, key: ScenarioKey) -> ScenarioExport:
+    def counted(
+        benchmark: Benchmark, key: ScenarioKey, stopwatch: Stopwatch
+    ) -> ScenarioExport:
         generated.append(key)
-        return scenario_export(benchmark, key)
+        return scenario_export(benchmark, key, stopwatch)
 
     monkeypatch.setattr(routes, "scenario_export", counted)
+    monkeypatch.setattr(
+        scenario, "generate_backbone", clock.taking(0.2, generate_backbone)
+    )
     # Its own viewer, which has kept nothing yet.
     fresh = Viewer(viewer.benchmark)
 
@@ -160,23 +215,29 @@ def test_a_scenario_asked_for_again_is_not_generated_again(
 
     smallest = min(viewer.benchmark.config.grid.num_sessions)
     assert generated == [ScenarioKey(11, smallest), ScenarioKey(12, smallest)]
-    assert again == first
+    assert first.headers == (("Server-Timing", "backbone;dur=200.0"),)
+    # The time it took when it was made, though answering took none.
+    assert again.headers == (
+        ("Server-Timing", 'backbone;dur=200.0;desc="cached"'),
+    )
+    assert _untimed(again) == _untimed(first)
     assert other.body != first.body
 
 
 def test_a_full_cache_drops_the_export_asked_for_longest_ago() -> None:
     cache = ExportCache[ScenarioKey](capacity=2)
     one, two, three = (ScenarioKey(seed, 8) for seed in (1, 2, 3))
-    cache.put(one, b"one")
-    cache.put(two, b"two")
+    kept = {key: Kept(str(key).encode(), {}) for key in (one, two, three)}
+    cache.put(one, kept[one])
+    cache.put(two, kept[two])
     # Asked for since `two` was, so `two` is now the oldest.
-    assert cache.get(one) == b"one"
+    assert cache.get(one) == kept[one]
 
-    cache.put(three, b"three")
+    cache.put(three, kept[three])
 
     assert cache.get(two) is None
-    assert cache.get(one) == b"one"
-    assert cache.get(three) == b"three"
+    assert cache.get(one) == kept[one]
+    assert cache.get(three) == kept[three]
 
 
 @pytest.mark.parametrize("seed", ["-1", "two", "1.5", "", " 3", "+3", "1_000"])
@@ -360,12 +421,13 @@ def test_the_same_levels_and_seed_give_the_same_task(viewer: Viewer) -> None:
     other = Viewer(viewer.benchmark).respond(_challenge_target(5, cell))
 
     assert first.status == HTTPStatus.OK
-    assert again == first
+    # Each was built, so only their times may differ.
+    assert _untimed(again) == _untimed(first)
     assert other.body != first.body
 
 
-def test_a_task_asked_for_again_is_not_built_again(
-    viewer: Viewer, monkeypatch: pytest.MonkeyPatch
+def test_a_task_asked_for_again_is_not_built_again_but_keeps_its_times(
+    viewer: Viewer, monkeypatch: pytest.MonkeyPatch, clock: Clock
 ) -> None:
     built: list[TaskParameters] = []
 
@@ -373,11 +435,23 @@ def test_a_task_asked_for_again_is_not_built_again(
         benchmark: Benchmark,
         parameters: TaskParameters,
         regeneration_log: RegenerationLog[TaskParameters],
+        generation: ScenarioGeneration,
     ) -> Task | UnfilledTask:
         built.append(parameters)
-        return build_task(benchmark, parameters, regeneration_log)
+        return build_task(
+            benchmark,
+            parameters,
+            regeneration_log,
+            generation,
+            construction=clock.taking(0.1, construct_challenge),
+        )
 
     monkeypatch.setattr(challenge, "build_task", counted)
+    # Unequal times, so a figure for both together, or the two swapped,
+    # shows.
+    monkeypatch.setattr(
+        challenge, "generate_backbone", clock.taking(0.5, generate_backbone)
+    )
     fresh = Viewer(viewer.benchmark)
     cell = _smallest(viewer, EASY)
 
@@ -385,7 +459,18 @@ def test_a_task_asked_for_again_is_not_built_again(
     again = fresh.respond(_challenge_target(1, cell))
 
     assert built == [seeded_task(cell, 1)]
-    assert again == first
+    # The cell takes the first backbone, so one of each ran.
+    assert first.headers == (
+        ("Server-Timing", "backbone;dur=500.0, challenge;dur=100.0"),
+    )
+    assert again.headers == (
+        (
+            "Server-Timing",
+            'backbone;dur=500.0;desc="cached", '
+            'challenge;dur=100.0;desc="cached"',
+        ),
+    )
+    assert _untimed(again) == _untimed(first)
 
 
 def _no_candidate(

@@ -1,13 +1,17 @@
 import subprocess
 import sys
-from http.server import BaseHTTPRequestHandler
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
+from urllib.request import urlopen
 
 import pytest
 
 from mbench.startup import BenchmarkLoadError
 from tests.benchmark_config import FINANCE_LINE
 from tools.graph_viewer import __main__ as command
+from tools.graph_viewer.routes import Response
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -95,6 +99,31 @@ def test_a_benchmark_that_fails_to_load_ends_with_its_whole_message(
     assert bound == []
     assert captured.out == ""
     assert captured.err == "error: what went wrong\n- a detail\n"
+
+
+def test_the_server_sends_a_responses_own_headers() -> None:
+    answer = Response(
+        HTTPStatus.OK,
+        "text/plain",
+        b"ok",
+        (("Server-Timing", "backbone;dur=1.5"),),
+    )
+    # Port 0 takes any free port.
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0), command._handler(lambda _target: answer)
+    )
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        port = server.server_address[1]
+        with urlopen(f"http://127.0.0.1:{port}/") as sent:
+            headers, body = sent.headers, sent.read()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert body == b"ok"
+    assert headers["Content-Type"] == "text/plain"
+    assert headers["Server-Timing"] == "backbone;dur=1.5"
 
 
 def test_it_runs_as_a_module_without_a_traceback(tmp_path: Path) -> None:

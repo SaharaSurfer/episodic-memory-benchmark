@@ -1,6 +1,6 @@
 import sys
 from argparse import ArgumentParser, ArgumentTypeError
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -9,7 +9,7 @@ from mbench.startup import (
     BenchmarkLoadError,
     start_benchmark,
 )
-from tools.graph_viewer.routes import Viewer
+from tools.graph_viewer.routes import Response, Viewer
 
 # The loopback address only, so starting the viewer exposes nothing.
 LOOPBACK = "127.0.0.1"
@@ -29,7 +29,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BenchmarkLoadError as error:
         return _fail(str(error))
 
-    server = ThreadingHTTPServer((LOOPBACK, port), _handler(Viewer(benchmark)))
+    server = ThreadingHTTPServer(
+        (LOOPBACK, port), _handler(Viewer(benchmark).respond)
+    )
 
     print(f"Graph viewer at http://{LOOPBACK}:{port}/ (Ctrl-C stops it)")
     try:
@@ -42,20 +44,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def _handler(viewer: Viewer) -> type[BaseHTTPRequestHandler]:
-    """A request handler that answers every GET from the viewer's routes."""
+def _handler(
+    respond: Callable[[str], Response],
+) -> type[BaseHTTPRequestHandler]:
+    """A request handler that answers every GET by `respond`'s response."""
 
     class Handler(BaseHTTPRequestHandler):
-        """Writes the viewer's response to the request out as HTTP."""
+        """Writes the response to the request out as HTTP."""
 
         def do_GET(self) -> None:
             """Answer the request."""
 
-            response = viewer.respond(self.path)
+            response = respond(self.path)
 
             self.send_response(response.status)
             self.send_header("Content-Type", response.content_type)
             self.send_header("Content-Length", str(len(response.body)))
+            for name, value in response.headers:
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(response.body)
 

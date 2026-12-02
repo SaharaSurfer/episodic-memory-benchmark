@@ -17,6 +17,7 @@
     --panel: 380px;
     /* The oracle session set's mark, on the strip and the canvas. */
     --oracle: #6b4fd8;
+    --error: #b3261e;
   }
   * { box-sizing: border-box; }
   body {
@@ -50,13 +51,25 @@
   #seed, #task-seed { font-variant-numeric: tabular-nums; }
   #seed { width: calc(20ch + 24px); }
   #task-seed { width: calc(10ch + 24px); }
-  #state { color: var(--ink2); }
-  #state.failed { color: #b3261e; }
   body.busy #cy { opacity: .45; }
   body.busy { cursor: progress; }
-  #cy { grid-column: 1; grid-row: 3; position: relative; min-height: 0; }
-  /* Its own row, so a status line that changes length never moves it and
-     so never resizes the canvas under a layout. */
+  #stage { grid-column: 1; grid-row: 3; position: relative; min-height: 0;
+    overflow: hidden; }
+  #cy { position: absolute; inset: 0; }
+  /* Bottom left, clear of where the browser shows a link's address; the
+     same 6 px corners as the buttons. */
+  #status { position: absolute; left: 12px; bottom: 38px; z-index: 10;
+    background: rgba(255, 255, 255, .92); border: 1px solid var(--rule);
+    border-radius: 6px; padding: 3px 9px; font-size: 11.5px;
+    color: var(--ink2); font-variant-numeric: tabular-nums;
+    max-width: calc(100% - 24px); white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; }
+  #status:empty { display: none; }
+  #status .phase { color: var(--ink); font-weight: 600; }
+  #status.error { color: var(--error); font-weight: 600;
+    border-color: #e8c4c1; background: #fdf3f2; }
+  /* Its own row, so controls that change length never move it and so never
+     resize the canvas under a layout. */
   #legend { flex-basis: 100%; display: flex; gap: 8px 24px;
     flex-wrap: wrap; align-items: center; }
   #types { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -175,7 +188,6 @@
     <button type="button" id="new-task"
       title="draw a fresh task seed">New challenge</button>
   </form>
-  <span id="state" role="status"></span>
   <span class="actions">
     <label id="role-switch" title="colour nodes by their role in the challenge">
       <input type="checkbox" id="by-role" disabled> Colour by role</label>
@@ -187,7 +199,10 @@
   </div>
 </header>
 <div id="sessions"></div>
-<div id="cy"></div>
+<div id="stage">
+  <div id="cy"></div>
+  <div id="status" role="status"></div>
+</div>
 <aside>
   <section id="challenge" hidden></section>
   <div id="panel"></div>
@@ -199,6 +214,7 @@
 <script src="/vendor/cose-base.js"></script>
 <script src="/vendor/cytoscape-fcose.js"></script>
 <script src="/picture.js"></script>
+<script src="/status.js"></script>
 <script src="/layout.js"></script>
 <script>
 "use strict";
@@ -823,11 +839,14 @@ function layout() {
 // Put the whole graph in view.
 const fit = () => cy.fit(cy.elements(":visible"), 30);
 
-// How long the drawing took and how much untangle undid, for checking the
-// layout by eye.
+// What the drawn export cost: the server's times for it, then how long the
+// drawing took and how much untangle undid, for checking the layout by eye.
+let timing = null;
+
+// Note the drawing's time and faults, keeping the server's, and show them.
 function reportDrawn(ms, faults) {
-  enter("drawn", `Drawn in ${ms} ms · untangle ` +
-    `${faults.before} → ${faults.after} faults`);
+  timing = { ...timing, drawn: ms, faults };
+  enter("drawn");
 }
 
 // The routes the page asks: a scenario alone, or a task of a cell.
@@ -848,7 +867,7 @@ function scenarioQuery(seed, level) {
 const seedField = document.getElementById("seed");
 const levelMenu = document.getElementById("level");
 const taskSeedField = document.getElementById("task-seed");
-const stateLine = document.getElementById("state");
+const statusBar = document.getElementById("status");
 // The menu of each axis, by its name; filled once /grid answers.
 const axisMenus = Object.fromEntries(AXES.map((axis) => {
   const menu = document.createElement("select");
@@ -876,7 +895,7 @@ function taskQuery(taskSeed, level, levelOf) {
 }
 
 // The number of the latest request. Only the latest request may draw or
-// write the state line: after each await, a request whose number is no
+// write the status bar: after each await, a request whose number is no
 // longer this one returns, so an older answer arriving late is dropped.
 let latest = 0;
 // The export on screen: its route and meta, which the controls return to
@@ -889,14 +908,24 @@ let phase = "none";
 // Whether a request in this phase is out: its answer is yet to be drawn.
 const isOut = (p) => p === "generating" || p === "laying out";
 
-// Move the request to this phase and say so on the state line. The only
-// writer of phase, of the body's busy class and of the state line's failed
-// class; those two classes are for the stylesheet, and nothing reads them.
+// Move the request to this phase and say so on the status bar: a request
+// out says its step, a refusal its message, each alone; once drawn, the
+// bar gives what the export cost. The only writer of phase, of the body's
+// busy class and of the bar's error class; those two classes are for the
+// stylesheet, and nothing reads them.
 function enter(next, text) {
   phase = next;
   document.body.classList.toggle("busy", isOut(next));
-  stateLine.classList.toggle("failed", next === "refused");
-  stateLine.textContent = text;
+  statusBar.classList.toggle("error", next === "refused");
+  if (isOut(next)) {
+    const step = document.createElement("span");
+    step.className = "phase";
+    step.textContent = text;
+    statusBar.replaceChildren(step);
+  } else {
+    statusBar.textContent =
+      next === "drawn" ? StatusLine.timingLine(timing) : text;
+  }
 }
 
 // Ask the server for a scenario or a task and draw it in place. While it is
@@ -904,12 +933,14 @@ function enter(next, text) {
 // server's message and keeps the picture.
 async function request(route, query) {
   const ticket = ++latest;
-  enter("generating", route === CHALLENGE ? "Building…" : "Generating…");
+  enter("generating", route === CHALLENGE ?
+    "building challenge…" : "generating backbone…");
 
-  let D;
+  let D, server;
   try {
     const r = await fetch(route + "?" + query);
     if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
+    server = StatusLine.serverTiming(r.headers.get("Server-Timing"));
     D = GraphPicture.parseExport(await r.text());
     const fault = GraphPicture.schemaFault(D);
     if (fault) throw new Error(fault);
@@ -922,12 +953,13 @@ async function request(route, query) {
   if (ticket !== latest) return;
 
   // Let the browser paint before the layout holds the thread.
-  enter("laying out", "Laying out…");
+  enter("laying out", "laying out…");
   await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
   if (ticket !== latest) return;
   const t0 = performance.now();
   const faults = build(D);
-  const ms = Math.round(performance.now() - t0);
+  const ms = performance.now() - t0;
+  timing = { server };
   const { meta } = D;
   // A scenario's address is the one the server read, its defaults filled;
   // a task's is the one asked, which names every axis it was built for.
@@ -1011,9 +1043,7 @@ document.getElementById("relayout").addEventListener("click", () => {
   const faults = layout();
   // A refusal's message stays until the next request: it says why the
   // picture is the old one.
-  if (phase === "drawn") {
-    reportDrawn(Math.round(performance.now() - t0), faults);
-  }
+  if (phase === "drawn") reportDrawn(performance.now() - t0, faults);
 });
 
 // Open the task or the scenario the address names; what it leaves out, the

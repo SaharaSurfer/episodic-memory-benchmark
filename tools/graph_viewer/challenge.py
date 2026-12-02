@@ -21,7 +21,7 @@ from mbench.core.regeneration_log import RegenerationLog
 from mbench.packs.spec import Direction, LoadedPack
 from mbench.startup import Benchmark
 from mbench.task import TaskParameters
-from mbench.task_builder import UnfilledTask, build_task
+from mbench.task_builder import UnfilledTask, build_task, generate_backbone
 from tools.graph_viewer.export import (
     AbsenceRow,
     CellRow,
@@ -33,18 +33,28 @@ from tools.graph_viewer.export import (
     say_as_of,
     viewer_export,
 )
+from tools.graph_viewer.timing import Step, Stopwatch
 
 # A role's place in a node's list, so a node's roles keep one order.
 ROLE_ORDER = tuple(Role)
 
 
 def task_export(
-    benchmark: Benchmark, parameters: TaskParameters
+    benchmark: Benchmark, parameters: TaskParameters, stopwatch: Stopwatch
 ) -> Export | UnfilledTask:
     """The export of the task the parameters decide, or the task unfilled."""
 
-    # Nothing here reads the redraws, so their log is dropped.
-    task = build_task(benchmark, parameters, RegenerationLog())
+    # The viewer reaches challenge construction only through the task
+    # builder, so its time is the build's less the backbones' within it.
+    with stopwatch.step(Step.CHALLENGE, excluding=Step.BACKBONE):
+        task = build_task(
+            benchmark,
+            parameters,
+            # Nothing here reads the redraws, so their log is dropped.
+            RegenerationLog(),
+            stopwatch.timed(Step.BACKBONE, generate_backbone),
+        )
+
     if isinstance(task, UnfilledTask):
         return task
 

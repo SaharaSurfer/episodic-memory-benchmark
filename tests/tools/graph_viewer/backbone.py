@@ -6,6 +6,7 @@ from mbench.scenario.key import ScenarioKey
 from mbench.startup import COMMITTED_CONFIG, load_benchmark
 from tools.graph_viewer.export import Export
 from tools.graph_viewer.scenario import scenario_export
+from tools.graph_viewer.timing import Stopwatch
 
 SEED = 0
 
@@ -25,6 +26,6 @@ def generate_backbone() -> Exported:
     benchmark = load_benchmark(COMMITTED_CONFIG)
     key = ScenarioKey(SEED, min(benchmark.config.grid.num_sessions))
 
-    scenario = scenario_export(benchmark, key)
+    scenario = scenario_export(benchmark, key, Stopwatch())
 
     return Exported(scenario.log, benchmark.pack, scenario.export)

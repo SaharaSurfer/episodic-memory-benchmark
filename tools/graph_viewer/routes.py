@@ -1,7 +1,7 @@
 import json
 import re
 from collections import OrderedDict
-from collections.abc import Hashable
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
@@ -16,6 +16,7 @@ from mbench.task import TaskParameters, seeded_task
 from mbench.task_builder import UnfilledTask
 from tools.graph_viewer.challenge import task_export, unfilled_text
 from tools.graph_viewer.scenario import scenario_export
+from tools.graph_viewer.timing import Step, Stopwatch, server_timing
 
 HERE = Path(__file__).resolve().parent
 VENDOR = HERE / "vendor"
@@ -37,6 +38,7 @@ VENDORED = (
 FILES = {
     "/": (HERE / "index.html", HTML),
     "/picture.js": (HERE / "picture.js", SCRIPT),
+    "/status.js": (HERE / "status.js", SCRIPT),
     "/layout.js": (HERE / "layout.js", SCRIPT),
     **{f"/vendor/{name}": (VENDOR / name, SCRIPT) for name in VENDORED},
 }
@@ -63,6 +65,23 @@ class Response:
     status: HTTPStatus
     content_type: str
     body: bytes
+    # Each header beyond the content's type and length, as name and value.
+    headers: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class Kept:
+    """An export body and the milliseconds each step of making it took."""
+
+    body: bytes
+    spent: Mapping[Step, float]
+
+    def response(self, cached: bool) -> Response:
+        """The body as JSON, with its times; marked cached if it was kept."""
+
+        timing = ("Server-Timing", server_timing(self.spent, cached))
+
+        return Response(HTTPStatus.OK, JSON, self.body, (timing,))
 
 
 class ExportCache[K: Hashable]:
@@ -72,28 +91,28 @@ class ExportCache[K: Hashable]:
         """Start with none kept, to hold at most `capacity`."""
 
         self._capacity = capacity
-        self._bodies: OrderedDict[K, bytes] = OrderedDict()
+        self._kept: OrderedDict[K, Kept] = OrderedDict()
         # The server answers each request on a thread of its own.
         self._lock = Lock()
 
-    def get(self, key: K) -> bytes | None:
-        """The key's body if kept, now the last one to be dropped."""
+    def get(self, key: K) -> Kept | None:
+        """The key's body and times if kept, now the last to be dropped."""
 
         with self._lock:
-            body = self._bodies.get(key)
-            if body is not None:
-                self._bodies.move_to_end(key)
+            kept = self._kept.get(key)
+            if kept is not None:
+                self._kept.move_to_end(key)
 
-            return body
+            return kept
 
-    def put(self, key: K, body: bytes) -> None:
-        """Keep the key's body, dropping the one asked for longest ago."""
+    def put(self, key: K, kept: Kept) -> None:
+        """Keep the key's body and times, dropping the longest unasked."""
 
         with self._lock:
-            self._bodies[key] = body
-            self._bodies.move_to_end(key)
-            while len(self._bodies) > self._capacity:
-                self._bodies.popitem(last=False)
+            self._kept[key] = kept
+            self._kept.move_to_end(key)
+            while len(self._kept) > self._capacity:
+                self._kept.popitem(last=False)
 
 
 @dataclass(frozen=True)
@@ -148,15 +167,18 @@ class Viewer:
             _seed(query, "seed"),
             _level(query, "num_sessions", levels, min(levels)),
         )
-        body = self._exports.get(key)
-        if body is None:
-            # Outside the lock, so one slow scenario holds up no other; two
-            # requests for the same new key each generate it, to equal bodies.
-            export = scenario_export(self.benchmark, key).export
-            body = json.dumps(export).encode()
-            self._exports.put(key, body)
+        kept = self._exports.get(key)
+        if kept is not None:
+            return kept.response(cached=True)
 
-        return Response(HTTPStatus.OK, JSON, body)
+        # Outside the lock, so one slow scenario holds up no other; two
+        # requests for the same new key each generate it, to equal bodies.
+        stopwatch = Stopwatch()
+        export = scenario_export(self.benchmark, key, stopwatch).export
+        made = Kept(json.dumps(export).encode(), stopwatch.spent)
+        self._exports.put(key, made)
+
+        return made.response(cached=False)
 
     def _challenge(self, query: dict[str, list[str]]) -> Response:
         """The viewer export of the task the query's cell and seed decide."""
@@ -178,19 +200,20 @@ class Viewer:
         )
         parameters = seeded_task(Cell(num_sessions, spec), task_seed)
 
-        body = self._tasks.get(parameters)
-        if body is None:
-            export = task_export(self.benchmark, parameters)
-            if isinstance(export, UnfilledTask):
-                # Not kept: the config may not change under the server, but
-                # an unfilled task is rare and its message is cheap to redo.
-                return _text(
-                    HTTPStatus.UNPROCESSABLE_ENTITY, unfilled_text(export)
-                )
-            body = json.dumps(export).encode()
-            self._tasks.put(parameters, body)
+        kept = self._tasks.get(parameters)
+        if kept is not None:
+            return kept.response(cached=True)
 
-        return Response(HTTPStatus.OK, JSON, body)
+        stopwatch = Stopwatch()
+        export = task_export(self.benchmark, parameters, stopwatch)
+        if isinstance(export, UnfilledTask):
+            # Not kept: the config may not change under the server, but an
+            # unfilled task is rare and its message is cheap to redo.
+            return _text(HTTPStatus.UNPROCESSABLE_ENTITY, unfilled_text(export))
+        made = Kept(json.dumps(export).encode(), stopwatch.spent)
+        self._tasks.put(parameters, made)
+
+        return made.response(cached=False)
 
     def _grid(self) -> Response:
         """Every axis's levels from the config, so a page can offer them."""
