@@ -112,6 +112,7 @@ def test_the_page_loads_the_library_then_its_own_scripts() -> None:
         *(f"/vendor/{name}" for name in VENDORED),
         "/picture.js",
         "/status.js",
+        "/chips.js",
         "/layout.js",
     ]
 

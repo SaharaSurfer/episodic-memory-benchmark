@@ -1,23 +1,11 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const test = require("node:test");
-const vm = require("node:vm");
-
-const VIEWER = path.join(__dirname, "../../../tools/graph_viewer");
+const { loadScript } = require("./load.js");
 
 // The status script alone, as the page loads it: it needs no library.
-function loadStatus() {
-  const page = vm.createContext({});
-  // A top-level const stays out of the context's globals, so hand it over.
-  vm.runInContext(fs.readFileSync(path.join(VIEWER, "status.js"), "utf8") +
-    "\nglobalThis.StatusLine = StatusLine;", page);
-  return page.StatusLine;
-}
-
-const StatusLine = loadStatus();
+const { StatusLine } = loadScript("status.js", "StatusLine");
 
 // Headers in the format the server writes, which test_routes.py pins.
 const FRESH = "backbone;dur=1204.6, challenge;dur=340.2";

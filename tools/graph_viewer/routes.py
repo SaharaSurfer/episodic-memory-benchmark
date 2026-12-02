@@ -39,6 +39,7 @@ FILES = {
     "/": (HERE / "index.html", HTML),
     "/picture.js": (HERE / "picture.js", SCRIPT),
     "/status.js": (HERE / "status.js", SCRIPT),
+    "/chips.js": (HERE / "chips.js", SCRIPT),
     "/layout.js": (HERE / "layout.js", SCRIPT),
     **{f"/vendor/{name}": (VENDOR / name, SCRIPT) for name in VENDORED},
 }

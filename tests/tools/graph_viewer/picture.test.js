@@ -1,23 +1,11 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const test = require("node:test");
-const vm = require("node:vm");
-
-const VIEWER = path.join(__dirname, "../../../tools/graph_viewer");
+const { loadScript } = require("./load.js");
 
 // The picture script alone, as the page loads it: it needs no library.
-function loadPicture() {
-  const page = vm.createContext({});
-  // A top-level const stays out of the context's globals, so hand it over.
-  vm.runInContext(fs.readFileSync(path.join(VIEWER, "picture.js"), "utf8") +
-    "\nglobalThis.GraphPicture = GraphPicture;", page);
-  return page.GraphPicture;
-}
-
-const GraphPicture = loadPicture();
+const { GraphPicture } = loadScript("picture.js", "GraphPicture");
 
 // Three sessions. Session 1 creates a and the terminal b, a's name and
 // phone, b's number and a link from a to b. Session 2 creates c and its

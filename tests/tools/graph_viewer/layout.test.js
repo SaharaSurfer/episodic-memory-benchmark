@@ -1,12 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
-
-const VIEWER = path.join(__dirname, "../../../tools/graph_viewer");
+const { runScript } = require("./load.js");
 
 // The page's scripts, run in the order the page loads them. The library's
 // animation loop needs timers even with animation off.
@@ -16,15 +13,11 @@ function loadScripts() {
   page.window = page;
   for (const file of ["vendor/cytoscape.min.js", "vendor/layout-base.js",
     "vendor/cose-base.js", "vendor/cytoscape-fcose.js"]) {
-    vm.runInContext(fs.readFileSync(path.join(VIEWER, file), "utf8"), page);
+    runScript(page, file);
   }
   vm.runInContext("cytoscape.use(cytoscapeFcose);", page);
-  // A top-level const stays out of the context's globals, so hand it over.
-  for (const [file, name] of [["picture.js", "GraphPicture"],
-    ["layout.js", "GraphLayout"]]) {
-    vm.runInContext(fs.readFileSync(path.join(VIEWER, file), "utf8") +
-      `\nglobalThis.${name} = ${name};`, page);
-  }
+  runScript(page, "picture.js", "GraphPicture");
+  runScript(page, "layout.js", "GraphLayout");
   return page;
 }
 
