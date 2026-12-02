@@ -39,6 +39,9 @@ class Retry:
     stage: Stage
     level: Level
     # Each stage owns its reasons, so the core takes any enumeration's member.
+    # Two enumerations may share a value, and members of two StrEnums with
+    # one value are equal, so a reason is only ever kept with its type: one
+    # kept by value alone would count as, or read back as, the other.
     reason: Enum
     outcome: Outcome
     # True when the retry changes what the dataset contains (a new target or

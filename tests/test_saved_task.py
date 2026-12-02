@@ -13,7 +13,9 @@ import pytest
 
 from mbench.challenge.construction import (
     Challenge,
+    DecoyFailure,
     NoCandidateLeft,
+    PlacementRefusal,
     Provenance,
     construct_challenge,
 )
@@ -22,7 +24,14 @@ from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, Cell
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
-from mbench.core.regeneration_log import RegenerationLog
+from mbench.core.regeneration_log import (
+    Level,
+    Outcome,
+    RegenerationLog,
+    RegenerationRecord,
+    Retry,
+    Stage,
+)
 from mbench.core.values.contested import Contested
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
@@ -34,11 +43,13 @@ from mbench.saved_task import (
     ListedTask,
     SavedTask,
     SavedTaskError,
+    TaskPlace,
     UnfilledSavedTask,
     contested_form,
     contested_of,
     json_form,
     list_batch,
+    read_regeneration_log,
     read_task,
     value_form,
     value_of,
@@ -47,7 +58,14 @@ from mbench.saved_task import (
 )
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import task_on, task_parameters
-from mbench.task_builder import Task, UnfilledTask, build_batch, build_task
+from mbench.task_builder import (
+    ChallengeConstruction,
+    RedrawReason,
+    Task,
+    UnfilledTask,
+    build_batch,
+    build_task,
+)
 from tests.testpack import values as testpack
 from tests.testpack.pack import LOADED_PACK as TEST_PACK
 from tests.valuegate.pack import LOADED_PACK as VALUE_GATE_PACK
@@ -107,7 +125,7 @@ def _filled(saved: SavedTask | UnfilledSavedTask) -> SavedTask:
 def test_a_task_is_saved_under_its_cells_levels_and_its_index(
     task: Task, tmp_path: Path
 ) -> None:
-    write_task(tmp_path, BATCH_SEED, 1, task)
+    write_task(tmp_path, BATCH_SEED, 1, task, ())
 
     assert (
         tmp_path / "tasks" / "8-1-latest-0-answerable-0" / "1" / "task.json"
@@ -117,7 +135,7 @@ def test_a_task_is_saved_under_its_cells_levels_and_its_index(
 def test_a_saved_task_holds_its_metadata_target_spec_and_key(
     task: Task, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
     saved = json.loads(path.read_text())
 
     assert list(saved) == ["metadata", "target_spec", "evaluation_key"]
@@ -142,7 +160,7 @@ def test_a_saved_task_holds_its_metadata_target_spec_and_key(
 def test_a_saved_task_reads_back_equal(
     benchmark: Benchmark, task: Task, tmp_path: Path
 ) -> None:
-    write_task(tmp_path, BATCH_SEED, 1, task)
+    write_task(tmp_path, BATCH_SEED, 1, task, ())
 
     saved = _filled(read_task(benchmark, tmp_path, SIMPLEST, 1))
 
@@ -155,7 +173,7 @@ def test_a_saved_task_reads_back_equal(
 def test_a_mapping_keyed_by_other_than_id_is_written_as_pairs(
     task: Task, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
     anchor = json.loads(path.read_text())["target_spec"]["selector"]["anchor"]
 
     assert anchor["values"] == [
@@ -195,7 +213,7 @@ def test_a_saved_task_rebuilds_in_one_draw_on_the_seed_it_ended_on(
             construction=refusing_the_first,
         )
     )
-    write_task(tmp_path, BATCH_SEED, 0, redrawn)
+    write_task(tmp_path, BATCH_SEED, 0, redrawn, ())
 
     metadata = read_task(benchmark, tmp_path, SIMPLEST, 0).metadata
     assert metadata.ended_on_scenario_seed is not None
@@ -236,7 +254,7 @@ def test_a_value_is_read_through_the_loaded_packs_class_of_its_tag(
     benchmark: Benchmark, task: Task, tmp_path: Path
 ) -> None:
     assert isinstance(task.challenge.evaluation_key.gold, MonetaryAmount)
-    write_task(tmp_path, BATCH_SEED, 1, task)
+    write_task(tmp_path, BATCH_SEED, 1, task, ())
     # A pack whose class of the gold's tag is another than the one written.
     classes = {**benchmark.pack.value_classes, "monetary_amount": _StandIn}
     pack = cast(LoadedPack, SimpleNamespace(value_classes=classes))
@@ -251,8 +269,10 @@ def test_a_value_is_read_through_the_loaded_packs_class_of_its_tag(
 def test_a_task_written_twice_gives_the_same_bytes(
     task: Task, tmp_path: Path
 ) -> None:
-    first = write_task(tmp_path / "first", BATCH_SEED, 1, task).read_bytes()
-    second = write_task(tmp_path / "second", BATCH_SEED, 1, task).read_bytes()
+    first = write_task(tmp_path / "first", BATCH_SEED, 1, task, ()).read_bytes()
+    second = write_task(
+        tmp_path / "second", BATCH_SEED, 1, task, ()
+    ).read_bytes()
 
     assert first == second
     assert first.endswith(b"}\n")
@@ -272,7 +292,7 @@ def test_a_writer_failing_part_way_leaves_no_task_file(
     monkeypatch.setattr(Path, "write_text", half_then_fail)
 
     with pytest.raises(OSError, match="disk full"):
-        write_task(tmp_path, BATCH_SEED, 1, task)
+        write_task(tmp_path, BATCH_SEED, 1, task, ())
 
     assert list(tmp_path.rglob("task.json")) == []
 
@@ -350,7 +370,7 @@ def _written(dated: dict[CueForm, Task], form: CueForm, batch: Path) -> Path:
 
     _, index = CUE_FORMS[form]
 
-    return write_task(batch, BATCH_SEED, index, dated[form])
+    return write_task(batch, BATCH_SEED, index, dated[form], ())
 
 
 def _read(benchmark: Benchmark, form: CueForm, batch: Path) -> SavedTask:
@@ -521,7 +541,7 @@ def test_a_conflicting_tasks_gold_is_written_in_order_and_read_as_a_set(
     benchmark: Benchmark, conflicting: Task, tmp_path: Path
 ) -> None:
     key = conflicting.challenge.evaluation_key
-    path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], conflicting)
+    path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], conflicting, ())
 
     gold = json.loads(path.read_text())["evaluation_key"]["gold"]
     saved = _filled(read_task(benchmark, tmp_path, *CONFLICTING))
@@ -554,7 +574,7 @@ def test_a_set_of_values_is_ordered_by_class_tag_then_payload(
             evaluation_key=replace(challenge.evaluation_key, gold=gold),
         ),
     )
-    path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], mixed)
+    path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], mixed, ())
 
     written = json.loads(path.read_text())["evaluation_key"]["gold"]
     saved = _filled(read_task(benchmark, tmp_path, *CONFLICTING))
@@ -570,7 +590,7 @@ def test_a_set_of_values_is_ordered_by_class_tag_then_payload(
 def test_a_set_holding_one_value_twice_is_refused(
     benchmark: Benchmark, conflicting: Task, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], conflicting)
+    path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], conflicting, ())
     document = json.loads(path.read_text())
     gold = document["evaluation_key"]["gold"]
     gold[1] = gold[0]
@@ -586,7 +606,7 @@ def test_an_absent_task_reads_back_equal(
     benchmark: Benchmark, absent: Task, tmp_path: Path
 ) -> None:
     challenge = absent.challenge
-    path = write_task(tmp_path, BATCH_SEED, ABSENT[1], absent)
+    path = write_task(tmp_path, BATCH_SEED, ABSENT[1], absent, ())
 
     key = json.loads(path.read_text())["evaluation_key"]
     saved = _filled(read_task(benchmark, tmp_path, *ABSENT))
@@ -632,7 +652,7 @@ def test_an_absent_tasks_target_spec_has_an_answerable_ones_shape(
     )
     assert absent.challenge.target_spec.cue is not None
     assert absent.challenge.target_spec.cue.form is form
-    absent_path = write_task(tmp_path, BATCH_SEED, ABSENT[1], absent)
+    absent_path = write_task(tmp_path, BATCH_SEED, ABSENT[1], absent, ())
     answerable_path = _written(dated, form, tmp_path)
 
     absent_spec = json.loads(absent_path.read_text())["target_spec"]
@@ -794,7 +814,7 @@ def _refused(benchmark: Benchmark, batch: Path, *names: str) -> None:
 def test_a_file_that_is_not_json_is_refused_by_name(
     benchmark: Benchmark, task: Task, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
     path.write_text(path.read_text()[:-20])
 
     _refused(benchmark, tmp_path, f"{path}: not JSON")
@@ -803,7 +823,7 @@ def test_a_file_that_is_not_json_is_refused_by_name(
 def test_a_file_that_is_not_text_is_refused_by_name(
     benchmark: Benchmark, task: Task, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
     path.write_bytes(b"\xff\xfe{}")
 
     _refused(benchmark, tmp_path, f"{path}: not JSON")
@@ -837,7 +857,7 @@ def test_a_missing_field_is_refused_by_file_and_field(
     benchmark: Benchmark, task: Task, tmp_path: Path, at: str
 ) -> None:
     sits, held = OBJECTS[at]
-    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
     _rewritten(path, lambda document: sits(document).pop(held))
 
     _refused(benchmark, tmp_path, f"{path}: {at}{held} is missing")
@@ -848,7 +868,7 @@ def test_an_unknown_field_is_refused_by_file_and_field(
     benchmark: Benchmark, task: Task, tmp_path: Path, at: str
 ) -> None:
     sits, _ = OBJECTS[at]
-    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
     _rewritten(path, lambda document: sits(document).update(colour="blue"))
 
     _refused(benchmark, tmp_path, f"{path}: {at}colour is not a field")
@@ -859,7 +879,7 @@ def test_a_task_holding_only_one_of_spec_and_key_is_refused(
     benchmark: Benchmark, task: Task, tmp_path: Path, dropped: str
 ) -> None:
     # Only both absent marks an unfilled task.
-    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
     _rewritten(path, lambda document: document.pop(dropped))
 
     _refused(benchmark, tmp_path, f"{path}: {dropped} is missing")
@@ -868,7 +888,7 @@ def test_a_task_holding_only_one_of_spec_and_key_is_refused(
 def test_a_file_whose_top_level_is_no_object_is_refused_by_name(
     benchmark: Benchmark, task: Task, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
     path.write_text("[]")
 
     _refused(benchmark, tmp_path, f"{path}: needs an object, not []")
@@ -877,7 +897,7 @@ def test_a_file_whose_top_level_is_no_object_is_refused_by_name(
 def test_a_value_of_an_unknown_class_tag_is_refused_by_the_tag(
     benchmark: Benchmark, task: Task, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
     _rewritten(
         path,
         lambda document: document["evaluation_key"]["gold"].update(
@@ -910,7 +930,7 @@ def test_a_value_of_an_unknown_class_tag_is_refused_by_the_tag(
 def test_a_payload_its_class_finds_invalid_is_refused(
     benchmark: Benchmark, task: Task, tmp_path: Path, payload: str
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
     _rewritten(
         path,
         lambda document: document["evaluation_key"]["gold"].update(
@@ -973,7 +993,7 @@ def unfilled(benchmark: Benchmark) -> UnfilledTask:
 def test_an_unfilled_task_is_saved_with_its_metadata_only(
     unfilled: UnfilledTask, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, unfilled)
+    path = write_task(tmp_path, BATCH_SEED, 1, unfilled, ())
 
     assert list(json.loads(path.read_text())) == ["metadata"]
 
@@ -981,7 +1001,7 @@ def test_an_unfilled_task_is_saved_with_its_metadata_only(
 def test_an_unfilled_task_ended_on_no_seed_and_drew_the_cap(
     unfilled: UnfilledTask, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, unfilled)
+    path = write_task(tmp_path, BATCH_SEED, 1, unfilled, ())
     metadata = json.loads(path.read_text())["metadata"]
 
     # The committed config's cap is 5 draws.
@@ -1004,7 +1024,7 @@ def test_an_unfilled_task_ended_on_no_seed_and_drew_the_cap(
 def test_an_unfilled_task_reads_back_unfilled(
     benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
 ) -> None:
-    write_task(tmp_path, BATCH_SEED, 1, unfilled)
+    write_task(tmp_path, BATCH_SEED, 1, unfilled, ())
 
     saved = read_task(benchmark, tmp_path, SIMPLEST, 1)
 
@@ -1017,7 +1037,7 @@ def test_an_unfilled_task_reads_back_unfilled(
 def test_a_filled_task_ended_on_no_seed_is_refused(
     benchmark: Benchmark, task: Task, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
     _rewritten(
         path,
         lambda document: document["metadata"].update(
@@ -1035,7 +1055,7 @@ def test_a_filled_task_ended_on_no_seed_is_refused(
 def test_an_unfilled_task_ended_on_a_seed_is_refused(
     benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, unfilled)
+    path = write_task(tmp_path, BATCH_SEED, 1, unfilled, ())
     _rewritten(
         path,
         lambda document: document["metadata"].update(ended_on_scenario_seed=3),
@@ -1339,7 +1359,8 @@ def test_an_empty_or_missing_directory_takes_a_batch(
             b'      "mode": "latest",\n      "lures": 0,\n'
             b'      "status": "answerable",\n      "hops": 0\n    }\n'
             b'  ],\n  "tasks_per_cell": 0\n}\n'
-        )
+        ),
+        "reports/regeneration_log.jsonl": b"",
     }
 
 
@@ -1356,6 +1377,7 @@ def test_a_batch_written_twice_gives_the_same_bytes(
         "reports/8-1-latest-0-answerable-0/1.json",
         "reports/8-2-latest-0-answerable-0/0.json",
         "reports/8-2-latest-0-answerable-0/1.json",
+        "reports/regeneration_log.jsonl",
         "tasks/8-1-latest-0-answerable-0/0/task.json",
         "tasks/8-1-latest-0-answerable-0/1/task.json",
         "tasks/8-2-latest-0-answerable-0/0/task.json",
@@ -1384,7 +1406,7 @@ def test_every_task_filled_or_not_has_a_report_per_backbone_draw(
 
     for (cell, index), count in draws.items():
         report = _report(batch, cell, index)
-        assert list(report) == ["draws"]
+        assert list(report) == ["draws", "regeneration"]
         assert len(report["draws"]) == count
         for draw in report["draws"]:
             assert list(draw) == ["generation", "construction"]
@@ -1532,7 +1554,7 @@ def test_a_writer_failing_after_the_report_leaves_no_task_file(
     monkeypatch.setattr(Path, "write_text", failing_on_the_task)
 
     with pytest.raises(OSError, match="disk full"):
-        write_task(tmp_path, BATCH_SEED, 1, task)
+        write_task(tmp_path, BATCH_SEED, 1, task, ())
 
     assert sorted(
         str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*.json")
@@ -1557,3 +1579,283 @@ def test_a_batch_without_its_reports_still_reads_back_and_lists(
     for task in listing.tasks:
         saved = read_task(benchmark, copy, task.cell, task.index)
         assert saved == read_task(benchmark, batch, task.cell, task.index)
+
+
+def _reason_forms(
+    records: Sequence[RegenerationRecord[Any]],
+) -> list[tuple[str, str, str, str, str, bool]]:
+    """Each record's stage, level, reason by enumeration, and outcome."""
+
+    return [
+        (
+            record.stage.value,
+            record.level.value,
+            type(record.reason).__name__,
+            record.reason.value,
+            record.outcome.value,
+            record.changes_content,
+        )
+        for record in records
+    ]
+
+
+def test_a_tasks_report_holds_its_regeneration_records_in_the_order_logged(
+    benchmark: Benchmark, batch: Path
+) -> None:
+    logged = RegenerationLog[Any]()
+    build_task(
+        benchmark,
+        task_parameters(BATCH_SEED, REFUSED, 0),
+        logged,
+        construction=_refusing_one_cell,
+    )
+
+    written = _report(batch, "8-2-latest-0-answerable-0", 0)["regeneration"]
+
+    assert [
+        (
+            entry["stage"],
+            entry["level"],
+            entry["reason"]["enumeration"],
+            entry["reason"]["value"],
+            entry["outcome"],
+            entry["changes_content"],
+        )
+        for entry in written
+    ] == _reason_forms(logged.records)
+    # The cap's last draw, after that draw's construction retries.
+    assert written[-1] == {
+        "cell": {
+            "num_sessions": 8,
+            "versions": 2,
+            "mode": "latest",
+            "lures": 0,
+            "status": "answerable",
+            "hops": 0,
+        },
+        "index": 0,
+        "stage": "task_builder",
+        "level": "backbone",
+        "reason": {
+            "enumeration": "RedrawReason",
+            "value": "no_candidate_left",
+        },
+        "outcome": "failed",
+        "changes_content": True,
+    }
+
+
+def test_the_regeneration_log_has_a_line_per_record_by_cell_then_index(
+    batch: Path,
+) -> None:
+    lines = (batch / "reports" / "regeneration_log.jsonl").read_text(
+        encoding="utf-8"
+    )
+    places = [
+        (record["cell"]["versions"], record["index"])
+        for record in map(json.loads, lines.splitlines())
+    ]
+
+    assert lines.endswith("}\n")
+    # Each task's records together, the tasks in the order written.
+    assert [
+        place
+        for position, place in enumerate(places)
+        if position == 0 or places[position - 1] != place
+    ] == [(1, 0), (1, 1), (2, 0), (2, 1)]
+
+
+def test_the_regeneration_log_reads_back_equal_to_one_built_in_memory(
+    benchmark: Benchmark, batch: Path
+) -> None:
+    _, built = build_batch(
+        benchmark,
+        [SIMPLEST, REFUSED],
+        2,
+        BATCH_SEED,
+        construction=_refusing_one_cell,
+    )
+    places = {
+        task_parameters(BATCH_SEED, cell, index): TaskPlace(cell, index)
+        for cell in (SIMPLEST, REFUSED)
+        for index in range(2)
+    }
+
+    read = read_regeneration_log(batch).records
+
+    # Each redrawing task drew the committed config's cap of 5.
+    assert [record.reason for record in read].count(
+        RedrawReason.NO_CANDIDATE_LEFT
+    ) == 8
+    assert read == tuple(
+        RegenerationRecord(
+            task=places[record.task],
+            stage=record.stage,
+            level=record.level,
+            reason=record.reason,
+            outcome=record.outcome,
+            changes_content=record.changes_content,
+        )
+        for record in built.records
+    )
+    # Equal members of two enumerations sharing a value would pass the above.
+    assert _reason_forms(read) == _reason_forms(built.records)
+
+
+def _retrying(*retries: Retry) -> ChallengeConstruction:
+    """Construction, its report holding only those retries."""
+
+    def construction(
+        base: Log,
+        pack: LoadedPack,
+        config: BenchmarkConfig,
+        spec: ChallengeSpec,
+        task_seed: int,
+    ) -> Challenge | NoCandidateLeft:
+        """The real construction, its retries replaced."""
+
+        outcome = construct_challenge(base, pack, config, spec, task_seed)
+        report = replace(outcome.report, retries=retries)
+
+        return replace(outcome, report=report)
+
+    return construction
+
+
+def _retry(reason: PlacementRefusal | DecoyFailure, level: Level) -> Retry:
+    """A failed construction retry for the reason, at the level."""
+
+    return Retry(
+        Stage.CHALLENGE_CONSTRUCTION,
+        level,
+        reason,
+        Outcome.FAILED,
+        changes_content=True,
+    )
+
+
+# Two reasons of one value, from two enumerations.
+_SHARING_A_VALUE = (
+    _retry(PlacementRefusal.ANCHOR_TOO_CLOSE, Level.SESSION),
+    _retry(DecoyFailure.ANCHOR_TOO_CLOSE, Level.BINDING),
+)
+
+
+def test_two_enumerations_sharing_a_value_read_back_apart(
+    benchmark: Benchmark, tmp_path: Path
+) -> None:
+    write_batch(
+        benchmark,
+        [SIMPLEST],
+        1,
+        BATCH_SEED,
+        tmp_path,
+        construction=_retrying(*_SHARING_A_VALUE),
+    )
+
+    written = [
+        json.loads(line)["reason"]
+        for line in (tmp_path / "reports" / "regeneration_log.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    read = read_regeneration_log(tmp_path).records
+
+    assert written == [
+        {"enumeration": "PlacementRefusal", "value": "anchor_too_close"},
+        {"enumeration": "DecoyFailure", "value": "anchor_too_close"},
+    ]
+    assert [type(record.reason) for record in read] == [
+        PlacementRefusal,
+        DecoyFailure,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("reason", "problem"),
+    [
+        (
+            {"enumeration": "Colour", "value": "anchor_too_close"},
+            "line 2.reason.enumeration names no reasons: 'Colour'",
+        ),
+        (
+            {"enumeration": "DecoyFailure", "value": "predicate"},
+            "line 2.reason.value is no DecoyFailure: 'predicate'",
+        ),
+    ],
+    ids=["enumeration", "value"],
+)
+def test_an_unknown_reason_is_refused_by_file_and_line(
+    benchmark: Benchmark, tmp_path: Path, reason: dict[str, str], problem: str
+) -> None:
+    write_batch(
+        benchmark,
+        [SIMPLEST],
+        1,
+        BATCH_SEED,
+        tmp_path,
+        construction=_retrying(*_SHARING_A_VALUE),
+    )
+    path = tmp_path / "reports" / "regeneration_log.jsonl"
+    first, second = path.read_text(encoding="utf-8").splitlines()
+    record = json.loads(second)
+    record["reason"] = reason
+    path.write_text(f"{first}\n{json.dumps(record)}\n", encoding="utf-8")
+
+    with pytest.raises(SavedTaskError) as refused:
+        read_regeneration_log(tmp_path)
+
+    assert str(refused.value) == f"{path}: {problem}"
+
+
+def test_a_reason_of_no_known_enumeration_is_refused_when_written(
+    task: Task, tmp_path: Path
+) -> None:
+    record = RegenerationRecord(
+        task.parameters,
+        Stage.CHALLENGE_CONSTRUCTION,
+        Level.SESSION,
+        _Colour.RED,
+        Outcome.FAILED,
+        changes_content=True,
+    )
+
+    with pytest.raises(TypeError, match="for reason _Colour"):
+        write_task(tmp_path, BATCH_SEED, 1, task, [record])
+
+
+def test_an_incomplete_batch_has_no_regeneration_log(
+    benchmark: Benchmark, tmp_path: Path
+) -> None:
+    built: list[int] = []
+
+    def failing_on_the_second(
+        base: Log,
+        pack: LoadedPack,
+        config: BenchmarkConfig,
+        spec: ChallengeSpec,
+        task_seed: int,
+    ) -> Challenge | NoCandidateLeft:
+        """Construction, failing on the batch's second task."""
+
+        built.append(task_seed)
+        if len(built) == 2:
+            raise RuntimeError("construction failed")
+
+        return construct_challenge(base, pack, config, spec, task_seed)
+
+    with pytest.raises(RuntimeError, match="construction failed"):
+        write_batch(
+            benchmark,
+            [SIMPLEST],
+            2,
+            BATCH_SEED,
+            tmp_path,
+            construction=failing_on_the_second,
+        )
+
+    assert (
+        tmp_path / "reports" / "8-1-latest-0-answerable-0" / "0.json"
+    ).is_file()
+    assert not (tmp_path / "reports" / "regeneration_log.jsonl").exists()
+    assert not (tmp_path / "batch.json").exists()

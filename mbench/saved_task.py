@@ -20,20 +20,33 @@ from typing import (
 )
 
 from mbench.challenge.construction import (
+    DecoyFailure,
     EvaluationKey,
+    FarHolderFailure,
+    LureUpdateFailure,
+    NearEditFailure,
+    PlacementRefusal,
+    TargetFailure,
     TargetSpec,
     construct_challenge,
 )
 from mbench.challenge.spec import ChallengeSpec
 from mbench.config import CELL_AXES, Cell
 from mbench.core.records.ids import NodeId
-from mbench.core.regeneration_log import RegenerationLog
+from mbench.core.regeneration_log import (
+    Level,
+    Outcome,
+    RegenerationLog,
+    RegenerationRecord,
+    Stage,
+)
 from mbench.core.values.contested import Contested
 from mbench.core.values.protocol import ValueClass
 from mbench.startup import Benchmark
 from mbench.task import TaskParameters, task_on
 from mbench.task_builder import (
     ChallengeConstruction,
+    RedrawReason,
     ScenarioGeneration,
     Task,
     UnfilledTask,
@@ -52,6 +65,33 @@ _PARTIAL_BATCH_FILE = "batch.partial.json"
 # A file is written under its name with this suffix and then renamed, so a
 # file under its own name is whole.
 _TEMPORARY = ".tmp"
+_REGENERATION_LOG = "regeneration_log.jsonl"
+
+# Every enumeration a stage logs its reasons in, by the name a record on
+# disk gives it: two may share a value, such as a placement's and a decoy's
+# `anchor_too_close`, so a reason is read by both, never its value alone.
+_REASONS: Mapping[str, type[Enum]] = {
+    reasons.__name__: reasons
+    for reasons in (
+        PlacementRefusal,
+        NearEditFailure,
+        FarHolderFailure,
+        LureUpdateFailure,
+        DecoyFailure,
+        TargetFailure,
+        RedrawReason,
+    )
+}
+# A regeneration record's fields on disk.
+_RECORD_FIELDS = (
+    "cell",
+    "index",
+    "stage",
+    "level",
+    "reason",
+    "outcome",
+    "changes_content",
+)
 
 
 class SavedTaskError(ValueError):
@@ -104,6 +144,15 @@ class UnfilledSavedTask:
 
 
 @dataclass(frozen=True)
+class TaskPlace:
+    """Where a task sits in its batch, which names it on disk."""
+
+    cell: Cell
+    # The task's index in its cell, from 0.
+    index: int
+
+
+@dataclass(frozen=True)
 class ListedTask:
     """One task of a batch as its listing gives it."""
 
@@ -152,18 +201,42 @@ def write_batch(
     }
 
     _write_whole(out / _PARTIAL_BATCH_FILE, _json_text(document))
-    # Each task is saved before the next is built.
+    # Each task is saved before the next is built, with the records logged
+    # while it was built.
+    regeneration_log = RegenerationLog[TaskParameters]()
+    saved = 0
     for index, task in build_tasks(
         benchmark,
         cells,
         tasks_per_cell,
         seed,
-        RegenerationLog(),
+        regeneration_log,
         generation,
         construction,
     ):
-        write_task(out, seed, index, task)
+        records = regeneration_log.records
+        write_task(out, seed, index, task, records[saved:])
+        saved = len(records)
+
+    # Put together from the report files, never from the records in memory,
+    # so its bytes don't depend on which run or process built which task.
+    _write_whole(
+        _regeneration_log_path(out),
+        _regeneration_text(out, cells, tasks_per_cell),
+    )
+    # Read back before the batch is marked whole, so a complete batch's log
+    # always reads: two tasks may log one value under two enumerations, which
+    # no one task's file shows.
+    read_regeneration_log(out)
     os.replace(out / _PARTIAL_BATCH_FILE, out / _BATCH_FILE)
+
+
+def read_regeneration_log(batch: Path) -> RegenerationLog[TaskPlace]:
+    """The batch's regeneration log, each record naming its task's place."""
+
+    path = _regeneration_log_path(batch)
+
+    return _Reader(path, {}).regeneration_log(_text_of(path))
 
 
 def list_batch(benchmark: Benchmark, batch: Path) -> BatchListing:
@@ -221,6 +294,12 @@ def _report_path(batch: Path, cell: Cell, index: int) -> Path:
     return batch / "reports" / _cell_name(cell) / f"{index}.json"
 
 
+def _regeneration_log_path(batch: Path) -> Path:
+    """Where the batch saves its regeneration log."""
+
+    return batch / "reports" / _REGENERATION_LOG
+
+
 def _cell_name(cell: Cell) -> str:
     """The cell's directory: its levels joined in the order of the axes."""
 
@@ -228,16 +307,27 @@ def _cell_name(cell: Cell) -> str:
 
 
 def write_task(
-    batch: Path, batch_seed: int, index: int, task: Task | UnfilledTask
+    batch: Path,
+    batch_seed: int,
+    index: int,
+    task: Task | UnfilledTask,
+    records: Iterable[RegenerationRecord[TaskParameters]],
 ) -> Path:
-    """Save the batch's task of that index in its cell; the file's path."""
+    """Save the batch's task of that index, with its records; its path."""
 
     parameters = task.parameters
+    place = TaskPlace(parameters.cell, index)
     # Before the task, so a task whose file exists has its reports: what
-    # generation and construction logged on every backbone it drew.
+    # generation and construction logged on every backbone it drew, and
+    # the task's regeneration records in the order they were logged.
+    report: dict[str, Json] = {
+        "draws": [json_form(draw) for draw in task.draws],
+        "regeneration": [
+            _record_form(place, parameters, record) for record in records
+        ],
+    }
     _write_whole(
-        _report_path(batch, parameters.cell, index),
-        _json_text({"draws": [json_form(draw) for draw in task.draws]}),
+        _report_path(batch, parameters.cell, index), _json_text(report)
     )
 
     metadata = Metadata(
@@ -365,18 +455,28 @@ def contested_of(
 def _json_of(path: Path) -> Json:
     """The JSON document the file holds."""
 
+    text = _text_of(path)
     try:
-        return cast(Json, json.loads(path.read_text(encoding="utf-8")))
+        return cast(Json, json.loads(text))
+    except json.JSONDecodeError as error:
+        raise SavedTaskError(f"{path}: not JSON: {error}") from error
+
+
+def _text_of(path: Path) -> str:
+    """The text the file holds."""
+
+    try:
+        return path.read_text(encoding="utf-8")
     except OSError as error:
         raise SavedTaskError(f"{path}: {error.strerror or error}") from error
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+    except UnicodeDecodeError as error:
         raise SavedTaskError(f"{path}: not JSON: {error}") from error
 
 
 def _json_text(document: Json) -> str:
     """The document as written: keys in order, indented, the same each run."""
 
-    return json.dumps(document, indent=2, ensure_ascii=False)
+    return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
 
 
 def _write_whole(path: Path, text: str) -> None:
@@ -384,8 +484,58 @@ def _write_whole(path: Path, text: str) -> None:
 
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + _TEMPORARY)
-    temporary.write_text(text + "\n", encoding="utf-8")
+    temporary.write_text(text, encoding="utf-8")
     os.replace(temporary, path)
+
+
+def _regeneration_text(
+    batch: Path, cells: Iterable[Cell], tasks_per_cell: int
+) -> str:
+    """Every task's records copied out, in cell and index order, per line."""
+
+    lines: list[str] = []
+    for cell in cells:
+        for index in range(tasks_per_cell):
+            path = _report_path(batch, cell, index)
+            reader = _Reader(path, {})
+            report = reader.fields(
+                _json_of(path), "", ("draws", "regeneration")
+            )
+            records = reader.list_of(report["regeneration"], "regeneration")
+            lines.extend(
+                json.dumps(record, ensure_ascii=False) for record in records
+            )
+
+    # A batch with no retry gives an empty file, not one blank line.
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _record_form(
+    place: TaskPlace,
+    parameters: TaskParameters,
+    record: RegenerationRecord[TaskParameters],
+) -> dict[str, Json]:
+    """The record as written: its task by place, its reason by enumeration."""
+
+    if record.task != parameters:
+        raise ValueError(f"a record of another task: {record.task}")
+    reasons = type(record.reason)
+    # Refused when written, so a batch never holds a line it can't read.
+    if _REASONS.get(reasons.__name__) is not reasons:
+        raise TypeError(f"no written form for reason {reasons.__name__}")
+
+    return {
+        "cell": _cell_form(place.cell),
+        "index": place.index,
+        "stage": json_form(record.stage),
+        "level": json_form(record.level),
+        "reason": {
+            "enumeration": reasons.__name__,
+            "value": json_form(record.reason),
+        },
+        "outcome": json_form(record.outcome),
+        "changes_content": record.changes_content,
+    }
 
 
 def _metadata_form(metadata: Metadata) -> dict[str, Json]:
@@ -530,6 +680,65 @@ class _Reader:
             ),
             **numbers,
         )
+
+    def regeneration_log(self, text: str) -> RegenerationLog[TaskPlace]:
+        """The log the lines give, one record per line, in their order."""
+
+        regeneration_log = RegenerationLog[TaskPlace]()
+        for number, line in enumerate(text.splitlines(), start=1):
+            at = f"line {number}"
+            try:
+                form = cast(Json, json.loads(line))
+            except json.JSONDecodeError as error:
+                raise self._error(at, f"is not JSON: {error}") from error
+            record = self.regeneration_record(form, at)
+            try:
+                regeneration_log.add(record)
+            except ValueError as error:
+                raise self._error(at, str(error)) from error
+
+        return regeneration_log
+
+    def regeneration_record(
+        self, form: Json, at: str
+    ) -> RegenerationRecord[TaskPlace]:
+        """The record, its task by place and its reason by enumeration."""
+
+        found = self.fields(form, at, _RECORD_FIELDS)
+        place = TaskPlace(
+            self.cell(found["cell"], _joined(at, "cell")),
+            self.read(found["index"], int, _joined(at, "index")),
+        )
+
+        return RegenerationRecord(
+            task=place,
+            stage=self.read(found["stage"], Stage, _joined(at, "stage")),
+            level=self.read(found["level"], Level, _joined(at, "level")),
+            reason=self._reason(found["reason"], _joined(at, "reason")),
+            outcome=self.read(
+                found["outcome"], Outcome, _joined(at, "outcome")
+            ),
+            changes_content=self.read(
+                found["changes_content"], bool, _joined(at, "changes_content")
+            ),
+        )
+
+    def _reason(self, form: Json, at: str) -> Enum:
+        """The reason its enumeration's name and its value give."""
+
+        found = self.fields(form, at, ("enumeration", "value"))
+        name = self.read(found["enumeration"], str, _joined(at, "enumeration"))
+        if name not in _REASONS:
+            raise self._error(
+                _joined(at, "enumeration"), f"names no reasons: {name!r}"
+            )
+        member = _member(_REASONS[name], found["value"])
+        if member is None:
+            raise self._error(
+                _joined(at, "value"), f"is no {name}: {found['value']!r}"
+            )
+
+        return member
 
     def cell(self, form: Json, at: str) -> Cell:
         """The cell its levels by axis give."""

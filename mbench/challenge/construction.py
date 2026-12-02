@@ -40,6 +40,7 @@ from mbench.challenge._recorder import Sealing as Sealing
 from mbench.challenge._recorder import Stratum as Stratum
 from mbench.challenge._refusals import DecoyFailure as DecoyFailure
 from mbench.challenge._refusals import FarHolderFailure as FarHolderFailure
+from mbench.challenge._refusals import LureUpdateFailure as LureUpdateFailure
 from mbench.challenge._refusals import NearEditFailure as NearEditFailure
 from mbench.challenge._refusals import PlacementRefusal as PlacementRefusal
 from mbench.challenge._refusals import TargetFailure as TargetFailure
