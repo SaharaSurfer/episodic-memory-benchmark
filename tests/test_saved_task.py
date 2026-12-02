@@ -1308,7 +1308,9 @@ def _never_built(
     raise AssertionError("a refused batch built a task")
 
 
-@pytest.mark.parametrize("held", ["notes.txt", ".hidden", "tasks/"])
+@pytest.mark.parametrize(
+    "held", ["notes.txt", ".hidden", "tasks/", "batch.partial.json"]
+)
 def test_a_directory_holding_anything_is_refused_before_writing(
     benchmark: Benchmark, tmp_path: Path, held: str
 ) -> None:
@@ -1930,3 +1932,223 @@ def test_a_temporary_task_file_is_neither_listed_nor_read(
     ]
     with pytest.raises(SavedTaskError, match=r"0/task\.json: No such file"):
         read_task(benchmark, copy, TWO_VERSIONS, 0)
+
+
+@dataclass(frozen=True)
+class Resumed:
+    """A stopped batch resumed with the real construction, and what it built."""
+
+    out: Path
+    # Whether the resume found the batch complete already.
+    complete_already: bool
+    # The task seeds construction was called with, the first of each kept.
+    built: tuple[int, ...]
+
+
+def _recording(built: list[int]) -> ChallengeConstruction:
+    """The real construction, recording the task seed of each task it builds."""
+
+    def construction(
+        base: Log,
+        pack: LoadedPack,
+        config: BenchmarkConfig,
+        spec: ChallengeSpec,
+        task_seed: int,
+    ) -> Challenge | NoCandidateLeft:
+        """The real construction, after noting the task."""
+
+        if task_seed not in built:
+            built.append(task_seed)
+
+        return construct_challenge(base, pack, config, spec, task_seed)
+
+    return construction
+
+
+@pytest.fixture(scope="module")
+def resumed(
+    stopped: Stopped,
+    benchmark: Benchmark,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Resumed:
+    """The stopped batch, its second task cut to its report, resumed."""
+
+    out = tmp_path_factory.mktemp("resumed") / "batch"
+    shutil.copytree(stopped.out, out)
+    # A task stopped between its report and its task file.
+    (out / "tasks" / "8-1-latest-0-answerable-0" / "1" / "task.json").unlink()
+    # A temporary file no task of the resume writes again, so only the
+    # resume's clearing removes it.
+    finished = out / "tasks" / "8-1-latest-0-answerable-0" / "0"
+    (finished / "task.json.tmp").write_text('{"metadata": ')
+    # A file of the user's that shares the temporary suffix, which stays.
+    (out / "notes.tmp").write_text("mine")
+    built: list[int] = []
+
+    complete_already = write_batch(
+        benchmark,
+        [SIMPLEST, TWO_VERSIONS],
+        2,
+        BATCH_SEED,
+        out,
+        construction=_recording(built),
+        resume=True,
+    )
+
+    return Resumed(out, complete_already, tuple(built))
+
+
+def test_a_resumed_batch_equals_one_built_in_one_go(
+    benchmark: Benchmark, resumed: Resumed, tmp_path: Path
+) -> None:
+    whole = tmp_path / "whole"
+    write_batch(benchmark, [SIMPLEST, TWO_VERSIONS], 2, BATCH_SEED, whole)
+
+    assert not resumed.complete_already
+    # Every file, so the leftover temporary file is gone too.
+    assert _files(resumed.out) == {**_files(whole), "notes.tmp": b"mine"}
+    assert len(_files(whole)) == 10
+
+
+def test_a_resume_builds_only_the_tasks_without_a_task_file(
+    resumed: Resumed,
+) -> None:
+    # The first task is skipped; the second had its report only.
+    # The task seeds of the first cell's second task and the second cell's
+    # two.
+    assert resumed.built == (
+        15775953905259311380,
+        7536093356517306869,
+        16225576371060592486,
+    )
+
+
+@pytest.mark.parametrize(
+    ("cells", "tasks_per_cell", "seed", "differs"),
+    [
+        (
+            [SIMPLEST, TWO_VERSIONS],
+            2,
+            8,
+            "its seed is 7, not 8",
+        ),
+        (
+            [SIMPLEST],
+            2,
+            BATCH_SEED,
+            "its cells are 8-1-latest-0-answerable-0,"
+            " 8-2-latest-0-answerable-0, not 8-1-latest-0-answerable-0",
+        ),
+        (
+            [SIMPLEST, TWO_VERSIONS],
+            3,
+            BATCH_SEED,
+            "its tasks per cell are 2, not 3",
+        ),
+        (
+            [TWO_VERSIONS, SIMPLEST],
+            1,
+            9,
+            "its seed is 7, not 9; its cells are 8-1-latest-0-answerable-0,"
+            " 8-2-latest-0-answerable-0, not 8-2-latest-0-answerable-0,"
+            " 8-1-latest-0-answerable-0; its tasks per cell are 2, not 1",
+        ),
+    ],
+    ids=["seed", "cells", "tasks", "all"],
+)
+def test_a_resume_of_another_batch_is_refused_saying_what_differs(
+    benchmark: Benchmark,
+    stopped: Stopped,
+    tmp_path: Path,
+    cells: list[Cell],
+    tasks_per_cell: int,
+    seed: int,
+    differs: str,
+) -> None:
+    out = tmp_path / "batch"
+    shutil.copytree(stopped.out, out)
+    (out / "reports" / "left.json.tmp").write_text("{")
+    before = _files(out)
+
+    with pytest.raises(BatchRefusedError) as raised:
+        write_batch(
+            benchmark,
+            cells,
+            tasks_per_cell,
+            seed,
+            out,
+            construction=_never_built,
+            resume=True,
+        )
+
+    assert str(raised.value) == f"{out}: holds another batch: {differs}"
+    assert _files(out) == before
+
+
+@pytest.mark.parametrize("contents", [None, [], ["notes.txt"], ["tasks/"]])
+def test_a_resume_of_a_directory_with_no_batch_is_refused(
+    benchmark: Benchmark, tmp_path: Path, contents: list[str] | None
+) -> None:
+    out = tmp_path / "out"
+    if contents is not None:
+        out.mkdir()
+        for name in contents:
+            _holding(out, name)
+    before = sorted(tmp_path.rglob("*"))
+
+    with pytest.raises(
+        BatchRefusedError, match=f"{out}: holds no batch to resume"
+    ):
+        write_batch(
+            benchmark,
+            [SIMPLEST],
+            1,
+            BATCH_SEED,
+            out,
+            construction=_never_built,
+            resume=True,
+        )
+
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_a_resume_of_a_batch_file_that_is_not_json_is_refused_by_name(
+    benchmark: Benchmark, stopped: Stopped, tmp_path: Path
+) -> None:
+    out = tmp_path / "batch"
+    shutil.copytree(stopped.out, out)
+    (out / "batch.partial.json").write_text("{")
+    (out / "reports" / "left.json.tmp").write_text("{")
+    before = _files(out)
+
+    with pytest.raises(SavedTaskError, match=r"batch\.partial\.json: not JSON"):
+        write_batch(
+            benchmark,
+            [SIMPLEST, TWO_VERSIONS],
+            2,
+            BATCH_SEED,
+            out,
+            construction=_never_built,
+            resume=True,
+        )
+
+    assert _files(out) == before
+
+
+def test_a_resume_of_a_complete_batch_changes_nothing_and_says_so(
+    benchmark: Benchmark, batch: Path
+) -> None:
+    before = _files(batch)
+
+    complete_already = write_batch(
+        benchmark,
+        [SIMPLEST, REFUSED],
+        2,
+        BATCH_SEED,
+        batch,
+        construction=_never_built,
+        resume=True,
+    )
+
+    assert complete_already
+    assert _files(batch) == before

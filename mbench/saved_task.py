@@ -223,28 +223,38 @@ def write_batch(
     out: Path,
     generation: ScenarioGeneration = generate_backbone,
     construction: ChallengeConstruction = construct_challenge,
-) -> None:
-    """Build each cell's tasks and save them to the batch directory."""
-
-    # Refused before anything is written, so two batches never mix.
-    if out.exists() and not out.is_dir():
-        raise BatchRefusedError(f"{out}: is no directory")
-    if out.exists() and any(out.iterdir()):
-        raise BatchRefusedError(f"{out}: holds files already")
+    resume: bool = False,
+) -> bool:
+    """Build each cell's tasks and save them; whether all were saved already."""
 
     cells = tuple(cells)
-    document: dict[str, Json] = {
-        "batch_seed": seed,
-        "cells": [_cell_form(cell) for cell in cells],
-        "tasks_per_cell": tasks_per_cell,
-    }
 
-    _write_whole(out / _PARTIAL_BATCH_FILE, _json_text(document))
+    # Refused before anything is written, so two batches never mix. A resume
+    # goes on with the batch the directory holds, which must be this one.
+    if out.exists() and not out.is_dir():
+        raise BatchRefusedError(f"{out}: is no directory")
+    if resume:
+        if _batch_to_resume(out, seed, cells, tasks_per_cell).complete:
+            return True
+        _remove_temporary_files(out)
+    else:
+        if out.exists() and any(out.iterdir()):
+            raise BatchRefusedError(f"{out}: holds files already")
+        document: dict[str, Json] = {
+            "batch_seed": seed,
+            "cells": [_cell_form(cell) for cell in cells],
+            "tasks_per_cell": tasks_per_cell,
+        }
+        _write_whole(out / _PARTIAL_BATCH_FILE, _json_text(document))
+
     # Each task is saved before the next is built, with the records logged
     # while it was built.
     regeneration_log = RegenerationLog[TaskParameters]()
     saved = 0
     for index, parameters in batch_parameters(cells, tasks_per_cell, seed):
+        # A task is whole once its file exists, so a resume skips it.
+        if _task_path(out, parameters.cell, index).is_file():
+            continue
         place = TaskPlace(parameters.cell, index)
         # The first task to raise stops the batch, so none after it is
         # built, and the ones before it stay whole.
@@ -276,6 +286,8 @@ def write_batch(
     read_regeneration_log(out)
     os.replace(out / _PARTIAL_BATCH_FILE, out / _BATCH_FILE)
 
+    return False
+
 
 def read_regeneration_log(batch: Path) -> RegenerationLog[TaskPlace]:
     """The batch's regeneration log, each record naming its task's place."""
@@ -288,21 +300,9 @@ def read_regeneration_log(batch: Path) -> RegenerationLog[TaskPlace]:
 def list_batch(benchmark: Benchmark, batch: Path) -> BatchListing:
     """The batch's tasks, each read, and whether the batch is complete."""
 
-    complete = (batch / _BATCH_FILE).is_file()
-    path = batch / (_BATCH_FILE if complete else _PARTIAL_BATCH_FILE)
-    if not path.is_file():
+    found = _batch_file(batch)
+    if found is None:
         raise SavedTaskError(f"{batch}: no batch here")
-
-    # The batch file holds no value, so its reader needs no value classes.
-    reader = _Reader(path, {})
-    found = reader.fields(
-        _json_of(path), "", ("batch_seed", "cells", "tasks_per_cell")
-    )
-    cells = tuple(
-        reader.cell(form, f"cells[{position}]")
-        for position, form in enumerate(reader.list_of(found["cells"], "cells"))
-    )
-    tasks_per_cell = reader.read(found["tasks_per_cell"], int, "tasks_per_cell")
 
     # A complete batch holds every task, so a missing one is the reader's
     # error; an incomplete one holds those written so far.
@@ -314,18 +314,110 @@ def list_batch(benchmark: Benchmark, batch: Path) -> BatchListing:
                 read_task(benchmark, batch, cell, index), SavedTask
             ),
         )
-        for cell in cells
-        for index in range(tasks_per_cell)
-        if complete or _task_path(batch, cell, index).is_file()
+        for cell in found.cells
+        for index in range(found.tasks_per_cell)
+        if found.complete or _task_path(batch, cell, index).is_file()
     )
 
     return BatchListing(
-        batch_seed=reader.read(found["batch_seed"], int, "batch_seed"),
-        cells=cells,
-        tasks_per_cell=tasks_per_cell,
-        complete=complete,
+        batch_seed=found.batch_seed,
+        cells=found.cells,
+        tasks_per_cell=found.tasks_per_cell,
+        complete=found.complete,
         tasks=tasks,
     )
+
+
+@dataclass(frozen=True)
+class _BatchFile:
+    """What a batch's file says of it."""
+
+    batch_seed: int
+    cells: tuple[Cell, ...]
+    tasks_per_cell: int
+    # Whether the file is the whole batch's rather than the partial one.
+    complete: bool
+
+
+def _batch_file(batch: Path) -> _BatchFile | None:
+    """What the batch's file, whole or partial, says; None if it has none."""
+
+    complete = (batch / _BATCH_FILE).is_file()
+    path = batch / (_BATCH_FILE if complete else _PARTIAL_BATCH_FILE)
+    if not path.is_file():
+        return None
+
+    # The batch file holds no value, so its reader needs no value classes.
+    reader = _Reader(path, {})
+    found = reader.fields(
+        _json_of(path), "", ("batch_seed", "cells", "tasks_per_cell")
+    )
+    cells = tuple(
+        reader.cell(form, f"cells[{position}]")
+        for position, form in enumerate(reader.list_of(found["cells"], "cells"))
+    )
+
+    return _BatchFile(
+        batch_seed=reader.read(found["batch_seed"], int, "batch_seed"),
+        cells=cells,
+        tasks_per_cell=reader.read(
+            found["tasks_per_cell"], int, "tasks_per_cell"
+        ),
+        complete=complete,
+    )
+
+
+def _batch_to_resume(
+    out: Path, seed: int, cells: tuple[Cell, ...], tasks_per_cell: int
+) -> _BatchFile:
+    """The batch the directory holds, refused unless it is the one named."""
+
+    found = _batch_file(out)
+    if found is None:
+        raise BatchRefusedError(f"{out}: holds no batch to resume")
+
+    differences = [
+        f"its {name} {verb} {there}, not {here}"
+        for name, verb, there, here in (
+            ("seed", "is", found.batch_seed, seed),
+            ("cells", "are", _cell_names(found.cells), _cell_names(cells)),
+            ("tasks per cell", "are", found.tasks_per_cell, tasks_per_cell),
+        )
+        if there != here
+    ]
+    if differences:
+        raise BatchRefusedError(
+            f"{out}: holds another batch: {'; '.join(differences)}"
+        )
+
+    return found
+
+
+def _cell_names(cells: Iterable[Cell]) -> str:
+    """The cells as a message lists them, by their directories' names."""
+
+    return ", ".join(_cell_name(cell) for cell in cells)
+
+
+def _remove_temporary_files(batch: Path) -> None:
+    """Remove what a stopped run left under the batch's temporary names."""
+
+    # Only the names the batch writes, so a file of the user's that happens
+    # to share the suffix stays.
+    patterns = (
+        _PARTIAL_BATCH_FILE,
+        f"tasks/*/*/{_TASK_FILE}",
+        "reports/*/*.json",
+        f"reports/{_REGENERATION_LOG}",
+    )
+    leftovers = [
+        path
+        for pattern in patterns
+        for path in batch.glob(pattern + _TEMPORARY)
+        if path.is_file()
+    ]
+    for path in leftovers:
+        path.unlink()
 
 
 def _task_path(batch: Path, cell: Cell, index: int) -> Path:

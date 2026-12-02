@@ -513,6 +513,80 @@ def test_build_interrupted_keeps_its_tasks_and_names_resume(
     assert [task.index for task in listing.tasks] == [0]
 
 
+def test_build_resume_finishes_a_stopped_batch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status, out = _build_stopped_by(
+        RuntimeError("construction failed"), tmp_path, monkeypatch
+    )
+    assert status == 1
+    monkeypatch.undo()
+    capsys.readouterr()
+    args = ["build", "--cell", "versions=1", "--tasks", "2", "--resume"]
+    config = write_config(tmp_path)
+
+    status = command.main([*args, "--config", str(config), "--out", str(out)])
+
+    assert status == 0
+    assert capsys.readouterr().out == f"Wrote 2 tasks, 0 unfilled, to {out}\n"
+    assert list_batch(start_benchmark(config), out).complete
+
+
+def test_build_resume_of_a_complete_batch_says_so_and_builds_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config, out = write_config(tmp_path), tmp_path / "batch"
+    args = ["build", "--config", str(config), "--out", str(out)]
+    assert command.main(args) == 0
+    capsys.readouterr()
+    monkeypatch.setattr(
+        command,
+        "write_batch",
+        partial(write_batch, construction=_raising_on_the_second(SystemExit())),
+    )
+
+    assert command.main([*args, "--resume"]) == 0
+
+    assert capsys.readouterr().out == (
+        f"The batch in {out} is complete already; nothing to build\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (["--seed", "3"], "{out}: holds another batch: its seed is 0, not 3"),
+        ([], "{out}: holds no batch to resume"),
+    ],
+    ids=["another batch", "no batch"],
+)
+def test_build_refuses_a_resume_in_one_line(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    options: list[str],
+    message: str,
+) -> None:
+    config, out = write_config(tmp_path), tmp_path / "batch"
+    args = ["build", "--config", str(config), "--out", str(out)]
+    # The batch to resume, or a directory holding none.
+    if options:
+        assert command.main(args) == 0
+    else:
+        out.mkdir()
+        (out / "notes.txt").write_text("mine\n")
+    capsys.readouterr()
+
+    assert command.main([*args, *options, "--resume"]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == "error: " + message.format(out=out)
+
+
 def test_build_needs_an_out_directory(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -600,3 +674,14 @@ def test_the_out_help_says_to_point_it_outside_the_repository(
         command.main(["build", "--help"])
 
     assert "outside the repository" in " ".join(capsys.readouterr().out.split())
+
+
+def test_the_resume_help_says_a_release_is_built_from_clean(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        command.main(["build", "--help"])
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert "--resume" in out
+    assert "a release is built from clean" in out

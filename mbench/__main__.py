@@ -11,6 +11,7 @@ from mbench.config import CELL_AXES, BenchmarkConfig, Cell, Grid, Tiers
 from mbench.packs.spec import LoadedPack
 from mbench.saved_task import (
     BatchRefusedError,
+    SavedTaskError,
     TaskFailedError,
     TaskInterruptedError,
     list_batch,
@@ -124,8 +125,21 @@ def _build(benchmark: Benchmark, options: Namespace) -> int:
 
     try:
         cells = _cells(options.cell, benchmark.config.grid)
-        write_batch(benchmark, cells, options.tasks, options.seed, out)
-    except (CellError, BatchRefusedError, TaskFailedError) as error:
+        complete_already = write_batch(
+            benchmark,
+            cells,
+            options.tasks,
+            options.seed,
+            out,
+            resume=options.resume,
+        )
+    # A batch file a resume can't read is refused like any other batch.
+    except (
+        CellError,
+        BatchRefusedError,
+        SavedTaskError,
+        TaskFailedError,
+    ) as error:
         return _fail(str(error))
     # The tasks before it stay whole, so the line says how to build the rest.
     except TaskInterruptedError as interrupt:
@@ -138,6 +152,10 @@ def _build(benchmark: Benchmark, options: Namespace) -> int:
     # to fix, so it gets a line rather than a traceback.
     except OSError as error:
         return _fail(f"{error.filename or out}: {error.strerror or error}")
+
+    if complete_already:
+        print(f"The batch in {out} is complete already; nothing to build")
+        return 0
 
     # Counted from what the directory holds, so the line says what was saved.
     tasks = list_batch(benchmark, out).tasks
@@ -275,8 +293,19 @@ def _parser() -> ArgumentParser:
         required=True,
         metavar="DIR",
         help=(
-            "the directory to save the batch to, missing or empty; point it"
-            " outside the repository, which would track every file"
+            "the directory to save the batch to, missing or empty unless"
+            " resuming; point it outside the repository, which would track"
+            " every file"
+        ),
+    )
+    build_parser.add_argument(
+        "--resume",
+        action="store_true",
+        help=(
+            "go on with the stopped batch in --out, which must have the same"
+            " cells, tasks and seed: skip every task already saved and build"
+            " the rest. It can't tell that the code or a config changed since"
+            " the batch began, so a release is built from clean"
         ),
     )
 
