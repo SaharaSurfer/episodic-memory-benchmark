@@ -22,6 +22,7 @@ from mbench.challenge.construction import EvaluationKey, TargetSpec
 from mbench.challenge.spec import ChallengeSpec
 from mbench.config import CELL_AXES, Cell
 from mbench.core.records.ids import NodeId
+from mbench.core.values.contested import Contested
 from mbench.core.values.protocol import ValueClass
 from mbench.startup import Benchmark
 from mbench.task import TaskParameters, task_on
@@ -164,6 +165,34 @@ def value_of(
     return cls(payload)  # type: ignore[call-arg]
 
 
+def contested_form(contested: Contested) -> dict[str, Json]:
+    """The conflict as written: its tag and its two values, as stored."""
+
+    return {
+        "class": Contested.tag,
+        "a": value_form(contested.a),
+        "b": value_form(contested.b),
+    }
+
+
+def contested_of(
+    form: object, classes: Mapping[str, type[ValueClass]], field: str = ""
+) -> Contested:
+    """The conflict a written form gives, its values through their classes."""
+
+    if (
+        not isinstance(form, dict)
+        or form.keys() != {"class", "a", "b"}
+        or form["class"] != Contested.tag
+    ):
+        raise SavedTaskError(f"{field}: not a conflict: {form!r}")
+
+    return Contested(
+        value_of(form["a"], classes, f"{field}.a"),
+        value_of(form["b"], classes, f"{field}.b"),
+    )
+
+
 def _write_whole(path: Path, text: str) -> None:
     """Write the text to the path, which never holds only part of it."""
 
@@ -197,10 +226,17 @@ def _form(value: object, hint: Any = object) -> Json:
         return value
     if isinstance(value, datetime.date):
         return value.isoformat()
-    # A class with a tag is a value class, or a conflict, which has no
-    # written form yet.
+    # Before the value classes: a conflict has a tag too.
+    if isinstance(value, Contested):
+        return contested_form(value)
+    # A class with a tag is a value class.
     if hasattr(type(value), "tag"):
         return value_form(cast(ValueClass, value))
+    # Only values come in sets, written in an order of their own so the
+    # file is stable: by class tag, then payload.
+    if isinstance(value, frozenset):
+        forms = [value_form(cast(ValueClass, item)) for item in value]
+        return [form for form in sorted(forms, key=_by_tag_then_payload)]
     if isinstance(value, tuple):
         (item_hint, _) = get_args(hint) or (object, ...)
         return [_form(item, item_hint) for item in value]
@@ -286,6 +322,8 @@ class _Reader:
             return self._read(form, hint.__supertype__, at)
         if hint is ValueClass:
             return value_of(form, self._classes, self._where(at))
+        if origin is frozenset:
+            return self._set(form, get_args(hint)[0], at)
         if origin is tuple:
             (item, _) = get_args(hint)
             return tuple(
@@ -338,6 +376,20 @@ class _Reader:
                 for name, hint in hints.items()
             }
         )
+
+    def _set(self, form: Json, item: Any, at: str) -> frozenset[object]:
+        """The set the list gives, which names no member twice."""
+
+        members = [
+            self._read(entry, item, f"{at}[{position}]")
+            for position, entry in enumerate(self._list(form, at))
+        ]
+        found = frozenset(members)
+        # A repeat would be read as a smaller set than was written.
+        if len(found) != len(members):
+            raise self._error(at, f"holds a member twice: {form!r}")
+
+        return found
 
     def _mapping(self, form: Json, hint: Any, at: str) -> object:
         """The mapping: an object keyed by id, else a list of key and value."""
@@ -408,7 +460,7 @@ def _fits(form: Json, hint: Any) -> bool:
     origin = get_origin(hint)
     if isinstance(hint, NewType):
         return _fits(form, hint.__supertype__)
-    if origin is tuple:
+    if origin is tuple or origin is frozenset:
         return isinstance(form, list)
     if origin is Mapping:
         return isinstance(form, dict if get_args(hint)[0] is NodeId else list)
@@ -424,6 +476,12 @@ def _fits(form: Json, hint: Any) -> bool:
         return type(form) is bool
 
     return False
+
+
+def _by_tag_then_payload(form: dict[str, Json]) -> tuple[str, str]:
+    """Where a written value goes in a set: by its class tag, then payload."""
+
+    return str(form["class"]), str(form["payload"])
 
 
 def _member[E: Enum](enum: type[E], form: Json) -> E | None:

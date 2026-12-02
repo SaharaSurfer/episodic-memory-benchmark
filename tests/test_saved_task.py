@@ -1,6 +1,6 @@
 import datetime
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import fields, replace
 from decimal import Decimal
 from pathlib import Path
@@ -20,12 +20,17 @@ from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, Cell
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import RegenerationLog
+from mbench.core.values.contested import Contested
+from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
+from mbench.packs.finance import values as finance
 from mbench.packs.finance.values import LastFour, MonetaryAmount
 from mbench.packs.spec import Direction, LoadedPack
 from mbench.saved_task import (
     SavedTask,
     SavedTaskError,
+    contested_form,
+    contested_of,
     read_task,
     value_form,
     value_of,
@@ -34,6 +39,10 @@ from mbench.saved_task import (
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import task_on, task_parameters
 from mbench.task_builder import Task, UnfilledTask, build_task
+from tests.testpack import values as testpack
+from tests.testpack.pack import LOADED_PACK as TEST_PACK
+from tests.valuegate.pack import LOADED_PACK as VALUE_GATE_PACK
+from tests.valuegate.pack import WickLength
 
 BATCH_SEED = 7
 
@@ -285,15 +294,14 @@ DATED = replace(SIMPLEST, spec=replace(SIMPLEST.spec, mode=Mode.DATED))
 #   status value.
 # - exact (DATED_HOP_LURES, 2): the cue fallbacks.
 # - coarse (DATED, 31): the coarse form.
-# - a conflicting task: a gold set; an absent task: the absence.
+# - a conflicting task (CONFLICTING): a gold set; an absent task (ABSENT):
+#   the absence, its edit and its lure relations.
 CUE_FORMS = {
     CueForm.EVENT_OWN: (DATED_HOP_LURES, 6),
     CueForm.EVENT_OTHER: (DATED_HOP_LURES, 3),
     CueForm.EXACT: (DATED_HOP_LURES, 2),
     CueForm.COARSE: (DATED, 31),
 }
-# The key's fields that only an absent task fills.
-FILLED_BY_ABSENT_TASKS = {"absence"}
 
 
 @pytest.fixture(scope="module")
@@ -357,7 +365,7 @@ def test_a_cues_date_is_written_iso(
 
 
 def test_every_field_is_filled_by_a_dated_task_or_another_status(
-    dated: dict[CueForm, Task],
+    dated: dict[CueForm, Task], conflicting: Task, absent: Task
 ) -> None:
     def filled(value: object) -> bool:
         """Whether the field holds something to write."""
@@ -373,8 +381,10 @@ def test_every_field_is_filled_by_a_dated_task_or_another_status(
             if not any(filled(getattr(each, field.name)) for each in objects)
         }
 
-    specs = [task.challenge.target_spec for task in dated.values()]
-    keys = [task.challenge.evaluation_key for task in dated.values()]
+    tasks = [*dated.values(), conflicting, absent]
+    specs = [task.challenge.target_spec for task in tasks]
+    keys = [task.challenge.evaluation_key for task in tasks]
+    absences = [key.absence for key in keys if key.absence]
     cues = [spec.cue for spec in specs if spec.cue]
     events = [cue.event for cue in cues if cue.event]
     holders = [each for key in keys for each in key.other_holders]
@@ -392,12 +402,20 @@ def test_every_field_is_filled_by_a_dated_task_or_another_status(
             *(each for holder in holders for each in holder.versions),
         ],
         "covariates": [key.covariates for key in keys],
+        "absence": absences,
+        "edit": [each.edit for each in absences],
+        "lure relation": [
+            each for absence in absences for each in absence.lure_relations
+        ],
     }
 
     assert {kind: unfilled(objects) for kind, objects in kinds.items()} == {
         kind: set() for kind in kinds
     }
-    assert unfilled(keys) == FILLED_BY_ABSENT_TASKS
+    assert unfilled(keys) == set()
+    # Every shape gold takes: a value, a set of values, and none.
+    golds = {type(key.gold) for key in keys}
+    assert {frozenset, type(None), MonetaryAmount} <= golds
     # Every origin a holder or a version can have.
     assert {holder.origin for holder in holders} == set(Provenance)
 
@@ -432,3 +450,299 @@ def test_a_date_in_another_iso_spelling_is_refused(
         SavedTaskError, match=r"task\.json: target_spec\.cue\.date"
     ):
         _read(benchmark, CueForm.EVENT_OWN, tmp_path)
+
+
+# A conflicting task's gold is two amounts whose payloads sort as strings
+# ("12.00" before "5.00"), not as numbers.
+CONFLICTING = (
+    replace(SIMPLEST, spec=replace(SIMPLEST.spec, status=Status.CONFLICTING)),
+    1,
+)
+# An absent task with counted lures, so its absence has lure relations.
+ABSENT = (
+    replace(
+        DATED_HOP_LURES,
+        spec=replace(DATED_HOP_LURES.spec, status=Status.ABSENT),
+    ),
+    0,
+)
+
+
+@pytest.fixture(scope="module")
+def conflicting(benchmark: Benchmark) -> Task:
+    """A conflicting task, built once for the module."""
+
+    return _built(
+        build_task(
+            benchmark,
+            task_parameters(BATCH_SEED, *CONFLICTING),
+            RegenerationLog(),
+        )
+    )
+
+
+@pytest.fixture(scope="module")
+def absent(benchmark: Benchmark) -> Task:
+    """An absent task, built once for the module."""
+
+    return _built(
+        build_task(
+            benchmark, task_parameters(BATCH_SEED, *ABSENT), RegenerationLog()
+        )
+    )
+
+
+def test_a_conflicting_tasks_gold_is_written_in_order_and_read_as_a_set(
+    benchmark: Benchmark, conflicting: Task, tmp_path: Path
+) -> None:
+    key = conflicting.challenge.evaluation_key
+    path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], conflicting)
+
+    gold = json.loads(path.read_text())["evaluation_key"]["gold"]
+    saved = read_task(benchmark, tmp_path, *CONFLICTING)
+
+    assert gold == [
+        {"class": "monetary_amount", "payload": "12.00"},
+        {"class": "monetary_amount", "payload": "5.00"},
+    ]
+    assert saved.target_spec == conflicting.challenge.target_spec
+    assert saved.evaluation_key == key
+    assert type(saved.evaluation_key.gold) is frozenset
+
+
+def test_a_set_of_values_is_ordered_by_class_tag_then_payload(
+    benchmark: Benchmark, conflicting: Task, tmp_path: Path
+) -> None:
+    # No task's gold mixes classes, so one is written into a task by hand.
+    gold = frozenset(
+        {
+            MonetaryAmount(Decimal("5.00")),
+            LastFour("0471"),
+            MonetaryAmount(Decimal("12.00")),
+        }
+    )
+    challenge = conflicting.challenge
+    mixed = replace(
+        conflicting,
+        challenge=replace(
+            challenge,
+            evaluation_key=replace(challenge.evaluation_key, gold=gold),
+        ),
+    )
+    path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], mixed)
+
+    written = json.loads(path.read_text())["evaluation_key"]["gold"]
+    saved = read_task(benchmark, tmp_path, *CONFLICTING)
+
+    assert written == [
+        {"class": "last_four", "payload": "0471"},
+        {"class": "monetary_amount", "payload": "12.00"},
+        {"class": "monetary_amount", "payload": "5.00"},
+    ]
+    assert saved.evaluation_key.gold == gold
+
+
+def test_a_set_holding_one_value_twice_is_refused(
+    benchmark: Benchmark, conflicting: Task, tmp_path: Path
+) -> None:
+    path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], conflicting)
+    document = json.loads(path.read_text())
+    gold = document["evaluation_key"]["gold"]
+    gold[1] = gold[0]
+    path.write_text(json.dumps(document))
+
+    with pytest.raises(
+        SavedTaskError, match=r"task\.json: evaluation_key\.gold"
+    ):
+        read_task(benchmark, tmp_path, *CONFLICTING)
+
+
+def test_an_absent_task_reads_back_equal(
+    benchmark: Benchmark, absent: Task, tmp_path: Path
+) -> None:
+    challenge = absent.challenge
+    path = write_task(tmp_path, BATCH_SEED, ABSENT[1], absent)
+
+    key = json.loads(path.read_text())["evaluation_key"]
+    saved = read_task(benchmark, tmp_path, *ABSENT)
+
+    assert key["gold"] is None
+    assert key["named"] is None
+    assert key["absence"] == {
+        "source_lure": "wnerc",
+        "edit": {
+            "part": "lastFour",
+            "value": {"class": "last_four", "payload": "0000"},
+        },
+        "lure_relations": [
+            {"lure": "prsub", "relation": "far"},
+            {"lure": "td8bz", "relation": "far"},
+        ],
+    }
+    assert saved.target_spec == challenge.target_spec
+    assert saved.evaluation_key == challenge.evaluation_key
+
+
+def test_an_absent_tasks_target_spec_has_an_answerable_ones_shape(
+    absent: Task, dated: dict[CueForm, Task], tmp_path: Path
+) -> None:
+    def filled(form: object, at: str = "") -> set[str]:
+        """The paths of the form's fields that hold something, nested."""
+
+        if isinstance(form, list):
+            return {path for item in form for path in filled(item, f"{at}[]")}
+        if not isinstance(form, dict):
+            return set()
+        return {
+            path
+            for key, item in form.items()
+            if item not in (None, [])
+            for path in {f"{at}.{key}", *filled(item, f"{at}.{key}")}
+        }
+
+    # The answerable task of the same cell and cue form.
+    form = CueForm.EVENT_OTHER
+    assert dated[form].parameters.cell == replace(
+        ABSENT[0], spec=replace(ABSENT[0].spec, status=Status.ANSWERABLE)
+    )
+    assert absent.challenge.target_spec.cue is not None
+    assert absent.challenge.target_spec.cue.form is form
+    absent_path = write_task(tmp_path, BATCH_SEED, ABSENT[1], absent)
+    answerable_path = _written(dated, form, tmp_path)
+
+    absent_spec = json.loads(absent_path.read_text())["target_spec"]
+    answerable_spec = json.loads(answerable_path.read_text())["target_spec"]
+
+    # Its anchor, relation, hop and cue are filled as an answerable task's.
+    shape = {
+        ".selector",
+        ".selector.anchor",
+        ".selector.anchor.type",
+        ".selector.anchor.values",
+        ".selector.anchor.values[][].class",
+        ".selector.anchor.values[][].payload",
+        ".selector.relation",
+        ".selector.path",
+        ".selector.path[].link",
+        ".selector.path[].direction",
+        ".cue",
+        ".cue.form",
+        ".cue.date",
+        ".cue.event",
+        ".cue.event.entity",
+    }
+    assert filled(absent_spec) == shape
+    # Only the answerable task's cue event names a status value, which an
+    # event of another entity may or may not.
+    assert filled(answerable_spec) == shape | {
+        ".cue.event.relation",
+        ".cue.event.value",
+        ".cue.event.value.class",
+        ".cue.event.value.payload",
+    }
+
+
+def test_a_contested_is_written_as_its_tag_and_its_two_values(
+    benchmark: Benchmark,
+) -> None:
+    # Stored as 5.00 then 12.00, the order a set would not keep.
+    contested = Contested(
+        MonetaryAmount(Decimal("5.00")), MonetaryAmount(Decimal("12.00"))
+    )
+
+    form = contested_form(contested)
+    read = contested_of(form, benchmark.pack.value_classes)
+
+    assert form == {
+        "class": "contested",
+        "a": {"class": "monetary_amount", "payload": "5.00"},
+        "b": {"class": "monetary_amount", "payload": "12.00"},
+    }
+    assert read == contested
+    assert (read.a, read.b) == (contested.a, contested.b)
+
+
+def test_a_contested_form_is_no_value(benchmark: Benchmark) -> None:
+    form = contested_form(Contested(LastFour("0471"), LastFour("0417")))
+
+    with pytest.raises(SavedTaskError, match="contested"):
+        value_of(form, benchmark.pack.value_classes)
+
+
+# One valid value of every class each pack's relations use, and of the
+# core's `DayOffset`, the classes its loaded pack gives by tag. Every class
+# goes through the value form here, whether or not a built task reaches it.
+FINANCE_VALUES = (
+    finance.CardType("debit"),
+    finance.CaseKind("dispute"),
+    finance.CounterpartyName("Adams LLC"),
+    finance.DayOfMonth(Decimal("15")),
+    finance.DepositKind("savings"),
+    finance.InterestRate(Decimal("4.20")),
+    finance.LastFour("0042"),
+    finance.LifecycleStatus("active"),
+    finance.MonetaryAmount(Decimal("1200.50")),
+    finance.ProductName("Basic Checking"),
+    finance.ReferenceNumber("04213"),
+    finance.TransactionKind("p2p"),
+    DayOffset(Decimal("-3")),
+)
+TEST_PACK_VALUES = (
+    testpack.CardType("credit"),
+    testpack.CaseKind("fraud_report"),
+    testpack.DepositKind("checking"),
+    testpack.InterestRate(Decimal("0.10")),
+    testpack.LastFour("0007"),
+    testpack.LifecycleStatus("cancelled"),
+    testpack.MonetaryAmount(Decimal("30.00")),
+    testpack.ProductName("Everyday Savings"),
+    testpack.ReferenceNumber("00213"),
+    DayOffset(Decimal("12")),
+)
+VALUE_GATE_VALUES = (WickLength("short"), DayOffset(Decimal("0")))
+
+
+# Per pack whose classes are covered, how its loaded pack is found and its
+# values; the finance pack is the benchmark's.
+PACKS: dict[
+    str, tuple[Callable[[Benchmark], LoadedPack], tuple[ValueClass, ...]]
+] = {
+    "finance": (lambda benchmark: benchmark.pack, FINANCE_VALUES),
+    "test": (lambda _: TEST_PACK, TEST_PACK_VALUES),
+    "value gate": (lambda _: VALUE_GATE_PACK, VALUE_GATE_VALUES),
+}
+
+
+@pytest.mark.parametrize("pack", PACKS)
+def test_every_class_of_a_pack_has_a_value_to_cover_it(
+    benchmark: Benchmark, pack: str
+) -> None:
+    loaded_pack, values = PACKS[pack]
+    loaded = loaded_pack(benchmark)
+
+    assert sorted(type(value).tag for value in values) == sorted(
+        loaded.value_classes
+    )
+    assert {type(value) for value in values} == set(
+        loaded.value_classes.values()
+    )
+    assert all(value.is_valid() for value in values)
+
+
+@pytest.mark.parametrize(
+    ("pack", "value"),
+    [(pack, value) for pack, (_, values) in PACKS.items() for value in values],
+    ids=lambda each: each if isinstance(each, str) else type(each).__qualname__,
+)
+def test_every_value_class_reads_back_equal(
+    benchmark: Benchmark, pack: str, value: ValueClass
+) -> None:
+    loaded = PACKS[pack][0](benchmark)
+
+    read = value_of(
+        json.loads(json.dumps(value_form(value))), loaded.value_classes
+    )
+
+    assert type(read) is type(value)
+    assert read == value
+    assert str(read.payload) == str(value.payload)  # type: ignore[attr-defined]
