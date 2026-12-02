@@ -3,6 +3,7 @@ from dataclasses import replace
 
 import pytest
 
+from mbench.core.values.samplers import Choice
 from mbench.packs.checks.rules import Check, PackLoadError
 from mbench.packs.declared import (
     Dialogue,
@@ -32,6 +33,7 @@ from tests.packs.base.pack import (
     TELESCOPE_BLOCK,
     WORDING,
 )
+from tests.packs.base.samplers import with_init_sampler
 from tests.packs.base.values import OBSERVING, REFRACTOR, Condition, LensKind
 from tests.packs.base.wording import (
     with_actor_noun,
@@ -449,7 +451,15 @@ def test_an_unzoned_anchor_raises_its_guards_error_not_a_load_error() -> None:
         relations={**TELESCOPE_BLOCK.relations, MOUNT_CODE: Rel(LensKind)},
     )
 
+    # Drawn as lens kinds, so the values are of the anchor's class.
+    pack = with_init_sampler(
+        INSTALL_TELESCOPE,
+        MOUNT_CODE,
+        Choice((REFRACTOR,)),
+        _with_types(unzoned, CAMERA_BLOCK),
+    )
+
     with pytest.raises(ValueError, match="no zones") as raised:
-        load(_with_types(unzoned, CAMERA_BLOCK))
+        load(pack)
 
     assert not isinstance(raised.value, PackLoadError)

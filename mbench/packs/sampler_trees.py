@@ -248,6 +248,24 @@ def inline_options(sampler: Block[Any]) -> frozenset[ValueClass]:
             assert_never(sampler)
 
 
+def range_classes(sampler: Block[Any]) -> frozenset[type[ValueClass]]:
+    """The class of every `Range` and `Step`, through every branch."""
+
+    match sampler:
+        case Choice():
+            return frozenset()
+        case Range():
+            return frozenset({sampler.cls})
+        case Step():
+            return frozenset({sampler.within.cls})
+        case ByValue():
+            return frozenset().union(
+                *(range_classes(branch) for branch in sampler.branches.values())
+            )
+        case _:
+            assert_never(sampler)
+
+
 def needs_current(sampler: Block[Any]) -> bool:
     """Whether some draw moves from the current value: a `Step` anywhere."""
 

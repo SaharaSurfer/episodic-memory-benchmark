@@ -21,34 +21,16 @@ from tests.packs.base.pack import (
 from tests.packs.base.values import (
     CameraModel,
     Condition,
+    ContestedTagged,
+    DayOffsetTagged,
     LensKind,
+    LensKindTagged,
     Magnification,
     MirrorSize,
     MountCode,
 )
 from tests.testpack.pack import DEPOSIT_ACCOUNT, LOADED_PACK
 from tests.testpack.values import InterestRate, MonetaryAmount
-
-
-@dataclass(frozen=True)
-class LensKindTagged(CameraModel):
-    """A camera model carrying the lens kind's tag."""
-
-    tag: ClassVar[str] = LensKind.tag
-
-
-@dataclass(frozen=True)
-class DayOffsetTagged(CameraModel):
-    """A camera model carrying the tag of the core's day offset."""
-
-    tag: ClassVar[str] = DayOffset.tag
-
-
-@dataclass(frozen=True)
-class ContestedTagged(CameraModel):
-    """A camera model carrying the tag of the core's conflict."""
-
-    tag: ClassVar[str] = Contested.tag
 
 
 def _with_camera_model_of(cls: type[CameraModel]) -> Pack:

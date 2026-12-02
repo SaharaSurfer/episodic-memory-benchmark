@@ -51,11 +51,13 @@ def refuse_invalid_values(
 def fits(
     relations: Mapping[str, type[ValueClass]], relation: str, value: ValueClass
 ) -> bool:
-    """Whether the relation is declared and its class holds the value."""
+    """Whether the relation is declared and the value is valid, of its class."""
 
     cls = relations.get(relation)
 
-    return cls is not None and isinstance(value, cls) and value.is_valid()
+    # Exactly the class, not a subclass: a saved value is read back through
+    # its tag, and a subclass may carry another tag than its relation's class.
+    return cls is not None and type(value) is cls and value.is_valid()
 
 
 def refuse_sealed(entry: Entry, relations: Iterable[str]) -> Refusal | None:

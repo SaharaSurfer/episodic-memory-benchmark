@@ -333,11 +333,16 @@ def _off_the_points(
 
     # A value is named by itself; a range, its values too many to name, by
     # the values its `Step` was chosen by.
+    cls = block.relations[relation].cls
     for read, start in starts(pack, block, init, relation):
         for _, chosen_by, leaf in leaves(step, read, pack, block, init):
             match leaf:
-                case samplers.Step(within=within):
+                case samplers.Step(within=within) if within.cls is cls:
                     pass
+                case samplers.Step():
+                    # A `Step` of another class than its relation's is
+                    # `VALUE_OF_EXACTLY_ITS_CLASS`'s to report.
+                    continue
                 case samplers.Choice():
                     # A `Choice` moves to another member of its list, never
                     # off it.
@@ -349,13 +354,20 @@ def _off_the_points(
                 case _:
                     assert_never(leaf)
 
+            # A start of another class than its relation's is
+            # `VALUE_OF_EXACTLY_ITS_CLASS`'s to report.
             match start:
                 case Given(values):
                     for value in values:
-                        if within.index_of(value) is None:
+                        if (
+                            type(value) is cls
+                            and within.index_of(value) is None
+                        ):
                             yield (str(value),)
                 case Open(first):
-                    if not within.holds_every_point_of(first):
+                    if first.cls is cls and not within.holds_every_point_of(
+                        first
+                    ):
                         yield tuple(map(str, chosen_by))
                 case Copied():
                     # A derived relation is never extended, so no caller

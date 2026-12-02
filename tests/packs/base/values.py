@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import ClassVar, Self
 
+from mbench.core.values.contested import Contested
+from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import (
     PackValueClass,
     UniquenessScope,
@@ -227,6 +229,31 @@ class ThirdCameraModel(CameraModel):
     MEMBERS: ClassVar[frozenset[str]] = frozenset(
         {"pinhole", "reflex", "rangefinder"}
     )
+
+
+# Camera models carrying another class's tag, or the core's, which a pack
+# must never write: a saved one would be read back as another class.
+
+
+@dataclass(frozen=True)
+class LensKindTagged(CameraModel):
+    """A camera model carrying the lens kind's tag."""
+
+    tag: ClassVar[str] = LensKind.tag
+
+
+@dataclass(frozen=True)
+class DayOffsetTagged(CameraModel):
+    """A camera model carrying the tag of the core's day offset."""
+
+    tag: ClassVar[str] = DayOffset.tag
+
+
+@dataclass(frozen=True)
+class ContestedTagged(CameraModel):
+    """A camera model carrying the tag of the core's conflict."""
+
+    tag: ClassVar[str] = Contested.tag
 
 
 @dataclass(frozen=True)

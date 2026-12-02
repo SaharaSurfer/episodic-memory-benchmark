@@ -683,7 +683,8 @@ class LoadedPack:
     # Per entity type, the relations an INIT's derivations read of it.
     derivation_reads: _Reads = field(init=False, repr=False, compare=False)
     # Per class tag, the value class carrying it: the class of every relation
-    # and the core's `DayOffset`, so a value saved by its tag is read back
+    # and the core's `DayOffset`. A relation's values are of exactly its
+    # class, never a subclass, so a value saved by its tag is read back
     # through its class. A conflict is no value class and has no entry.
     value_classes: Mapping[str, type[ValueClass]] = field(
         init=False, repr=False, compare=False

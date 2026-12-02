@@ -46,12 +46,6 @@ from tests.packs.base.values import (
 from tests.packs.base.wording import worded
 
 
-class _Aperture(FocalLength):
-    """How wide a telescope opens, in millimetres: decimal, not a length."""
-
-    tag = "aperture"
-
-
 def _mm(length: int) -> FocalLength:
     """A focal length of so many millimetres."""
 
@@ -187,14 +181,6 @@ BROKEN_PACKS = [
         _first(_lengths(600, 1000, 100), REFOCUS),
         (TELESCOPE, FOCAL_LENGTH, INSTALL_TELESCOPE),
         id="range-past-the-end",
-    ),
-    pytest.param(
-        _first(
-            Range(_Aperture, Decimal(600), Decimal(900), Decimal(100)),
-            REFOCUS,
-        ),
-        (TELESCOPE, FOCAL_LENGTH, INSTALL_TELESCOPE),
-        id="range-of-another-class",
     ),
     pytest.param(
         # A small mirror's first lengths are met by a large mirror's step.

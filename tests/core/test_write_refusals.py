@@ -1,5 +1,6 @@
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from decimal import Decimal
+from typing import ClassVar
 
 import pytest
 
@@ -13,6 +14,13 @@ from tests.core.world import (
     reprice,
 )
 from tests.testpack.values import InterestRate, MonetaryAmount
+
+
+@dataclass(frozen=True)
+class _PromotionalRate(InterestRate):
+    """An interest rate of a class of its own, under a tag of its own."""
+
+    tag: ClassVar[str] = "promotional_rate"
 
 
 def test_a_mutate_in_the_session_of_the_init_is_refused() -> None:
@@ -57,8 +65,12 @@ def test_the_same_pair_of_another_entity_in_the_session_is_accepted() -> None:
 
 @pytest.mark.parametrize(
     "value",
-    [InterestRate(Decimal("100")), MonetaryAmount(Decimal("3.90"))],
-    ids=["invalid value", "value of another class"],
+    [
+        InterestRate(Decimal("100")),
+        MonetaryAmount(Decimal("3.90")),
+        _PromotionalRate(Decimal("3.90")),
+    ],
+    ids=["invalid value", "value of another class", "value of a subclass"],
 )
 def test_a_mutate_value_its_relation_does_not_hold_is_refused(
     value: ValueClass,

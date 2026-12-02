@@ -18,7 +18,12 @@ from tests.core.world import (
     report_fraud,
     request_card,
 )
-from tests.testpack.pack import DEPOSIT_ACCOUNT, LOADED_PACK, PAYMENT_CARD
+from tests.testpack.pack import (
+    DEPOSIT_ACCOUNT,
+    LOADED_PACK,
+    PAYMENT_CARD,
+    SERVICE_CASE,
+)
 from tests.testpack.values import (
     DepositKind,
     LastFour,
@@ -33,6 +38,7 @@ SAME_ZONE = Refusal.ANCHOR_SAME_ZONE
 class _UnscopedFour(LastFour):
     """A last four two entities may share, so only an anchor can clash."""
 
+    tag: ClassVar[str] = "unscoped_last_four"
     scope: ClassVar[UniquenessScope] = UniquenessScope.NONE
 
 
@@ -40,6 +46,7 @@ class _UnscopedFour(LastFour):
 class _UnscopedNumber(ReferenceNumber):
     """A case number two cases may share, so only an anchor can clash."""
 
+    tag: ClassVar[str] = "unscoped_reference_number"
     scope: ClassVar[UniquenessScope] = UniquenessScope.NONE
 
 
@@ -47,6 +54,22 @@ class _UnscopedNumber(ReferenceNumber):
 # refuse to share, so a test can see the anchor rule alone.
 SHARED_FOUR = _UnscopedFour(LAST_FOURS[0])
 SHARED_NUMBER = _UnscopedNumber("60214")
+
+
+# A relation holds values of exactly its class, so the types writing a
+# stand-in declare the relation of the stand-in's class.
+UNSCOPED_ACCOUNT = replace(
+    DEPOSIT_ACCOUNT,
+    relations={**DEPOSIT_ACCOUNT.relations, "lastFour": _UnscopedFour},
+)
+UNSCOPED_CARD = replace(
+    PAYMENT_CARD,
+    relations={**PAYMENT_CARD.relations, "lastFour": _UnscopedFour},
+)
+UNSCOPED_CASE = replace(
+    SERVICE_CASE,
+    relations={**SERVICE_CASE.relations, "caseNumber": _UnscopedNumber},
+)
 
 
 # The world's second last four, free after `World.open` once.
@@ -107,7 +130,7 @@ def test_an_init_anchored_in_an_existing_ones_near_zone_is_accepted() -> None:
 
 
 def test_an_unscoped_last_four_still_clashes_on_its_anchor() -> None:
-    world = World()
+    world = World(_with_types(UNSCOPED_ACCOUNT))
     world.open(lastFour=SHARED_FOUR)
 
     outcome = world.decide(open_account(2, lastFour=SHARED_FOUR))
@@ -116,7 +139,7 @@ def test_an_unscoped_last_four_still_clashes_on_its_anchor() -> None:
 
 
 def test_an_unscoped_case_number_still_clashes_on_its_anchor() -> None:
-    world = World()
+    world = World(_with_types(UNSCOPED_CASE))
     card = world.issue_card(world.open())
     world.accept(report_fraud(card, REPORTED_IN, caseNumber=SHARED_NUMBER))
     command = report_fraud(card, REPORTED_IN + 1, caseNumber=SHARED_NUMBER)
@@ -125,7 +148,7 @@ def test_an_unscoped_case_number_still_clashes_on_its_anchor() -> None:
 
 
 def test_two_part_anchors_differing_in_one_part_are_accepted() -> None:
-    world = World()
+    world = World(_with_types(UNSCOPED_ACCOUNT))
     world.open(lastFour=SHARED_FOUR)
 
     outcome = world.decide(
@@ -197,8 +220,8 @@ def test_a_type_with_no_anchor_never_clashes() -> None:
 def test_entities_of_two_types_never_clash() -> None:
     world = World(
         _with_types(
-            replace(DEPOSIT_ACCOUNT, anchor=("lastFour",)),
-            replace(PAYMENT_CARD, anchor=("lastFour",)),
+            replace(UNSCOPED_ACCOUNT, anchor=("lastFour",)),
+            replace(UNSCOPED_CARD, anchor=("lastFour",)),
         )
     )
     account = world.open(lastFour=SHARED_FOUR)
@@ -249,7 +272,7 @@ def test_a_case_with_another_number_is_accepted() -> None:
 
 
 def test_a_case_of_another_kind_with_the_same_number_is_accepted() -> None:
-    world = World()
+    world = World(_with_types(UNSCOPED_CASE))
     card = world.issue_card(world.open())
     world.accept(report_fraud(card, REPORTED_IN, caseNumber=SHARED_NUMBER))
     command = request_card(card, REPORTED_IN + 1, caseNumber=SHARED_NUMBER)

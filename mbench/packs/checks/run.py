@@ -3,6 +3,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from itertools import chain
 
+from mbench.packs.checks._classes import exact_class_failures
 from mbench.packs.checks._intents import (
     created_before_use_failures,
     date_failures,
@@ -146,6 +147,7 @@ def _run_checks(resolved: ResolvedPack, personas: PersonasBySpeaker) -> None:
             day_offset_writer_failures(resolved),
             action_name_failures(resolved),
             class_tag_failures(resolved),
+            exact_class_failures(resolved),
             sampler_read_failures(resolved),
             pool_failures(resolved),
             branch_failures(resolved),

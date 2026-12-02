@@ -62,6 +62,14 @@ class Check(Enum):
         " the core's `day_offset` or `contested`, so a tag finds one class"
         " and a saved value is read back through it"
     )
+    VALUE_OF_EXACTLY_ITS_CLASS = (
+        "every value the pack writes, in an inline `Choice` list, an INIT's"
+        " `Fixed` value, `ByType` value or entry status, or a status move's"
+        " `to`, and every class a `Range` or `Step` draws, is of exactly the"
+        " class of the relation it lands on, and every pool member of exactly"
+        " its pool's class, never a subclass, which may carry another tag;"
+        " so a saved value is read back through its relation's class"
+    )
     SAMPLER_READS_WHAT_IS_SET = (
         "a first-value sampler reads only relations its INIT fixes or draws"
         " earlier, never a derived one, and a step sampler only relations of"
