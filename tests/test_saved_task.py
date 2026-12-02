@@ -265,6 +265,11 @@ class _StandIn:
 
         self.payload = payload
 
+    def is_valid(self) -> bool:
+        """Any payload, as the reader asks of every value."""
+
+        return True
+
 
 # A dated cell of four versions asked through a hop, with two lures: its
 # tasks fill the path, the lookalikes and the versions.
@@ -746,3 +751,171 @@ def test_every_value_class_reads_back_equal(
     assert type(read) is type(value)
     assert read == value
     assert str(read.payload) == str(value.payload)  # type: ignore[attr-defined]
+
+
+def _rewritten(path: Path, change: Callable[[dict[str, Any]], None]) -> None:
+    """Rewrite the saved task's file with the change made to its JSON."""
+
+    document = json.loads(path.read_text())
+    change(document)
+    path.write_text(json.dumps(document))
+
+
+def _refused(benchmark: Benchmark, batch: Path, *names: str) -> None:
+    """Reading the simplest cell's task of index 1 is refused, naming all."""
+
+    with pytest.raises(SavedTaskError) as refusal:
+        read_task(benchmark, batch, SIMPLEST, 1)
+
+    for name in names:
+        assert name in str(refusal.value)
+
+
+def test_a_file_that_is_not_json_is_refused_by_name(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path.write_text(path.read_text()[:-20])
+
+    _refused(benchmark, tmp_path, f"{path}: not JSON")
+
+
+def test_a_file_that_is_not_text_is_refused_by_name(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path.write_bytes(b"\xff\xfe{}")
+
+    _refused(benchmark, tmp_path, f"{path}: not JSON")
+
+
+def test_a_missing_task_file_is_refused_by_its_path(
+    benchmark: Benchmark, tmp_path: Path
+) -> None:
+    path = tmp_path / "tasks" / "8-1-latest-0-answerable-0" / "1" / "task.json"
+
+    _refused(benchmark, tmp_path, f"{path}: No such file or directory")
+
+
+# Objects of the simplest task's file, by the name its errors give them:
+# the top level, the metadata and an object nested in the key. Each with
+# where it sits and a field it holds.
+OBJECTS: dict[str, tuple[Callable[[dict[str, Any]], dict[str, Any]], str]] = {
+    "": (lambda document: document, "metadata"),
+    "metadata.": (lambda document: document["metadata"], "task_seed"),
+    "evaluation_key.other_holders[0].versions[0].": (
+        lambda document: (
+            document["evaluation_key"]["other_holders"][0]["versions"][0]
+        ),
+        "origin",
+    ),
+}
+
+
+@pytest.mark.parametrize("at", OBJECTS)
+def test_a_missing_field_is_refused_by_file_and_field(
+    benchmark: Benchmark, task: Task, tmp_path: Path, at: str
+) -> None:
+    sits, held = OBJECTS[at]
+    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    _rewritten(path, lambda document: sits(document).pop(held))
+
+    _refused(benchmark, tmp_path, f"{path}: {at}{held} is missing")
+
+
+@pytest.mark.parametrize("at", OBJECTS)
+def test_an_unknown_field_is_refused_by_file_and_field(
+    benchmark: Benchmark, task: Task, tmp_path: Path, at: str
+) -> None:
+    sits, _ = OBJECTS[at]
+    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    _rewritten(path, lambda document: sits(document).update(colour="blue"))
+
+    _refused(benchmark, tmp_path, f"{path}: {at}colour is not a field")
+
+
+@pytest.mark.parametrize("dropped", ["target_spec", "evaluation_key"])
+def test_a_task_holding_only_one_of_spec_and_key_is_refused(
+    benchmark: Benchmark, task: Task, tmp_path: Path, dropped: str
+) -> None:
+    # Only both absent marks an unfilled task.
+    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    _rewritten(path, lambda document: document.pop(dropped))
+
+    _refused(benchmark, tmp_path, f"{path}: {dropped} is missing")
+
+
+def test_a_file_whose_top_level_is_no_object_is_refused_by_name(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    path.write_text("[]")
+
+    _refused(benchmark, tmp_path, f"{path}: needs an object, not []")
+
+
+def test_a_value_of_an_unknown_class_tag_is_refused_by_the_tag(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    _rewritten(
+        path,
+        lambda document: document["evaluation_key"]["gold"].update(
+            {"class": "shoe_size"}
+        ),
+    )
+
+    _refused(
+        benchmark,
+        tmp_path,
+        f"{path}: evaluation_key.gold",
+        "no value class of tag 'shoe_size'",
+    )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        # Not a decimal at all.
+        "twelve",
+        # A decimal, but an amount is never negative.
+        "-1.00",
+        # A decimal, but not to two places.
+        "1.005",
+        # A valid amount, spelled other than it is written.
+        " 1.00",
+        "100E-2",
+    ],
+)
+def test_a_payload_its_class_finds_invalid_is_refused(
+    benchmark: Benchmark, task: Task, tmp_path: Path, payload: str
+) -> None:
+    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    _rewritten(
+        path,
+        lambda document: document["evaluation_key"]["gold"].update(
+            payload=payload
+        ),
+    )
+
+    _refused(
+        benchmark,
+        tmp_path,
+        f"{path}: evaluation_key.gold",
+        f"no valid monetary_amount: {payload!r}",
+    )
+
+
+def test_a_record_its_class_finds_invalid_is_refused(
+    benchmark: Benchmark, dated: dict[CueForm, Task], tmp_path: Path
+) -> None:
+    # An event form of cue names an event.
+    path = _written(dated, CueForm.EVENT_OWN, tmp_path)
+    _rewritten(
+        path, lambda document: document["target_spec"]["cue"].update(event=None)
+    )
+
+    with pytest.raises(
+        SavedTaskError, match=r"task\.json: target_spec\.cue is no DatedCue"
+    ):
+        _read(benchmark, CueForm.EVENT_OWN, tmp_path)

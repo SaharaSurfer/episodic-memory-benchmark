@@ -4,7 +4,7 @@ import os
 import types
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, is_dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 from functools import cache
 from pathlib import Path
@@ -115,7 +115,9 @@ def read_task(
     path = _task_path(batch, cell, index)
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as error:
+    except OSError as error:
+        raise SavedTaskError(f"{path}: {error.strerror or error}") from error
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
         raise SavedTaskError(f"{path}: not JSON: {error}") from error
 
     reader = _Reader(path, benchmark.pack.value_classes)
@@ -159,10 +161,16 @@ def value_of(
         raise SavedTaskError(f"{field}: no value class of tag {tag!r}")
 
     cls = classes[tag]
-    if _payload_type(cls) is Decimal:
-        return cls(Decimal(payload))  # type: ignore[call-arg]
+    # A class builds a value of any payload, valid or not, so it is asked.
+    value: ValueClass | None = None
+    if _payload_type(cls) is not Decimal:
+        value = cls(payload)  # type: ignore[call-arg]
+    elif (number := _decimal(payload)) is not None:
+        value = cls(number)  # type: ignore[call-arg]
+    if value is None or not value.is_valid():
+        raise SavedTaskError(f"{field}: no valid {tag}: {payload!r}")
 
-    return cls(payload)  # type: ignore[call-arg]
+    return value
 
 
 def contested_form(contested: Contested) -> dict[str, Json]:
@@ -369,13 +377,17 @@ class _Reader:
 
         hints = _field_types(cls)
         found = self.fields(form, at, tuple(hints))
+        read = {
+            name: self._read(found[name], hint, _joined(at, name))
+            for name, hint in hints.items()
+        }
 
-        return cls(
-            **{
-                name: self._read(found[name], hint, _joined(at, name))
-                for name, hint in hints.items()
-            }
-        )
+        # A record's constructor refuses fields that disagree, such as a
+        # cue's form and its event, which no one field's type can.
+        try:
+            return cls(**read)
+        except ValueError as error:
+            raise self._error(at, f"is no {cls.__name__}: {error}") from error
 
     def _set(self, form: Json, item: Any, at: str) -> frozenset[object]:
         """The set the list gives, which names no member twice."""
@@ -446,7 +458,7 @@ class _Reader:
     def _where(self, at: str) -> str:
         """The field as an error names it, with its file."""
 
-        return f"{self._path}: {at}"
+        return f"{self._path}: {at}" if at else f"{self._path}:"
 
     def _error(self, at: str, problem: str) -> SavedTaskError:
         """An error naming the file and the field."""
@@ -510,6 +522,18 @@ def _field_types(cls: type) -> dict[str, Any]:
     return {
         field.name: hints[field.name] for field in fields(cls) if field.init
     }
+
+
+def _decimal(payload: str) -> Decimal | None:
+    """The decimal the string spells as written; None if it spells none."""
+
+    try:
+        number = Decimal(payload)
+    except InvalidOperation:
+        return None
+
+    # As written, never another spelling such as " 1.00" or "100E-2".
+    return number if str(number) == payload else None
 
 
 @cache
