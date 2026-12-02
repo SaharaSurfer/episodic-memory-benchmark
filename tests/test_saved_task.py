@@ -29,6 +29,7 @@ from mbench.packs.spec import Direction, LoadedPack
 from mbench.saved_task import (
     SavedTask,
     SavedTaskError,
+    UnfilledSavedTask,
     contested_form,
     contested_of,
     read_task,
@@ -87,6 +88,14 @@ def _built(outcome: Task | UnfilledTask) -> Task:
     return outcome
 
 
+def _filled(saved: SavedTask | UnfilledSavedTask) -> SavedTask:
+    """The saved task, which the test needs filled."""
+
+    assert isinstance(saved, SavedTask)
+
+    return saved
+
+
 def test_a_task_is_saved_under_its_cells_levels_and_its_index(
     task: Task, tmp_path: Path
 ) -> None:
@@ -127,7 +136,7 @@ def test_a_saved_task_reads_back_equal(
 ) -> None:
     write_task(tmp_path, BATCH_SEED, 1, task)
 
-    saved = read_task(benchmark, tmp_path, SIMPLEST, 1)
+    saved = _filled(read_task(benchmark, tmp_path, SIMPLEST, 1))
 
     assert saved.metadata.parameters == task.parameters
     assert saved.target_spec == task.challenge.target_spec
@@ -181,6 +190,7 @@ def test_a_saved_task_rebuilds_in_one_draw_on_the_seed_it_ended_on(
     write_task(tmp_path, BATCH_SEED, 0, redrawn)
 
     metadata = read_task(benchmark, tmp_path, SIMPLEST, 0).metadata
+    assert metadata.ended_on_scenario_seed is not None
     rebuilt = _built(
         build_task(
             benchmark,
@@ -223,7 +233,9 @@ def test_a_value_is_read_through_the_loaded_packs_class_of_its_tag(
     classes = {**benchmark.pack.value_classes, "monetary_amount": _StandIn}
     pack = cast(LoadedPack, SimpleNamespace(value_classes=classes))
 
-    saved = read_task(replace(benchmark, pack=pack), tmp_path, SIMPLEST, 1)
+    saved = _filled(
+        read_task(replace(benchmark, pack=pack), tmp_path, SIMPLEST, 1)
+    )
 
     assert isinstance(saved.evaluation_key.gold, _StandIn)
 
@@ -336,7 +348,7 @@ def _written(dated: dict[CueForm, Task], form: CueForm, batch: Path) -> Path:
 def _read(benchmark: Benchmark, form: CueForm, batch: Path) -> SavedTask:
     """The task of the cue form, as read back from the batch."""
 
-    return read_task(benchmark, batch, *CUE_FORMS[form])
+    return _filled(read_task(benchmark, batch, *CUE_FORMS[form]))
 
 
 @pytest.mark.parametrize("form", CueForm)
@@ -504,7 +516,7 @@ def test_a_conflicting_tasks_gold_is_written_in_order_and_read_as_a_set(
     path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], conflicting)
 
     gold = json.loads(path.read_text())["evaluation_key"]["gold"]
-    saved = read_task(benchmark, tmp_path, *CONFLICTING)
+    saved = _filled(read_task(benchmark, tmp_path, *CONFLICTING))
 
     assert gold == [
         {"class": "monetary_amount", "payload": "12.00"},
@@ -537,7 +549,7 @@ def test_a_set_of_values_is_ordered_by_class_tag_then_payload(
     path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], mixed)
 
     written = json.loads(path.read_text())["evaluation_key"]["gold"]
-    saved = read_task(benchmark, tmp_path, *CONFLICTING)
+    saved = _filled(read_task(benchmark, tmp_path, *CONFLICTING))
 
     assert written == [
         {"class": "last_four", "payload": "0471"},
@@ -569,7 +581,7 @@ def test_an_absent_task_reads_back_equal(
     path = write_task(tmp_path, BATCH_SEED, ABSENT[1], absent)
 
     key = json.loads(path.read_text())["evaluation_key"]
-    saved = read_task(benchmark, tmp_path, *ABSENT)
+    saved = _filled(read_task(benchmark, tmp_path, *ABSENT))
 
     assert key["gold"] is None
     assert key["named"] is None
@@ -919,3 +931,110 @@ def test_a_record_its_class_finds_invalid_is_refused(
         SavedTaskError, match=r"task\.json: target_spec\.cue is no DatedCue"
     ):
         _read(benchmark, CueForm.EVENT_OWN, tmp_path)
+
+
+def _no_candidate(
+    base: Log,
+    pack: LoadedPack,
+    config: BenchmarkConfig,
+    spec: ChallengeSpec,
+    task_seed: int,
+) -> NoCandidateLeft:
+    """Construction, finding no candidate on any backbone."""
+
+    outcome = construct_challenge(base, pack, config, spec, task_seed)
+
+    return NoCandidateLeft(outcome.report)
+
+
+@pytest.fixture(scope="module")
+def unfilled(benchmark: Benchmark) -> UnfilledTask:
+    """The simplest cell's task of index 1, which no backbone could take."""
+
+    outcome = build_task(
+        benchmark,
+        task_parameters(BATCH_SEED, SIMPLEST, 1),
+        RegenerationLog(),
+        construction=_no_candidate,
+    )
+    assert isinstance(outcome, UnfilledTask)
+
+    return outcome
+
+
+def test_an_unfilled_task_is_saved_with_its_metadata_only(
+    unfilled: UnfilledTask, tmp_path: Path
+) -> None:
+    path = write_task(tmp_path, BATCH_SEED, 1, unfilled)
+
+    assert list(json.loads(path.read_text())) == ["metadata"]
+
+
+def test_an_unfilled_task_ended_on_no_seed_and_drew_the_cap(
+    unfilled: UnfilledTask, tmp_path: Path
+) -> None:
+    path = write_task(tmp_path, BATCH_SEED, 1, unfilled)
+    metadata = json.loads(path.read_text())["metadata"]
+
+    # The committed config's cap is 5 draws.
+    assert {
+        name: metadata[name]
+        for name in (
+            "task_seed",
+            "first_scenario_seed",
+            "ended_on_scenario_seed",
+            "backbone_draws",
+        )
+    } == {
+        "task_seed": 15775953905259311380,
+        "first_scenario_seed": 15451992100394144891,
+        "ended_on_scenario_seed": None,
+        "backbone_draws": 5,
+    }
+
+
+def test_an_unfilled_task_reads_back_unfilled(
+    benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
+) -> None:
+    write_task(tmp_path, BATCH_SEED, 1, unfilled)
+
+    saved = read_task(benchmark, tmp_path, SIMPLEST, 1)
+
+    assert isinstance(saved, UnfilledSavedTask)
+    assert saved.metadata.parameters == unfilled.parameters
+    assert saved.metadata.ended_on_scenario_seed is None
+    assert [field.name for field in fields(saved)] == ["metadata"]
+
+
+def test_a_filled_task_ended_on_no_seed_is_refused(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    path = write_task(tmp_path, BATCH_SEED, 1, task)
+    _rewritten(
+        path,
+        lambda document: document["metadata"].update(
+            ended_on_scenario_seed=None
+        ),
+    )
+
+    _refused(
+        benchmark,
+        tmp_path,
+        f"{path}: metadata.ended_on_scenario_seed needs an int",
+    )
+
+
+def test_an_unfilled_task_ended_on_a_seed_is_refused(
+    benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
+) -> None:
+    path = write_task(tmp_path, BATCH_SEED, 1, unfilled)
+    _rewritten(
+        path,
+        lambda document: document["metadata"].update(ended_on_scenario_seed=3),
+    )
+
+    _refused(
+        benchmark,
+        tmp_path,
+        f"{path}: metadata.ended_on_scenario_seed needs null",
+    )

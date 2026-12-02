@@ -26,7 +26,7 @@ from mbench.core.values.contested import Contested
 from mbench.core.values.protocol import ValueClass
 from mbench.startup import Benchmark
 from mbench.task import TaskParameters, task_on
-from mbench.task_builder import Task
+from mbench.task_builder import Task, UnfilledTask
 
 # A JSON document as the standard library reads and writes it.
 type Json = None | bool | int | str | list[Json] | dict[str, Json]
@@ -53,8 +53,10 @@ class Metadata:
     # The scenario seed of the task's first backbone draw.
     first_scenario_seed: int
     # The scenario seed of its last draw, the backbone it was built on, so
-    # one draw on it rebuilds the task without its redraws.
-    ended_on_scenario_seed: int
+    # one draw on it rebuilds the task without its redraws; None if no
+    # backbone took the task.
+    ended_on_scenario_seed: int | None
+    # For an unfilled task, the cap it reached.
     backbone_draws: int
 
     @property
@@ -73,6 +75,13 @@ class SavedTask:
     evaluation_key: EvaluationKey
 
 
+@dataclass(frozen=True)
+class UnfilledSavedTask:
+    """A task no backbone could take, as read back: its metadata only."""
+
+    metadata: Metadata
+
+
 def _task_path(batch: Path, cell: Cell, index: int) -> Path:
     """Where the batch saves the cell's task of that index."""
 
@@ -81,7 +90,9 @@ def _task_path(batch: Path, cell: Cell, index: int) -> Path:
     return batch / "tasks" / name / str(index) / _TASK_FILE
 
 
-def write_task(batch: Path, batch_seed: int, index: int, task: Task) -> Path:
+def write_task(
+    batch: Path, batch_seed: int, index: int, task: Task | UnfilledTask
+) -> Path:
     """Save the batch's task of that index in its cell; the file's path."""
 
     parameters = task.parameters
@@ -91,15 +102,20 @@ def write_task(batch: Path, batch_seed: int, index: int, task: Task) -> Path:
         batch_seed=batch_seed,
         task_seed=parameters.task_seed,
         first_scenario_seed=parameters.key.seed,
-        ended_on_scenario_seed=task.draws[-1].generation.key.seed,
+        ended_on_scenario_seed=(
+            task.draws[-1].generation.key.seed
+            if isinstance(task, Task)
+            else None
+        ),
         backbone_draws=len(task.draws),
     )
 
-    document = {
-        "metadata": _metadata_form(metadata),
-        "target_spec": _form(task.challenge.target_spec),
-        "evaluation_key": _form(task.challenge.evaluation_key),
-    }
+    # An unfilled task has its metadata only: the absence of the other two
+    # is what marks it.
+    document: dict[str, Json] = {"metadata": _metadata_form(metadata)}
+    if isinstance(task, Task):
+        document["target_spec"] = _form(task.challenge.target_spec)
+        document["evaluation_key"] = _form(task.challenge.evaluation_key)
     path = _task_path(batch, parameters.cell, index)
 
     _write_whole(path, json.dumps(document, indent=2, ensure_ascii=False))
@@ -109,7 +125,7 @@ def write_task(batch: Path, batch_seed: int, index: int, task: Task) -> Path:
 
 def read_task(
     benchmark: Benchmark, batch: Path, cell: Cell, index: int
-) -> SavedTask:
+) -> SavedTask | UnfilledSavedTask:
     """The batch's saved task of that index in the cell, as typed objects."""
 
     path = _task_path(batch, cell, index)
@@ -121,12 +137,18 @@ def read_task(
         raise SavedTaskError(f"{path}: not JSON: {error}") from error
 
     reader = _Reader(path, benchmark.pack.value_classes)
+    # Only the metadata alone marks an unfilled task; a file holding one of
+    # the target spec and the key is refused for lacking the other.
+    if isinstance(document, dict) and document.keys() == {"metadata"}:
+        metadata = reader.metadata(document["metadata"], filled=False)
+        return UnfilledSavedTask(metadata)
+
     found = reader.fields(
         document, "", ("metadata", "target_spec", "evaluation_key")
     )
 
     return SavedTask(
-        metadata=reader.metadata(found["metadata"]),
+        metadata=reader.metadata(found["metadata"], filled=True),
         target_spec=reader.read(
             found["target_spec"], TargetSpec, "target_spec"
         ),
@@ -277,8 +299,8 @@ class _Reader:
         self._path = path
         self._classes = classes
 
-    def metadata(self, form: Json) -> Metadata:
-        """The metadata, its cell read from the cell's levels."""
+    def metadata(self, form: Json, filled: bool) -> Metadata:
+        """The metadata of a filled or an unfilled task, its cell by levels."""
 
         found = self.fields(
             form, "metadata", tuple(field.name for field in fields(Metadata))
@@ -291,13 +313,24 @@ class _Reader:
         cell = Cell(
             num_sessions, self.read(levels, ChallengeSpec, "metadata.cell")
         )
-        # Every field but the cell is a whole number.
+        # Every other field is a whole number; the ended-on seed is one only
+        # in a filled task, and null in an unfilled one.
+        ended_on = found.pop("ended_on_scenario_seed")
+        at = "metadata.ended_on_scenario_seed"
+        if not filled and ended_on is not None:
+            raise self._error(at, f"needs null: {ended_on!r}")
         numbers = {
             name: self.read(value, int, f"metadata.{name}")
             for name, value in found.items()
         }
 
-        return Metadata(cell=cell, **numbers)
+        return Metadata(
+            cell=cell,
+            ended_on_scenario_seed=(
+                self.read(ended_on, int, at) if filled else None
+            ),
+            **numbers,
+        )
 
     def fields(
         self, form: Json, at: str, names: tuple[str, ...]
@@ -350,7 +383,10 @@ class _Reader:
         if hint is bool or hint is int or hint is str:
             # A bool is an int to Python, never to a field of either.
             if type(form) is not hint:
-                raise self._error(at, f"needs a {hint.__name__}: {form!r}")
+                article = "an" if hint is int else "a"
+                raise self._error(
+                    at, f"needs {article} {hint.__name__}: {form!r}"
+                )
             return form
         if isinstance(hint, type) and is_dataclass(hint):
             return self._dataclass(form, hint, at)
