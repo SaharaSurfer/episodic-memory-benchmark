@@ -164,7 +164,12 @@
   #sessions .session { flex: none; border: 1px solid var(--ink2);
     border-radius: var(--session-radius); padding: 3px 7px; font-size: 11px;
     line-height: 1.25; min-width: 38px; text-align: center;
-    font-variant-numeric: tabular-nums; white-space: pre-line; }
+    font-variant-numeric: tabular-nums; }
+  /* Every box has a date line, so every box is the same size: a backbone's
+     sessions have no dates yet and hold a muted placeholder as wide as a
+     date. */
+  #sessions .session .date { display: block; min-width: 10ch; }
+  #sessions .session .date.none { color: var(--muted); font-style: italic; }
   #sessions .session.oracle { border: 2px solid var(--oracle);
     padding: 2px 6px; }
   #sessions .session:hover { box-shadow: 0 0 0 1px var(--muted); }
@@ -331,6 +336,9 @@ const ORACLE = "#6b4fd8";
 const SESSION_CORNER_SHARE = 0.15;
 // What the strip's title and the tip add for a session the oracle scope keeps.
 const ORACLE_NOTE = " · oracle session";
+// What the strip says under a session with no date: a backbone's, which
+// challenges date.
+const NO_DATE = "no date";
 // An entity type's name as the page says it: "credit_card" reads "credit
 // card".
 const typeName = (name) => name.toLowerCase().replaceAll("_", " ");
@@ -338,8 +346,8 @@ const typeName = (name) => name.toLowerCase().replaceAll("_", " ");
 // Text from the export, made safe to put into the page as HTML.
 const esc = (t) => String(t).replace(/[&<>"]/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const { sessionId, tierFill, TIER_FILL, ROLES, ROLE_NAMES, ROLE_LETTERS,
-  STRONG_ROLES } = GraphPicture;
+const { sessionId, sessionLabel, tierFill, TIER_FILL, ROLES, ROLE_NAMES,
+  ROLE_LETTERS, STRONG_ROLES } = GraphPicture;
 
 let cy;
 // What the page draws of the export on screen, with the records and lookups
@@ -382,7 +390,7 @@ function build(D) {
 }
 
 // The strip under the header: every session by index, with its date under
-// it where it has one, shaded as its box on the canvas is and ringed if the
+// it, or a placeholder where it has none, shaded as its box on the canvas is and ringed if the
 // oracle scope keeps it, then at its end the key to the three shades.
 // Clicking a session does what clicking its box does.
 function renderSessions() {
@@ -398,7 +406,10 @@ function renderSessions() {
     item.className = "session" + (oracle ? " oracle" : "");
     item.dataset.id = sessionId(s.index);
     item.style.background = tierFill(s.tier_name);
-    item.textContent = picture.sessionLines(s.index);
+    const date = picture.sessionDate(s.index);
+    item.innerHTML = `${esc(sessionLabel(s.index))}<span
+      class="date${date === null ? " none" : ""}">${
+        esc(date ?? NO_DATE)}</span>`;
     item.title = picture.sessionName(s.index) + " · " + s.tier_name +
       (oracle ? ORACLE_NOTE : "");
     item.addEventListener("click", () => toggleSelection(item.dataset.id));
@@ -932,13 +943,13 @@ document.querySelector("aside").addEventListener("click", (ev) => {
 // its letter badge, and one an injection made a dot at its centre, each a
 // node of its own that takes no events, so the pointer reaches the node
 // beneath, and drawn above any node, hovered or selected. The answer trail
-// runs in heavy ink from N to H and on to each gold value. A dated session's
-// box is larger and holds its date under its label. A session box has one
+// runs in heavy ink from N to H and on to each gold value. A session's box
+// holds its label alone; its date is on the strip. A session box has one
 // border, as on the strip: grey, or purple if the oracle scope keeps it.
 // Hovered or selected, it is ringed in ink outside that border, so an oracle
 // session keeps its purple.
 function styles() {
-  const box = GraphLayout.sessionBox(picture);
+  const box = GraphLayout.SESSION_BOX;
   const { entity, value, mentioned } = GraphPicture.NODE_SIZE;
   return [
     // No grey disc where the background is pressed; overlay-opacity 0 below
@@ -967,8 +978,7 @@ function styles() {
       width: box.w, height: box.h, "background-color": "data(fill)",
       "border-width": 1, "border-color": INK2, "z-index": 25,
       label: "data(label)", "font-size": 8, color: INK,
-      "text-valign": "center", "text-halign": "center",
-      "text-wrap": "wrap", "line-height": 1.15 } },
+      "text-valign": "center", "text-halign": "center" } },
     { selector: "node.session.oracle", style: { "border-width": 2,
       "border-color": ORACLE } },
     { selector: "edge.rel", style: { "line-color": "data(color)", width: 1,

@@ -568,9 +568,9 @@ const sessionNodes = (of) => Object.fromEntries(of.elements
 
 test("a session of the oracle session set is marked, and no other", () => {
   assert.deepEqual(sessionNodes(dated), {
-    "ses:1": { classes: "session oracle", label: "S-01\n2024-11-01" },
-    "ses:2": { classes: "session", label: "S-02\n2024-11-06" },
-    "ses:3": { classes: "session oracle", label: "S-03\n2024-12-02" },
+    "ses:1": { classes: "session oracle", label: "S-01" },
+    "ses:2": { classes: "session", label: "S-02" },
+    "ses:3": { classes: "session oracle", label: "S-03" },
   });
   assert.deepEqual([1, 2, 3].map(dated.isOracle), [true, false, true]);
   assert.equal(dated.hasOracle, true);
@@ -580,7 +580,6 @@ test("a session of the oracle session set is marked, and no other", () => {
 test("a session's name carries its date where the export has one", () => {
   assert.deepEqual([1, 2, 3].map(dated.sessionName),
     ["S-01 · 2024-11-01", "S-02 · 2024-11-06", "S-03 · 2024-12-02"]);
-  assert.equal(dated.dated, true);
 });
 
 test("an undated export keeps the bare label and marks no oracle session",
@@ -593,7 +592,6 @@ test("an undated export keeps the bare label and marks no oracle session",
       assert.deepEqual([1, 2, 3].map(of.sessionName), ["S-01", "S-02", "S-03"]);
       assert.deepEqual(plain(Object.values(sessionNodes(of))
         .map((n) => n.classes)), ["session", "session", "session"]);
-      assert.equal(of.dated, false);
       assert.equal(of.hasOracle, false);
       assert.equal(of.oracleCount, 0);
       assert.equal(of.isOracle(1), false);
@@ -601,11 +599,17 @@ test("an undated export keeps the bare label and marks no oracle session",
     assert.deepEqual(plain(backbone.elements), plain(picture.elements));
   });
 
-test("the strip's two lines are the canvas's label", () => {
+test("the canvas's box holds a session's label alone, dated or not", () => {
   for (const of of [picture, dated]) {
-    const labels = Object.values(sessionNodes(of)).map((n) => n.label);
-    assert.deepEqual([1, 2, 3].map(of.sessionLines), labels);
+    assert.deepEqual(Object.values(sessionNodes(of)).map((n) => n.label),
+      ["S-01", "S-02", "S-03"]);
   }
+});
+
+test("a session's date is the export's, or null where it has none", () => {
+  assert.deepEqual([1, 2, 3].map(dated.sessionDate),
+    ["2024-11-01", "2024-11-06", "2024-12-02"]);
+  assert.deepEqual([1, 2, 3].map(picture.sessionDate), [null, null, null]);
 });
 
 // Two sessions. H's rate is said in session 1, then contested in session 2:

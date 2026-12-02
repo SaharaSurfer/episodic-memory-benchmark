@@ -22,7 +22,7 @@ function loadScripts() {
 }
 
 const { GraphLayout, GraphPicture } = loadScripts();
-const { layout, sessionBox, SESSION_BOX, DATED_BOX, ringSlots, placeSessions, fillFrame, untangle,
+const { layout, SESSION_BOX, ringSlots, placeSessions, fillFrame, untangle,
   placeMarks, LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST, fitInto } = GraphLayout;
 
 // Any canvas, for the tests that don't look at the picture's shape.
@@ -363,36 +363,26 @@ test("each value sits on its entity's ring, clear of its links", () => {
   }
 });
 
-test("a dated picture's session box is the larger, to hold the date", () => {
-  assert.equal(sessionBox(hand), SESSION_BOX);
-  assert.equal(sessionBox({ ...hand, dated: true }), DATED_BOX);
-  assert.ok(DATED_BOX.w > SESSION_BOX.w && DATED_BOX.h > SESSION_BOX.h);
-});
+test("no session box covers a ring, a link or another box", () => {
+  const box = SESSION_BOX;
+  const { at } = layOutByHand(hand);
+  // A box reaches this far from its centre at its corners.
+  const reach = Math.hypot(box.w, box.h) / 2;
 
-for (const dated of [false, true]) {
-  test(`no session box covers a ring, a link or another box${dated ?
-    ", dated" : ""}`, () => {
-    const picture = { ...hand, dated };
-    const box = sessionBox(picture);
-    const { at } = layOutByHand(picture);
-    // A box reaches this far from its centre at its corners.
-    const reach = Math.hypot(box.w, box.h) / 2;
-
-    for (const s of hand.sessions) {
-      const p = at[s.id];
-      for (const { c, r } of ringsOf(at)) assert.ok(far(p, c) >= r + reach);
-      for (const l of hand.links) {
-        assert.ok(toSegment(p, at[l.source], at[l.target]) >= reach);
-      }
-      for (const o of hand.sessions) {
-        if (o === s) continue;
-        const q = at[o.id];
-        assert.ok(Math.abs(p.x - q.x) >= box.w ||
-          Math.abs(p.y - q.y) >= box.h);
-      }
+  for (const s of hand.sessions) {
+    const p = at[s.id];
+    for (const { c, r } of ringsOf(at)) assert.ok(far(p, c) >= r + reach);
+    for (const l of hand.links) {
+      assert.ok(toSegment(p, at[l.source], at[l.target]) >= reach);
     }
-  });
-}
+    for (const o of hand.sessions) {
+      if (o === s) continue;
+      const q = at[o.id];
+      assert.ok(Math.abs(p.x - q.x) >= box.w ||
+        Math.abs(p.y - q.y) >= box.h);
+    }
+  }
+});
 
 test("the entities take the shape of a wide canvas", () => {
   const { at } = layOutByHand();
@@ -460,8 +450,7 @@ const clearOf = (size) => size / 2 + GraphLayout.NODE_CLEAR +
 // A hand-placed scene for placeMarks: each entity's centre and its values'
 // angles and distance, the links, the badges as [node id, strong, letters],
 // and the nodes with a dot. A value's id is its entity's and its index.
-function scene({ entities, links = [], badges, dots = [], sessions = [],
-  dated = false }) {
+function scene({ entities, links = [], badges, dots = [], sessions = [] }) {
   const at = {}, sizes = {}, rings = [];
   for (const [id, { x, y, angles = [], r = 40 }] of Object.entries(entities)) {
     at[id] = { x, y };
@@ -475,7 +464,7 @@ function scene({ entities, links = [], badges, dots = [], sessions = [],
     rings.push({ id, values });
   }
   for (const s of sessions) at[s.id] = s.at;
-  const picture = { rings, links, sizes, dated,
+  const picture = { rings, links, sizes,
     sessions: sessions.map((s) => ({ id: s.id, reach: [] })),
     marks: { badges: badges.map(([of, strong = false, letters = 1]) => ({
       id: "bdg:" + of, of, w: GraphPicture.badgeWidth(letters), h: BADGE.h,
@@ -637,9 +626,12 @@ test("inside an entity with a dot, its badge takes the spot covering " +
 
 test("an entity with no values keeps its badge near, if inside it can't go",
   () => {
-    // Its dot inside, and a dated session's box over every spot touching it.
+    // Its dot inside, and a grid of session boxes, edge to edge, over every
+    // spot touching it.
+    const sessions = [-30, 0, 30].flatMap((x) => [-32, -16, 0, 16, 32]
+      .map((y) => ({ id: `s${x},${y}`, at: { x, y } })));
     const s = scene({ entities: { e: { x: 0, y: 0 } }, badges: [["e"]],
-      dots: ["e"], sessions: [{ id: "s", at: { x: 0, y: 0 } }], dated: true });
+      dots: ["e"], sessions });
 
     assert.ok(nearEdge(s.at.e, s.placed["bdg:e"]) <=
       clearOf(ENTITY) + GraphLayout.ARROW_CLEAR + 1e-9);

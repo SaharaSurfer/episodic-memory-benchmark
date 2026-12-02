@@ -2,8 +2,8 @@
 
 // The graph viewer's layout, as functions of plain data that return
 // positions: the page hands in the picture and the canvas's size and applies
-// what comes back. Of the picture it reads only `rings`, `links`, `sessions`
-// and `dated`, and `sizes` and `marks` for a challenge's marks, so any object
+// what comes back. Of the picture it reads only `rings`, `links` and
+// `sessions`, and `sizes` and `marks` for a challenge's marks, so any object
 // with those will do.
 const GraphLayout = (() => {
   const RING_GAP = 14;     // px between neighbouring values on a ring
@@ -16,12 +16,8 @@ const GraphLayout = (() => {
   // leaves more tangles to undo; 0.03 is the balance chosen between them.
   const SESSION_PULL = 0.03;
   const PULL_LENGTH = 120;  // px a session's pull would rest at
-  const SESSION_BOX = { w: 30, h: 16 };  // px of a session's drawn box
-  // A dated session's box holds its date under its label: two lines of the
-  // 8 px label, as wide as the date's ten characters.
-  const DATED_BOX = { w: 52, h: 26 };
-  // The box every session of the picture is drawn as.
-  const sessionBox = (picture) => (picture.dated ? DATED_BOX : SESSION_BOX);
+  // px of a session's drawn box, which holds its label alone, dated or not.
+  const SESSION_BOX = { w: 30, h: 16 };
   const SESSION_ROOM = 4;   // px a session takes beyond its drawn box
   const GRID_MARGIN = 120;  // px the grid of spots reaches past the entities
   const SESSION_STEP = 16;  // px between the grid spots a session may take
@@ -416,14 +412,13 @@ const GraphLayout = (() => {
   // picture: { rings: [{ id, values: [value id in chain order] }],
   //   links: [{ source, target }],
   //   sessions: [{ id, reach: [{ entity, how: "made" | "mentioned" }] }],
-  //   dated: whether the sessions are drawn with their dates,
   //   sizes, marks: a challenge's, as placeMarks reads them, if any },
   // canvas: { w, h }, options: { force }
   // → { at: { id: { x, y } } for every entity, value, session and mark,
   //   faults: { before, after } untangle }
   function layout(picture, canvas, { force: spread = force } = {}) {
     const { rings: entities, links } = picture;
-    const box = sessionBox(picture);
+    const box = SESSION_BOX;
     const sessions = weigh(picture.sessions);
     const linksOf = Object.fromEntries(entities.map((e) => [e.id, []]));
     for (const l of links) {
@@ -507,13 +502,13 @@ const GraphLayout = (() => {
   // either side, as near as it covers nothing but thin spokes, past the
   // arrowhead; inside the node, if no dot is there; else the spot in a gap
   // covering least. Never beyond the entity's ring of values.
-  // picture: { rings, links, sessions, dated, sizes: { id: width },
+  // picture: { rings, links, sessions, sizes: { id: width },
   //   marks: { badges: [{ id, of, w, h, strong }], dots: [{ id, of }] } },
   // at: { id: { x, y } } of every entity, value and session
   // → { id: { x, y } } of every mark
   function placeMarks(picture, at) {
     const { rings, links, sizes, marks } = picture;
-    const box = sessionBox(picture);
+    const box = SESSION_BOX;
     const out = Object.fromEntries(marks.dots.map((d) => [d.id,
       { ...at[d.of] }]));
     const dotted = new Set(marks.dots.map((d) => d.of));
@@ -669,8 +664,8 @@ const GraphLayout = (() => {
 
   return {
     // For the page, which draws the boxes the layout places and fits them in
-    // view; the two sizes for the tests.
-    layout, sessionBox, fitInto, SESSION_BOX, DATED_BOX,
+    // view.
+    layout, fitInto, SESSION_BOX,
     // For the stage tests, whose geometry fill and untangle would disturb.
     ringSlots, placeSessions, fillFrame, untangle, placeMarks,
     NODE_CLEAR, BADGE_GAP, BADGE_TOUCH, ARROW_CLEAR,
