@@ -20,6 +20,7 @@ from mbench.startup import (
     Benchmark,
     BenchmarkLoadError,
     load_benchmark,
+    reload_benchmark,
     start_benchmark,
 )
 from tests.benchmark_config import FINANCE_DISABLED, SMALL, write_config
@@ -256,3 +257,16 @@ def test_a_start_that_fails_shows_the_other_warnings_and_no_count(
 
     assert _messages(caught) == [str(STUCK)]
     assert capsys.readouterr().err == ""
+
+
+def test_a_benchmark_reloaded_from_its_config_shows_no_warning(
+    small: Benchmark,
+) -> None:
+    # Whatever the caller's filters: a worker's would show every warning.
+    with warnings.catch_warnings(record=True) as recorded:
+        warnings.simplefilter("always")
+        reloaded = reload_benchmark(small.config)
+
+    assert recorded == []
+    assert reloaded.config == small.config
+    assert reloaded.pack.action_types.keys() == small.pack.action_types.keys()

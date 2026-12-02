@@ -32,6 +32,7 @@ from mbench.task_builder import build_batch
 DEFAULT_SEEDS = 10
 DEFAULT_TASKS = 1
 DEFAULT_SEED = 0
+DEFAULT_JOBS = 1
 
 CATALOGUE = "catalogue"
 CHALLENGE = "challenge"
@@ -132,6 +133,7 @@ def _build(benchmark: Benchmark, options: Namespace) -> int:
             options.seed,
             out,
             resume=options.resume,
+            jobs=options.jobs,
         )
     # A batch file a resume can't read is refused like any other batch.
     except (
@@ -306,6 +308,15 @@ def _parser() -> ArgumentParser:
             " cells, tasks and seed: skip every task already saved and build"
             " the rest. It can't tell that the code or a config changed since"
             " the batch began, so a release is built from clean"
+        ),
+    )
+    build_parser.add_argument(
+        "--jobs",
+        type=_positive,
+        default=DEFAULT_JOBS,
+        help=(
+            "how many worker processes build tasks at once; the batch is the"
+            f" same for any number (default {DEFAULT_JOBS}, in this process)"
         ),
     )
 

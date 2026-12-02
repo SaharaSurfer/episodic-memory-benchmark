@@ -1,7 +1,9 @@
 import ast
 import os
+import signal
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
@@ -29,6 +31,7 @@ from mbench.startup import (
 from mbench.task import TaskParameters
 from mbench.task_builder import ChallengeConstruction, Task, UnfilledTask
 from tests.benchmark_config import FINANCE_LINE, write_config
+from tests.directory import files
 
 # Runs the command with every open for writing recorded, wherever it points,
 # and lists them on standard error once the command is done. Bytecode is off,
@@ -644,6 +647,83 @@ def test_build_writes_only_under_its_out_directory(tmp_path: Path) -> None:
     ]
     assert written
     assert all(path.is_relative_to(out) for path in written)
+
+
+# Run as a reader runs it: a worker's output goes to the command's own
+# standard error, which pytest's capture of `main` would miss.
+def test_build_in_several_jobs_warns_once(tmp_path: Path) -> None:
+    config, out = write_config(tmp_path), tmp_path / "batch"
+    args = ["build", "--tasks", "2", "--jobs", "3", "--config", str(config)]
+
+    done = _python("-m", "mbench", *args, "--out", str(out))
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == f"Wrote 6 tasks, 0 unfilled, to {out}\n"
+    assert done.stderr == FINANCE_LINE
+
+
+@pytest.mark.parametrize("jobs", ["0", "-1", "x"])
+def test_build_refuses_jobs_not_one_or_more(
+    capsys: pytest.CaptureFixture[str], jobs: str
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        command.main(["build", "--out", "batch", "--jobs", jobs])
+
+    assert raised.value.code == 2
+    assert f"needs a whole number of 1 or more: {jobs!r}" in (
+        capsys.readouterr().err
+    )
+
+
+def _interrupted_once_a_task_is_saved(
+    args: list[str], out: Path
+) -> subprocess.CompletedProcess[str]:
+    """Run the build as a reader does, and press Ctrl-C once it saves one."""
+
+    # In a session of its own, so the interrupt reaches the command and its
+    # workers, as a terminal's does, and not pytest.
+    running = subprocess.Popen(
+        [sys.executable, "-m", "mbench", *args, "--out", str(out)],
+        cwd=COMMITTED_CONFIG.parent,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + 60
+    while not any(out.glob("tasks/*/*/task.json")):
+        assert running.poll() is None, running.communicate()
+        assert time.monotonic() < deadline, "no task was saved"
+        time.sleep(0.05)
+    os.killpg(running.pid, signal.SIGINT)
+    stdout, stderr = running.communicate(timeout=60)
+
+    return subprocess.CompletedProcess(
+        running.args, running.returncode, stdout, stderr
+    )
+
+
+def test_build_interrupted_in_jobs_resumes_to_one_built_in_one_go(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    args = ["build", "--tasks", "3", "--config", str(config)]
+    out, whole = tmp_path / "batch", tmp_path / "whole"
+
+    stopped = _interrupted_once_a_task_is_saved([*args, "--jobs", "2"], out)
+
+    assert stopped.returncode == 130, stopped.stderr
+    assert stopped.stderr.splitlines()[-1].endswith(
+        f": interrupted; the tasks before it stay in {out}, and --resume"
+        " builds the rest"
+    )
+    # The tasks running when it came finished, and no file is left part-way.
+    assert not list(out.rglob("*.tmp"))
+    assert not list_batch(start_benchmark(config), out).complete
+    resume = [*args, "--jobs", "4", "--out", str(out), "--resume"]
+    assert command.main(resume) == 0
+    assert command.main([*args, "--out", str(whole)]) == 0
+    assert files(out) == files(whole)
 
 
 @pytest.mark.parametrize("subcommand", ["catalogue", "challenge"])

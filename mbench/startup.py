@@ -47,17 +47,31 @@ def load_benchmark(path: Path) -> Benchmark:
         # An unknown pack name is the config's mistake, refused as it loads.
         raise BenchmarkLoadError(f"{path}: {error}") from error
 
+    return Benchmark(config, _pack(config))
+
+
+def reload_benchmark(config: BenchmarkConfig) -> Benchmark:
+    """The benchmark of a config a start loaded, for a process of its run."""
+
+    # The start showed the load's warnings once, so a worker of the same run
+    # loading the pack again shows none.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return Benchmark(config, _pack(config))
+
+
+def _pack(config: BenchmarkConfig) -> LoadedPack:
+    """The pack the config names, loaded."""
+
     # No OSError is caught here: a persona file that cannot be read is a load
     # check failure, and any other error from inside a pack is a bug.
     try:
-        pack = load(find_pack(config.pack))
+        return load(find_pack(config.pack))
     except NotAPack as error:
         raise BenchmarkLoadError(str(error)) from error
     except PackLoadError as error:
         # A declared pack has no name of its own, so it is added here.
         raise BenchmarkLoadError(f"pack {config.pack!r} {error}") from error
-
-    return Benchmark(config, pack)
 
 
 def start_benchmark(path: Path) -> Benchmark:

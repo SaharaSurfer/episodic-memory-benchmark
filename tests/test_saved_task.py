@@ -67,6 +67,7 @@ from mbench.task_builder import (
     build_batch,
     build_task,
 )
+from tests.directory import files
 from tests.testpack import values as testpack
 from tests.testpack.pack import LOADED_PACK as TEST_PACK
 from tests.valuegate.pack import LOADED_PACK as VALUE_GATE_PACK
@@ -1114,16 +1115,6 @@ def batch(
     return out
 
 
-def _files(directory: Path) -> dict[str, bytes]:
-    """Every file under the directory by its relative path, with its bytes."""
-
-    return {
-        str(path.relative_to(directory)): path.read_bytes()
-        for path in sorted(directory.rglob("*"))
-        if path.is_file()
-    }
-
-
 def test_a_written_batch_reads_back_equal_to_one_built_in_memory(
     benchmark: Benchmark, batch: Path
 ) -> None:
@@ -1355,7 +1346,7 @@ def test_an_empty_or_missing_directory_takes_a_batch(
     # No task, so the test builds none.
     write_batch(benchmark, [SIMPLEST], 0, BATCH_SEED, out)
 
-    assert _files(out) == {
+    assert files(out) == {
         "batch.json": (
             b'{\n  "batch_seed": 7,\n  "cells": [\n    {\n'
             b'      "num_sessions": 8,\n      "versions": 1,\n'
@@ -1373,8 +1364,8 @@ def test_a_batch_written_twice_gives_the_same_bytes(
     again = tmp_path / "again"
     _write_mixed_batch(benchmark, again)
 
-    assert _files(again) == _files(batch)
-    assert sorted(_files(batch)) == [
+    assert files(again) == files(batch)
+    assert sorted(files(batch)) == [
         "batch.json",
         "reports/8-1-latest-0-answerable-0/0.json",
         "reports/8-1-latest-0-answerable-0/1.json",
@@ -2006,8 +1997,8 @@ def test_a_resumed_batch_equals_one_built_in_one_go(
 
     assert not resumed.complete_already
     # Every file, so the leftover temporary file is gone too.
-    assert _files(resumed.out) == {**_files(whole), "notes.tmp": b"mine"}
-    assert len(_files(whole)) == 10
+    assert files(resumed.out) == {**files(whole), "notes.tmp": b"mine"}
+    assert len(files(whole)) == 10
 
 
 def test_a_resume_builds_only_the_tasks_without_a_task_file(
@@ -2068,7 +2059,7 @@ def test_a_resume_of_another_batch_is_refused_saying_what_differs(
     out = tmp_path / "batch"
     shutil.copytree(stopped.out, out)
     (out / "reports" / "left.json.tmp").write_text("{")
-    before = _files(out)
+    before = files(out)
 
     with pytest.raises(BatchRefusedError) as raised:
         write_batch(
@@ -2082,7 +2073,7 @@ def test_a_resume_of_another_batch_is_refused_saying_what_differs(
         )
 
     assert str(raised.value) == f"{out}: holds another batch: {differs}"
-    assert _files(out) == before
+    assert files(out) == before
 
 
 @pytest.mark.parametrize("contents", [None, [], ["notes.txt"], ["tasks/"]])
@@ -2119,7 +2110,7 @@ def test_a_resume_of_a_batch_file_that_is_not_json_is_refused_by_name(
     shutil.copytree(stopped.out, out)
     (out / "batch.partial.json").write_text("{")
     (out / "reports" / "left.json.tmp").write_text("{")
-    before = _files(out)
+    before = files(out)
 
     with pytest.raises(SavedTaskError, match=r"batch\.partial\.json: not JSON"):
         write_batch(
@@ -2132,13 +2123,13 @@ def test_a_resume_of_a_batch_file_that_is_not_json_is_refused_by_name(
             resume=True,
         )
 
-    assert _files(out) == before
+    assert files(out) == before
 
 
 def test_a_resume_of_a_complete_batch_changes_nothing_and_says_so(
     benchmark: Benchmark, batch: Path
 ) -> None:
-    before = _files(batch)
+    before = files(batch)
 
     complete_already = write_batch(
         benchmark,
@@ -2151,4 +2142,130 @@ def test_a_resume_of_a_complete_batch_changes_nothing_and_says_so(
     )
 
     assert complete_already
-    assert _files(batch) == before
+    assert files(batch) == before
+
+
+# Cells of every status, one dated through a hop with lures, so the tasks
+# fill every field and log retries for the regeneration log; the first task
+# of the conflicting cell and the absent one each redraw.
+SEVERAL_CELLS = (SIMPLEST, DATED_HOP_LURES, CONFLICTING[0], ABSENT[0])
+
+# A cell no tier mix of the committed config splits, so its every task
+# raises as its backbone is drawn, in a worker as in one process.
+UNSPLIT = Cell(num_sessions=10, spec=SIMPLEST.spec)
+
+
+@pytest.fixture(scope="module")
+def in_one_job(
+    benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """A batch of several cells, one task each, built in one job."""
+
+    out = tmp_path_factory.mktemp("one_job") / "batch"
+    write_batch(benchmark, SEVERAL_CELLS, 1, BATCH_SEED, out)
+
+    return out
+
+
+@pytest.fixture(scope="module")
+def in_four_jobs(
+    benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """The same batch, built in four jobs."""
+
+    out = tmp_path_factory.mktemp("four_jobs") / "batch"
+    write_batch(benchmark, SEVERAL_CELLS, 1, BATCH_SEED, out, jobs=4)
+
+    return out
+
+
+def test_a_batch_built_in_one_job_or_four_is_the_same_bytes(
+    in_one_job: Path, in_four_jobs: Path
+) -> None:
+    assert files(in_four_jobs) == files(in_one_job)
+    # Every task and its report, the regeneration log and the batch file.
+    assert len(files(in_one_job)) == 10
+
+
+def test_a_batch_built_in_several_jobs_reads_back_equal_to_one_in_memory(
+    benchmark: Benchmark, in_four_jobs: Path
+) -> None:
+    built, regeneration_log = build_batch(
+        benchmark, SEVERAL_CELLS, 1, BATCH_SEED
+    )
+
+    for task in map(_built, built):
+        saved = _filled(
+            read_task(benchmark, in_four_jobs, task.parameters.cell, 0)
+        )
+        assert saved.metadata.parameters == task.parameters
+        assert saved.target_spec == task.challenge.target_spec
+        assert saved.evaluation_key == task.challenge.evaluation_key
+    read = read_regeneration_log(in_four_jobs).records
+    assert [(record.task.cell, record.reason) for record in read] == [
+        (record.task.cell, record.reason) for record in regeneration_log.records
+    ]
+    assert list_batch(benchmark, in_four_jobs).complete
+
+
+@dataclass(frozen=True)
+class StoppedInJobs:
+    """A batch built in two jobs and stopped by a task that raised."""
+
+    out: Path
+    error: TaskFailedError
+
+
+@pytest.fixture(scope="module")
+def stopped_in_jobs(
+    benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
+) -> StoppedInJobs:
+    """A batch of a good cell, the unsplit one and another, in two jobs."""
+
+    out = tmp_path_factory.mktemp("stopped_in_jobs") / "batch"
+
+    with pytest.raises(TaskFailedError) as raised:
+        write_batch(
+            benchmark,
+            [SIMPLEST, UNSPLIT, TWO_VERSIONS],
+            2,
+            BATCH_SEED,
+            out,
+            jobs=2,
+        )
+
+    return StoppedInJobs(out, raised.value)
+
+
+def test_a_task_failing_in_a_job_stops_the_batch_naming_it(
+    stopped_in_jobs: StoppedInJobs,
+) -> None:
+    # The first in the batch's order of the tasks that failed.
+    assert stopped_in_jobs.error.place == TaskPlace(UNSPLIT, 0)
+    assert str(stopped_in_jobs.error).startswith(
+        "task 10-1-latest-0-answerable-0 index 0: ValueError: num_sessions 10"
+    )
+
+
+def test_the_tasks_running_beside_a_failed_one_finish_whole(
+    benchmark: Benchmark, stopped_in_jobs: StoppedInJobs
+) -> None:
+    out = stopped_in_jobs.out
+
+    # Both run before the unsplit cell's, and each finishes, whichever was
+    # still running when it failed; no temporary file is left.
+    for index in range(2):
+        assert isinstance(read_task(benchmark, out, SIMPLEST, index), SavedTask)
+    assert not [path for path in out.rglob("*.tmp")]
+    assert not (out / "batch.json").exists()
+
+
+def test_no_task_starts_after_one_fails_in_a_job(
+    stopped_in_jobs: StoppedInJobs,
+) -> None:
+    # A job is freed by the good cell's tasks only for the unsplit cell's,
+    # and the first of those to fail stops the batch, so the cell after it
+    # never starts, however the two jobs' tasks interleave.
+    for tree in ("tasks", "reports"):
+        after = stopped_in_jobs.out / tree / "8-2-latest-0-answerable-0"
+        assert not after.exists()
