@@ -184,6 +184,27 @@ test("a value's selection is it, its edges and their far ends", () => {
   assert.equal(saidHere.size, 0);
 });
 
+test("a type's selection keeps its entities, their values and the edges " +
+  "among them", () => {
+  const { ids, saidHere } = picture.selection(GraphPicture.typeKey("person"));
+
+  assert.deepEqual(sorted(ids), sorted([
+    "a", "c", "a1", "a2", "ap1", "c1", "c2",
+    "r:a1", "r:a2", "r:ap1", "r:c1", "r:c2", "ch:a2", "ch:c2",
+    // A link between two of the type's entities, not one out to a card.
+    "l:c:knows",
+    // No session, so no session edge.
+  ]));
+  assert.equal(saidHere.size, 0);
+});
+
+test("each entity type is counted by its entities", () => {
+  assert.deepEqual(plain(picture.typeCounts), { person: 2, card: 1 });
+  // A type with no entity is counted too, at none.
+  const empty = GraphPicture.of({ ...D, entities: [], values: [], links: [] });
+  assert.deepEqual(plain(empty.typeCounts), { person: 0, card: 0 });
+});
+
 test("a session reaches an entity it made, or only mentioned", () => {
   const reach = Object.fromEntries(picture.sessions.map((s) =>
     [s.id, Object.fromEntries(s.reach.map((r) => [r.entity, r.how]))]));
@@ -295,6 +316,43 @@ test("a challenge's roles are counted, a node once in each role it holds", () =>
   assert.deepEqual(plain(challenged.roleCounts), {
     named: 1, holder: 1, path: 1, lure: 1, lookalike: 0, decoy: 1,
   });
+});
+
+test("a challenge role's selection keeps the nodes holding it, and " +
+  "no edge", () => {
+  const selected = (r) => challenged.selection(GraphPicture.roleKey(r));
+  const kept = (r) => sorted(selected(r).ids);
+
+  assert.deepEqual(kept("named"), ["a"]);
+  assert.deepEqual(kept("holder"), ["a"]);
+  assert.deepEqual(kept("path"), ["b"]);
+  assert.deepEqual(kept("lure"), ["c"]);
+  assert.deepEqual(kept("decoy"), ["a2"]);
+  assert.deepEqual(kept("lookalike"), []);
+  assert.equal(selected("lure").saidHere.size, 0);
+});
+
+test("a key names a node, or else a type or a challenge role", () => {
+  const keys = ["a", "a2", "ses:1", "l:a:holds", GraphPicture.typeKey("person"),
+    GraphPicture.roleKey("lure"), null];
+
+  assert.deepEqual(Object.fromEntries(keys.map((k) =>
+    [String(k), picture.isNode(k)])), {
+    a: true, a2: true, "ses:1": true, "l:a:holds": true,
+    "type:person": false, "role:lure": false, null: false,
+  });
+});
+
+test("a key of no kind keeps nothing", () => {
+  const { ids, saidHere } = picture.selection("nothing:x");
+
+  assert.equal(ids.size, 0);
+  assert.equal(saidHere.size, 0);
+});
+
+test("injected nodes are counted, and none on a backbone", () => {
+  assert.equal(challenged.injectedCount, 4);
+  assert.equal(picture.injectedCount, 0);
 });
 
 test("a node's roles and origin are found by its id, and none on a backbone", () => {

@@ -57,6 +57,13 @@ const GraphPicture = (() => {
   const linkId = (l) => "l:" + l.source + ":" + l.relation;
   const touchId = (s, entity) => "t:" + s + ":" + entity;
 
+  // A selection is named by its key: a node's id, or one of these for an
+  // entity type or a challenge role, which the side panel's buttons select.
+  const TYPE_KEY = "type:";
+  const ROLE_KEY = "role:";
+  const typeKey = (name) => TYPE_KEY + name;
+  const roleKey = (role) => ROLE_KEY + role;
+
   // Each session's block, as ids in the export's order: the entities it
   // created, the values that occurred in it, the values it mentioned and the
   // links it created.
@@ -189,6 +196,9 @@ const GraphPicture = (() => {
     for (const row of Object.values(roles)) {
       for (const r of row.roles) roleCounts[r] += 1;
     }
+    const typeCounts = Object.fromEntries(D.entity_types.map((t) =>
+      [t.name, 0]));
+    for (const e of D.entities) typeCounts[e.type] += 1;
 
     const records = {};
     for (const e of D.entities) records[e.id] = { kind: "entity", row: e };
@@ -318,17 +328,54 @@ const GraphPicture = (() => {
       return { ids, saidHere: new Set(saidHere) };
     }
 
-    // What selecting the node with this id keeps lit, as element ids. An
-    // entity or a value brings its edges and the nodes at their far ends,
-    // nothing further out; a session brings its block.
-    // → { ids: Set, saidHere: Set of value edges reached by a mention }
-    function selection(id) {
-      if (records[id].kind === "session") {
-        return sessionSelection(records[id].row.index);
+    // What a type's selection keeps: its entities, their values, and the
+    // edges with both ends among those, so no session.
+    function typeSelection(name) {
+      const nodes = new Set(D.entities.filter((e) => e.type === name)
+        .map((e) => e.id));
+      for (const v of D.values) if (nodes.has(v.entity)) nodes.add(v.id);
+      const ids = new Set(nodes);
+      for (const el of els) {
+        if (el.group === "edges" && nodes.has(el.data.source) &&
+          nodes.has(el.data.target)) ids.add(el.data.id);
       }
-      const ids = new Set([id]);
-      for (const e of edgesAt[id]) ids.add(e.id).add(e.source).add(e.target);
-      return { ids, saidHere: new Set() };
+      return ids;
+    }
+
+    // Whether a selection's key names a node, rather than an entity type or
+    // a challenge role. A node's id is looked up first, so that no export's
+    // id can pass for another kind of key.
+    const isNode = (key) => key !== null && key in records;
+
+    // What a challenge role's selection keeps: the nodes holding it.
+    const roleSelection = (role) => new Set(Object.keys(roles).filter((id) =>
+      roles[id].roles.includes(role)));
+
+    // What selecting this key keeps lit, as element ids. An entity or a
+    // value brings its edges and the nodes at their far ends, nothing further
+    // out; a session brings its block; a type brings its entities and their
+    // values; a challenge role the nodes holding it, with no edge. A key of
+    // none of these kinds keeps nothing.
+    // → { ids: Set, saidHere: Set of value edges reached by a mention }
+    function selection(key) {
+      const none = new Set();
+      if (!isNode(key)) {
+        let ids = none;
+        if (key.startsWith(TYPE_KEY)) {
+          ids = typeSelection(key.slice(TYPE_KEY.length));
+        } else if (key.startsWith(ROLE_KEY)) {
+          ids = roleSelection(key.slice(ROLE_KEY.length));
+        }
+        return { ids, saidHere: none };
+      }
+
+      if (records[key].kind === "session") {
+        return sessionSelection(records[key].row.index);
+      }
+
+      const ids = new Set([key]);
+      for (const e of edgesAt[key]) ids.add(e.id).add(e.source).add(e.target);
+      return { ids, saidHere: none };
     }
 
     return {
@@ -340,6 +387,10 @@ const GraphPicture = (() => {
       // and how many nodes hold each role.
       byRole,
       roleCounts,
+      // How many entities each type holds, and how many nodes construction
+      // injected; none on a backbone.
+      typeCounts,
+      injectedCount: Object.keys(roles).filter(isDelta).length,
       // Whether the sessions are dated, and each session's name with its date.
       dated,
       sessionName,
@@ -371,11 +422,12 @@ const GraphPicture = (() => {
       links: D.links.map((l) => ({ source: l.source, target: l.target })),
       sessions: D.sessions.map((s) => ({ id: sessionId(s.index),
         reach: reachOf(blocks[s.index], entityOf) })),
+      isNode,
       selection,
     };
   }
 
   return { of, chainText, sessionId, sessionLabel, tierFill, schemaFault,
-    parseExport,
+    parseExport, typeKey, roleKey,
     SCHEMA, TYPE_COLORS, TIER_FILL, ROLE_COLORS, ROLE_NAMES, NO_ROLE };
 })();
