@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import (
     Any,
     NewType,
+    TypeAliasType,
     Union,
     cast,
     get_args,
@@ -211,9 +212,19 @@ def list_batch(benchmark: Benchmark, batch: Path) -> BatchListing:
 def _task_path(batch: Path, cell: Cell, index: int) -> Path:
     """Where the batch saves the cell's task of that index."""
 
-    name = "-".join(str(cell.level(axis)) for axis in CELL_AXES)
+    return batch / "tasks" / _cell_name(cell) / str(index) / _TASK_FILE
 
-    return batch / "tasks" / name / str(index) / _TASK_FILE
+
+def _report_path(batch: Path, cell: Cell, index: int) -> Path:
+    """Where the batch saves the reports of the cell's task of that index."""
+
+    return batch / "reports" / _cell_name(cell) / f"{index}.json"
+
+
+def _cell_name(cell: Cell) -> str:
+    """The cell's directory: its levels joined in the order of the axes."""
+
+    return "-".join(str(cell.level(axis)) for axis in CELL_AXES)
 
 
 def write_task(
@@ -222,6 +233,13 @@ def write_task(
     """Save the batch's task of that index in its cell; the file's path."""
 
     parameters = task.parameters
+    # Before the task, so a task whose file exists has its reports: what
+    # generation and construction logged on every backbone it drew.
+    _write_whole(
+        _report_path(batch, parameters.cell, index),
+        _json_text({"draws": [json_form(draw) for draw in task.draws]}),
+    )
+
     metadata = Metadata(
         cell=parameters.cell,
         index=index,
@@ -240,8 +258,8 @@ def write_task(
     # is what marks it.
     document: dict[str, Json] = {"metadata": _metadata_form(metadata)}
     if isinstance(task, Task):
-        document["target_spec"] = _form(task.challenge.target_spec)
-        document["evaluation_key"] = _form(task.challenge.evaluation_key)
+        document["target_spec"] = json_form(task.challenge.target_spec)
+        document["evaluation_key"] = json_form(task.challenge.evaluation_key)
     path = _task_path(batch, parameters.cell, index)
 
     _write_whole(path, _json_text(document))
@@ -287,7 +305,7 @@ def value_form(value: ValueClass) -> dict[str, Json]:
     if isinstance(payload, Decimal | str):
         return {"class": value.tag, "payload": str(payload)}
 
-    raise TypeError(f"no written form for {value!r}")
+    raise TypeError(f"no written form for {type(value).__name__}")
 
 
 def value_of(
@@ -373,7 +391,7 @@ def _write_whole(path: Path, text: str) -> None:
 def _metadata_form(metadata: Metadata) -> dict[str, Json]:
     """The metadata as written, its cell by the cell's levels."""
 
-    form = _form(metadata)
+    form = json_form(metadata)
     assert isinstance(form, dict), form
     form["cell"] = _cell_form(metadata.cell)
 
@@ -383,18 +401,20 @@ def _metadata_form(metadata: Metadata) -> dict[str, Json]:
 def _cell_form(cell: Cell) -> dict[str, Json]:
     """The cell as written: its levels by axis, in the order of the axes."""
 
-    return {axis: _form(cell.level(axis)) for axis in CELL_AXES}
+    return {axis: json_form(cell.level(axis)) for axis in CELL_AXES}
 
 
-def _form(value: object, hint: Any = object) -> Json:
-    """The value as written, field by field in declared order."""
+def json_form(value: object, hint: Any = object) -> Json:
+    """The value as written, any dataclass field by field in declared order."""
 
     # The hint is the type the value's field declares, which tells a mapping
-    # keyed by id from one keyed by anything else.
+    # keyed by id from one keyed by anything else. A field declared through
+    # an alias or as one of several types is read as the arm the value is.
+    hint = _arm_of(hint, value)
 
     # Before str and int: an enumeration's members are both.
     if isinstance(value, Enum):
-        return _form(value.value)
+        return json_form(value.value)
     if value is None or isinstance(value, bool | int | str):
         return value
     if isinstance(value, datetime.date):
@@ -408,27 +428,70 @@ def _form(value: object, hint: Any = object) -> Json:
     # Only values come in sets, written in an order of their own so the
     # file is stable: by class tag, then payload.
     if isinstance(value, frozenset):
+        if not all(
+            hasattr(type(item), "tag") and not isinstance(item, Contested)
+            for item in value
+        ):
+            raise TypeError("no written form for frozenset of non-values")
         forms = [value_form(cast(ValueClass, item)) for item in value]
         return [form for form in sorted(forms, key=_by_tag_then_payload)]
     if isinstance(value, tuple):
-        (item_hint, _) = get_args(hint) or (object, ...)
-        return [_form(item, item_hint) for item in value]
+        return [
+            json_form(item, item_hint)
+            for item, item_hint in zip(
+                value, _item_hints(hint, len(value)), strict=True
+            )
+        ]
     if isinstance(value, Mapping):
         key_hint, item_hint = get_args(hint) or (object, object)
         if key_hint is NodeId:
-            return {key: _form(item, item_hint) for key, item in value.items()}
+            return {
+                key: json_form(item, item_hint) for key, item in value.items()
+            }
         return [
-            [_form(key, key_hint), _form(item, item_hint)]
+            [json_form(key, key_hint), json_form(item, item_hint)]
             for key, item in value.items()
         ]
     if is_dataclass(value) and not isinstance(value, type):
         hints = _field_types(type(value))
         return {
-            name: _form(getattr(value, name), field_hint)
+            name: json_form(getattr(value, name), field_hint)
             for name, field_hint in hints.items()
         }
 
-    raise TypeError(f"no written form for {value!r}")
+    raise TypeError(f"no written form for {type(value).__name__}")
+
+
+def _arm_of(hint: Any, value: object) -> Any:
+    """The hint without its alias, and of a union the arm the value is of."""
+
+    if isinstance(hint, TypeAliasType):
+        hint = hint.__value__
+    # Only a container's hint tells anything, so only a generic arm is
+    # looked for; a protocol arm such as a value's can't be asked anyway.
+    if isinstance(hint, types.UnionType) or get_origin(hint) is Union:
+        for arm in get_args(hint):
+            arm = _arm_of(arm, value)
+            origin = get_origin(arm)
+            if isinstance(origin, type) and isinstance(value, origin):
+                return arm
+
+        return object
+
+    return hint
+
+
+def _item_hints(hint: Any, length: int) -> tuple[Any, ...]:
+    """The types a tuple's hint declares for each of its items."""
+
+    args = get_args(hint)
+    if len(args) == 2 and args[1] is Ellipsis:
+        return (args[0],) * length
+    # A fixed tuple, such as a mapping's key, declares one per position.
+    if len(args) == length:
+        return args
+
+    return (object,) * length
 
 
 class _Reader:

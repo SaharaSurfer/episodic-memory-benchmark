@@ -1,9 +1,10 @@
 import datetime
 import json
 import shutil
-from collections.abc import Callable, Sequence
-from dataclasses import fields, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, fields, replace
 from decimal import Decimal
+from enum import StrEnum, auto
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -19,6 +20,7 @@ from mbench.challenge.construction import (
 from mbench.challenge.cue import CueForm
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, Cell
+from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.core.values.contested import Contested
@@ -35,6 +37,7 @@ from mbench.saved_task import (
     UnfilledSavedTask,
     contested_form,
     contested_of,
+    json_form,
     list_batch,
     read_task,
     value_form,
@@ -1349,8 +1352,208 @@ def test_a_batch_written_twice_gives_the_same_bytes(
     assert _files(again) == _files(batch)
     assert sorted(_files(batch)) == [
         "batch.json",
+        "reports/8-1-latest-0-answerable-0/0.json",
+        "reports/8-1-latest-0-answerable-0/1.json",
+        "reports/8-2-latest-0-answerable-0/0.json",
+        "reports/8-2-latest-0-answerable-0/1.json",
         "tasks/8-1-latest-0-answerable-0/0/task.json",
         "tasks/8-1-latest-0-answerable-0/1/task.json",
         "tasks/8-2-latest-0-answerable-0/0/task.json",
         "tasks/8-2-latest-0-answerable-0/1/task.json",
     ]
+
+
+def _report(batch: Path, cell: str, index: int) -> dict[str, Any]:
+    """The task's report file, parsed."""
+
+    path = batch / "reports" / cell / f"{index}.json"
+
+    return cast(dict[str, Any], json.loads(path.read_text(encoding="utf-8")))
+
+
+def test_every_task_filled_or_not_has_a_report_per_backbone_draw(
+    benchmark: Benchmark, batch: Path
+) -> None:
+    # The refused cell's tasks drew the committed config's cap of 5.
+    draws = {
+        ("8-1-latest-0-answerable-0", 0): 1,
+        ("8-1-latest-0-answerable-0", 1): 1,
+        ("8-2-latest-0-answerable-0", 0): 5,
+        ("8-2-latest-0-answerable-0", 1): 5,
+    }
+
+    for (cell, index), count in draws.items():
+        report = _report(batch, cell, index)
+        assert list(report) == ["draws"]
+        assert len(report["draws"]) == count
+        for draw in report["draws"]:
+            assert list(draw) == ["generation", "construction"]
+            assert list(draw["generation"])[:2] == ["key", "sessions"]
+            assert list(draw["construction"])[:2] == ["candidates", "refusals"]
+
+
+def test_a_task_that_redrew_has_a_report_entry_per_draw(
+    benchmark: Benchmark, tmp_path: Path
+) -> None:
+    tried: set[int] = set()
+
+    def refusing_first_draws(
+        base: Log,
+        pack: LoadedPack,
+        config: BenchmarkConfig,
+        spec: ChallengeSpec,
+        task_seed: int,
+    ) -> Challenge | NoCandidateLeft:
+        """Construction, finding no candidate on a task's first backbone."""
+
+        outcome = construct_challenge(base, pack, config, spec, task_seed)
+        if task_seed not in tried:
+            tried.add(task_seed)
+            return NoCandidateLeft(outcome.report)
+
+        return outcome
+
+    write_batch(
+        benchmark,
+        [SIMPLEST],
+        1,
+        BATCH_SEED,
+        tmp_path,
+        construction=refusing_first_draws,
+    )
+
+    saved = _filled(read_task(benchmark, tmp_path, SIMPLEST, 0))
+    report = _report(tmp_path, "8-1-latest-0-answerable-0", 0)
+    assert saved.metadata.backbone_draws == 2
+    assert len(report["draws"]) == 2
+    # The first draw's backbone and the one the task ended on.
+    assert [draw["generation"]["key"]["seed"] for draw in report["draws"]] == [
+        13449448939237981179,
+        3093788532437355734,
+    ]
+    assert (
+        saved.metadata.first_scenario_seed,
+        saved.metadata.ended_on_scenario_seed,
+    ) == (13449448939237981179, 3093788532437355734)
+
+
+class _Colour(StrEnum):
+    """An enumeration no saved shape uses."""
+
+    RED = auto()
+
+
+@dataclass(frozen=True)
+class _Inner:
+    """A dataclass no saved shape uses, nested in another."""
+
+    count: int
+    note: str | None
+
+
+@dataclass(frozen=True)
+class _Unknown:
+    """A dataclass the encoder was never told about."""
+
+    colour: _Colour
+    amount: ValueClass
+    inner: _Inner
+    by_place: Mapping[tuple[str, int, _Colour], int]
+    inners: tuple[_Inner, ...]
+    by_id: Mapping[NodeId, int] | None
+
+
+def test_the_encoder_writes_a_dataclass_it_was_never_told_about() -> None:
+    unknown = _Unknown(
+        colour=_Colour.RED,
+        amount=MonetaryAmount(Decimal("12.50")),
+        inner=_Inner(3, None),
+        by_place={("a", 1, _Colour.RED): 2, ("b", 0, _Colour.RED): 5},
+        inners=(_Inner(1, "x"), _Inner(2, None)),
+        by_id={NodeId("n1"): 4},
+    )
+
+    assert json_form(unknown) == {
+        "colour": "red",
+        "amount": {"class": "monetary_amount", "payload": "12.50"},
+        "inner": {"count": 3, "note": None},
+        "by_place": [[["a", 1, "red"], 2], [["b", 0, "red"], 5]],
+        "inners": [{"count": 1, "note": "x"}, {"count": 2, "note": None}],
+        "by_id": {"n1": 4},
+    }
+
+
+@dataclass(frozen=True)
+class _Holding:
+    """A dataclass holding something the forms can't write."""
+
+    held: object
+
+
+class _Opaque:
+    """A class the forms have no written form for."""
+
+    def __str__(self) -> str:
+        """A string the encoder must never fall back on."""
+
+        return "opaque"
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        _Opaque(),
+        1.5,
+        frozenset({1}),
+        frozenset({Contested(LastFour("1234"), LastFour("5678"))}),
+        [1],
+    ],
+    ids=["class", "float", "set", "set of conflicts", "list"],
+)
+def test_an_object_the_forms_cant_write_is_refused_by_its_type(
+    held: object,
+) -> None:
+    with pytest.raises(TypeError, match=rf"for {type(held).__name__}\b"):
+        json_form(_Holding(held))
+
+
+def test_a_writer_failing_after_the_report_leaves_no_task_file(
+    task: Task, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_text = Path.write_text
+
+    def failing_on_the_task(path: Path, data: str, **kwargs: Any) -> int:
+        """Write a report as usual, and fail on the task."""
+
+        if path.name.startswith("task.json"):
+            raise OSError("disk full")
+        return write_text(path, data, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", failing_on_the_task)
+
+    with pytest.raises(OSError, match="disk full"):
+        write_task(tmp_path, BATCH_SEED, 1, task)
+
+    assert sorted(
+        str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*.json")
+    ) == ["reports/8-1-latest-0-answerable-0/1.json"]
+
+
+def test_a_batch_without_its_reports_still_reads_back_and_lists(
+    benchmark: Benchmark, batch: Path, tmp_path: Path
+) -> None:
+    copy = tmp_path / "batch"
+    shutil.copytree(batch, copy)
+    shutil.rmtree(copy / "reports")
+
+    listing = list_batch(benchmark, copy)
+
+    assert [(task.cell, task.index, task.filled) for task in listing.tasks] == [
+        (SIMPLEST, 0, True),
+        (SIMPLEST, 1, True),
+        (REFUSED, 0, False),
+        (REFUSED, 1, False),
+    ]
+    for task in listing.tasks:
+        saved = read_task(benchmark, copy, task.cell, task.index)
+        assert saved == read_task(benchmark, batch, task.cell, task.index)
