@@ -139,44 +139,23 @@ def build_batch(
 
     regeneration_log = RegenerationLog[TaskParameters]()
     tasks = tuple(
-        task
-        for _, task in build_tasks(
-            benchmark,
-            cells,
-            tasks_per_cell,
-            seed,
-            regeneration_log,
-            generation,
-            construction,
+        build_task(
+            benchmark, parameters, regeneration_log, generation, construction
         )
+        for _, parameters in batch_parameters(cells, tasks_per_cell, seed)
     )
 
     return tasks, regeneration_log
 
 
-def build_tasks(
-    benchmark: Benchmark,
-    cells: Iterable[Cell],
-    tasks_per_cell: int,
-    seed: int,
-    regeneration_log: RegenerationLog[TaskParameters],
-    generation: ScenarioGeneration = generate_backbone,
-    construction: ChallengeConstruction = construct_challenge,
-) -> Iterator[tuple[int, Task | UnfilledTask]]:
-    """A batch's tasks one at a time, cell by cell, each with its index."""
+def batch_parameters(
+    cells: Iterable[Cell], tasks_per_cell: int, seed: int
+) -> Iterator[tuple[int, TaskParameters]]:
+    """Each task's parameters in the batch's order, by cell, with its index."""
 
-    # Built only when asked for, so a caller can keep each task before the
-    # next is begun.
     for cell in cells:
         for index in range(tasks_per_cell):
-            task = build_task(
-                benchmark,
-                task_parameters(seed, cell, index),
-                regeneration_log,
-                generation,
-                construction,
-            )
-            yield index, task
+            yield index, task_parameters(seed, cell, index)
 
 
 def _backbone_key(parameters: TaskParameters, draw: int) -> ScenarioKey:

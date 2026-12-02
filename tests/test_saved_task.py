@@ -43,6 +43,7 @@ from mbench.saved_task import (
     ListedTask,
     SavedTask,
     SavedTaskError,
+    TaskFailedError,
     TaskPlace,
     UnfilledSavedTask,
     contested_form,
@@ -1824,38 +1825,108 @@ def test_a_reason_of_no_known_enumeration_is_refused_when_written(
         write_task(tmp_path, BATCH_SEED, 1, task, [record])
 
 
-def test_an_incomplete_batch_has_no_regeneration_log(
-    benchmark: Benchmark, tmp_path: Path
-) -> None:
+# A cell that builds after SIMPLEST, so a batch of the two has a third task.
+TWO_VERSIONS = Cell(num_sessions=8, spec=replace(SIMPLEST.spec, versions=2))
+
+
+@dataclass(frozen=True)
+class Stopped:
+    """A batch stopped by a task that raised, and what it built."""
+
+    out: Path
+    error: TaskFailedError
+    # The task seeds construction was called with, the first of each kept.
+    built: tuple[int, ...]
+
+
+@pytest.fixture(scope="module")
+def stopped(
+    benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
+) -> Stopped:
+    """A batch of two cells, two tasks each, stopped on its third task."""
+
+    out = tmp_path_factory.mktemp("stopped")
     built: list[int] = []
 
-    def failing_on_the_second(
+    def failing_on_the_third(
         base: Log,
         pack: LoadedPack,
         config: BenchmarkConfig,
         spec: ChallengeSpec,
         task_seed: int,
     ) -> Challenge | NoCandidateLeft:
-        """Construction, failing on the batch's second task."""
+        """Construction, failing on the batch's third task."""
 
-        built.append(task_seed)
-        if len(built) == 2:
+        # Counted by task, since a task may call construction once a draw.
+        if task_seed not in built:
+            built.append(task_seed)
+        if len(built) == 3:
             raise RuntimeError("construction failed")
 
         return construct_challenge(base, pack, config, spec, task_seed)
 
-    with pytest.raises(RuntimeError, match="construction failed"):
+    with pytest.raises(TaskFailedError) as raised:
         write_batch(
             benchmark,
-            [SIMPLEST],
+            [SIMPLEST, TWO_VERSIONS],
             2,
             BATCH_SEED,
-            tmp_path,
-            construction=failing_on_the_second,
+            out,
+            construction=failing_on_the_third,
         )
 
-    assert (
-        tmp_path / "reports" / "8-1-latest-0-answerable-0" / "0.json"
-    ).is_file()
-    assert not (tmp_path / "reports" / "regeneration_log.jsonl").exists()
-    assert not (tmp_path / "batch.json").exists()
+    return Stopped(out, raised.value, tuple(built))
+
+
+def test_a_task_that_raises_stops_the_batch_naming_its_cell_and_index(
+    stopped: Stopped,
+) -> None:
+    assert stopped.error.place == TaskPlace(TWO_VERSIONS, 0)
+    assert "8-2-latest-0-answerable-0" in str(stopped.error)
+    assert "index 0" in str(stopped.error)
+    assert "RuntimeError: construction failed" in str(stopped.error)
+    assert isinstance(stopped.error.__cause__, RuntimeError)
+
+
+def test_the_tasks_before_a_failed_one_read_back_whole(
+    benchmark: Benchmark, stopped: Stopped
+) -> None:
+    for index in range(2):
+        saved = read_task(benchmark, stopped.out, SIMPLEST, index)
+        assert isinstance(saved, SavedTask)
+
+    listing = list_batch(benchmark, stopped.out)
+    assert not listing.complete
+    assert listing.tasks == (
+        ListedTask(SIMPLEST, 0, filled=True),
+        ListedTask(SIMPLEST, 1, filled=True),
+    )
+    assert not (stopped.out / "batch.json").exists()
+    assert not (stopped.out / "reports" / "regeneration_log.jsonl").exists()
+
+
+def test_no_task_after_a_failed_one_is_built(stopped: Stopped) -> None:
+    assert len(stopped.built) == 3
+
+
+def test_a_temporary_task_file_is_neither_listed_nor_read(
+    benchmark: Benchmark, stopped: Stopped, tmp_path: Path
+) -> None:
+    # A copy, so the module's stopped batch stays as the batch left it.
+    copy = tmp_path / "batch"
+    shutil.copytree(stopped.out, copy)
+    # What a task interrupted while its file was written leaves: a whole
+    # document under the temporary name only.
+    whole = copy / "tasks" / "8-1-latest-0-answerable-0" / "0" / "task.json"
+    failed = copy / "tasks" / "8-2-latest-0-answerable-0" / "0"
+    failed.mkdir(parents=True)
+    shutil.copy(whole, failed / "task.json.tmp")
+
+    listing = list_batch(benchmark, copy)
+
+    assert [(task.cell, task.index) for task in listing.tasks] == [
+        (SIMPLEST, 0),
+        (SIMPLEST, 1),
+    ]
+    with pytest.raises(SavedTaskError, match=r"0/task\.json: No such file"):
+        read_task(benchmark, copy, TWO_VERSIONS, 0)

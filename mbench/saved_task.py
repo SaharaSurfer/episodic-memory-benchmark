@@ -50,7 +50,8 @@ from mbench.task_builder import (
     ScenarioGeneration,
     Task,
     UnfilledTask,
-    build_tasks,
+    batch_parameters,
+    build_task,
     generate_backbone,
 )
 
@@ -151,6 +152,44 @@ class TaskPlace:
     # The task's index in its cell, from 0.
     index: int
 
+    @property
+    def name(self) -> str:
+        """The task as a message names it: its cell's directory and index."""
+
+        return f"task {_cell_name(self.cell)} index {self.index}"
+
+
+# Both errors hand their parts to the base class, so each pickles whole.
+class TaskFailedError(Exception):
+    """A task that raised as it was built or saved; names it and the cause."""
+
+    def __init__(self, place: TaskPlace, cause: Exception) -> None:
+        """Hold the task's place and the error it raised."""
+
+        super().__init__(place, cause)
+        self.place = place
+        self.cause = cause
+
+    def __str__(self) -> str:
+        """The task's name, then the error's type and message."""
+
+        return f"{self.place.name}: {type(self.cause).__name__}: {self.cause}"
+
+
+class TaskInterruptedError(KeyboardInterrupt):
+    """An interrupt that came while a task was built or saved; names it."""
+
+    def __init__(self, place: TaskPlace) -> None:
+        """Hold the place of the task the interrupt stopped."""
+
+        super().__init__(place)
+        self.place = place
+
+    def __str__(self) -> str:
+        """The task's name, and that it was interrupted."""
+
+        return f"{self.place.name}: interrupted"
+
 
 @dataclass(frozen=True)
 class ListedTask:
@@ -205,17 +244,24 @@ def write_batch(
     # while it was built.
     regeneration_log = RegenerationLog[TaskParameters]()
     saved = 0
-    for index, task in build_tasks(
-        benchmark,
-        cells,
-        tasks_per_cell,
-        seed,
-        regeneration_log,
-        generation,
-        construction,
-    ):
-        records = regeneration_log.records
-        write_task(out, seed, index, task, records[saved:])
+    for index, parameters in batch_parameters(cells, tasks_per_cell, seed):
+        place = TaskPlace(parameters.cell, index)
+        # The first task to raise stops the batch, so none after it is
+        # built, and the ones before it stay whole.
+        try:
+            task = build_task(
+                benchmark,
+                parameters,
+                regeneration_log,
+                generation,
+                construction,
+            )
+            records = regeneration_log.records
+            write_task(out, seed, index, task, records[saved:])
+        except Exception as error:
+            raise TaskFailedError(place, error) from error
+        except KeyboardInterrupt as interrupt:
+            raise TaskInterruptedError(place) from interrupt
         saved = len(records)
 
     # Put together from the report files, never from the records in memory,

@@ -9,7 +9,13 @@ from mbench import challenge_report
 from mbench.challenge.spec import ChallengeSpec
 from mbench.config import CELL_AXES, BenchmarkConfig, Cell, Grid, Tiers
 from mbench.packs.spec import LoadedPack
-from mbench.saved_task import BatchRefusedError, list_batch, write_batch
+from mbench.saved_task import (
+    BatchRefusedError,
+    TaskFailedError,
+    TaskInterruptedError,
+    list_batch,
+    write_batch,
+)
 from mbench.scenario.catalogue import Scenario, catalogue, render
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
@@ -29,6 +35,10 @@ DEFAULT_SEED = 0
 CATALOGUE = "catalogue"
 CHALLENGE = "challenge"
 BUILD = "build"
+
+FAILED = 1
+# The shell's status for a command stopped by Ctrl-C (128 + SIGINT).
+INTERRUPTED = 130
 
 
 class CellError(ValueError):
@@ -115,8 +125,15 @@ def _build(benchmark: Benchmark, options: Namespace) -> int:
     try:
         cells = _cells(options.cell, benchmark.config.grid)
         write_batch(benchmark, cells, options.tasks, options.seed, out)
-    except (CellError, BatchRefusedError) as error:
+    except (CellError, BatchRefusedError, TaskFailedError) as error:
         return _fail(str(error))
+    # The tasks before it stay whole, so the line says how to build the rest.
+    except TaskInterruptedError as interrupt:
+        return _fail(
+            f"{interrupt}; the tasks before it stay in {out}, and --resume"
+            " builds the rest",
+            status=INTERRUPTED,
+        )
     # An out directory that can't be made, say under a file, is the user's
     # to fix, so it gets a line rather than a traceback.
     except OSError as error:
@@ -360,12 +377,12 @@ def _number(text: str) -> int:
         return -1
 
 
-def _fail(message: str) -> int:
+def _fail(message: str, status: int = FAILED) -> int:
     """Say what went wrong on standard error; the failing exit status."""
 
     print(f"error: {message}", file=sys.stderr)
 
-    return 1
+    return status
 
 
 if __name__ == "__main__":

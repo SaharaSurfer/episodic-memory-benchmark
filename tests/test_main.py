@@ -27,7 +27,7 @@ from mbench.startup import (
     start_benchmark,
 )
 from mbench.task import TaskParameters
-from mbench.task_builder import Task, UnfilledTask
+from mbench.task_builder import ChallengeConstruction, Task, UnfilledTask
 from tests.benchmark_config import FINANCE_LINE, write_config
 
 # Runs the command with every open for writing recorded, wherever it points,
@@ -431,6 +431,86 @@ def test_build_refuses_an_out_it_cannot_make_in_one_line(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.splitlines()[-1] == f"error: {out}: Not a directory"
+
+
+def _raising_on_the_second(raised: BaseException) -> ChallengeConstruction:
+    """Construction, raising that on the batch's second task."""
+
+    built: list[int] = []
+
+    def construction(
+        base: Log,
+        pack: LoadedPack,
+        config: BenchmarkConfig,
+        spec: ChallengeSpec,
+        task_seed: int,
+    ) -> Challenge | NoCandidateLeft:
+        """The real construction, until the second task."""
+
+        if task_seed not in built:
+            built.append(task_seed)
+        if len(built) == 2:
+            raise raised
+
+        return construct_challenge(base, pack, config, spec, task_seed)
+
+    return construction
+
+
+def _build_stopped_by(
+    raised: BaseException, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[int, Path]:
+    """Build one cell's two tasks, the second raising; the status and out."""
+
+    config, out = write_config(tmp_path), tmp_path / "batch"
+    monkeypatch.setattr(
+        command,
+        "write_batch",
+        partial(write_batch, construction=_raising_on_the_second(raised)),
+    )
+    args = ["build", "--cell", "versions=1", "--tasks", "2"]
+
+    status = command.main([*args, "--config", str(config), "--out", str(out)])
+
+    return status, out
+
+
+def test_build_stopped_by_a_task_names_it_and_the_error_in_one_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status, out = _build_stopped_by(
+        RuntimeError("construction failed"), tmp_path, monkeypatch
+    )
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        "error: task 8-1-latest-0-answerable-0 index 1:"
+        " RuntimeError: construction failed"
+    )
+    assert not list_batch(start_benchmark(write_config(tmp_path)), out).complete
+
+
+def test_build_interrupted_keeps_its_tasks_and_names_resume(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status, out = _build_stopped_by(KeyboardInterrupt(), tmp_path, monkeypatch)
+
+    assert status == 130
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        "error: task 8-1-latest-0-answerable-0 index 1: interrupted; the tasks"
+        f" before it stay in {out}, and --resume builds the rest"
+    )
+    listing = list_batch(start_benchmark(write_config(tmp_path)), out)
+    assert not listing.complete
+    assert [task.index for task in listing.tasks] == [0]
 
 
 def test_build_needs_an_out_directory(
