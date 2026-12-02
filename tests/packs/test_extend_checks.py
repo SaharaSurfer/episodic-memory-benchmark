@@ -1,5 +1,6 @@
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from typing import ClassVar
 
 import pytest
 
@@ -40,6 +41,9 @@ RESCHEDULE_TELESCOPE = "RESCHEDULE_TELESCOPE"
 @dataclass(frozen=True)
 class WorkingDay(DayOffset):
     """A pack's own date class, built on the core's."""
+
+    # Its own tag, as a pack's class may not take the core's.
+    tag: ClassVar[str] = "working_day"
 
 
 def _with_blocks(telescope: TypeBlock, camera: TypeBlock) -> Pack:

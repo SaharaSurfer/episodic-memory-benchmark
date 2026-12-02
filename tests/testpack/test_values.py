@@ -3,9 +3,9 @@ from typing import Any
 
 import pytest
 
-from mbench.core.values.contested import Contested
 from mbench.core.values.day_offset import DayOffset
-from mbench.core.values.protocol import UniquenessScope
+from mbench.core.values.protocol import UniquenessScope, ValueClass
+from tests.testpack.pack import LOADED_PACK
 from tests.testpack.values import (
     CardType,
     CaseKind,
@@ -21,7 +21,6 @@ from tests.value_class_contract import (
     ClassCase,
     ContractCheck,
     checks_for,
-    duplicate_tags,
 )
 
 # A float sneaks past the type checker only through Any.
@@ -163,10 +162,23 @@ def test_each_class_honours_the_contract(
     check(case)
 
 
-def test_the_test_pack_and_core_tags_are_distinct() -> None:
-    classes = [case.cls for case in CASES]
+def test_the_loaded_pack_gives_its_value_classes_and_day_offset_by_tag() -> (
+    None
+):
+    expected: list[type[ValueClass]] = [
+        CardType,
+        CaseKind,
+        DepositKind,
+        InterestRate,
+        LastFour,
+        LifecycleStatus,
+        MonetaryAmount,
+        ProductName,
+        ReferenceNumber,
+        DayOffset,
+    ]
 
-    assert duplicate_tags([*classes, DayOffset, Contested]) == []
+    assert LOADED_PACK.value_classes == {cls.tag: cls for cls in expected}
 
 
 def test_a_rate_and_an_amount_with_one_number_are_not_equal() -> None:

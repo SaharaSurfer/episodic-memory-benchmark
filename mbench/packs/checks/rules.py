@@ -57,6 +57,11 @@ class Check(Enum):
         " `CONTEST`, so a name finds one ActionType and the core's action"
         " types stay the core's"
     )
+    DISTINCT_CLASS_TAGS = (
+        "class tags are distinct across the pack's value classes and none is"
+        " the core's `day_offset` or `contested`, so a tag finds one class"
+        " and a saved value is read back through it"
+    )
     SAMPLER_READS_WHAT_IS_SET = (
         "a first-value sampler reads only relations its INIT fixes or draws"
         " earlier, never a derived one, and a step sampler only relations of"

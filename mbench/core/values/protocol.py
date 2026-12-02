@@ -32,7 +32,9 @@ class ValueClass(Protocol):
     invalid payload valid, so an invalid value can be written and refused.
     """
 
-    # Tells classes apart in the log, unique across a pack's classes.
+    # Tells classes apart in the log and in a saved task, which reads a
+    # value back through the class of its tag: distinct across a pack's
+    # classes and the core's own, which the pack's load checks.
     tag: ClassVar[str]
     scope: ClassVar[UniquenessScope] = UniquenessScope.NONE
 

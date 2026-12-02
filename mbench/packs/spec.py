@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import cached_property
@@ -6,6 +6,8 @@ from typing import Any
 
 from mbench.core.recipes import RecipeName
 from mbench.core.records.frozen import freeze, freeze_fields, freeze_nested
+from mbench.core.values.contested import Contested
+from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass, has_zones
 from mbench.core.values.samplers import Block
 
@@ -595,6 +597,30 @@ class IdleRange:
     hi: int
 
 
+# A class the log tells apart by its tag: a value class, or the core's
+# conflict, which is no value class but takes a tag from the same names.
+type _TaggedClass = type[ValueClass] | type[Contested]
+
+
+def shared_class_tags(
+    classes: Iterable[type[ValueClass]],
+) -> dict[str, tuple[str, ...]]:
+    """Per class tag two classes carry, their names, the core's first."""
+
+    # Dicts as ordered sets, so a class many relations use is held once.
+    holders: dict[str, dict[_TaggedClass, None]] = {}
+    tagged: tuple[_TaggedClass, ...] = (DayOffset, Contested, *classes)
+
+    for cls in tagged:
+        holders.setdefault(cls.tag, {})[cls] = None
+
+    return {
+        tag: tuple(cls.__qualname__ for cls in found)
+        for tag, found in sorted(holders.items())
+        if len(found) > 1
+    }
+
+
 type _Reads = Mapping[str, frozenset[str]]
 
 
@@ -656,6 +682,12 @@ class LoadedPack:
     )
     # Per entity type, the relations an INIT's derivations read of it.
     derivation_reads: _Reads = field(init=False, repr=False, compare=False)
+    # Per class tag, the value class carrying it: the class of every relation
+    # and the core's `DayOffset`, so a value saved by its tag is read back
+    # through its class. A conflict is no value class and has no entry.
+    value_classes: Mapping[str, type[ValueClass]] = field(
+        init=False, repr=False, compare=False
+    )
     # Per ActionType with framings, the initiators the owner does not state.
     contestable_initiators: Mapping[str, frozenset[str]] = field(
         init=False, repr=False, compare=False
@@ -715,7 +747,18 @@ class LoadedPack:
         if unfixed:
             raise ValueError(f"INITs fix no entry status: {sorted(unfixed)}")
 
+        # A value is read back through the one class of its tag.
+        shared = shared_class_tags(self._relation_classes())
+        if shared:
+            raise ValueError(f"classes share a class tag: {shared}")
+
         self._derive_tables()
+
+    def _relation_classes(self) -> Iterator[type[ValueClass]]:
+        """The class of every relation of every type, repeats included."""
+
+        for entity_type in self.entity_types.values():
+            yield from entity_type.relations.values()
 
     def _derive_tables(self) -> None:
         """Compute the tables legality queries, once per pack."""
@@ -736,6 +779,11 @@ class LoadedPack:
         rule = owner_rule(self.speakers.values(), self.owner)
         contestable = _contestable_initiators(self.framings, rule)
         defaults = _default_sources(self.actors, self.speakers, self.sources)
+        value_classes: list[type[ValueClass]] = [
+            *self._relation_classes(),
+            DayOffset,
+        ]
+        by_tag = {cls.tag: cls for cls in value_classes}
 
         set_table = object.__setattr__
         set_table(self, "filter_reads", freeze_nested(filter_reads))
@@ -745,6 +793,7 @@ class LoadedPack:
         )
         set_table(self, "contestable_initiators", freeze_nested(contestable))
         set_table(self, "default_sources", freeze_nested(defaults))
+        set_table(self, "value_classes", freeze(by_tag))
         set_table(self, "_writers", freeze_nested(_writers(self.action_types)))
         set_table(self, "_contestable", rule)
 

@@ -29,6 +29,7 @@ from mbench.packs.checks._names import (
 from mbench.packs.checks._recipes import (
     action_name_failures,
     anchor_writer_failures,
+    class_tag_failures,
     day_offset_writer_failures,
     derived_writer_failures,
     recipe_failures,
@@ -144,6 +145,7 @@ def _run_checks(resolved: ResolvedPack, personas: PersonasBySpeaker) -> None:
             derived_writer_failures(resolved),
             day_offset_writer_failures(resolved),
             action_name_failures(resolved),
+            class_tag_failures(resolved),
             sampler_read_failures(resolved),
             pool_failures(resolved),
             branch_failures(resolved),

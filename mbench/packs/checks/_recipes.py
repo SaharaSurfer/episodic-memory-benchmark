@@ -14,6 +14,7 @@ from mbench.packs.spec import (
     ActionType,
     InitAction,
     MutateAction,
+    shared_class_tags,
 )
 
 
@@ -151,3 +152,16 @@ def action_name_failures(resolved: ResolvedPack) -> Iterator[Failure]:
 
     for name in sorted(shared | core_names):
         yield Failure(Check.DISTINCT_ACTION_TYPE_NAMES, (name,))
+
+
+def class_tag_failures(resolved: ResolvedPack) -> Iterator[Failure]:
+    """Each class tag two classes carry, the core's included, with them."""
+
+    classes = (
+        rel.cls
+        for block in resolved.pack.types
+        for rel in block.relations.values()
+    )
+
+    for tag, names in shared_class_tags(classes).items():
+        yield Failure(Check.DISTINCT_CLASS_TAGS, (tag, *names))
