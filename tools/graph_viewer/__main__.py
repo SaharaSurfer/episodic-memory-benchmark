@@ -23,6 +23,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     options = _parser().parse_args(argv)
     config_path: Path = options.config
     port: int = options.port
+    batch: Path | None = options.tasks
 
     try:
         benchmark = start_benchmark(config_path)
@@ -30,7 +31,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _fail(str(error))
 
     server = ThreadingHTTPServer(
-        (LOOPBACK, port), _handler(Viewer(benchmark).respond)
+        (LOOPBACK, port), _handler(Viewer(benchmark, batch=batch).respond)
     )
 
     print(f"Graph viewer at http://{LOOPBACK}:{port}/ (Ctrl-C stops it)")
@@ -75,8 +76,8 @@ def _parser() -> ArgumentParser:
         prog="python -m tools.graph_viewer",
         description=(
             "Serve the graph viewer on the loopback address. Each scenario is"
-            " generated when first asked for and kept in memory; nothing is"
-            " written to disk."
+            " generated when first asked for and kept in memory, and a batch"
+            " directory is only read: nothing is written to disk."
         ),
     )
     parser.add_argument(
@@ -90,6 +91,12 @@ def _parser() -> ArgumentParser:
         type=_port,
         default=PORT,
         help=f"the port to listen on (default {PORT})",
+    )
+    parser.add_argument(
+        "--tasks",
+        type=Path,
+        metavar="DIR",
+        help="a batch directory, listed on the page at start (default: none)",
     )
 
     return parser

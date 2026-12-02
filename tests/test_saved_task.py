@@ -67,6 +67,12 @@ from mbench.task_builder import (
     build_batch,
     build_task,
 )
+from tests.batches import (
+    REFUSED,
+    SIMPLEST,
+    refusing_one_cell,
+    write_mixed_batch,
+)
 from tests.directory import files
 from tests.testpack import values as testpack
 from tests.testpack.pack import LOADED_PACK as TEST_PACK
@@ -74,18 +80,6 @@ from tests.valuegate.pack import LOADED_PACK as VALUE_GATE_PACK
 from tests.valuegate.pack import WickLength
 
 BATCH_SEED = 7
-
-# The simplest cell: one version, asked with no time, no lures, no hop.
-SIMPLEST = Cell(
-    num_sessions=8,
-    spec=ChallengeSpec(
-        versions=1,
-        mode=Mode.LATEST,
-        lures=0,
-        status=Status.ANSWERABLE,
-        hops=0,
-    ),
-)
 
 
 @pytest.fixture(scope="module")
@@ -1070,39 +1064,6 @@ def test_an_unfilled_task_ended_on_a_seed_is_refused(
     )
 
 
-# A cell whose tasks no backbone takes in the batch tests.
-REFUSED = Cell(num_sessions=8, spec=replace(SIMPLEST.spec, versions=2))
-
-
-def _refusing_one_cell(
-    base: Log,
-    pack: LoadedPack,
-    config: BenchmarkConfig,
-    spec: ChallengeSpec,
-    task_seed: int,
-) -> Challenge | NoCandidateLeft:
-    """Construction, finding no candidate for the refused cell only."""
-
-    outcome = construct_challenge(base, pack, config, spec, task_seed)
-    if spec == REFUSED.spec:
-        return NoCandidateLeft(outcome.report)
-
-    return outcome
-
-
-def _write_mixed_batch(benchmark: Benchmark, out: Path) -> None:
-    """Write a batch of a filled cell and an unfilled one, two tasks each."""
-
-    write_batch(
-        benchmark,
-        [SIMPLEST, REFUSED],
-        2,
-        BATCH_SEED,
-        out,
-        construction=_refusing_one_cell,
-    )
-
-
 @pytest.fixture(scope="module")
 def batch(
     benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
@@ -1110,7 +1071,7 @@ def batch(
     """A written batch of a filled cell and an unfilled one, two tasks each."""
 
     out = tmp_path_factory.mktemp("batch") / "out"
-    _write_mixed_batch(benchmark, out)
+    write_mixed_batch(benchmark, out, BATCH_SEED)
 
     return out
 
@@ -1123,7 +1084,7 @@ def test_a_written_batch_reads_back_equal_to_one_built_in_memory(
         [SIMPLEST, REFUSED],
         2,
         BATCH_SEED,
-        construction=_refusing_one_cell,
+        construction=refusing_one_cell,
     )
     places = [(SIMPLEST, 0), (SIMPLEST, 1), (REFUSED, 0), (REFUSED, 1)]
 
@@ -1280,6 +1241,16 @@ def test_a_path_that_is_no_batch_is_refused_when_listed(
         list_batch(benchmark, tmp_path)
 
 
+def test_a_file_named_as_the_batch_is_refused_when_listed(
+    benchmark: Benchmark, tmp_path: Path
+) -> None:
+    batch_file = tmp_path / "batch.json"
+    batch_file.write_text('{"batch_seed": 7, "cells": [], "tasks_per_cell": 1}')
+
+    with pytest.raises(SavedTaskError, match=f"{batch_file}: no batch here"):
+        list_batch(benchmark, batch_file)
+
+
 def test_a_missing_path_is_refused_when_listed(
     benchmark: Benchmark, tmp_path: Path
 ) -> None:
@@ -1362,7 +1333,7 @@ def test_a_batch_written_twice_gives_the_same_bytes(
     benchmark: Benchmark, batch: Path, tmp_path: Path
 ) -> None:
     again = tmp_path / "again"
-    _write_mixed_batch(benchmark, again)
+    write_mixed_batch(benchmark, again, BATCH_SEED)
 
     assert files(again) == files(batch)
     assert sorted(files(batch)) == [
@@ -1601,7 +1572,7 @@ def test_a_tasks_report_holds_its_regeneration_records_in_the_order_logged(
         benchmark,
         task_parameters(BATCH_SEED, REFUSED, 0),
         logged,
-        construction=_refusing_one_cell,
+        construction=refusing_one_cell,
     )
 
     written = _report(batch, "8-2-latest-0-answerable-0", 0)["regeneration"]
@@ -1667,7 +1638,7 @@ def test_the_regeneration_log_reads_back_equal_to_one_built_in_memory(
         [SIMPLEST, REFUSED],
         2,
         BATCH_SEED,
-        construction=_refusing_one_cell,
+        construction=refusing_one_cell,
     )
     places = {
         task_parameters(BATCH_SEED, cell, index): TaskPlace(cell, index)

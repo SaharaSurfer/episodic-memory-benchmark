@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from mbench.challenge.spec import ChallengeSpec
 from mbench.config import Cell
+from mbench.saved_task import SavedTaskError, cell_form, list_batch
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import Benchmark
 from mbench.task import TaskParameters, task_on
@@ -34,7 +35,9 @@ VENDORED = (
 )
 
 # Every file the server hands out, by the path it answers. Only these: a
-# request never names a file on disk itself.
+# request names no file on disk itself, but the list route's may name a batch
+# directory, which only the saved-task reader opens; its answer holds only
+# what the reader parsed.
 FILES = {
     "/": (HERE / "index.html", HTML),
     "/picture.js": (HERE / "picture.js", SCRIPT),
@@ -48,6 +51,7 @@ FILES = {
 EXPORT = "/export"
 CHALLENGE = "/challenge"
 GRID = "/grid"
+TASKS = "/tasks"
 DEFAULT_SEED = 0
 # The backbone draws a task gets when the query names none: the backbone on
 # screen alone.
@@ -125,6 +129,8 @@ class Viewer:
     """The viewer's routes, over the benchmark loaded at start."""
 
     benchmark: Benchmark
+    # The batch directory the page lists at start, if the command named one.
+    batch: Path | None = None
     # A scenario is its key's alone under one benchmark, and a task its
     # parameters' and backbone draws', so a kept export never goes stale.
     _exports: ExportCache[ScenarioKey] = field(
@@ -152,6 +158,8 @@ class Viewer:
                 return self._export(query)
             if path == CHALLENGE:
                 return self._challenge(query)
+            if path == TASKS:
+                return self._listing(query)
         except Refused as refused:
             return _text(HTTPStatus.BAD_REQUEST, str(refused))
         if path == GRID:
@@ -224,8 +232,37 @@ class Viewer:
 
         return made.response(cached=False)
 
+    def _listing(self, query: dict[str, list[str]]) -> Response:
+        """The batch the query's directory holds: its seed and its tasks."""
+
+        directory = _first_value(query, "dir", "")
+        if not directory:
+            raise Refused("dir needs a batch directory's path")
+
+        # Read on every request: a batch being written changes under the
+        # server.
+        try:
+            listing = list_batch(self.benchmark, Path(directory))
+        except SavedTaskError as error:
+            raise Refused(str(error)) from error
+
+        answer = {
+            "batch_seed": listing.batch_seed,
+            "complete": listing.complete,
+            "tasks": [
+                {
+                    "cell": cell_form(task.cell),
+                    "index": task.index,
+                    "filled": task.filled,
+                }
+                for task in listing.tasks
+            ],
+        }
+
+        return Response(HTTPStatus.OK, JSON, json.dumps(answer).encode())
+
     def _grid(self) -> Response:
-        """Every axis's levels and the draws cap, so a page can offer them."""
+        """Every axis's levels, the draws cap and the batch to list at start."""
 
         config = self.benchmark.config
         grid = config.grid
@@ -237,6 +274,7 @@ class Viewer:
             "status": grid.status,
             "hops": grid.hops,
             "backbone_draws": config.challenge.backbone_draws,
+            "batch": None if self.batch is None else str(self.batch),
         }
 
         return Response(HTTPStatus.OK, JSON, json.dumps(levels).encode())

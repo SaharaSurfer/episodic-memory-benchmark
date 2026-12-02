@@ -3,7 +3,8 @@
   The graph viewer: one scenario as a force-directed node-link picture.
   Served by the viewer's own server (python -m tools.graph_viewer), which
   answers /export with the scenario's viewer export, /challenge with a
-  task's and /grid with the config's levels of every axis.
+  task's, /grid with the config's levels of every axis and the batch to list
+  at start, and /tasks with a batch directory's saved tasks.
 -->
 <html lang="en">
 <head>
@@ -89,6 +90,23 @@
   .popover .seed button { padding: 4px 8px; color: var(--ink2); }
   .popover .row-end { grid-column: 1 / 3; display: flex; gap: 6px;
     justify-content: flex-end; margin-top: 4px; }
+  /* The batch's path, then across both columns what the server said of it
+     and its tasks: a row per cell, a button per index. */
+  .popover .path { width: 52ch; }
+  .popover .note { grid-column: 1 / 3; margin: 0; color: var(--ink2); }
+  .popover .note.error { color: var(--error); }
+  .popover .note:empty, .tasks:empty { display: none; }
+  .tasks { grid-column: 1 / 3; max-height: 50vh; overflow: auto;
+    display: grid; grid-template-columns: max-content 1fr; gap: 4px 10px;
+    align-items: baseline; scrollbar-width: thin; }
+  .tasks .cell { color: var(--ink2); font-variant-numeric: tabular-nums; }
+  .tasks .indices { display: flex; flex-wrap: wrap; gap: 4px; }
+  .tasks button { padding: 1px 8px; font-variant-numeric: tabular-nums; }
+  /* An unfilled task: no backbone took it. */
+  .tasks button.unfilled, .unfilled-key b { border: 1px dashed var(--muted);
+    color: var(--muted); }
+  .unfilled-key { grid-column: 1 / 3; color: var(--muted); font-size: 12px; }
+  .unfilled-key b { font-weight: 400; border-radius: 4px; padding: 0 5px; }
   .primary { background: var(--ink); color: #fff; border-color: var(--ink); }
   .primary:hover { background: #333; border-color: #333; }
   body.busy #cy { opacity: .45; }
@@ -308,6 +326,31 @@
         <button type="button" id="clear" hidden title="show the backbone
           alone; Build brings the challenge back">Clear</button>
         <button type="submit" class="primary">Build challenge</button>
+      </div>
+    </form>
+  </span>
+  <!-- A batch of saved tasks: its directory's path, typed or given by
+       --tasks, and its tasks by cell and index. -->
+  <span class="wrap">
+    <span class="chip">
+      <button type="button" class="main" data-pop="batch"
+        aria-expanded="false" aria-controls="batch"
+        title="list a batch of saved tasks">Saved tasks:
+        <b id="batch-text">none</b>
+        <span class="caret">▾</span></button>
+    </span>
+    <form id="batch" class="popover" hidden>
+      <label for="batch-path">Batch</label>
+      <input id="batch-path" class="path" autocomplete="off"
+        spellcheck="false" title="a batch directory's path, as the server
+        sees it; press Enter to list it">
+      <p id="batch-note" class="note" role="status"></p>
+      <div id="batch-list" class="tasks"></div>
+      <span id="unfilled-key" class="unfilled-key" hidden><b>n</b> unfilled:
+        no backbone took it</span>
+      <div class="row-end">
+        <button type="button" data-close>Close</button>
+        <button type="submit" class="primary">List tasks</button>
       </div>
     </form>
   </span>
@@ -1126,6 +1169,15 @@ const backboneText = document.getElementById("backbone-text");
 const challengeText = document.getElementById("challenge-text");
 const packText = document.getElementById("pack");
 const statusBar = document.getElementById("status");
+const batchText = document.getElementById("batch-text");
+const batchField = document.getElementById("batch-path");
+const batchNote = document.getElementById("batch-note");
+const batchList = document.getElementById("batch-list");
+const unfilledKey = document.getElementById("unfilled-key");
+// The path of the batch the popover lists, "" before any; the number of
+// the latest listing, so one answering late is dropped.
+let listedPath = "";
+let latestListing = 0;
 // The menu of each axis, by its name; filled once /grid answers.
 const axisMenus = Object.fromEntries(AXES.map((axis) => {
   const menu = document.createElement("select");
@@ -1306,6 +1358,10 @@ async function offerGrid(asked) {
   drawsMenu.value = String(readDraws(asked.get("draws")));
   // Draws the menu doesn't offer, which the server refused, leave it on 1.
   if (drawsMenu.selectedIndex === -1) drawsMenu.value = "1";
+  if (grid.batch !== null) {
+    batchField.value = grid.batch;
+    listBatch(grid.batch);
+  }
   if (shown) return;
   levelMenu.replaceChildren(...grid.num_sessions.map((n) => new Option(n, n)));
   levelMenu.selectedIndex = -1;
@@ -1319,13 +1375,14 @@ const DIE = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none"
   <circle cx="11" cy="11" r="1.2"/></g></svg>`;
 for (const die of document.querySelectorAll(".die")) die.innerHTML = DIE;
 
-// Each chip and its popover, whose form is the seed field first. A popover
-// left without Load or Build puts the forms back to what is on screen, so
-// it keeps nothing typed in it.
+// Each chip and its popover, whose form is a field first. A popover left
+// without Load, Build or List puts the forms back to what is on screen and
+// the path back to the batch listed, so it keeps nothing typed in it.
 const chips = [...document.querySelectorAll("[data-pop]")];
 const popovers = TopChips.popovers(chips.map((chip) =>
   ({ chip, pop: document.getElementById(chip.dataset.pop) })), () => {
   if (shown) fillForms();
+  batchField.value = listedPath;
 });
 for (const chip of chips) {
   chip.addEventListener("click", () => popovers.toggle(chip));
@@ -1398,6 +1455,43 @@ document.getElementById("new-task").addEventListener("click", () => {
   popovers.discard();
   taskSeedField.value = TopChips.freshSeed();
   requestTask();
+});
+
+// List the batch at the path, in the popover, which stays open: the
+// server's note under the field, then the tasks by cell, an unfilled one
+// marked. Picking a task does nothing yet.
+async function listBatch(path) {
+  listedPath = path;
+  const ticket = ++latestListing;
+  batchNote.classList.remove("error");
+  batchNote.textContent = "listing…";
+  const listed = await TopChips.listBatch(path, (target) => fetch(target));
+  if (ticket !== latestListing) return;
+  batchText.textContent = listed.chip;
+  batchNote.textContent = listed.note;
+  batchNote.classList.toggle("error", listed.error);
+  batchList.replaceChildren(...listed.groups.flatMap(({ name, tasks }) => {
+    const cell = document.createElement("span");
+    cell.className = "cell";
+    cell.textContent = name;
+    const indices = document.createElement("span");
+    indices.className = "indices";
+    indices.append(...tasks.map(({ index, filled, title }) => {
+      const pick = document.createElement("button");
+      pick.type = "button";
+      pick.textContent = index;
+      pick.title = title;
+      pick.classList.toggle("unfilled", !filled);
+      return pick;
+    }));
+    return [cell, indices];
+  }));
+  unfilledKey.hidden = !listed.groups.some(({ tasks }) =>
+    tasks.some(({ filled }) => !filled));
+}
+document.getElementById("batch").addEventListener("submit", (e) => {
+  e.preventDefault();
+  listBatch(batchField.value);
 });
 
 // Clear shows the backbone on screen alone; the challenge's form keeps its

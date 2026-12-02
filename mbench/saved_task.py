@@ -252,7 +252,7 @@ def write_batch(
             raise BatchRefusedError(f"{out}: holds files already")
         document: dict[str, Json] = {
             "batch_seed": seed,
-            "cells": [_cell_form(cell) for cell in cells],
+            "cells": [cell_form(cell) for cell in cells],
             "tasks_per_cell": tasks_per_cell,
         }
         _write_whole(out / _PARTIAL_BATCH_FILE, _json_text(document))
@@ -825,7 +825,7 @@ def _record_form(
         raise TypeError(f"no written form for reason {reasons.__name__}")
 
     return {
-        "cell": _cell_form(place.cell),
+        "cell": cell_form(place.cell),
         "index": place.index,
         "stage": json_form(record.stage),
         "level": json_form(record.level),
@@ -843,12 +843,12 @@ def _metadata_form(metadata: Metadata) -> dict[str, Json]:
 
     form = json_form(metadata)
     assert isinstance(form, dict), form
-    form["cell"] = _cell_form(metadata.cell)
+    form["cell"] = cell_form(metadata.cell)
 
     return form
 
 
-def _cell_form(cell: Cell) -> dict[str, Json]:
+def cell_form(cell: Cell) -> dict[str, Json]:
     """The cell as written: its levels by axis, in the order of the axes."""
 
     return {axis: json_form(cell.level(axis)) for axis in CELL_AXES}

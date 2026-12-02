@@ -1,6 +1,7 @@
 import ast
 import json
 import re
+import shutil
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
@@ -31,6 +32,7 @@ from mbench.task_builder import (
     build_task,
     generate_backbone,
 )
+from tests.batches import write_mixed_batch
 from tools.graph_viewer import challenge, routes, scenario, timing
 from tools.graph_viewer.challenge import challenge_export
 from tools.graph_viewer.export import SCHEMA, ScenarioFacts
@@ -402,6 +404,7 @@ def test_the_grid_route_gives_every_axis_levels_from_the_config(
         "status": [status.value for status in grid.status],
         "hops": list(grid.hops),
         "backbone_draws": viewer.benchmark.config.challenge.backbone_draws,
+        "batch": None,
     }
 
 
@@ -759,3 +762,141 @@ def test_a_task_asked_with_other_draws_is_built_again(
 
     # "01" is 1 again, kept.
     assert [draws for _, draws in built] == [1, 2]
+
+
+# The seed the listed batch was written with.
+LISTED_SEED = 7
+
+
+@pytest.fixture(scope="module")
+def listed(viewer: Viewer, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A written batch of a filled cell and an unfilled one, two tasks each."""
+
+    out = tmp_path_factory.mktemp("listed") / "batch"
+    write_mixed_batch(viewer.benchmark, out, LISTED_SEED)
+
+    return out
+
+
+def _tasks_target(directory: Path | str) -> str:
+    """The list route's target for the directory."""
+
+    return "/tasks?" + urlencode({"dir": str(directory)})
+
+
+def _levels(versions: int) -> dict[str, object]:
+    """A cell of the listed batch as the list route gives it, by its levels."""
+
+    return {
+        "num_sessions": 8,
+        "versions": versions,
+        "mode": "latest",
+        "lures": 0,
+        "status": "answerable",
+        "hops": 0,
+    }
+
+
+def _listed_task(versions: int, index: int, filled: bool) -> dict[str, object]:
+    """A task of the listed batch as the list route gives it."""
+
+    return {"cell": _levels(versions), "index": index, "filled": filled}
+
+
+def test_the_list_route_gives_a_complete_batchs_seed_and_every_task(
+    viewer: Viewer, listed: Path
+) -> None:
+    response = viewer.respond(_tasks_target(listed))
+
+    assert response.status == HTTPStatus.OK
+    assert response.content_type == "application/json"
+    assert json.loads(response.body) == {
+        "batch_seed": LISTED_SEED,
+        "complete": True,
+        "tasks": [
+            _listed_task(1, 0, filled=True),
+            _listed_task(1, 1, filled=True),
+            _listed_task(2, 0, filled=False),
+            _listed_task(2, 1, filled=False),
+        ],
+    }
+
+
+def test_the_list_route_gives_an_incomplete_batchs_tasks_present(
+    viewer: Viewer, listed: Path, tmp_path: Path
+) -> None:
+    copy = tmp_path / "batch"
+    shutil.copytree(listed, copy)
+    (copy / "batch.json").rename(copy / "batch.partial.json")
+    shutil.rmtree(copy / "tasks" / "8-2-latest-0-answerable-0" / "1")
+
+    answer = json.loads(viewer.respond(_tasks_target(copy)).body)
+
+    assert answer == {
+        "batch_seed": LISTED_SEED,
+        "complete": False,
+        "tasks": [
+            _listed_task(1, 0, filled=True),
+            _listed_task(1, 1, filled=True),
+            _listed_task(2, 0, filled=False),
+        ],
+    }
+
+
+def test_a_stray_file_in_a_batch_leaves_its_listing_as_it_was(
+    viewer: Viewer, listed: Path, tmp_path: Path
+) -> None:
+    copy = tmp_path / "batch"
+    shutil.copytree(listed, copy)
+    (copy / "notes.txt").write_text("mine")
+    (copy / "tasks" / "notes.txt").write_text("mine")
+    (
+        copy / "tasks" / "8-1-latest-0-answerable-0" / "0" / "notes.txt"
+    ).write_text("mine")
+
+    response = viewer.respond(_tasks_target(copy))
+
+    assert response == viewer.respond(_tasks_target(listed))
+
+
+def _refused_with(response: routes.Response) -> str:
+    """The refusal's line of text, once checked to be one."""
+
+    assert response.status == HTTPStatus.BAD_REQUEST
+    assert response.content_type == "text/plain; charset=utf-8"
+    text = response.body.decode()
+    assert text.endswith("\n")
+    assert "\n" not in text[:-1]
+
+    return text[:-1]
+
+
+def test_a_directory_the_reader_refuses_is_refused_with_its_line(
+    viewer: Viewer, tmp_path: Path
+) -> None:
+    (tmp_path / "notes.txt").write_text("mine")
+
+    response = viewer.respond(_tasks_target(tmp_path))
+
+    assert _refused_with(response) == f"{tmp_path}: no batch here"
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["/tasks", "/tasks?dir=", "/tasks?other=x"],
+    ids=["no_query", "empty", "no_dir"],
+)
+def test_a_list_request_naming_no_directory_is_refused(
+    viewer: Viewer, target: str
+) -> None:
+    response = viewer.respond(target)
+
+    assert _refused_with(response) == "dir needs a batch directory's path"
+
+
+def test_the_grid_route_gives_the_batch_directory_the_viewer_started_with(
+    viewer: Viewer, listed: Path
+) -> None:
+    started = Viewer(viewer.benchmark, batch=listed)
+
+    assert json.loads(started.respond("/grid").body)["batch"] == str(listed)

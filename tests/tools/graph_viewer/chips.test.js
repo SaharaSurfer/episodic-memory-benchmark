@@ -132,3 +132,128 @@ test("closing for Load or Build keeps what the form says", () => {
   assert.ok(isClosed(backbone));
   assert.equal(discards(), before);
 });
+
+// A cell as the list route writes it: its six levels by name.
+const listedCell = (versions) => ({ num_sessions: 8, versions,
+  mode: "latest", lures: 0, status: "answerable", hops: 0 });
+
+// The list route's answer for a batch of seed 7: two cells, the second's
+// tasks unfilled; complete unless said otherwise.
+function listing({ complete = true, tasks = null } = {}) {
+  return { batch_seed: 7, complete, tasks: tasks ?? [
+    { cell: listedCell(1), index: 0, filled: true },
+    { cell: listedCell(1), index: 1, filled: true },
+    { cell: listedCell(2), index: 0, filled: false },
+    { cell: listedCell(2), index: 1, filled: false },
+  ] };
+}
+
+// A fetch answering every request with the status and body, noting what it
+// was asked.
+function answering(status, body) {
+  const asked = [];
+  const fetch = async (target) => {
+    asked.push(target);
+    const text = typeof body === "string" ? body : JSON.stringify(body);
+    return { ok: status === 200, status, statusText: "Bad Request",
+      text: async () => text, json: async () => JSON.parse(text) };
+  };
+  return { fetch, asked };
+}
+
+test("a task is named by its cell's levels in axis order and its index",
+  () => {
+    assert.equal(TopChips.taskName(listedCell(2), 1),
+      "8-2-latest-0-answerable-0/1");
+  });
+
+test("a batch lists its tasks by cell, then by index", async () => {
+  const { fetch } = answering(200, listing());
+
+  const shown = await TopChips.listBatch("/runs/b7", fetch);
+
+  // The view crosses from the script's context: compare it as plain data.
+  const groups = JSON.parse(JSON.stringify(shown.groups));
+  assert.deepEqual(groups.map(({ name, tasks }) =>
+    [name, tasks.map(({ index }) => index)]), [
+    ["8-1-latest-0-answerable-0", [0, 1]],
+    ["8-2-latest-0-answerable-0", [0, 1]],
+  ]);
+});
+
+test("an unfilled task is marked in the list, a filled one is not",
+  async () => {
+    const { fetch } = answering(200, listing());
+
+    const { groups } = await TopChips.listBatch("/runs/b7", fetch);
+
+    const [filled, unfilled] = [groups[0].tasks[0], groups[1].tasks[1]];
+    assert.equal(filled.filled, true);
+    assert.equal(filled.title, "task 8-1-latest-0-answerable-0/0");
+    assert.equal(unfilled.filled, false);
+    assert.equal(unfilled.title,
+      "task 8-2-latest-0-answerable-0/1: unfilled, no backbone took it");
+  });
+
+test("a complete batch's note gives its seed and its tasks", async () => {
+  const { fetch } = answering(200, listing());
+
+  const shown = await TopChips.listBatch("/runs/b7", fetch);
+
+  assert.equal(shown.error, false);
+  assert.equal(shown.note, "batch seed 7 · 4 tasks, 2 unfilled");
+  assert.equal(shown.chip, "b7 · 4 tasks");
+});
+
+test("an incomplete batch's note says so", async () => {
+  const tasks = [{ cell: listedCell(1), index: 0, filled: true }];
+  const { fetch } = answering(200, listing({ complete: false, tasks }));
+
+  const shown = await TopChips.listBatch("runs/b7/", fetch);
+
+  assert.equal(shown.note,
+    "batch seed 7 · incomplete: 1 task written so far");
+  assert.equal(shown.chip, "b7 · 1 task · incomplete");
+});
+
+test("the list asks the list route for the path as typed", async () => {
+  const { fetch, asked } = answering(200, listing());
+
+  await TopChips.listBatch("/runs/a b&c", fetch);
+
+  assert.deepEqual(asked, ["/tasks?dir=%2Fruns%2Fa%20b%26c"]);
+});
+
+test("a refusal's text is shown under the field, with no tasks", async () => {
+  const { fetch } = answering(400, "/runs/b7: no batch here\n");
+
+  const shown = await TopChips.listBatch("/runs/b7", fetch);
+
+  assert.equal(shown.error, true);
+  assert.equal(shown.note, "/runs/b7: no batch here");
+  assert.equal(shown.groups.length, 0);
+  assert.equal(shown.chip, "none");
+});
+
+test("a server out of reach is shown as a refusal", async () => {
+  const fetch = async () => {
+    throw new Error("Failed to fetch");
+  };
+
+  const shown = await TopChips.listBatch("/runs/b7", fetch);
+
+  assert.equal(shown.error, true);
+  assert.equal(shown.note, "Failed to fetch");
+});
+
+test("an empty path lists nothing and asks for nothing", async () => {
+  const { fetch, asked } = answering(200, listing());
+
+  const shown = await TopChips.listBatch("  ", fetch);
+
+  assert.deepEqual(asked, []);
+  assert.equal(shown.error, false);
+  assert.equal(shown.note, "");
+  assert.equal(shown.groups.length, 0);
+  assert.equal(shown.chip, "none");
+});

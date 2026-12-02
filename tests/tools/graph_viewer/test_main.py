@@ -8,10 +8,10 @@ from urllib.request import urlopen
 
 import pytest
 
-from mbench.startup import BenchmarkLoadError
+from mbench.startup import Benchmark, BenchmarkLoadError
 from tests.benchmark_config import FINANCE_LINE
 from tools.graph_viewer import __main__ as command
-from tools.graph_viewer.routes import Response
+from tools.graph_viewer.routes import Response, Viewer
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -81,6 +81,42 @@ def test_a_port_not_from_1_to_65535_is_refused(
 
     assert raised.value.code != 0
     assert f"needs a port from 1 to 65535: {port!r}" in capsys.readouterr().err
+
+
+@pytest.fixture
+def viewers(monkeypatch: pytest.MonkeyPatch) -> list[Viewer]:
+    """The viewers the command serves, as it makes them."""
+
+    made: list[Viewer] = []
+
+    def making(benchmark: Benchmark, batch: Path | None = None) -> Viewer:
+        """A viewer as the command asked for it, recorded."""
+
+        viewer = Viewer(benchmark, batch=batch)
+        made.append(viewer)
+        return viewer
+
+    monkeypatch.setattr(command, "Viewer", making)
+
+    return made
+
+
+def test_the_tasks_option_hands_the_viewer_its_directory(
+    bound: list[tuple[str, int]], viewers: list[Viewer], tmp_path: Path
+) -> None:
+    assert command.main(["--tasks", str(tmp_path)]) == 0
+
+    [viewer] = viewers
+    assert viewer.batch == tmp_path
+
+
+def test_without_the_tasks_option_the_viewer_has_no_directory(
+    bound: list[tuple[str, int]], viewers: list[Viewer]
+) -> None:
+    assert command.main([]) == 0
+
+    [viewer] = viewers
+    assert viewer.batch is None
 
 
 def test_a_benchmark_that_fails_to_load_ends_with_its_whole_message(
