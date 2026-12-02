@@ -411,10 +411,22 @@ const GraphLayout = (() => {
     return { at, faults: { before, after } };
   }
 
+  // The viewport that puts a model box in the middle of an area of the
+  // canvas, as large as fits inside the padding and the zoom limits. The
+  // library's own fit takes the whole canvas, under whatever floats on it.
+  function fitInto(box, area, { pad, minZoom, maxZoom }) {
+    const zoom = Math.min(maxZoom, Math.max(minZoom, Math.min(
+      (area.w - 2 * pad) / (box.x2 - box.x1),
+      (area.h - 2 * pad) / (box.y2 - box.y1))));
+    return { zoom, pan: {
+      x: area.x + area.w / 2 - zoom * (box.x1 + box.x2) / 2,
+      y: area.y + area.h / 2 - zoom * (box.y1 + box.y2) / 2 } };
+  }
+
   return {
-    // For the page, which draws the boxes the layout places; the two sizes
-    // for the tests.
-    layout, sessionBox, SESSION_BOX, DATED_BOX,
+    // For the page, which draws the boxes the layout places and fits them in
+    // view; the two sizes for the tests.
+    layout, sessionBox, fitInto, SESSION_BOX, DATED_BOX,
     // For the stage tests, whose geometry fill and untangle would disturb.
     ringSlots, placeSessions, fillFrame, untangle,
     LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST,

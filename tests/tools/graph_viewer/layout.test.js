@@ -23,7 +23,7 @@ function loadScripts() {
 
 const { GraphLayout, GraphPicture } = loadScripts();
 const { layout, sessionBox, SESSION_BOX, DATED_BOX, ringSlots, placeSessions, fillFrame, untangle,
-  LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST } = GraphLayout;
+  LINK_CLEAR, THROUGH_SLACK, OVERLAP_SLACK, OVERLAP_COST, fitInto } = GraphLayout;
 
 // Any canvas, for the tests that don't look at the picture's shape.
 const CANVAS = { w: 1600, h: 1000 };
@@ -440,4 +440,32 @@ test("the layout places every node the picture draws, and nothing else", () => {
   const { at } = layout(picture, CANVAS);
 
   assert.deepEqual(Object.keys(at).sort(), nodes.sort());
+});
+
+// The rendered rectangle a model box takes under a viewport.
+const rendered = (box, { zoom, pan }) => ({ x1: box.x1 * zoom + pan.x,
+  y1: box.y1 * zoom + pan.y, x2: box.x2 * zoom + pan.x,
+  y2: box.y2 * zoom + pan.y });
+const FIT_LIMITS = { pad: 30, minZoom: 0.03, maxZoom: 8 };
+
+test("a fit centres the graph in the area left free, padded on its tight side", () => {
+  const box = { x1: -100, y1: -50, x2: 300, y2: 250 };
+  const area = { x: 280, y: 0, w: 1000, h: 600 };
+
+  const r = rendered(box, fitInto(box, area, FIT_LIMITS));
+
+  assert.ok(Math.abs(r.y1 - 30) < 1e-9 && Math.abs(r.y2 - 570) < 1e-9);
+  assert.ok(Math.abs((r.x1 + r.x2) / 2 - 780) < 1e-9);
+  assert.ok(r.x1 >= 280 + 30);
+});
+
+test("a fit keeps within the zoom limits, still centred", () => {
+  const box = { x1: 0, y1: 0, x2: 2, y2: 1 };
+  const area = { x: 0, y: 0, w: 800, h: 600 };
+
+  const view = fitInto(box, area, FIT_LIMITS);
+  const r = rendered(box, view);
+
+  assert.equal(view.zoom, 8);
+  assert.deepEqual([(r.x1 + r.x2) / 2, (r.y1 + r.y2) / 2], [400, 300]);
 });

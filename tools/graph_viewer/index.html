@@ -89,8 +89,37 @@
   /* The canvas's own controls, over its top right. */
   .floating { position: absolute; top: 12px; right: 12px; display: flex;
     gap: 6px; z-index: 10; }
-  .floating button, .floating label { background: rgba(255, 255, 255, .92);
+  .floating button, .floating label, #key.collapsed .open {
+    background: rgba(255, 255, 255, .92);
     box-shadow: 0 1px 4px rgba(0, 0, 0, .08); }
+  /* The key over the canvas's top left, clear of the status bar below it;
+     collapsed, a button like Fit and Re-layout holding a key on its side. */
+  #key { position: absolute; top: 12px; left: 12px; z-index: 10;
+    width: 268px; max-height: calc(100% - 84px); overflow: auto;
+    background: rgba(255, 255, 255, .95); border: 1px solid var(--rule);
+    border-radius: 10px; box-shadow: 0 4px 18px rgba(0, 0, 0, .08);
+    padding: 10px 14px 12px; scrollbar-width: thin; }
+  #key .head { display: flex; align-items: center; }
+  #key .head b { font-size: 12px; }
+  #key .head button { margin-left: auto; padding: 1px 8px; font-size: 11px; }
+  #key .open { display: none; }
+  #key.collapsed { width: auto; padding: 0; border: 0; border-radius: 6px;
+    background: none; box-shadow: none; overflow: visible; }
+  #key.collapsed .head, #key.collapsed .body { display: none; }
+  #key.collapsed .open { display: inline-flex; align-items: center;
+    padding: 5px 9px; color: var(--ink2); }
+  #key.collapsed .open:hover { color: var(--ink); background: var(--wash); }
+  #key .open svg { display: block; }
+  #key h4 { font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase;
+    color: var(--muted); font-weight: 600; margin: 12px 0 6px; }
+  #key h4:first-child { margin-top: 8px; }
+  #key dl { margin: 0; display: grid; gap: 4px 10px; align-items: center;
+    grid-template-columns: 34px 1fr; font-size: 12px; }
+  #key dt { display: flex; justify-content: center; margin: 0; }
+  #key dd { margin: 0; color: var(--ink2); }
+  #key .controls { display: grid; grid-template-columns: max-content 1fr;
+    gap: 2px 10px; font-size: 11.5px; color: var(--ink2); }
+  #key .controls b { color: var(--ink); font-weight: 600; }
   /* Bottom left, clear of where the browser shows a link's address; the
      same 6 px corners as the buttons. */
   #status { position: absolute; left: 12px; bottom: 38px; z-index: 10;
@@ -184,15 +213,6 @@
   aside h3 { font-size: 11px; letter-spacing: .07em; text-transform: uppercase;
     color: var(--muted); font-weight: 600; margin: 18px 0 8px;
     padding-top: 12px; border-top: 1px solid var(--rule); }
-  aside dl { margin: 0; display: grid; gap: 7px 12px; align-items: center; }
-  aside dt, aside dd { margin: 0; }
-  aside dl.keys { grid-template-columns: max-content 1fr;
-    align-items: baseline; }
-  aside dl.keys dt { font-weight: 600; font-size: 12px; white-space: nowrap; }
-  aside dl dd { color: var(--ink2); font-size: 12.5px; }
-  aside dl.marks { grid-template-columns: 40px 1fr; }
-  aside dl.marks dt { display: flex; }
-  aside .note { color: var(--muted); font-size: 12px; margin: 12px 0 8px; }
   aside summary { cursor: pointer; color: var(--ink2); font-size: 12px; }
   aside pre { font: 11px/1.45 ui-monospace, Menlo, Consolas, monospace;
     white-space: pre-wrap; word-break: break-all; background: var(--wash);
@@ -272,6 +292,7 @@
     <button type="button" id="fit" title="fit the whole graph in view">Fit</button>
     <button type="button" id="relayout" title="run the layout again">Re-layout</button>
   </div>
+  <div id="key"></div>
   <div id="status" role="status"></div>
 </div>
 <aside>
@@ -339,6 +360,7 @@ function build(D) {
   // A challenge opens on its own tab; a backbone has none to open.
   tab = picture.challenge === null ? "scenario" : "challenge";
   renderSessions();
+  renderKey();
   if (cy) cy.destroy();
   cy = cytoscape({
     container: document.getElementById("cy"), elements: picture.elements,
@@ -443,10 +465,13 @@ function selecting() {
   });
 }
 
-// Esc closes an open popover, handing the focus back to its chip; with none
-// open it clears the selection, which returns the panel to its tab, unless
-// it is meant for a field or a menu.
+// K opens or collapses the key. Esc closes an open popover, handing the
+// focus back to its chip; with none open it clears the selection, which
+// returns the panel to its tab. Neither acts on a key meant for a field or a
+// menu.
 document.addEventListener("keydown", (ev) => {
+  if (ev.key.toLowerCase() === "k" && !ev.ctrlKey && !ev.metaKey &&
+    !ev.altKey && !ev.target.closest("input, select")) toggleKey();
   if (ev.key !== "Escape") return;
   if (popovers.escape()) return;
   if (ev.target.closest("input, select")) return;
@@ -723,7 +748,7 @@ function sessionPanel(s) {
 
 // The Scenario tab: how much of each kind the scenario on screen holds,
 // with a challenge's oracle sessions and injected nodes, then a button per
-// entity type with how many entities it holds, then the key.
+// entity type with how many entities it holds.
 function scenarioTab() {
   const scenario = picture.scenario;
   const mentions = scenario.values.reduce((n, v) => n + v.said_in.length, 0);
@@ -746,69 +771,88 @@ function scenarioTab() {
         tableRow("injected nodes", picture.injectedCount)}
     </table>
     <h3>Entity types</h3>
-    <div class="filters">${types.join("")}</div>
-    ${HELP}`;
+    <div class="filters">${types.join("")}</div>`;
 }
 
 // One mark of the key, drawn in grey: on the canvas it takes its entity
 // type's colour.
-const mark = (body) => `<svg width="40" height="18" viewBox="0 0 40 18"
+const mark = (body) => `<svg width="30" height="18" viewBox="0 0 30 18"
   fill="none" stroke="${INK2}" stroke-width="1.5">${body}</svg>`;
 
-// Under the counts: how to work the canvas, and the key to every mark on
-// it. A mention never lights a superseded value, so the mentioned mark is
-// drawn filled, as most of them are.
-const HELP = `
-  <h3>Controls</h3>
-  <dl class="keys">
-    <dt>Hover</dt><dd>a node: what it is, and its session edges</dd>
-    <dt>Click</dt><dd>a node or a session: its details and edges</dd>
-    <dt>Esc</dt><dd>or a click on the background: clear the selection</dd>
-    <dt>Scroll, drag</dt><dd>zoom and pan</dd>
-  </dl>
-  <h3>Nodes</h3>
-  <dl class="marks">
-    <dt>${mark(`<circle cx="20" cy="9" r="7" fill="${INK2}" stroke="none"/>`)}
-      </dt><dd>Entity, in a live status</dd>
-    <dt>${mark('<circle cx="20" cy="9" r="5.5" stroke-width="3"/>')}</dt>
-    <dd>Entity, in a terminal status</dd>
-    <dt>${mark(`<circle cx="20" cy="9" r="3.5" fill="${INK2}" stroke="none"/>`)}
-      </dt><dd>Value, the latest of its chain</dd>
-    <dt>${mark('<circle cx="20" cy="9" r="3"/>')}</dt>
-    <dd>Value, stale: a later one replaced it</dd>
-    <dt>${mark('<circle cx="20" cy="9" r="5" stroke-width="1"/>' +
-      `<circle cx="20" cy="9" r="2.5" fill="${INK2}" stroke-width="1"/>`)}</dt>
-    <dd>Value that a later session said again</dd>
-    <dt>${mark(`<rect x="7" y="3" width="26" height="12" rx="3"
-      fill="${TIER_FILL.medium}" stroke-width="1"/>`)}</dt>
-    <dd>Session; the shade is its length</dd>
-    <dt>${mark(`<rect x="7" y="3" width="26" height="12" rx="3"
-      fill="${TIER_FILL.medium}" stroke-width="1"/><rect x="5" y="1"
-      width="30" height="16" rx="4.5" stroke="${ORACLE}" stroke-width="2"/>`)}
-      </dt><dd>Oracle session</dd>
-    <dt>${mark(`<circle cx="20" cy="9" r="8.5" fill="${INK}" fill-opacity=".18"
-      stroke="none"/><circle cx="20" cy="9" r="4.5" fill="${INK2}"
-      stroke="none"/>`)}</dt><dd>Injected: a challenge's construction made
-      it</dd>
-  </dl>
-  <h3>Edges</h3>
-  <dl class="marks">
-    <dt>${mark('<path d="M4 9H36" stroke-width="1"/>')}</dt>
-    <dd>Entity to each of its values</dd>
-    <dt>${mark(`<path d="M4 9H30" stroke="${MUTED}"/>
-      <path d="M36 9l-7-3.5v7z" fill="${MUTED}" stroke="none"/>`)}</dt>
-    <dd>Link from one entity to another</dd>
-  </dl>
-  <p class="note">The rest show only for the node you hover or select:</p>
-  <dl class="marks">
-    <dt>${mark('<path d="M4 9H36" stroke-width="1"/>')}</dt>
-    <dd>Session to an entity it created, or to a value new in it</dd>
-    <dt>${mark('<path d="M4 9H36" stroke-dasharray="1.5 3"/>')}</dt>
-    <dd>Session to an entity or value it said again</dd>
-    <dt>${mark(`<path d="M4 9H30" stroke-dasharray="5 3"/>
-      <path d="M36 9l-7-3.5v7z" fill="${INK2}" stroke="none"/>`)}</dt>
-    <dd>Old value to the one that replaced it</dd>
-  </dl>`;
+// The key to every mark on the canvas, then how to work it: the oracle
+// session's mark only while the oracle scope keeps one, the injected one only with
+// a challenge. A mention never lights a superseded value, so the mentioned
+// mark is drawn filled, as most of them are.
+function keyHtml() {
+  const oracle = picture?.hasOracle ? `<dt>${mark(`<rect x="3" y="3"
+    width="24" height="12" rx="3" fill="${TIER_FILL.medium}"
+    stroke-width="1"/><rect x="1" y="1" width="28" height="16" rx="4.5"
+    stroke="${ORACLE}" stroke-width="2"/>`)}</dt><dd>Oracle session</dd>` : "";
+  const injected = picture && picture.challenge !== null ? `<dt>${mark(`<circle
+    cx="15" cy="9" r="8.5" fill="${INK}" fill-opacity=".18" stroke="none"/>
+    <circle cx="15" cy="9" r="4.5" fill="${INK2}" stroke="none"/>`)}</dt>
+    <dd>Injected by construction</dd>` : "";
+  const arrow = (fill) =>
+    `<path d="M28 9l-6-3v6z" fill="${fill}" stroke="none"/>`;
+
+  return `<h4>Nodes</h4><dl>
+      <dt>${mark(`<circle cx="15" cy="9" r="7" fill="${INK2}"
+        stroke="none"/>`)}</dt><dd>Entity, live</dd>
+      <dt>${mark('<circle cx="15" cy="9" r="5.5" stroke-width="3"/>')}</dt>
+      <dd>Entity, terminal status</dd>
+      <dt>${mark(`<circle cx="15" cy="9" r="3.5" fill="${INK2}"
+        stroke="none"/>`)}</dt><dd>Value, latest</dd>
+      <dt>${mark('<circle cx="15" cy="9" r="3"/>')}</dt><dd>Value, stale</dd>
+      <dt>${mark('<circle cx="15" cy="9" r="5" stroke-width="1"/>' +
+        `<circle cx="15" cy="9" r="2.5" fill="${INK2}" stroke-width="1"/>`)}
+      </dt><dd>Value said again later</dd>
+      <dt>${mark(`<rect x="3" y="3" width="24" height="12" rx="3"
+        fill="${TIER_FILL.medium}" stroke-width="1"/>`)}</dt><dd>Session</dd>
+      ${oracle}${injected}
+    </dl>
+    <h4>Edges</h4><dl>
+      <dt>${mark('<path d="M2 9H28" stroke-width="1"/>')}</dt>
+      <dd>Entity to its values</dd>
+      <dt>${mark(`<path d="M2 9H23" stroke="${MUTED}"/>${arrow(MUTED)}`)}</dt>
+      <dd>Link between entities</dd>
+      <dt>${mark(`<path d="M2 9H23" stroke-dasharray="5 3"/>${arrow(INK2)}`)}
+      </dt><dd>Old value → its replacement</dd>
+      <dt>${mark('<path d="M3 9H13M13 9L23 3M13 9L23 15"' +
+        ' stroke-dasharray="3 2"/>')}</dt><dd>Fork: a contested pair</dd>
+      <dt>${mark('<path d="M2 9H28" stroke-dasharray="1.5 3"/>')}</dt>
+      <dd>Session to what it said again</dd>
+    </dl>
+    <h4>Controls</h4><div class="controls">
+      <b>Hover</b><span>what a node is, its session edges</span>
+      <b>Click</b><span>details</span>
+      <b>Scroll, drag</b><span>zoom and pan</span></div>`;
+}
+
+// A key on its side: the bow on the left, the shaft running right, two
+// teeth.
+const KEY_ICON = `<svg width="22" height="18" viewBox="0 0 22 18" fill="none"
+  stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
+  stroke-linejoin="round"><circle cx="5.5" cy="9" r="3.8"/>
+  <path d="M9.3 9H20.5M17 9v3.2M14 9v2.4"/></svg>`;
+
+const keyPanel = document.getElementById("key");
+// Fill the key for the picture on screen, open or collapsed as it was.
+function renderKey() {
+  keyPanel.innerHTML = `<button type="button" class="open" title="show the key
+    (K)" aria-label="show the key">${KEY_ICON}</button>
+    <div class="head"><b>Key</b><button type="button" title="collapse the key
+      (K)" aria-label="collapse the key">−</button></div>
+    <div class="body">${keyHtml()}</div>`;
+}
+
+// Open the key if collapsed, collapse it if open; the view stays put until
+// the next fit.
+const toggleKey = () => keyPanel.classList.toggle("collapsed");
+// Either of the key's buttons opens or collapses it.
+keyPanel.addEventListener("click", (ev) => {
+  if (ev.target.closest("button")) toggleKey();
+});
+renderKey();
 
 // A tab opens its content and the back link returns to it, both clearing
 // the selection; an entity type's or a challenge role's button selects it,
@@ -939,20 +983,37 @@ function styles() {
   ];
 }
 
-// Place every node by the layout script, shaped to the canvas as it is now,
-// then fit them in view. Returns the faults untangle found and left.
+// Place every node by the layout script, shaped to the canvas the key leaves
+// free as it is now, then fit them in view. Returns the faults untangle
+// found and left.
 function layout() {
   // The session strip may have changed its height since the last read.
   cy.resize();
-  const { at, faults } = GraphLayout.layout(picture,
-    { w: cy.width(), h: cy.height() });
+  const { w, h } = freeArea();
+  const { at, faults } = GraphLayout.layout(picture, { w, h });
   cy.batch(() => cy.nodes().forEach((n) => n.position(at[n.id()])));
   fit();
   return faults;
 }
 
-// Put the whole graph in view.
-const fit = () => cy.fit(cy.elements(":visible"), 30);
+// The part of the canvas the key leaves free: all of it while the key is
+// collapsed, the part right of it while it is open.
+function freeArea() {
+  const w = cy.width();
+  const h = cy.height();
+  if (keyPanel.classList.contains("collapsed")) return { x: 0, y: 0, w, h };
+  const x = keyPanel.offsetLeft + keyPanel.offsetWidth;
+  return { x, y: 0, w: w - x, h };
+}
+
+// Put the whole graph in view, in the part of the canvas the key leaves
+// free.
+function fit() {
+  const shown = cy.elements(":visible");
+  if (shown.empty()) return;
+  cy.viewport(GraphLayout.fitInto(shown.boundingBox(), freeArea(),
+    { pad: 30, minZoom: cy.minZoom(), maxZoom: cy.maxZoom() }));
+}
 
 // What the drawn export cost: the server's times for it, then how long the
 // drawing took and how much untangle undid, for checking the layout by eye.
