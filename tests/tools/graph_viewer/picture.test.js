@@ -467,3 +467,77 @@ test("the strip's two lines are the canvas's label", () => {
     assert.deepEqual([1, 2, 3].map(of.sessionLines), labels);
   }
 });
+
+// Two sessions. H's rate is said in session 1, then contested in session 2:
+// h2 and h3, neither before the other. The decoy entity d's rate goes the
+// same way, d2 and d3 injected by a decoy conflict. The base entity k's
+// rate is contested from its first write, so its pair has one place.
+const forkValue = (id, entity, session, { version, versions, latest,
+  contested = null }) => ({ id, entity, relation: "rate",
+  value: id.toUpperCase(), session, said_in: [], version, versions, latest,
+  contested });
+const stale = { version: 1, versions: 2, latest: false };
+const fork = (other) => ({ version: 2, versions: 2, latest: true,
+  contested: other });
+const firstFork = (other) => ({ version: 1, versions: 1, latest: true,
+  contested: other });
+const forked = GraphPicture.of({
+  sessions: [{ index: 1, tier_name: "short" },
+    { index: 2, tier_name: "short" }],
+  entity_types: [{ name: "card", relations: ["rate"] }],
+  entities: [{ id: "h", type: "card", session: 1 },
+    { id: "d", type: "card", session: 1 },
+    { id: "k", type: "card", session: 1 }],
+  values: [forkValue("h1", "h", 1, stale),
+    forkValue("h2", "h", 2, fork("h3")), forkValue("h3", "h", 2, fork("h2")),
+    forkValue("d1", "d", 1, stale),
+    forkValue("d2", "d", 2, fork("d3")), forkValue("d3", "d", 2, fork("d2")),
+    forkValue("k1", "k", 1, firstFork("k2")),
+    forkValue("k2", "k", 1, firstFork("k1"))],
+  links: [],
+  roles: { h: role(["named", "holder"]), d: role(["decoy"], "delta"),
+    k: role([]), h1: role([]), h2: role([]), h3: role([]),
+    d1: role(["decoy"], "delta"), d2: role(["decoy"], "delta"),
+    d3: role(["decoy"], "delta"), k1: role([]), k2: role([]) },
+});
+// The chain arrows into the entity's values.
+const arrowsInto = (entity) => edgesOf("chain", forked)
+  .filter((e) => e.target.startsWith(entity));
+const ends = (edges) => edges.map((e) => [e.source, e.target]);
+
+test("a contested pair forks: an arrow from the version before to each " +
+  "of its two, none between them", () => {
+  assert.deepEqual(ends(arrowsInto("h")), [["h1", "h2"], ["h1", "h3"]]);
+});
+
+test("a decoy conflict forks the same way, its arrows injected with it",
+  () => {
+    const decoy = arrowsInto("d");
+
+    assert.deepEqual(ends(decoy), [["d1", "d2"], ["d1", "d3"]]);
+    assert.ok(decoy.every((e) => e.classes.split(" ").includes("delta")));
+  });
+
+test("a pair contested from its first write has no arrow at all", () => {
+  assert.deepEqual(ends(arrowsInto("k")), []);
+});
+
+test("a chain reads one place after another, a contested pair's two in " +
+  "braces at one place", () => {
+  const said = (chain) => GraphPicture.chainText(chain, (v) => v.id);
+
+  assert.equal(said(forked.chains.h.rate), "h1 → contested {h2 · h3}");
+  assert.equal(said(forked.chains.k.rate), "contested {k1 · k2}");
+  assert.equal(said(picture.chains.a.name), "a1 → a2");
+});
+
+test("a value stands at its place of how many, or contested with the " +
+  "other value", () => {
+  const standing = (id) => forked.standing(forked.records[id].row,
+    (other) => other.value);
+
+  assert.equal(standing("h1"), "1 of 2 (stale)");
+  assert.equal(standing("h2"), "contested with H3");
+  assert.equal(standing("h3"), "contested with H2");
+  assert.equal(standing("k1"), "contested with K2");
+});

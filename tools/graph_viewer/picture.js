@@ -30,7 +30,7 @@ const GraphPicture = (() => {
   // A session's node id.
   const sessionId = (index) => "ses:" + index;
   // The one shape of export this script reads; the export names its own.
-  const SCHEMA = "graph-viewer-export/3";
+  const SCHEMA = "graph-viewer-export/4";
   // Why the page can't draw the export, or null if it can.
   function schemaFault(exported) {
     const schema = exported.schema;
@@ -97,6 +97,29 @@ const GraphPicture = (() => {
     }
     return [...how].map(([entity, h]) => ({ entity, how: h }));
   }
+
+  // A pair's chain as its places, in order, each a list of value rows. A
+  // contested pair's two values have no order between them, so they share
+  // one place; only the last place can hold two, since they end the chain.
+  function placesOf(chain) {
+    const places = [];
+    for (const v of chain) {
+      const last = places.at(-1);
+      if (v.contested && last?.some((w) => w.id === v.contested)) {
+        last.push(v);
+      } else places.push([v]);
+    }
+    return places;
+  }
+
+  // A pair's chain as the panels say it, one place after another, joined by
+  // arrows: a contested pair's two values in braces at one place. `say` says
+  // each version.
+  const chainText = (chain, say) => placesOf(chain).map((place) => {
+    const versions = place.map(say);
+    return place.length > 1 ? `contested {${versions.join(" · ")}}` :
+      versions[0];
+  }).join(" → ");
 
   // The cell's axes, in the order the grid lists them.
   const AXES = ["versions", "mode", "lures", "status", "hops"];
@@ -182,7 +205,8 @@ const GraphPicture = (() => {
     // Every version is its own node, in the export's order: by relation, then
     // along the update chain. Each hangs off its entity, off the session it
     // occurred in and off each session that mentioned it, and a dashed arrow
-    // runs to it from the version it replaced.
+    // runs to it from the version it replaced: to each of a contested pair's
+    // two from the version before them, and none between them.
     const chains = Object.fromEntries(D.entities.map((e) => [e.id, {}]));
     const rings = D.entities.map((e) => ({ id: e.id, values: [] }));
     const ringOf = Object.fromEntries(rings.map((r) => [r.id, r]));
@@ -205,12 +229,21 @@ const GraphPicture = (() => {
           id: saidId(v.id, s), source: v.id, target: sessionId(s) } });
       }
 
-      const chain = (chains[v.entity][v.relation] ||= []);
-      if (chain.length) {
-        els.push({ group: "edges", classes: "chain" + delta, data: {
-          id: chainId(v.id), source: chain.at(-1).id, target: v.id, color } });
+      (chains[v.entity][v.relation] ||= []).push(v);
+    }
+    for (const relations of Object.values(chains)) {
+      for (const chain of Object.values(relations)) {
+        const places = placesOf(chain);
+        for (let i = 1; i < places.length; i++) {
+          const before = places[i - 1].at(-1);
+          for (const v of places[i]) {
+            els.push({ group: "edges",
+              classes: "chain" + deltaClass(isDelta(v.id)), data: {
+                id: chainId(v.id), source: before.id, target: v.id,
+                color: colorOf[v.entity] } });
+          }
+        }
       }
-      chain.push(v);
     }
 
     const linksOut = Object.fromEntries(D.entities.map((e) => [e.id, []]));
@@ -322,6 +355,12 @@ const GraphPicture = (() => {
       roleOf: (id) => (roles[id] ?
         { roles: roles[id].roles, injected: isDelta(id) } : null),
       chains,
+      // Where a value stands in its chain, as the value panel says it: its
+      // place of how many and whether it is latest, or for a contested one
+      // the other value, said by `say`, which it has no order with.
+      standing: (v, say) => (v.contested ?
+        `contested with ${say(records[v.contested].row)}` :
+        `${v.version} of ${v.versions} (${v.latest ? "latest" : "stale"})`),
       blocks,
       linksOut,
       linksIn,
@@ -336,6 +375,7 @@ const GraphPicture = (() => {
     };
   }
 
-  return { of, sessionId, sessionLabel, tierFill, schemaFault, parseExport,
+  return { of, chainText, sessionId, sessionLabel, tierFill, schemaFault,
+    parseExport,
     SCHEMA, TYPE_COLORS, TIER_FILL, ROLE_COLORS, ROLE_NAMES, NO_ROLE };
 })();

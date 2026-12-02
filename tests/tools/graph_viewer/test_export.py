@@ -191,6 +191,18 @@ def _values_of(export: Export, relation: str) -> list[ValueRow]:
     return [v for v in export["values"] if v["relation"] == relation]
 
 
+def _places(
+    export: Export, relation: str
+) -> list[tuple[str, int, int, bool, str | None]]:
+    """Each value row of the relation's id, place, places, whether it is
+    latest and its other half."""
+
+    return [
+        (v["id"], v["version"], v["versions"], v["latest"], v["contested"])
+        for v in _values_of(export, relation)
+    ]
+
+
 # The frames of the hand-built disclosures, all said by the operator.
 OPENED_BY_OPERATOR = {
     "source": "operator",
@@ -216,7 +228,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
     export = viewer_export(log, PACK, FACTS)
 
     assert export == {
-        "schema": "graph-viewer-export/3",
+        "schema": "graph-viewer-export/4",
         "meta": {
             "pack": "viewerpack",
             "seed": 7,
@@ -273,6 +285,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "version": 1,
                 "versions": 1,
                 "latest": True,
+                "contested": None,
                 "said_in": [],
                 "value_class": "card_type",
                 "anchor_part": True,
@@ -287,6 +300,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "version": 1,
                 "versions": 2,
                 "latest": False,
+                "contested": None,
                 "said_in": [],
                 "value_class": "lifecycle_status",
                 "anchor_part": False,
@@ -301,6 +315,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "version": 2,
                 "versions": 2,
                 "latest": True,
+                "contested": None,
                 "said_in": [],
                 "value_class": "lifecycle_status",
                 "anchor_part": False,
@@ -315,6 +330,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "version": 1,
                 "versions": 1,
                 "latest": True,
+                "contested": None,
                 "said_in": [],
                 "value_class": "last_four",
                 "anchor_part": True,
@@ -329,6 +345,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "version": 1,
                 "versions": 1,
                 "latest": True,
+                "contested": None,
                 "said_in": [],
                 "value_class": "deposit_kind",
                 "anchor_part": True,
@@ -343,6 +360,7 @@ def test_a_small_log_gives_the_exact_export() -> None:
                 "version": 1,
                 "versions": 1,
                 "latest": True,
+                "contested": None,
                 "said_in": [],
                 "value_class": "last_four",
                 "anchor_part": True,
@@ -466,6 +484,7 @@ def test_a_two_version_chain_has_only_its_last_version_latest() -> None:
             "version": 1,
             "versions": 2,
             "latest": False,
+            "contested": None,
             "said_in": [],
             "value_class": "last_four",
             "anchor_part": True,
@@ -480,6 +499,7 @@ def test_a_two_version_chain_has_only_its_last_version_latest() -> None:
             "version": 2,
             "versions": 2,
             "latest": True,
+            "contested": None,
             "said_in": [],
             "value_class": "last_four",
             "anchor_part": True,
@@ -488,17 +508,24 @@ def test_a_two_version_chain_has_only_its_last_version_latest() -> None:
     ]
 
 
-def test_both_halves_of_a_contested_value_are_latest() -> None:
+def test_a_contested_pairs_two_latest_halves_share_a_place() -> None:
     export = viewer_export(_log(OPENED, CONTESTED), PACK, FACTS)
 
-    chain = [
-        (v["id"], v["version"], v["versions"], v["latest"])
-        for v in _values_of(export, "lastFour")
+    # Neither half comes before the other, so the chain has two places; each
+    # half names the other.
+    assert _places(export, "lastFour") == [
+        ("v0002", 1, 2, False, None),
+        ("v0005", 2, 2, True, "v0006"),
+        ("v0006", 2, 2, True, "v0005"),
     ]
-    assert chain == [
-        ("v0002", 1, 3, False),
-        ("v0005", 2, 3, True),
-        ("v0006", 3, 3, True),
+
+
+def test_a_pair_contested_from_its_first_write_has_one_place() -> None:
+    export = viewer_export(_log(CONTESTED), PACK, FACTS)
+
+    assert _places(export, "lastFour") == [
+        ("v0005", 1, 1, True, "v0006"),
+        ("v0006", 1, 1, True, "v0005"),
     ]
 
 

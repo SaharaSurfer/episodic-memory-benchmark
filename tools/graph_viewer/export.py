@@ -4,7 +4,13 @@ from datetime import date
 from enum import StrEnum, auto
 from typing import TypedDict, cast
 
-from mbench.core.folds.graph import EntityNode, Graph, Pair, fold_trace
+from mbench.core.folds.graph import (
+    EntityNode,
+    Graph,
+    Pair,
+    ValueNode,
+    fold_trace,
+)
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Disclosure, InitEvent, Log
 from mbench.core.values.day_offset import DayOffset
@@ -13,7 +19,7 @@ from mbench.core.values.rendering import needs_writing_date, say
 from mbench.packs.spec import EntityType, LoadedPack
 
 # Tells a page which shape of export it reads, so a mismatch is noticed.
-SCHEMA = "graph-viewer-export/3"
+SCHEMA = "graph-viewer-export/4"
 
 # A session's tier by its position among the config's tiers, shortest first.
 TIER_NAMES = ("short", "medium", "long")
@@ -95,11 +101,14 @@ class ValueRow(TypedDict):
     # The value class's tag, as the log names it.
     value_class: str
     session: int
-    # Counts from 1 along the pair's update chain, to `versions`.
+    # The node's place along the pair's update chain, from 1 to `versions`.
+    # A contested pair's two values have no order, so they share the last.
     version: int
     versions: int
     # True for each node the fold calls latest: two for a contested pair.
     latest: bool
+    # The id of the other value of a contested pair; null on every other node.
+    contested: str | None
     # The later sessions that re-said this node, sorted. A READ re-says only
     # current values, so a superseded node's list is usually empty.
     said_in: list[int]
@@ -371,6 +380,9 @@ def _chain(
     entity, relation = pair
     chain = graph.update_chain(pair)
     latest = graph.latest(pair)
+    # The latest nodes end the chain and share its last place.
+    places = len(chain) - len(latest) + 1
+    contested = _contested(latest)
 
     return [
         {
@@ -380,15 +392,27 @@ def _chain(
             "value": said[node.id],
             "value_class": node.value.tag,
             "session": created_in[node.id],
-            "version": version,
-            "versions": len(chain),
+            "version": min(index, places),
+            "versions": places,
             "latest": node in latest,
+            "contested": contested.get(node.id),
             "said_in": sorted(graph.mentions(node.id)),
             "anchor_part": anchor_part,
             "frame": frames[node.id],
         }
-        for version, node in enumerate(chain, start=1)
+        for index, node in enumerate(chain, start=1)
     ]
+
+
+def _contested(latest: frozenset[ValueNode]) -> dict[NodeId, str]:
+    """The other value's id, by its own, for a contested pair's latest two."""
+
+    if len(latest) != 2:
+        return {}
+
+    first, second = latest
+
+    return {first.id: second.id, second.id: first.id}
 
 
 def _frames(log: Log) -> dict[NodeId, Frame]:

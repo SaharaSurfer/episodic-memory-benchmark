@@ -11,15 +11,15 @@ SEED = 0
 
 
 @dataclass(frozen=True)
-class Backbone:
-    """A generated backbone, the pack it was generated over and its export."""
+class Exported:
+    """A log, the pack it was written over and the log's viewer export."""
 
     log: Log
     pack: LoadedPack
     export: Export
 
 
-def generate_backbone() -> Backbone:
+def generate_backbone() -> Exported:
     """Seed 0 of the committed config's pack at its smallest level."""
 
     benchmark = load_benchmark(COMMITTED_CONFIG)
@@ -27,4 +27,4 @@ def generate_backbone() -> Backbone:
 
     scenario = scenario_export(benchmark, key)
 
-    return Backbone(scenario.log, benchmark.pack, scenario.export)
+    return Exported(scenario.log, benchmark.pack, scenario.export)

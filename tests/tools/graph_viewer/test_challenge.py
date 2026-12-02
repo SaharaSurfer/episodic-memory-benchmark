@@ -1,21 +1,17 @@
 import datetime
 import json
-from dataclasses import replace
 
 import pytest
 
 from mbench.challenge.construction import Anchor, Challenge, Hop, Selector
 from mbench.challenge.cue import CueEvent, CueForm, DatedCue
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
-from mbench.config import Cell
 from mbench.core.folds.graph import fold_trace
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Disclosure, InitEvent, Link, Log, Record
-from mbench.core.regeneration_log import RegenerationLog
 from mbench.packs.spec import Direction, LoadedPack
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
-from mbench.task import TaskParameters, task_parameters
-from mbench.task_builder import Task, build_task
+from mbench.task_builder import Task
 from tests.challenge.building import (
     FEW_SEEDS,
     HOP_LURE_TOP_UP,
@@ -25,12 +21,9 @@ from tests.challenge.building import (
     built,
 )
 from tests.challenge.writer import LOOKALIKE_PACK, twin_backbone
-from tests.packs.finance.tasks import (
-    BATCH_SEED,
-    WORKED_EXAMPLE,
-    WORKED_EXAMPLE_TASK,
-)
+from tests.packs.finance.tasks import WORKED_EXAMPLE_TASK
 from tests.testpack.values import CardType, LastFour, LifecycleStatus
+from tests.tools.graph_viewer.tasks import filled_task, worked_example_as
 from tools.graph_viewer.challenge import (
     challenge_export,
     cue_text,
@@ -126,15 +119,6 @@ def _value(export: Export, node: str) -> ValueRow:
     return value
 
 
-def _task(benchmark: Benchmark, parameters: TaskParameters) -> Task:
-    """The task the parameters build, failing if it is left unfilled."""
-
-    task = build_task(benchmark, parameters, RegenerationLog())
-    assert isinstance(task, Task), task
-
-    return task
-
-
 @pytest.fixture(scope="module")
 def benchmark() -> Benchmark:
     """The committed config and its pack."""
@@ -146,7 +130,7 @@ def benchmark() -> Benchmark:
 def worked_example(benchmark: Benchmark) -> Task:
     """The worked example's task: lures through a hop, decoys, a dated cue."""
 
-    return _task(benchmark, WORKED_EXAMPLE_TASK)
+    return filled_task(benchmark, WORKED_EXAMPLE_TASK)
 
 
 @pytest.fixture(scope="module")
@@ -156,20 +140,11 @@ def worked_example_export(benchmark: Benchmark, worked_example: Task) -> Export:
     return _task_export(worked_example, benchmark)
 
 
-def _worked_example_as(benchmark: Benchmark, status: Status) -> Task:
-    """A task of the worked example's cell under another status."""
-
-    sessions = benchmark.config.grid.num_sessions[0]
-    cell = Cell(sessions, replace(WORKED_EXAMPLE, status=status))
-
-    return _task(benchmark, task_parameters(BATCH_SEED, cell, 0))
-
-
 @pytest.fixture(scope="module")
 def absent(benchmark: Benchmark) -> Task:
     """The worked example's cell under absent."""
 
-    return _worked_example_as(benchmark, Status.ABSENT)
+    return worked_example_as(benchmark, Status.ABSENT)
 
 
 @pytest.fixture(scope="module")
@@ -183,7 +158,7 @@ def absent_export(benchmark: Benchmark, absent: Task) -> Export:
 def conflicting(benchmark: Benchmark) -> Task:
     """The worked example's cell under conflicting."""
 
-    return _worked_example_as(benchmark, Status.CONFLICTING)
+    return worked_example_as(benchmark, Status.CONFLICTING)
 
 
 def test_a_hop_and_a_lure_give_their_roles_and_mark_what_was_injected() -> None:

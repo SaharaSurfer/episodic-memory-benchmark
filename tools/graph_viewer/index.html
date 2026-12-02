@@ -487,6 +487,10 @@ const versionText = (v) =>
   `<span class="${v.latest ? "latest" : "stale"}"><a data-id="${esc(v.id)}">` +
   `${esc(v.value)}</a> (${esc(picture.sessionName(v.session))})</span>`;
 
+// A pair's chain, each version linked; `extra` adds to each version.
+const chainText = (chain, extra = () => "") =>
+  GraphPicture.chainText(chain, (v) => versionText(v) + extra(v));
+
 // The challenge the export is of, above the detail so it stays as the
 // selection changes. Gold is shown, as a question never would, because this
 // is a development tool. Under absent no entity is named, so the false anchor
@@ -538,12 +542,10 @@ function entityPanel(e) {
   const type = picture.scenario.entity_types.find((t) => t.name === e.type);
   const chains = picture.chains[e.id];
   const rows = type.relations.filter((r) => chains[r]).map((r) => {
-    const chain = chains[r].map((v) => {
-      const said = v.said_in.length ? ` <span class="stale">re-said ` +
-        `${v.said_in.map((s) => esc(picture.sessionName(s))).join(", ")}` +
-        `</span>` : "";
-      return versionText(v) + said;
-    }).join(" → ");
+    const chain = chainText(chains[r], (v) => v.said_in.length ?
+      ` <span class="stale">re-said ` +
+      `${v.said_in.map((s) => esc(picture.sessionName(s))).join(", ")}` +
+      `</span>` : "");
     const anchor = chains[r][0].anchor_part ? " ⚓" : "";
     return `<tr><td>${esc(r)}${anchor}</td>` +
       `<td>${chain}</td></tr>`;
@@ -574,8 +576,8 @@ function valuePanel(v) {
   return `<h2>${esc(v.relation)}: ${esc(v.value)}</h2>
     <div class="sub">of ${entityLink(v.entity)} · id ${esc(v.id)}</div>
     <table>
-      <tr><td>version</td><td>${esc(v.version)} of ${esc(v.versions)}
-        ${v.latest ? "(latest)" : "(stale)"}</td></tr>
+      <tr><td>version</td><td>${picture.standing(v, (other) =>
+        `<a data-id="${esc(other.id)}">${esc(other.value)}</a>`)}</td></tr>
       <tr><td>occurred in</td><td>${sessionLink(v.session)}</td></tr>
       <tr><td>re-said in</td><td>${v.said_in.map(sessionLink).join(", ") ||
         "–"}</td></tr>
@@ -585,7 +587,7 @@ function valuePanel(v) {
         said it, under which ActionType">frame, not a fact</td><td>source
         ${esc(f.source)} · ActionType ${esc(f.action_type)} · initiator
         ${esc(f.initiator)}</td></tr>
-      <tr><td>chain</td><td>${chain.map(versionText).join(" → ")}</td></tr>
+      <tr><td>chain</td><td>${chainText(chain)}</td></tr>
     </table>
     ${exportRecord(v)}`;
 }
