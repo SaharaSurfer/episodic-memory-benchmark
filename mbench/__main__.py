@@ -7,7 +7,7 @@ from typing import Any
 
 from mbench import challenge_report
 from mbench.challenge.spec import ChallengeSpec
-from mbench.config import BenchmarkConfig, Cell, Grid, Tiers
+from mbench.config import CELL_AXES, BenchmarkConfig, Cell, Grid, Tiers
 from mbench.packs.spec import LoadedPack
 from mbench.scenario.catalogue import Scenario, catalogue, render
 from mbench.scenario.choosers import Uniform
@@ -27,8 +27,6 @@ DEFAULT_SEED = 0
 
 CATALOGUE = "catalogue"
 CHALLENGE = "challenge"
-# The axes a cell option names, in the order a cell is written.
-AXES = ("num_sessions", "versions", "mode", "lures", "status", "hops")
 
 
 class CellError(ValueError):
@@ -132,10 +130,10 @@ def _cell(levels: Mapping[str, str], grid: Grid, first: Cell) -> Cell:
     """The grid's cell with the named levels, the rest the first cell's."""
 
     named: dict[str, Any] = {}
-    for axis in AXES:
+    for axis in CELL_AXES:
         known = getattr(grid, axis)
         if axis not in levels:
-            named[axis] = _level_of(first, axis)
+            named[axis] = first.level(axis)
             continue
 
         # Each level is matched by how it is written, enumerations included.
@@ -151,15 +149,6 @@ def _cell(levels: Mapping[str, str], grid: Grid, first: Cell) -> Cell:
     num_sessions = named.pop("num_sessions")
 
     return Cell(num_sessions, ChallengeSpec(**named))
-
-
-def _level_of(cell: Cell, axis: str) -> object:
-    """A cell's level on the axis."""
-
-    if axis == "num_sessions":
-        return cell.num_sessions
-
-    return getattr(cell.spec, axis)
 
 
 def _keys(config: BenchmarkConfig, seeds: range) -> list[ScenarioKey]:
@@ -232,7 +221,7 @@ def _parser() -> ArgumentParser:
         metavar="AXIS=LEVEL[,AXIS=LEVEL...]",
         help=(
             "a cell to build, repeatable; an axis not named takes the grid's"
-            f" first level (axes: {', '.join(AXES)}; default: the grid's"
+            f" first level (axes: {', '.join(CELL_AXES)}; default: the grid's"
             " first cell at each status)"
         ),
     )
@@ -274,9 +263,9 @@ def _assignments(text: str) -> dict[str, str]:
         axis, level = axis.strip(), level.strip()
         if not equals or not level:
             raise ArgumentTypeError(f"needs AXIS=LEVEL: {part!r}")
-        if axis not in AXES:
+        if axis not in CELL_AXES:
             raise ArgumentTypeError(
-                f"no axis {axis!r}; the axes are {', '.join(AXES)}"
+                f"no axis {axis!r}; the axes are {', '.join(CELL_AXES)}"
             )
         if axis in levels:
             raise ArgumentTypeError(f"{axis} is named twice: {text!r}")

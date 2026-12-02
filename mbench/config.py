@@ -76,12 +76,24 @@ class Tiers:
         return num_sessions >= 1 and num_sessions % sum(self.mix) == 0
 
 
+# The axes of a cell, in the order a cell is written.
+CELL_AXES = ("num_sessions", "versions", "mode", "lures", "status", "hops")
+
+
 @dataclass(frozen=True)
 class Cell:
     """One combination of the grid's axis levels."""
 
     num_sessions: int
     spec: ChallengeSpec
+
+    def level(self, axis: str) -> object:
+        """The cell's level on the axis."""
+
+        if axis == "num_sessions":
+            return self.num_sessions
+
+        return getattr(self.spec, axis)
 
 
 @dataclass(frozen=True)

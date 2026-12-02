@@ -1,0 +1,431 @@
+import json
+import os
+import types
+from collections.abc import Mapping
+from dataclasses import dataclass, fields, is_dataclass
+from decimal import Decimal
+from enum import Enum
+from functools import cache
+from pathlib import Path
+from typing import (
+    Any,
+    NewType,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
+
+from mbench.challenge.construction import EvaluationKey, TargetSpec
+from mbench.challenge.spec import ChallengeSpec
+from mbench.config import CELL_AXES, Cell
+from mbench.core.records.ids import NodeId
+from mbench.core.values.protocol import ValueClass
+from mbench.startup import Benchmark
+from mbench.task import TaskParameters, task_on
+from mbench.task_builder import Task
+
+# A JSON document as the standard library reads and writes it.
+type Json = None | bool | int | str | list[Json] | dict[str, Json]
+
+_TASK_FILE = "task.json"
+# A file is written under its name with this suffix and then renamed, so a
+# file under its own name is whole.
+_TEMPORARY = ".tmp"
+
+
+class SavedTaskError(ValueError):
+    """A saved task that can't be read as one; names the file and field."""
+
+
+@dataclass(frozen=True)
+class Metadata:
+    """What identifies a saved task and rebuilds it."""
+
+    cell: Cell
+    # The task's index in its cell, from 0.
+    index: int
+    batch_seed: int
+    task_seed: int
+    # The scenario seed of the task's first backbone draw.
+    first_scenario_seed: int
+    # The scenario seed of its last draw, the backbone it was built on, so
+    # one draw on it rebuilds the task without its redraws.
+    ended_on_scenario_seed: int
+    backbone_draws: int
+
+    @property
+    def parameters(self) -> TaskParameters:
+        """The parameters the task was built from."""
+
+        return task_on(self.cell, self.first_scenario_seed, self.task_seed)
+
+
+@dataclass(frozen=True)
+class SavedTask:
+    """A task as read back from its file."""
+
+    metadata: Metadata
+    target_spec: TargetSpec
+    evaluation_key: EvaluationKey
+
+
+def _task_path(batch: Path, cell: Cell, index: int) -> Path:
+    """Where the batch saves the cell's task of that index."""
+
+    name = "-".join(str(cell.level(axis)) for axis in CELL_AXES)
+
+    return batch / "tasks" / name / str(index) / _TASK_FILE
+
+
+def write_task(batch: Path, batch_seed: int, index: int, task: Task) -> Path:
+    """Save the batch's task of that index in its cell; the file's path."""
+
+    parameters = task.parameters
+    metadata = Metadata(
+        cell=parameters.cell,
+        index=index,
+        batch_seed=batch_seed,
+        task_seed=parameters.task_seed,
+        first_scenario_seed=parameters.key.seed,
+        ended_on_scenario_seed=task.draws[-1].generation.key.seed,
+        backbone_draws=len(task.draws),
+    )
+
+    document = {
+        "metadata": _metadata_form(metadata),
+        "target_spec": _form(task.challenge.target_spec),
+        "evaluation_key": _form(task.challenge.evaluation_key),
+    }
+    path = _task_path(batch, parameters.cell, index)
+
+    _write_whole(path, json.dumps(document, indent=2, ensure_ascii=False))
+
+    return path
+
+
+def read_task(
+    benchmark: Benchmark, batch: Path, cell: Cell, index: int
+) -> SavedTask:
+    """The batch's saved task of that index in the cell, as typed objects."""
+
+    path = _task_path(batch, cell, index)
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise SavedTaskError(f"{path}: not JSON: {error}") from error
+
+    reader = _Reader(path, benchmark.pack.value_classes)
+    found = reader.fields(
+        document, "", ("metadata", "target_spec", "evaluation_key")
+    )
+
+    return SavedTask(
+        metadata=reader.metadata(found["metadata"]),
+        target_spec=reader.read(
+            found["target_spec"], TargetSpec, "target_spec"
+        ),
+        evaluation_key=reader.read(
+            found["evaluation_key"], EvaluationKey, "evaluation_key"
+        ),
+    )
+
+
+def value_form(value: ValueClass) -> dict[str, Json]:
+    """The value as written: its class tag and its payload as a string."""
+
+    payload = getattr(value, "payload", None)
+    # A decimal's string keeps its trailing zeros, as it is stored.
+    if isinstance(payload, Decimal | str):
+        return {"class": value.tag, "payload": str(payload)}
+
+    raise TypeError(f"no written form for {value!r}")
+
+
+def value_of(
+    form: object, classes: Mapping[str, type[ValueClass]], field: str = ""
+) -> ValueClass:
+    """The value a written form gives, through the class of its tag."""
+
+    if not isinstance(form, dict) or form.keys() != {"class", "payload"}:
+        raise SavedTaskError(f"{field}: not a value: {form!r}")
+    tag, payload = form["class"], form["payload"]
+    if not isinstance(tag, str) or not isinstance(payload, str):
+        raise SavedTaskError(f"{field}: not a value: {form!r}")
+    if tag not in classes:
+        raise SavedTaskError(f"{field}: no value class of tag {tag!r}")
+
+    cls = classes[tag]
+    if _payload_type(cls) is Decimal:
+        return cls(Decimal(payload))  # type: ignore[call-arg]
+
+    return cls(payload)  # type: ignore[call-arg]
+
+
+def _write_whole(path: Path, text: str) -> None:
+    """Write the text to the path, which never holds only part of it."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + _TEMPORARY)
+    temporary.write_text(text + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _metadata_form(metadata: Metadata) -> dict[str, Json]:
+    """The metadata as written, its cell by the cell's levels."""
+
+    form = _form(metadata)
+    assert isinstance(form, dict), form
+    cell = metadata.cell
+    form["cell"] = {axis: _form(cell.level(axis)) for axis in CELL_AXES}
+
+    return form
+
+
+def _form(value: object, hint: Any = object) -> Json:
+    """The value as written, field by field in declared order."""
+
+    # The hint is the type the value's field declares, which tells a mapping
+    # keyed by id from one keyed by anything else.
+
+    # Before str and int: an enumeration's members are both.
+    if isinstance(value, Enum):
+        return _form(value.value)
+    if value is None or isinstance(value, bool | int | str):
+        return value
+    # A class with a tag is a value class, or a conflict, which has no
+    # written form yet.
+    if hasattr(type(value), "tag"):
+        return value_form(cast(ValueClass, value))
+    if isinstance(value, tuple):
+        (item_hint, _) = get_args(hint) or (object, ...)
+        return [_form(item, item_hint) for item in value]
+    if isinstance(value, Mapping):
+        key_hint, item_hint = get_args(hint) or (object, object)
+        if key_hint is NodeId:
+            return {key: _form(item, item_hint) for key, item in value.items()}
+        return [
+            [_form(key, key_hint), _form(item, item_hint)]
+            for key, item in value.items()
+        ]
+    if is_dataclass(value) and not isinstance(value, type):
+        hints = _field_types(type(value))
+        return {
+            name: _form(getattr(value, name), field_hint)
+            for name, field_hint in hints.items()
+        }
+
+    raise TypeError(f"no written form for {value!r}")
+
+
+class _Reader:
+    """Reads one file's JSON back as the types its fields declare."""
+
+    def __init__(
+        self, path: Path, classes: Mapping[str, type[ValueClass]]
+    ) -> None:
+        """Read from that file, values through the pack's classes."""
+
+        self._path = path
+        self._classes = classes
+
+    def metadata(self, form: Json) -> Metadata:
+        """The metadata, its cell read from the cell's levels."""
+
+        found = self.fields(
+            form, "metadata", tuple(field.name for field in fields(Metadata))
+        )
+        # The levels but the number of sessions are the spec's fields.
+        levels = self.fields(found.pop("cell"), "metadata.cell", CELL_AXES)
+        num_sessions = self.read(
+            levels.pop("num_sessions"), int, "metadata.cell.num_sessions"
+        )
+        cell = Cell(
+            num_sessions, self.read(levels, ChallengeSpec, "metadata.cell")
+        )
+        # Every field but the cell is a whole number.
+        numbers = {
+            name: self.read(value, int, f"metadata.{name}")
+            for name, value in found.items()
+        }
+
+        return Metadata(cell=cell, **numbers)
+
+    def fields(
+        self, form: Json, at: str, names: tuple[str, ...]
+    ) -> dict[str, Json]:
+        """The object's fields, which must be exactly those named."""
+
+        if not isinstance(form, dict):
+            raise self._error(at, f"needs an object, not {form!r}")
+        missing = [name for name in names if name not in form]
+        if missing:
+            raise self._error(_joined(at, missing[0]), "is missing")
+        unknown = [name for name in form if name not in names]
+        if unknown:
+            raise self._error(_joined(at, unknown[0]), "is not a field")
+
+        return dict(form)
+
+    def read[T](self, form: Json, hint: type[T], at: str) -> T:
+        """The form read as the type, which a field declared."""
+
+        return cast(T, self._read(form, hint, at))
+
+    def _read(self, form: Json, hint: Any, at: str) -> object:
+        """The form read as the hint, of any shape a field declares."""
+
+        origin = get_origin(hint)
+        if isinstance(hint, types.UnionType) or origin is Union:
+            return self._union(form, get_args(hint), at)
+        if isinstance(hint, NewType):
+            return self._read(form, hint.__supertype__, at)
+        if hint is ValueClass:
+            return value_of(form, self._classes, self._where(at))
+        if origin is tuple:
+            (item, _) = get_args(hint)
+            return tuple(
+                self._read(entry, item, f"{at}[{position}]")
+                for position, entry in enumerate(self._list(form, at))
+            )
+        if origin is Mapping:
+            return self._mapping(form, hint, at)
+        if isinstance(hint, type) and issubclass(hint, Enum):
+            try:
+                return hint(form)
+            except ValueError:
+                raise self._error(
+                    at, f"is no {hint.__name__}: {form!r}"
+                ) from None
+        if hint is bool or hint is int or hint is str:
+            # A bool is an int to Python, never to a field of either.
+            if type(form) is not hint:
+                raise self._error(at, f"needs a {hint.__name__}: {form!r}")
+            return form
+        if isinstance(hint, type) and is_dataclass(hint):
+            return self._dataclass(form, hint, at)
+
+        raise TypeError(f"no written form for {hint!r} at {at}")
+
+    def _dataclass(self, form: Json, cls: type, at: str) -> object:
+        """The dataclass the object gives, field by declared field."""
+
+        hints = _field_types(cls)
+        found = self.fields(form, at, tuple(hints))
+
+        return cls(
+            **{
+                name: self._read(found[name], hint, _joined(at, name))
+                for name, hint in hints.items()
+            }
+        )
+
+    def _mapping(self, form: Json, hint: Any, at: str) -> object:
+        """The mapping: an object keyed by id, else a list of key and value."""
+
+        key, item = get_args(hint)
+        if key is NodeId:
+            if not isinstance(form, dict):
+                raise self._error(at, f"needs an object, not {form!r}")
+            pairs = [
+                (
+                    self._read(name, key, at),
+                    self._read(entry, item, f"{at}.{name}"),
+                )
+                for name, entry in form.items()
+            ]
+        else:
+            pairs = []
+            for position, entry in enumerate(self._list(form, at)):
+                if not isinstance(entry, list) or len(entry) != 2:
+                    raise self._error(
+                        f"{at}[{position}]",
+                        f"needs a key and a value: {entry!r}",
+                    )
+                pairs.append(
+                    (
+                        self._read(entry[0], key, f"{at}[{position}][0]"),
+                        self._read(entry[1], item, f"{at}[{position}][1]"),
+                    )
+                )
+
+        return dict(pairs)
+
+    def _union(self, form: Json, arms: tuple[Any, ...], at: str) -> object:
+        """The form read as the one arm of the union its shape fits."""
+
+        if form is None and type(None) in arms:
+            return None
+        fitting = [
+            arm for arm in arms if arm is not type(None) and _fits(form, arm)
+        ]
+        if len(fitting) != 1:
+            raise self._error(at, f"fits none of its types: {form!r}")
+
+        return self._read(form, fitting[0], at)
+
+    def _list(self, form: Json, at: str) -> list[Json]:
+        """The form, which must be a list."""
+
+        if not isinstance(form, list):
+            raise self._error(at, f"needs a list, not {form!r}")
+
+        return form
+
+    def _where(self, at: str) -> str:
+        """The field as an error names it, with its file."""
+
+        return f"{self._path}: {at}"
+
+    def _error(self, at: str, problem: str) -> SavedTaskError:
+        """An error naming the file and the field."""
+
+        return SavedTaskError(f"{self._where(at)} {problem}")
+
+
+def _fits(form: Json, hint: Any) -> bool:
+    """Whether the form has the JSON shape the hint is written in."""
+
+    origin = get_origin(hint)
+    if isinstance(hint, NewType):
+        return _fits(form, hint.__supertype__)
+    if origin is tuple:
+        return isinstance(form, list)
+    if origin is Mapping:
+        return isinstance(form, dict if get_args(hint)[0] is NodeId else list)
+    if hint is ValueClass or is_dataclass(hint):
+        return isinstance(form, dict)
+    if isinstance(hint, type) and issubclass(hint, Enum | str):
+        return isinstance(form, str)
+    if hint is int:
+        return type(form) is int
+    if hint is bool:
+        return type(form) is bool
+
+    return False
+
+
+def _joined(at: str, name: str) -> str:
+    """The path of the named field inside the one at `at`."""
+
+    return f"{at}.{name}" if at else name
+
+
+# Kept per class: every value and record of the class asks the same.
+@cache
+def _field_types(cls: type) -> dict[str, Any]:
+    """The types of the fields the class's init takes, in declared order."""
+
+    hints = get_type_hints(cls)
+
+    return {
+        field.name: hints[field.name] for field in fields(cls) if field.init
+    }
+
+
+@cache
+def _payload_type(cls: type[ValueClass]) -> object:
+    """The type the class's constructor takes its payload as."""
+
+    return get_type_hints(cls.__init__).get("payload", str)
