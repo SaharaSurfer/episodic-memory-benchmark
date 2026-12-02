@@ -1,9 +1,7 @@
-import datetime
 import json
 import multiprocessing
 import os
 import signal
-import types
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import (
     FIRST_COMPLETED,
@@ -12,21 +10,10 @@ from concurrent.futures import (
     wait,
 )
 from contextlib import contextmanager
-from dataclasses import dataclass, fields, is_dataclass
-from decimal import Decimal, InvalidOperation
+from dataclasses import dataclass, field
 from enum import Enum
-from functools import cache
 from pathlib import Path
-from typing import (
-    Any,
-    NewType,
-    TypeAliasType,
-    Union,
-    cast,
-    get_args,
-    get_origin,
-    get_type_hints,
-)
+from typing import cast
 
 from mbench.challenge.construction import (
     DecoyFailure,
@@ -39,9 +26,7 @@ from mbench.challenge.construction import (
     TargetSpec,
     construct_challenge,
 )
-from mbench.challenge.spec import ChallengeSpec
 from mbench.config import CELL_AXES, BenchmarkConfig, Cell
-from mbench.core.records.ids import NodeId
 from mbench.core.regeneration_log import (
     Level,
     Outcome,
@@ -49,8 +34,6 @@ from mbench.core.regeneration_log import (
     RegenerationRecord,
     Stage,
 )
-from mbench.core.values.contested import Contested
-from mbench.core.values.protocol import ValueClass
 from mbench.startup import Benchmark, reload_benchmark
 from mbench.task import TaskParameters, task_on
 from mbench.task_builder import (
@@ -63,9 +46,7 @@ from mbench.task_builder import (
     build_task,
     generate_backbone,
 )
-
-# A JSON document as the standard library reads and writes it.
-type Json = None | bool | int | str | list[Json] | dict[str, Json]
+from mbench.written_form import FormError, Json, read_form, written_form
 
 _TASK_FILE = "task.json"
 # A batch is opened by its partial file, renamed to the whole one when its
@@ -76,6 +57,8 @@ _PARTIAL_BATCH_FILE = "batch.partial.json"
 # file under its own name is whole.
 _TEMPORARY = ".tmp"
 _REGENERATION_LOG = "regeneration_log.jsonl"
+# The field of a task's file a filled task and an unfilled one hold apart.
+_ENDED_ON = "metadata.ended_on_scenario_seed"
 
 # Every enumeration a stage logs its reasons in, by the name a record on
 # disk gives it: two may share a value, such as a placement's and a decoy's
@@ -92,16 +75,6 @@ _REASONS: Mapping[str, type[Enum]] = {
         RedrawReason,
     )
 }
-# A regeneration record's fields on disk.
-_RECORD_FIELDS = (
-    "cell",
-    "index",
-    "stage",
-    "level",
-    "reason",
-    "outcome",
-    "changes_content",
-)
 
 
 class SavedTaskError(ValueError):
@@ -166,6 +139,49 @@ class TaskPlace:
         """The task as a message names it: its cell's directory and index."""
 
         return f"task {_cell_name(self.cell)} index {self.index}"
+
+
+@dataclass(frozen=True)
+class _RecordLine:
+    """A regeneration record as written, its task by its place."""
+
+    # Written at the record's level, so a line names its cell and index.
+    place: TaskPlace = field(metadata={"inline": True})
+    stage: Stage
+    level: Level
+    # Of any enumeration, so it is written with its enumeration's name and
+    # read through `_REASONS`.
+    reason: Enum = field(metadata={"named": True})
+    outcome: Outcome
+    changes_content: bool
+
+    @classmethod
+    def of(
+        cls, place: TaskPlace, record: RegenerationRecord[TaskParameters]
+    ) -> "_RecordLine":
+        """The line of a task's record, the task at that place."""
+
+        return cls(
+            place=place,
+            stage=record.stage,
+            level=record.level,
+            reason=record.reason,
+            outcome=record.outcome,
+            changes_content=record.changes_content,
+        )
+
+    @property
+    def record(self) -> RegenerationRecord[TaskPlace]:
+        """The record the line gives, its task by place."""
+
+        return RegenerationRecord(
+            task=self.place,
+            stage=self.stage,
+            level=self.level,
+            reason=self.reason,
+            outcome=self.outcome,
+            changes_content=self.changes_content,
+        )
 
 
 # Both errors hand their parts to the base class, so each pickles whole.
@@ -250,12 +266,10 @@ def write_batch(
     else:
         if out.exists() and any(out.iterdir()):
             raise BatchRefusedError(f"{out}: holds files already")
-        document: dict[str, Json] = {
-            "batch_seed": seed,
-            "cells": [cell_form(cell) for cell in cells],
-            "tasks_per_cell": tasks_per_cell,
-        }
-        _write_whole(out / _PARTIAL_BATCH_FILE, _json_text(document))
+        document = _BatchDocument(seed, cells, tasks_per_cell)
+        _write_whole(
+            out / _PARTIAL_BATCH_FILE, _json_text(written_form(document))
+        )
 
     # A task is whole once its file exists, so a resume skips it.
     to_build = [
@@ -456,7 +470,25 @@ def read_regeneration_log(batch: Path) -> RegenerationLog[TaskPlace]:
 
     path = _regeneration_log_path(batch)
 
-    return _Reader(path, {}).regeneration_log(_text_of(path))
+    regeneration_log = RegenerationLog[TaskPlace]()
+    for number, line in enumerate(_text_of(path).splitlines(), start=1):
+        at = f"line {number}"
+        try:
+            form = cast(Json, json.loads(line))
+        except json.JSONDecodeError as error:
+            raise SavedTaskError(
+                f"{path}: {at} is not JSON: {error}"
+            ) from error
+        try:
+            read = read_form(form, _RecordLine, enumerations=_REASONS)
+        except FormError as error:
+            raise _refusal(path, error, at) from error
+        try:
+            regeneration_log.add(read.record)
+        except ValueError as error:
+            raise SavedTaskError(f"{path}: {at} {error}") from error
+
+    return regeneration_log
 
 
 def list_batch(benchmark: Benchmark, batch: Path) -> BatchListing:
@@ -491,6 +523,16 @@ def list_batch(benchmark: Benchmark, batch: Path) -> BatchListing:
 
 
 @dataclass(frozen=True)
+class _BatchDocument:
+    """What a batch's file holds."""
+
+    batch_seed: int
+    # In the order the batch was given them.
+    cells: tuple[Cell, ...]
+    tasks_per_cell: int
+
+
+@dataclass(frozen=True)
 class _BatchFile:
     """What a batch's file says of it."""
 
@@ -509,22 +551,16 @@ def _batch_file(batch: Path) -> _BatchFile | None:
     if not path.is_file():
         return None
 
-    # The batch file holds no value, so its reader needs no value classes.
-    reader = _Reader(path, {})
-    found = reader.fields(
-        _json_of(path), "", ("batch_seed", "cells", "tasks_per_cell")
-    )
-    cells = tuple(
-        reader.cell(form, f"cells[{position}]")
-        for position, form in enumerate(reader.list_of(found["cells"], "cells"))
-    )
+    # The batch file holds no value, so it is read through no value classes.
+    try:
+        found = read_form(_json_of(path), _BatchDocument)
+    except FormError as error:
+        raise _refusal(path, error) from error
 
     return _BatchFile(
-        batch_seed=reader.read(found["batch_seed"], int, "batch_seed"),
-        cells=cells,
-        tasks_per_cell=reader.read(
-            found["tasks_per_cell"], int, "tasks_per_cell"
-        ),
+        batch_seed=found.batch_seed,
+        cells=found.cells,
+        tasks_per_cell=found.tasks_per_cell,
         complete=complete,
     )
 
@@ -621,7 +657,7 @@ def write_task(
     # generation and construction logged on every backbone it drew, and
     # the task's regeneration records in the order they were logged.
     report: dict[str, Json] = {
-        "draws": [json_form(draw) for draw in task.draws],
+        "draws": [written_form(draw) for draw in task.draws],
         "regeneration": [
             _record_form(place, parameters, record) for record in records
         ],
@@ -646,13 +682,18 @@ def write_task(
 
     # An unfilled task has its metadata only: the absence of the other two
     # is what marks it.
-    document: dict[str, Json] = {"metadata": _metadata_form(metadata)}
-    if isinstance(task, Task):
-        document["target_spec"] = json_form(task.challenge.target_spec)
-        document["evaluation_key"] = json_form(task.challenge.evaluation_key)
+    document = (
+        SavedTask(
+            metadata,
+            task.challenge.target_spec,
+            task.challenge.evaluation_key,
+        )
+        if isinstance(task, Task)
+        else UnfilledSavedTask(metadata)
+    )
     path = _task_path(batch, parameters.cell, index)
 
-    _write_whole(path, _json_text(document))
+    _write_whole(path, _json_text(written_form(document)))
 
     return path
 
@@ -665,91 +706,53 @@ def read_task(
     path = _task_path(batch, cell, index)
     document = _json_of(path)
 
-    reader = _Reader(path, benchmark.pack.value_classes)
+    values = benchmark.pack.value_classes
     # Only the metadata alone marks an unfilled task; a file holding one of
     # the target spec and the key is refused for lacking the other.
-    if isinstance(document, dict) and document.keys() == {"metadata"}:
-        metadata = reader.metadata(document["metadata"], filled=False)
-        return UnfilledSavedTask(metadata)
-
-    found = reader.fields(
-        document, "", ("metadata", "target_spec", "evaluation_key")
+    filled = not (
+        isinstance(document, dict) and document.keys() == {"metadata"}
     )
+    saved: SavedTask | UnfilledSavedTask
+    try:
+        if filled:
+            saved = read_form(document, SavedTask, values=values)
+        else:
+            saved = read_form(document, UnfilledSavedTask, values=values)
+    except FormError as error:
+        # Its declared type takes either, so it is refused as the task needs.
+        if error.at == _ENDED_ON:
+            # The error is at the field, so the file holds it.
+            metadata = cast(dict[str, Json], document)["metadata"]
+            found = cast(dict[str, Json], metadata)["ended_on_scenario_seed"]
+            raise _ended_on_refusal(path, filled, found) from error
+        raise _refusal(path, error) from error
 
-    return SavedTask(
-        metadata=reader.metadata(found["metadata"], filled=True),
-        target_spec=reader.read(
-            found["target_spec"], TargetSpec, "target_spec"
-        ),
-        evaluation_key=reader.read(
-            found["evaluation_key"], EvaluationKey, "evaluation_key"
-        ),
-    )
+    # The ended-on seed is a whole number only in a filled task, and null in
+    # an unfilled one, which its declared type can't say.
+    ended_on = saved.metadata.ended_on_scenario_seed
+    if (ended_on is None) == filled:
+        raise _ended_on_refusal(path, filled, ended_on)
 
-
-def value_form(value: ValueClass) -> dict[str, Json]:
-    """The value as written: its class tag and its payload as a string."""
-
-    payload = getattr(value, "payload", None)
-    # A decimal's string keeps its trailing zeros, as it is stored.
-    if isinstance(payload, Decimal | str):
-        return {"class": value.tag, "payload": str(payload)}
-
-    raise TypeError(f"no written form for {type(value).__name__}")
-
-
-def value_of(
-    form: object, classes: Mapping[str, type[ValueClass]], field: str = ""
-) -> ValueClass:
-    """The value a written form gives, through the class of its tag."""
-
-    if not isinstance(form, dict) or form.keys() != {"class", "payload"}:
-        raise SavedTaskError(f"{field}: not a value: {form!r}")
-    tag, payload = form["class"], form["payload"]
-    if not isinstance(tag, str) or not isinstance(payload, str):
-        raise SavedTaskError(f"{field}: not a value: {form!r}")
-    if tag not in classes:
-        raise SavedTaskError(f"{field}: no value class of tag {tag!r}")
-
-    cls = classes[tag]
-    # A class builds a value of any payload, valid or not, so it is asked.
-    value: ValueClass | None = None
-    if _payload_type(cls) is not Decimal:
-        value = cls(payload)  # type: ignore[call-arg]
-    elif (number := _decimal(payload)) is not None:
-        value = cls(number)  # type: ignore[call-arg]
-    if value is None or not value.is_valid():
-        raise SavedTaskError(f"{field}: no valid {tag}: {payload!r}")
-
-    return value
+    return saved
 
 
-def contested_form(contested: Contested) -> dict[str, Json]:
-    """The conflict as written: its tag and its two values, as stored."""
+def _ended_on_refusal(
+    path: Path, filled: bool, found: object
+) -> SavedTaskError:
+    """The file's refusal of an ended-on seed its task can't have."""
 
-    return {
-        "class": Contested.tag,
-        "a": value_form(contested.a),
-        "b": value_form(contested.b),
-    }
+    needs = "an int" if filled else "null"
+
+    return SavedTaskError(f"{path}: {_ENDED_ON} needs {needs}: {found!r}")
 
 
-def contested_of(
-    form: object, classes: Mapping[str, type[ValueClass]], field: str = ""
-) -> Contested:
-    """The conflict a written form gives, its values through their classes."""
+def _refusal(path: Path, error: FormError, within: str = "") -> SavedTaskError:
+    """The file's refusal of a form, its field inside the one named."""
 
-    if (
-        not isinstance(form, dict)
-        or form.keys() != {"class", "a", "b"}
-        or form["class"] != Contested.tag
-    ):
-        raise SavedTaskError(f"{field}: not a conflict: {form!r}")
+    at = ".".join(part for part in (within, error.at) if part)
+    where = f"{path}: {at}" if at else f"{path}:"
 
-    return Contested(
-        value_of(form["a"], classes, f"{field}.a"),
-        value_of(form["b"], classes, f"{field}.b"),
-    )
+    return SavedTaskError(f"{where} {error.problem}")
 
 
 def _json_of(path: Path) -> Json:
@@ -797,11 +800,13 @@ def _regeneration_text(
     for cell in cells:
         for index in range(tasks_per_cell):
             path = _report_path(batch, cell, index)
-            reader = _Reader(path, {})
-            report = reader.fields(
-                _json_of(path), "", ("draws", "regeneration")
+            report = _json_of(path)
+            records = (
+                report.get("regeneration") if isinstance(report, dict) else None
             )
-            records = reader.list_of(report["regeneration"], "regeneration")
+            # Read only to be copied out: the log is read back once whole.
+            if not isinstance(records, list):
+                raise SavedTaskError(f"{path}: regeneration needs a list")
             lines.extend(
                 json.dumps(record, ensure_ascii=False) for record in records
             )
@@ -824,475 +829,4 @@ def _record_form(
     if _REASONS.get(reasons.__name__) is not reasons:
         raise TypeError(f"no written form for reason {reasons.__name__}")
 
-    return {
-        "cell": cell_form(place.cell),
-        "index": place.index,
-        "stage": json_form(record.stage),
-        "level": json_form(record.level),
-        "reason": {
-            "enumeration": reasons.__name__,
-            "value": json_form(record.reason),
-        },
-        "outcome": json_form(record.outcome),
-        "changes_content": record.changes_content,
-    }
-
-
-def _metadata_form(metadata: Metadata) -> dict[str, Json]:
-    """The metadata as written, its cell by the cell's levels."""
-
-    form = json_form(metadata)
-    assert isinstance(form, dict), form
-    form["cell"] = cell_form(metadata.cell)
-
-    return form
-
-
-def cell_form(cell: Cell) -> dict[str, Json]:
-    """The cell as written: its levels by axis, in the order of the axes."""
-
-    return {axis: json_form(cell.level(axis)) for axis in CELL_AXES}
-
-
-def json_form(value: object, hint: Any = object) -> Json:
-    """The value as written, any dataclass field by field in declared order."""
-
-    # The hint is the type the value's field declares, which tells a mapping
-    # keyed by id from one keyed by anything else. A field declared through
-    # an alias or as one of several types is read as the arm the value is.
-    hint = _arm_of(hint, value)
-
-    # Before str and int: an enumeration's members are both.
-    if isinstance(value, Enum):
-        return json_form(value.value)
-    if value is None or isinstance(value, bool | int | str):
-        return value
-    if isinstance(value, datetime.date):
-        return value.isoformat()
-    # Before the value classes: a conflict has a tag too.
-    if isinstance(value, Contested):
-        return contested_form(value)
-    # A class with a tag is a value class.
-    if hasattr(type(value), "tag"):
-        return value_form(cast(ValueClass, value))
-    # Only values come in sets, written in an order of their own so the
-    # file is stable: by class tag, then payload.
-    if isinstance(value, frozenset):
-        if not all(
-            hasattr(type(item), "tag") and not isinstance(item, Contested)
-            for item in value
-        ):
-            raise TypeError("no written form for frozenset of non-values")
-        forms = [value_form(cast(ValueClass, item)) for item in value]
-        return [form for form in sorted(forms, key=_by_tag_then_payload)]
-    if isinstance(value, tuple):
-        return [
-            json_form(item, item_hint)
-            for item, item_hint in zip(
-                value, _item_hints(hint, len(value)), strict=True
-            )
-        ]
-    if isinstance(value, Mapping):
-        key_hint, item_hint = get_args(hint) or (object, object)
-        if key_hint is NodeId:
-            return {
-                key: json_form(item, item_hint) for key, item in value.items()
-            }
-        return [
-            [json_form(key, key_hint), json_form(item, item_hint)]
-            for key, item in value.items()
-        ]
-    if is_dataclass(value) and not isinstance(value, type):
-        hints = _field_types(type(value))
-        return {
-            name: json_form(getattr(value, name), field_hint)
-            for name, field_hint in hints.items()
-        }
-
-    raise TypeError(f"no written form for {type(value).__name__}")
-
-
-def _arm_of(hint: Any, value: object) -> Any:
-    """The hint without its alias, and of a union the arm the value is of."""
-
-    if isinstance(hint, TypeAliasType):
-        hint = hint.__value__
-    # Only a container's hint tells anything, so only a generic arm is
-    # looked for; a protocol arm such as a value's can't be asked anyway.
-    if isinstance(hint, types.UnionType) or get_origin(hint) is Union:
-        for arm in get_args(hint):
-            arm = _arm_of(arm, value)
-            origin = get_origin(arm)
-            if isinstance(origin, type) and isinstance(value, origin):
-                return arm
-
-        return object
-
-    return hint
-
-
-def _item_hints(hint: Any, length: int) -> tuple[Any, ...]:
-    """The types a tuple's hint declares for each of its items."""
-
-    args = get_args(hint)
-    if len(args) == 2 and args[1] is Ellipsis:
-        return (args[0],) * length
-    # A fixed tuple, such as a mapping's key, declares one per position.
-    if len(args) == length:
-        return args
-
-    return (object,) * length
-
-
-class _Reader:
-    """Reads one file's JSON back as the types its fields declare."""
-
-    def __init__(
-        self, path: Path, classes: Mapping[str, type[ValueClass]]
-    ) -> None:
-        """Read from that file, values through the pack's classes."""
-
-        self._path = path
-        self._classes = classes
-
-    def metadata(self, form: Json, filled: bool) -> Metadata:
-        """The metadata of a filled or an unfilled task, its cell by levels."""
-
-        found = self.fields(
-            form, "metadata", tuple(field.name for field in fields(Metadata))
-        )
-        cell = self.cell(found.pop("cell"), "metadata.cell")
-        # Every other field is a whole number; the ended-on seed is one only
-        # in a filled task, and null in an unfilled one.
-        ended_on = found.pop("ended_on_scenario_seed")
-        at = "metadata.ended_on_scenario_seed"
-        if not filled and ended_on is not None:
-            raise self._error(at, f"needs null: {ended_on!r}")
-        numbers = {
-            name: self.read(value, int, f"metadata.{name}")
-            for name, value in found.items()
-        }
-
-        return Metadata(
-            cell=cell,
-            ended_on_scenario_seed=(
-                self.read(ended_on, int, at) if filled else None
-            ),
-            **numbers,
-        )
-
-    def regeneration_log(self, text: str) -> RegenerationLog[TaskPlace]:
-        """The log the lines give, one record per line, in their order."""
-
-        regeneration_log = RegenerationLog[TaskPlace]()
-        for number, line in enumerate(text.splitlines(), start=1):
-            at = f"line {number}"
-            try:
-                form = cast(Json, json.loads(line))
-            except json.JSONDecodeError as error:
-                raise self._error(at, f"is not JSON: {error}") from error
-            record = self.regeneration_record(form, at)
-            try:
-                regeneration_log.add(record)
-            except ValueError as error:
-                raise self._error(at, str(error)) from error
-
-        return regeneration_log
-
-    def regeneration_record(
-        self, form: Json, at: str
-    ) -> RegenerationRecord[TaskPlace]:
-        """The record, its task by place and its reason by enumeration."""
-
-        found = self.fields(form, at, _RECORD_FIELDS)
-        place = TaskPlace(
-            self.cell(found["cell"], _joined(at, "cell")),
-            self.read(found["index"], int, _joined(at, "index")),
-        )
-
-        return RegenerationRecord(
-            task=place,
-            stage=self.read(found["stage"], Stage, _joined(at, "stage")),
-            level=self.read(found["level"], Level, _joined(at, "level")),
-            reason=self._reason(found["reason"], _joined(at, "reason")),
-            outcome=self.read(
-                found["outcome"], Outcome, _joined(at, "outcome")
-            ),
-            changes_content=self.read(
-                found["changes_content"], bool, _joined(at, "changes_content")
-            ),
-        )
-
-    def _reason(self, form: Json, at: str) -> Enum:
-        """The reason its enumeration's name and its value give."""
-
-        found = self.fields(form, at, ("enumeration", "value"))
-        name = self.read(found["enumeration"], str, _joined(at, "enumeration"))
-        if name not in _REASONS:
-            raise self._error(
-                _joined(at, "enumeration"), f"names no reasons: {name!r}"
-            )
-        member = _member(_REASONS[name], found["value"])
-        if member is None:
-            raise self._error(
-                _joined(at, "value"), f"is no {name}: {found['value']!r}"
-            )
-
-        return member
-
-    def cell(self, form: Json, at: str) -> Cell:
-        """The cell its levels by axis give."""
-
-        # The levels but the number of sessions are the spec's fields.
-        levels = self.fields(form, at, CELL_AXES)
-        num_sessions = self.read(
-            levels.pop("num_sessions"), int, f"{at}.num_sessions"
-        )
-
-        return Cell(num_sessions, self.read(levels, ChallengeSpec, at))
-
-    def fields(
-        self, form: Json, at: str, names: tuple[str, ...]
-    ) -> dict[str, Json]:
-        """The object's fields, which must be exactly those named."""
-
-        if not isinstance(form, dict):
-            raise self._error(at, f"needs an object, not {form!r}")
-        missing = [name for name in names if name not in form]
-        if missing:
-            raise self._error(_joined(at, missing[0]), "is missing")
-        unknown = [name for name in form if name not in names]
-        if unknown:
-            raise self._error(_joined(at, unknown[0]), "is not a field")
-
-        return dict(form)
-
-    def read[T](self, form: Json, hint: type[T], at: str) -> T:
-        """The form read as the type, which a field declared."""
-
-        return cast(T, self._read(form, hint, at))
-
-    def _read(self, form: Json, hint: Any, at: str) -> object:
-        """The form read as the hint, of any shape a field declares."""
-
-        origin = get_origin(hint)
-        if isinstance(hint, types.UnionType) or origin is Union:
-            return self._union(form, get_args(hint), at)
-        if isinstance(hint, NewType):
-            return self._read(form, hint.__supertype__, at)
-        if hint is ValueClass:
-            return value_of(form, self._classes, self._where(at))
-        if origin is frozenset:
-            return self._set(form, get_args(hint)[0], at)
-        if origin is tuple:
-            (item, _) = get_args(hint)
-            return tuple(
-                self._read(entry, item, f"{at}[{position}]")
-                for position, entry in enumerate(self.list_of(form, at))
-            )
-        if origin is Mapping:
-            return self._mapping(form, hint, at)
-        if isinstance(hint, type) and issubclass(hint, Enum):
-            member = _member(hint, form)
-            if member is None:
-                raise self._error(at, f"is no {hint.__name__}: {form!r}")
-            return member
-        if hint is datetime.date:
-            return self._date(form, at)
-        if hint is bool or hint is int or hint is str:
-            # A bool is an int to Python, never to a field of either.
-            if type(form) is not hint:
-                article = "an" if hint is int else "a"
-                raise self._error(
-                    at, f"needs {article} {hint.__name__}: {form!r}"
-                )
-            return form
-        if isinstance(hint, type) and is_dataclass(hint):
-            return self._dataclass(form, hint, at)
-
-        raise TypeError(f"no written form for {hint!r} at {at}")
-
-    def _date(self, form: Json, at: str) -> datetime.date:
-        """The date an ISO string gives."""
-
-        if isinstance(form, str):
-            try:
-                date = datetime.date.fromisoformat(form)
-            except ValueError:
-                pass
-            else:
-                # As written, never another ISO spelling such as 20220501.
-                if date.isoformat() == form:
-                    return date
-
-        raise self._error(at, f"needs an ISO date: {form!r}")
-
-    def _dataclass(self, form: Json, cls: type, at: str) -> object:
-        """The dataclass the object gives, field by declared field."""
-
-        hints = _field_types(cls)
-        found = self.fields(form, at, tuple(hints))
-        read = {
-            name: self._read(found[name], hint, _joined(at, name))
-            for name, hint in hints.items()
-        }
-
-        # A record's constructor refuses fields that disagree, such as a
-        # cue's form and its event, which no one field's type can.
-        try:
-            return cls(**read)
-        except ValueError as error:
-            raise self._error(at, f"is no {cls.__name__}: {error}") from error
-
-    def _set(self, form: Json, item: Any, at: str) -> frozenset[object]:
-        """The set the list gives, which names no member twice."""
-
-        members = [
-            self._read(entry, item, f"{at}[{position}]")
-            for position, entry in enumerate(self.list_of(form, at))
-        ]
-        found = frozenset(members)
-        # A repeat would be read as a smaller set than was written.
-        if len(found) != len(members):
-            raise self._error(at, f"holds a member twice: {form!r}")
-
-        return found
-
-    def _mapping(self, form: Json, hint: Any, at: str) -> object:
-        """The mapping: an object keyed by id, else a list of key and value."""
-
-        key, item = get_args(hint)
-        if key is NodeId:
-            if not isinstance(form, dict):
-                raise self._error(at, f"needs an object, not {form!r}")
-            pairs = [
-                (
-                    self._read(name, key, at),
-                    self._read(entry, item, f"{at}.{name}"),
-                )
-                for name, entry in form.items()
-            ]
-        else:
-            pairs = []
-            for position, entry in enumerate(self.list_of(form, at)):
-                if not isinstance(entry, list) or len(entry) != 2:
-                    raise self._error(
-                        f"{at}[{position}]",
-                        f"needs a key and a value: {entry!r}",
-                    )
-                pairs.append(
-                    (
-                        self._read(entry[0], key, f"{at}[{position}][0]"),
-                        self._read(entry[1], item, f"{at}[{position}][1]"),
-                    )
-                )
-
-        return dict(pairs)
-
-    def _union(self, form: Json, arms: tuple[Any, ...], at: str) -> object:
-        """The form read as the one arm of the union its shape fits."""
-
-        if form is None and type(None) in arms:
-            return None
-        fitting = [
-            arm for arm in arms if arm is not type(None) and _fits(form, arm)
-        ]
-        if len(fitting) != 1:
-            raise self._error(at, f"fits none of its types: {form!r}")
-
-        return self._read(form, fitting[0], at)
-
-    def list_of(self, form: Json, at: str) -> list[Json]:
-        """The form, which must be a list."""
-
-        if not isinstance(form, list):
-            raise self._error(at, f"needs a list, not {form!r}")
-
-        return form
-
-    def _where(self, at: str) -> str:
-        """The field as an error names it, with its file."""
-
-        return f"{self._path}: {at}" if at else f"{self._path}:"
-
-    def _error(self, at: str, problem: str) -> SavedTaskError:
-        """An error naming the file and the field."""
-
-        return SavedTaskError(f"{self._where(at)} {problem}")
-
-
-def _fits(form: Json, hint: Any) -> bool:
-    """Whether the form has the JSON shape the hint is written in."""
-
-    origin = get_origin(hint)
-    if isinstance(hint, NewType):
-        return _fits(form, hint.__supertype__)
-    if origin is tuple or origin is frozenset:
-        return isinstance(form, list)
-    if origin is Mapping:
-        return isinstance(form, dict if get_args(hint)[0] is NodeId else list)
-    if hint is ValueClass or is_dataclass(hint):
-        return isinstance(form, dict)
-    if isinstance(hint, type) and issubclass(hint, Enum):
-        return _member(hint, form) is not None
-    if hint is datetime.date or hint is str:
-        return isinstance(form, str)
-    if hint is int:
-        return type(form) is int
-    if hint is bool:
-        return type(form) is bool
-
-    return False
-
-
-def _by_tag_then_payload(form: dict[str, Json]) -> tuple[str, str]:
-    """Where a written value goes in a set: by its class tag, then payload."""
-
-    return str(form["class"]), str(form["payload"])
-
-
-def _member[E: Enum](enum: type[E], form: Json) -> E | None:
-    """The member the form is the value of; None if it is of none."""
-
-    for member in enum:
-        if member.value == form:
-            return member
-
-    return None
-
-
-def _joined(at: str, name: str) -> str:
-    """The path of the named field inside the one at `at`."""
-
-    return f"{at}.{name}" if at else name
-
-
-# Kept per class: every value and record of the class asks the same.
-@cache
-def _field_types(cls: type) -> dict[str, Any]:
-    """The types of the fields the class's init takes, in declared order."""
-
-    hints = get_type_hints(cls)
-
-    return {
-        field.name: hints[field.name] for field in fields(cls) if field.init
-    }
-
-
-def _decimal(payload: str) -> Decimal | None:
-    """The decimal the string spells as written; None if it spells none."""
-
-    try:
-        number = Decimal(payload)
-    except InvalidOperation:
-        return None
-
-    # As written, never another spelling such as " 1.00" or "100E-2".
-    return number if str(number) == payload else None
-
-
-@cache
-def _payload_type(cls: type[ValueClass]) -> object:
-    """The type the class's constructor takes its payload as."""
-
-    return get_type_hints(cls.__init__).get("payload", str)
+    return cast(dict[str, Json], written_form(_RecordLine.of(place, record)))

@@ -12,12 +12,9 @@ from mbench.challenge.construction import EvaluationKey, TargetSpec
 from mbench.challenge.spec import ChallengeSpec
 from mbench.config import CELL_AXES, Cell
 from mbench.saved_task import (
-    Json,
     SavedTask,
     SavedTaskError,
     UnfilledSavedTask,
-    cell_form,
-    json_form,
     list_batch,
     read_task,
 )
@@ -25,6 +22,7 @@ from mbench.scenario.key import ScenarioKey
 from mbench.startup import Benchmark
 from mbench.task import TaskParameters, task_on
 from mbench.task_builder import UnfilledTask
+from mbench.written_form import Json, written_form
 from tools.graph_viewer.challenge import TaskExport, task_export, unfilled_text
 from tools.graph_viewer.scenario import scenario_export
 from tools.graph_viewer.timing import Step, Stopwatch, server_timing
@@ -271,15 +269,13 @@ class Viewer:
             )
         kept, cached = built
 
-        written = json_form(metadata)
-        assert isinstance(written, dict), written
         # The comparison sits beside the export, which stays the one the
         # challenge route gives for the same task.
         answer = Kept(
             b"".join(
                 (
                     b'{"metadata": ',
-                    json.dumps({**written, "cell": cell_form(cell)}).encode(),
+                    json.dumps(written_form(metadata)).encode(),
                     b', "export": ',
                     kept.body,
                     b', "comparison": ',
@@ -360,7 +356,7 @@ class Viewer:
             "complete": listing.complete,
             "tasks": [
                 {
-                    "cell": cell_form(task.cell),
+                    "cell": written_form(task.cell),
                     "index": task.index,
                     "filled": task.filled,
                 }

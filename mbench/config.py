@@ -1,3 +1,4 @@
+import dataclasses
 import datetime
 import math
 import tomllib
@@ -85,7 +86,8 @@ class Cell:
     """One combination of the grid's axis levels."""
 
     num_sessions: int
-    spec: ChallengeSpec
+    # Written at the cell's level, so a cell's form is its levels by axis.
+    spec: ChallengeSpec = dataclasses.field(metadata={"inline": True})
 
     def level(self, axis: str) -> object:
         """The cell's level on the axis."""

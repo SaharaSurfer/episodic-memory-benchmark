@@ -1,12 +1,11 @@
 import datetime
 import json
 import shutil
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields, replace
 from decimal import Decimal
 from enum import StrEnum, auto
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -22,7 +21,6 @@ from mbench.challenge.construction import (
 from mbench.challenge.cue import CueForm
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, Cell
-from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import (
     Level,
@@ -32,11 +30,7 @@ from mbench.core.regeneration_log import (
     Retry,
     Stage,
 )
-from mbench.core.values.contested import Contested
-from mbench.core.values.day_offset import DayOffset
-from mbench.core.values.protocol import ValueClass
-from mbench.packs.finance import values as finance
-from mbench.packs.finance.values import LastFour, MonetaryAmount
+from mbench.packs.finance.values import MonetaryAmount
 from mbench.packs.spec import Direction, LoadedPack
 from mbench.saved_task import (
     BatchRefusedError,
@@ -46,14 +40,9 @@ from mbench.saved_task import (
     TaskFailedError,
     TaskPlace,
     UnfilledSavedTask,
-    contested_form,
-    contested_of,
-    json_form,
     list_batch,
     read_regeneration_log,
     read_task,
-    value_form,
-    value_of,
     write_batch,
     write_task,
 )
@@ -74,10 +63,6 @@ from tests.batches import (
     write_mixed_batch,
 )
 from tests.directory import files
-from tests.testpack import values as testpack
-from tests.testpack.pack import LOADED_PACK as TEST_PACK
-from tests.valuegate.pack import LOADED_PACK as VALUE_GATE_PACK
-from tests.valuegate.pack import WickLength
 
 BATCH_SEED = 7
 
@@ -166,18 +151,6 @@ def test_a_saved_task_reads_back_equal(
     assert saved.evaluation_key.gold == MonetaryAmount(Decimal("0.00"))
 
 
-def test_a_mapping_keyed_by_other_than_id_is_written_as_pairs(
-    task: Task, tmp_path: Path
-) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
-    anchor = json.loads(path.read_text())["target_spec"]["selector"]["anchor"]
-
-    assert anchor["values"] == [
-        ["kind", {"class": "deposit_kind", "payload": "checking"}],
-        ["lastFour", {"class": "last_four", "payload": "9552"}],
-    ]
-
-
 def test_a_saved_task_rebuilds_in_one_draw_on_the_seed_it_ended_on(
     benchmark: Benchmark, tmp_path: Path
 ) -> None:
@@ -229,39 +202,6 @@ def test_a_saved_task_rebuilds_in_one_draw_on_the_seed_it_ended_on(
     assert rebuilt.challenge.evaluation_key == redrawn.challenge.evaluation_key
 
 
-@pytest.mark.parametrize(
-    ("value", "form"),
-    [
-        (
-            MonetaryAmount(Decimal("26.40")),
-            {"class": "monetary_amount", "payload": "26.40"},
-        ),
-        (LastFour("0471"), {"class": "last_four", "payload": "0471"}),
-    ],
-)
-def test_a_value_is_written_as_its_class_tag_and_payload_string(
-    benchmark: Benchmark, value: ValueClass, form: dict[str, str]
-) -> None:
-    assert value_form(value) == form
-    assert value_of(form, benchmark.pack.value_classes) == value
-
-
-def test_a_value_is_read_through_the_loaded_packs_class_of_its_tag(
-    benchmark: Benchmark, task: Task, tmp_path: Path
-) -> None:
-    assert isinstance(task.challenge.evaluation_key.gold, MonetaryAmount)
-    write_task(tmp_path, BATCH_SEED, 1, task, ())
-    # A pack whose class of the gold's tag is another than the one written.
-    classes = {**benchmark.pack.value_classes, "monetary_amount": _StandIn}
-    pack = cast(LoadedPack, SimpleNamespace(value_classes=classes))
-
-    saved = _filled(
-        read_task(replace(benchmark, pack=pack), tmp_path, SIMPLEST, 1)
-    )
-
-    assert isinstance(saved.evaluation_key.gold, _StandIn)
-
-
 def test_a_task_written_twice_gives_the_same_bytes(
     task: Task, tmp_path: Path
 ) -> None:
@@ -291,20 +231,6 @@ def test_a_writer_failing_part_way_leaves_no_task_file(
         write_task(tmp_path, BATCH_SEED, 1, task, ())
 
     assert list(tmp_path.rglob("task.json")) == []
-
-
-class _StandIn:
-    """A class a pack's table could give a tag instead of the written one."""
-
-    def __init__(self, payload: str) -> None:
-        """Keep the payload."""
-
-        self.payload = payload
-
-    def is_valid(self) -> bool:
-        """Any payload, as the reader asks of every value."""
-
-        return True
 
 
 # A dated cell of four versions asked through a hop, with two lures: its
@@ -395,16 +321,6 @@ def test_a_dated_task_reads_back_equal_with_each_cue_form(
     assert type(saved.target_spec.cue.date) is datetime.date
 
 
-def test_a_cues_date_is_written_iso(
-    dated: dict[CueForm, Task], tmp_path: Path
-) -> None:
-    path = _written(dated, CueForm.COARSE, tmp_path)
-
-    cue = json.loads(path.read_text())["target_spec"]["cue"]
-
-    assert cue == {"form": "coarse", "date": "2022-05-01", "event": None}
-
-
 def test_every_field_is_filled_by_a_dated_task_or_another_status(
     dated: dict[CueForm, Task], conflicting: Task, absent: Task
 ) -> None:
@@ -478,23 +394,7 @@ def test_a_backward_hop_reads_back_backward(
     assert saved.target_spec.selector.path[0].direction is Direction.BACKWARD
 
 
-def test_a_date_in_another_iso_spelling_is_refused(
-    benchmark: Benchmark, dated: dict[CueForm, Task], tmp_path: Path
-) -> None:
-    path = _written(dated, CueForm.EVENT_OWN, tmp_path)
-    document = json.loads(path.read_text())
-    assert document["target_spec"]["cue"]["date"] == "2024-11-03"
-    document["target_spec"]["cue"]["date"] = "20241103"
-    path.write_text(json.dumps(document))
-
-    with pytest.raises(
-        SavedTaskError, match=r"task\.json: target_spec\.cue\.date"
-    ):
-        _read(benchmark, CueForm.EVENT_OWN, tmp_path)
-
-
-# A conflicting task's gold is two amounts whose payloads sort as strings
-# ("12.00" before "5.00"), not as numbers.
+# A conflicting task, whose gold is a set of two amounts.
 CONFLICTING = (
     replace(SIMPLEST, spec=replace(SIMPLEST.spec, status=Status.CONFLICTING)),
     1,
@@ -533,69 +433,17 @@ def absent(benchmark: Benchmark) -> Task:
     )
 
 
-def test_a_conflicting_tasks_gold_is_written_in_order_and_read_as_a_set(
+def test_a_conflicting_task_reads_back_equal_and_its_gold_is_a_set(
     benchmark: Benchmark, conflicting: Task, tmp_path: Path
 ) -> None:
     key = conflicting.challenge.evaluation_key
-    path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], conflicting, ())
+    write_task(tmp_path, BATCH_SEED, CONFLICTING[1], conflicting, ())
 
-    gold = json.loads(path.read_text())["evaluation_key"]["gold"]
     saved = _filled(read_task(benchmark, tmp_path, *CONFLICTING))
 
-    assert gold == [
-        {"class": "monetary_amount", "payload": "12.00"},
-        {"class": "monetary_amount", "payload": "5.00"},
-    ]
     assert saved.target_spec == conflicting.challenge.target_spec
     assert saved.evaluation_key == key
     assert type(saved.evaluation_key.gold) is frozenset
-
-
-def test_a_set_of_values_is_ordered_by_class_tag_then_payload(
-    benchmark: Benchmark, conflicting: Task, tmp_path: Path
-) -> None:
-    # No task's gold mixes classes, so one is written into a task by hand.
-    gold = frozenset(
-        {
-            MonetaryAmount(Decimal("5.00")),
-            LastFour("0471"),
-            MonetaryAmount(Decimal("12.00")),
-        }
-    )
-    challenge = conflicting.challenge
-    mixed = replace(
-        conflicting,
-        challenge=replace(
-            challenge,
-            evaluation_key=replace(challenge.evaluation_key, gold=gold),
-        ),
-    )
-    path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], mixed, ())
-
-    written = json.loads(path.read_text())["evaluation_key"]["gold"]
-    saved = _filled(read_task(benchmark, tmp_path, *CONFLICTING))
-
-    assert written == [
-        {"class": "last_four", "payload": "0471"},
-        {"class": "monetary_amount", "payload": "12.00"},
-        {"class": "monetary_amount", "payload": "5.00"},
-    ]
-    assert saved.evaluation_key.gold == gold
-
-
-def test_a_set_holding_one_value_twice_is_refused(
-    benchmark: Benchmark, conflicting: Task, tmp_path: Path
-) -> None:
-    path = write_task(tmp_path, BATCH_SEED, CONFLICTING[1], conflicting, ())
-    document = json.loads(path.read_text())
-    gold = document["evaluation_key"]["gold"]
-    gold[1] = gold[0]
-    path.write_text(json.dumps(document))
-
-    with pytest.raises(
-        SavedTaskError, match=r"task\.json: evaluation_key\.gold"
-    ):
-        read_task(benchmark, tmp_path, *CONFLICTING)
 
 
 def test_an_absent_task_reads_back_equal(
@@ -683,112 +531,6 @@ def test_an_absent_tasks_target_spec_has_an_answerable_ones_shape(
     }
 
 
-def test_a_contested_is_written_as_its_tag_and_its_two_values(
-    benchmark: Benchmark,
-) -> None:
-    # Stored as 5.00 then 12.00, the order a set would not keep.
-    contested = Contested(
-        MonetaryAmount(Decimal("5.00")), MonetaryAmount(Decimal("12.00"))
-    )
-
-    form = contested_form(contested)
-    read = contested_of(form, benchmark.pack.value_classes)
-
-    assert form == {
-        "class": "contested",
-        "a": {"class": "monetary_amount", "payload": "5.00"},
-        "b": {"class": "monetary_amount", "payload": "12.00"},
-    }
-    assert read == contested
-    assert (read.a, read.b) == (contested.a, contested.b)
-
-
-def test_a_contested_form_is_no_value(benchmark: Benchmark) -> None:
-    form = contested_form(Contested(LastFour("0471"), LastFour("0417")))
-
-    with pytest.raises(SavedTaskError, match="contested"):
-        value_of(form, benchmark.pack.value_classes)
-
-
-# One valid value of every class each pack's relations use, and of the
-# core's `DayOffset`, the classes its loaded pack gives by tag. Every class
-# goes through the value form here, whether or not a built task reaches it.
-FINANCE_VALUES = (
-    finance.CardType("debit"),
-    finance.CaseKind("dispute"),
-    finance.CounterpartyName("Adams LLC"),
-    finance.DayOfMonth(Decimal("15")),
-    finance.DepositKind("savings"),
-    finance.InterestRate(Decimal("4.20")),
-    finance.LastFour("0042"),
-    finance.LifecycleStatus("active"),
-    finance.MonetaryAmount(Decimal("1200.50")),
-    finance.ProductName("Basic Checking"),
-    finance.ReferenceNumber("04213"),
-    finance.TransactionKind("p2p"),
-    DayOffset(Decimal("-3")),
-)
-TEST_PACK_VALUES = (
-    testpack.CardType("credit"),
-    testpack.CaseKind("fraud_report"),
-    testpack.DepositKind("checking"),
-    testpack.InterestRate(Decimal("0.10")),
-    testpack.LastFour("0007"),
-    testpack.LifecycleStatus("cancelled"),
-    testpack.MonetaryAmount(Decimal("30.00")),
-    testpack.ProductName("Everyday Savings"),
-    testpack.ReferenceNumber("00213"),
-    DayOffset(Decimal("12")),
-)
-VALUE_GATE_VALUES = (WickLength("short"), DayOffset(Decimal("0")))
-
-
-# Per pack whose classes are covered, how its loaded pack is found and its
-# values; the finance pack is the benchmark's.
-PACKS: dict[
-    str, tuple[Callable[[Benchmark], LoadedPack], tuple[ValueClass, ...]]
-] = {
-    "finance": (lambda benchmark: benchmark.pack, FINANCE_VALUES),
-    "test": (lambda _: TEST_PACK, TEST_PACK_VALUES),
-    "value gate": (lambda _: VALUE_GATE_PACK, VALUE_GATE_VALUES),
-}
-
-
-@pytest.mark.parametrize("pack", PACKS)
-def test_every_class_of_a_pack_has_a_value_to_cover_it(
-    benchmark: Benchmark, pack: str
-) -> None:
-    loaded_pack, values = PACKS[pack]
-    loaded = loaded_pack(benchmark)
-
-    assert sorted(type(value).tag for value in values) == sorted(
-        loaded.value_classes
-    )
-    assert {type(value) for value in values} == set(
-        loaded.value_classes.values()
-    )
-    assert all(value.is_valid() for value in values)
-
-
-@pytest.mark.parametrize(
-    ("pack", "value"),
-    [(pack, value) for pack, (_, values) in PACKS.items() for value in values],
-    ids=lambda each: each if isinstance(each, str) else type(each).__qualname__,
-)
-def test_every_value_class_reads_back_equal(
-    benchmark: Benchmark, pack: str, value: ValueClass
-) -> None:
-    loaded = PACKS[pack][0](benchmark)
-
-    read = value_of(
-        json.loads(json.dumps(value_form(value))), loaded.value_classes
-    )
-
-    assert type(read) is type(value)
-    assert read == value
-    assert str(read.payload) == str(value.payload)  # type: ignore[attr-defined]
-
-
 def _rewritten(path: Path, change: Callable[[dict[str, Any]], None]) -> None:
     """Rewrite the saved task's file with the change made to its JSON."""
 
@@ -859,17 +601,6 @@ def test_a_missing_field_is_refused_by_file_and_field(
     _refused(benchmark, tmp_path, f"{path}: {at}{held} is missing")
 
 
-@pytest.mark.parametrize("at", OBJECTS)
-def test_an_unknown_field_is_refused_by_file_and_field(
-    benchmark: Benchmark, task: Task, tmp_path: Path, at: str
-) -> None:
-    sits, _ = OBJECTS[at]
-    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
-    _rewritten(path, lambda document: sits(document).update(colour="blue"))
-
-    _refused(benchmark, tmp_path, f"{path}: {at}colour is not a field")
-
-
 @pytest.mark.parametrize("dropped", ["target_spec", "evaluation_key"])
 def test_a_task_holding_only_one_of_spec_and_key_is_refused(
     benchmark: Benchmark, task: Task, tmp_path: Path, dropped: str
@@ -888,73 +619,6 @@ def test_a_file_whose_top_level_is_no_object_is_refused_by_name(
     path.write_text("[]")
 
     _refused(benchmark, tmp_path, f"{path}: needs an object, not []")
-
-
-def test_a_value_of_an_unknown_class_tag_is_refused_by_the_tag(
-    benchmark: Benchmark, task: Task, tmp_path: Path
-) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
-    _rewritten(
-        path,
-        lambda document: document["evaluation_key"]["gold"].update(
-            {"class": "shoe_size"}
-        ),
-    )
-
-    _refused(
-        benchmark,
-        tmp_path,
-        f"{path}: evaluation_key.gold",
-        "no value class of tag 'shoe_size'",
-    )
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        # Not a decimal at all.
-        "twelve",
-        # A decimal, but an amount is never negative.
-        "-1.00",
-        # A decimal, but not to two places.
-        "1.005",
-        # A valid amount, spelled other than it is written.
-        " 1.00",
-        "100E-2",
-    ],
-)
-def test_a_payload_its_class_finds_invalid_is_refused(
-    benchmark: Benchmark, task: Task, tmp_path: Path, payload: str
-) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
-    _rewritten(
-        path,
-        lambda document: document["evaluation_key"]["gold"].update(
-            payload=payload
-        ),
-    )
-
-    _refused(
-        benchmark,
-        tmp_path,
-        f"{path}: evaluation_key.gold",
-        f"no valid monetary_amount: {payload!r}",
-    )
-
-
-def test_a_record_its_class_finds_invalid_is_refused(
-    benchmark: Benchmark, dated: dict[CueForm, Task], tmp_path: Path
-) -> None:
-    # An event form of cue names an event.
-    path = _written(dated, CueForm.EVENT_OWN, tmp_path)
-    _rewritten(
-        path, lambda document: document["target_spec"]["cue"].update(event=None)
-    )
-
-    with pytest.raises(
-        SavedTaskError, match=r"task\.json: target_spec\.cue is no DatedCue"
-    ):
-        _read(benchmark, CueForm.EVENT_OWN, tmp_path)
 
 
 def _no_candidate(
@@ -1030,21 +694,22 @@ def test_an_unfilled_task_reads_back_unfilled(
     assert [field.name for field in fields(saved)] == ["metadata"]
 
 
+@pytest.mark.parametrize("seed", [None, "3"])
 def test_a_filled_task_ended_on_no_seed_is_refused(
-    benchmark: Benchmark, task: Task, tmp_path: Path
+    benchmark: Benchmark, task: Task, tmp_path: Path, seed: str | None
 ) -> None:
     path = write_task(tmp_path, BATCH_SEED, 1, task, ())
     _rewritten(
         path,
         lambda document: document["metadata"].update(
-            ended_on_scenario_seed=None
+            ended_on_scenario_seed=seed
         ),
     )
 
     _refused(
         benchmark,
         tmp_path,
-        f"{path}: metadata.ended_on_scenario_seed needs an int",
+        f"{path}: metadata.ended_on_scenario_seed needs an int: {seed!r}",
     )
 
 
@@ -1430,80 +1095,6 @@ class _Colour(StrEnum):
     RED = auto()
 
 
-@dataclass(frozen=True)
-class _Inner:
-    """A dataclass no saved shape uses, nested in another."""
-
-    count: int
-    note: str | None
-
-
-@dataclass(frozen=True)
-class _Unknown:
-    """A dataclass the encoder was never told about."""
-
-    colour: _Colour
-    amount: ValueClass
-    inner: _Inner
-    by_place: Mapping[tuple[str, int, _Colour], int]
-    inners: tuple[_Inner, ...]
-    by_id: Mapping[NodeId, int] | None
-
-
-def test_the_encoder_writes_a_dataclass_it_was_never_told_about() -> None:
-    unknown = _Unknown(
-        colour=_Colour.RED,
-        amount=MonetaryAmount(Decimal("12.50")),
-        inner=_Inner(3, None),
-        by_place={("a", 1, _Colour.RED): 2, ("b", 0, _Colour.RED): 5},
-        inners=(_Inner(1, "x"), _Inner(2, None)),
-        by_id={NodeId("n1"): 4},
-    )
-
-    assert json_form(unknown) == {
-        "colour": "red",
-        "amount": {"class": "monetary_amount", "payload": "12.50"},
-        "inner": {"count": 3, "note": None},
-        "by_place": [[["a", 1, "red"], 2], [["b", 0, "red"], 5]],
-        "inners": [{"count": 1, "note": "x"}, {"count": 2, "note": None}],
-        "by_id": {"n1": 4},
-    }
-
-
-@dataclass(frozen=True)
-class _Holding:
-    """A dataclass holding something the forms can't write."""
-
-    held: object
-
-
-class _Opaque:
-    """A class the forms have no written form for."""
-
-    def __str__(self) -> str:
-        """A string the encoder must never fall back on."""
-
-        return "opaque"
-
-
-@pytest.mark.parametrize(
-    "held",
-    [
-        _Opaque(),
-        1.5,
-        frozenset({1}),
-        frozenset({Contested(LastFour("1234"), LastFour("5678"))}),
-        [1],
-    ],
-    ids=["class", "float", "set", "set of conflicts", "list"],
-)
-def test_an_object_the_forms_cant_write_is_refused_by_its_type(
-    held: object,
-) -> None:
-    with pytest.raises(TypeError, match=rf"for {type(held).__name__}\b"):
-        json_form(_Holding(held))
-
-
 def test_a_writer_failing_after_the_report_leaves_no_task_file(
     task: Task, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1706,42 +1297,12 @@ _SHARING_A_VALUE = (
 )
 
 
-def test_two_enumerations_sharing_a_value_read_back_apart(
-    benchmark: Benchmark, tmp_path: Path
-) -> None:
-    write_batch(
-        benchmark,
-        [SIMPLEST],
-        1,
-        BATCH_SEED,
-        tmp_path,
-        construction=_retrying(*_SHARING_A_VALUE),
-    )
-
-    written = [
-        json.loads(line)["reason"]
-        for line in (tmp_path / "reports" / "regeneration_log.jsonl")
-        .read_text(encoding="utf-8")
-        .splitlines()
-    ]
-    read = read_regeneration_log(tmp_path).records
-
-    assert written == [
-        {"enumeration": "PlacementRefusal", "value": "anchor_too_close"},
-        {"enumeration": "DecoyFailure", "value": "anchor_too_close"},
-    ]
-    assert [type(record.reason) for record in read] == [
-        PlacementRefusal,
-        DecoyFailure,
-    ]
-
-
 @pytest.mark.parametrize(
     ("reason", "problem"),
     [
         (
             {"enumeration": "Colour", "value": "anchor_too_close"},
-            "line 2.reason.enumeration names no reasons: 'Colour'",
+            "line 2.reason.enumeration names no known enumeration: 'Colour'",
         ),
         (
             {"enumeration": "DecoyFailure", "value": "predicate"},
