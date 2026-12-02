@@ -4,7 +4,8 @@
   Served by the viewer's own server (python -m tools.graph_viewer), which
   answers /export with the scenario's viewer export, /challenge with a
   task's, /grid with the config's levels of every axis and the batch to list
-  at start, and /tasks with a batch directory's saved tasks.
+  at start, /tasks with a batch directory's saved tasks, and /saved with one
+  saved task's rebuild and whether it matches what was saved.
 -->
 <html lang="en">
 <head>
@@ -157,6 +158,14 @@
     max-width: calc(100% - 24px); white-space: nowrap; overflow: hidden;
     text-overflow: ellipsis; }
   #status:empty { display: none; }
+  /* The saved task on screen, named just above the status bar; the key
+     stops short of it too. */
+  #stage:has(#banner:not([hidden])) #key { max-height: calc(100% - 110px); }
+  #banner { position: absolute; left: 12px; bottom: 64px; z-index: 10;
+    background: var(--raised); border: 1px solid var(--rule);
+    border-radius: 6px; padding: 3px 9px; font-size: 11.5px;
+    color: var(--ink); font-weight: 600; max-width: calc(100% - 24px);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #status .phase { color: var(--ink); font-weight: 600; }
   #status.error { color: var(--error); font-weight: 600;
     border-color: #e8c4c1; background: #fdf3f2; }
@@ -363,6 +372,7 @@
     <button type="button" id="relayout" title="run the layout again">Re-layout</button>
   </div>
   <div id="key"></div>
+  <div id="banner" role="status" hidden></div>
   <div id="status" role="status"></div>
 </div>
 <aside>
@@ -1150,15 +1160,17 @@ function reportDrawn(ms, faults) {
   enter("drawn");
 }
 
-// The routes the page asks: a scenario alone, or a task of a cell.
+// The routes the page asks: a scenario alone, a task of a cell, or a saved
+// task rebuilt.
 const EXPORT = "/export";
 const CHALLENGE = "/challenge";
+const SAVED = "/saved";
 // The status the server answers a task no backbone draw took with.
 const UNFILLED = 422;
 // What the page asks and keeps in its address, and the axes of a cell, each
 // a menu below.
 const { AXES, readSeed, readDraws, scenarioQuery, taskQuery, challengeOn,
-  addressOf } = PageAddress;
+  addressOf, savedQuery } = PageAddress;
 
 const seedField = document.getElementById("seed");
 const levelMenu = document.getElementById("level");
@@ -1169,6 +1181,7 @@ const backboneText = document.getElementById("backbone-text");
 const challengeText = document.getElementById("challenge-text");
 const packText = document.getElementById("pack");
 const statusBar = document.getElementById("status");
+const banner = document.getElementById("banner");
 const batchText = document.getElementById("batch-text");
 const batchField = document.getElementById("batch-path");
 const batchNote = document.getElementById("batch-note");
@@ -1194,8 +1207,9 @@ const axisMenus = Object.fromEntries(AXES.map((axis) => {
 // write the status bar: after each await, a request whose number is no
 // longer this one returns, so an older answer arriving late is dropped.
 let latest = 0;
-// The export on screen: its meta, and a task's seed, cell and backbone draws
-// (each null for a scenario), which the controls return to after a refusal.
+// The export on screen: its meta, a task's seed, cell and backbone draws
+// (each null for a scenario), which the controls return to after a refusal,
+// and the saved task it is the rebuild of, by name and comparison, or null.
 let shown = null;
 // Where the page's request stands: "none" before the first, "generating"
 // while the server makes it, "laying out" while it is drawn, "drawn" once
@@ -1224,19 +1238,24 @@ function enter(next, text) {
   }
 }
 
-// Ask the server for a scenario or a task and draw it in place. While it is
-// out the page says so; a refusal shows the server's message and keeps the
-// picture. An unfilled task is a refusal too, unless onUnfilled is given:
-// then onUnfilled takes the server's message instead. With notice given,
-// the bar gives it as a refusal in place of the cost once the answer is
-// drawn.
-async function request(route, query,
-  { onUnfilled = null, notice = null } = {}) {
-  const ticket = ++latest;
-  enter("generating", route === CHALLENGE ?
-    "building challenge…" : "generating backbone…");
+// The step a request out says it is at, by its route.
+const STEPS = { [EXPORT]: "generating backbone…",
+  [CHALLENGE]: "building challenge…", [SAVED]: "rebuilding saved task…" };
 
-  let D, server;
+// Ask the server for a scenario, a task or a saved task and draw it in
+// place. While it is out the page says so; a refusal shows the server's
+// message and keeps the picture. An unfilled task is a refusal too, unless
+// onUnfilled is given: then onUnfilled takes the server's message instead.
+// With notice given, the bar gives it as a refusal in place of the cost
+// once the answer is drawn. A saved task is drawn from its rebuild, which
+// its answer holds beside its metadata and comparison, and named by
+// savedName; any other answer clears the banner.
+async function request(route, query,
+  { onUnfilled = null, notice = null, savedName = null } = {}) {
+  const ticket = ++latest;
+  enter("generating", STEPS[route]);
+
+  let D, server, saved = null;
   try {
     const r = await fetch(route + "?" + query);
     if (!r.ok) {
@@ -1249,6 +1268,11 @@ async function request(route, query,
     }
     server = StatusLine.serverTiming(r.headers.get("Server-Timing"));
     D = GraphPicture.parseExport(await r.text());
+    if (route === SAVED) {
+      saved = { name: savedName, comparison: D.comparison,
+        taskSeed: String(D.metadata.task_seed) };
+      D = D.export;
+    }
     const fault = GraphPicture.schemaFault(D);
     if (fault) throw new Error(fault);
   } catch (err) {
@@ -1267,10 +1291,14 @@ async function request(route, query,
   const faults = build(D);
   const ms = performance.now() - t0;
   const { meta } = D;
-  const task = route === CHALLENGE ? { cell: D.challenge.cell,
-    taskSeed: readSeed(query.get("task_seed")),
-    draws: readDraws(query.get("draws")) } :
-    { taskSeed: null, cell: null, draws: null };
+  // A saved task is rebuilt in one draw on the backbone it ended on.
+  const task = route === SAVED ? { cell: D.challenge.cell,
+    taskSeed: saved.taskSeed, draws: 1,
+    saved: { name: saved.name, comparison: saved.comparison } } :
+    route === CHALLENGE ? { cell: D.challenge.cell,
+      taskSeed: readSeed(query.get("task_seed")),
+      draws: readDraws(query.get("draws")), saved: null } :
+    { taskSeed: null, cell: null, draws: null, saved: null };
   showExport({ meta, ...task });
   // A task may end on a backbone redrawn from the one asked: the chip says
   // the one it ended on, and the bar the one asked.
@@ -1286,10 +1314,14 @@ async function request(route, query,
   }
 }
 
-// Say the drawn export on the chips and in the forms, offer Clear while a
-// challenge is on screen, and put what asks for it again in the address.
+// Say the drawn export on the chips and in the forms, name a saved task in
+// the banner, offer Clear while a challenge is on screen, and put what asks
+// for it again in the address.
 function showExport(drawn) {
   shown = drawn;
+  const named = StatusLine.savedBanner(drawn.saved);
+  banner.hidden = named.hidden;
+  banner.textContent = named.text;
   chipText(backboneText, TopChips.backboneText(drawn.meta));
   chipText(challengeText,
     TopChips.challengeText(drawn.taskSeed, drawn.cell, drawn.draws));
@@ -1457,9 +1489,17 @@ document.getElementById("new-task").addEventListener("click", () => {
   requestTask();
 });
 
+// Open the listed batch's saved task: its rebuild drawn, the controls set
+// to its values, and the banner naming it.
+function openSaved(cell, index) {
+  popovers.close();
+  request(SAVED, savedQuery(listedPath, cell, index),
+    { savedName: TopChips.taskName(cell, index) });
+}
+
 // List the batch at the path, in the popover, which stays open: the
 // server's note under the field, then the tasks by cell, an unfilled one
-// marked. Picking a task does nothing yet.
+// marked. Picking a task opens it.
 async function listBatch(path) {
   listedPath = path;
   const ticket = ++latestListing;
@@ -1476,12 +1516,13 @@ async function listBatch(path) {
     cell.textContent = name;
     const indices = document.createElement("span");
     indices.className = "indices";
-    indices.append(...tasks.map(({ index, filled, title }) => {
+    indices.append(...tasks.map(({ cell: levels, index, filled, title }) => {
       const pick = document.createElement("button");
       pick.type = "button";
       pick.textContent = index;
       pick.title = title;
       pick.classList.toggle("unfilled", !filled);
+      pick.addEventListener("click", () => openSaved(levels, index));
       return pick;
     }));
     return [cell, indices];

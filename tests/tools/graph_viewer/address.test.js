@@ -94,3 +94,11 @@ test("draws are read as the server reads them, 1 when none are asked", () => {
   assert.equal(PageAddress.readDraws("05"), 5);
   assert.equal(PageAddress.readDraws(null), 1);
 });
+
+test("a saved task's query names its batch, its cell's levels and its index",
+  () => {
+    const cell = { num_sessions: 8, ...CELL };
+
+    assert.equal(String(PageAddress.savedQuery("/runs/b 1", cell, 4)),
+      "dir=%2Fruns%2Fb+1&num_sessions=8&" + CELL_QUERY + "&index=4");
+  });

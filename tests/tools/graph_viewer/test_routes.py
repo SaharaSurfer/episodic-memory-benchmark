@@ -21,6 +21,7 @@ from mbench.config import BenchmarkConfig, Cell, Grid
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.packs.spec import LoadedPack
+from mbench.saved_task import SavedTask, read_task, write_batch, write_task
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import TaskParameters, task_on
@@ -32,7 +33,7 @@ from mbench.task_builder import (
     build_task,
     generate_backbone,
 )
-from tests.batches import write_mixed_batch
+from tests.batches import SIMPLEST, write_mixed_batch
 from tools.graph_viewer import challenge, routes, scenario, timing
 from tools.graph_viewer.challenge import challenge_export
 from tools.graph_viewer.export import SCHEMA, ScenarioFacts
@@ -235,7 +236,7 @@ def test_a_scenario_asked_for_again_is_not_generated_again_but_keeps_its_time(
 
 
 def test_a_full_cache_drops_the_export_asked_for_longest_ago() -> None:
-    cache = ExportCache[ScenarioKey](capacity=2)
+    cache = ExportCache[ScenarioKey, Kept](capacity=2)
     one, two, three = (ScenarioKey(seed, 8) for seed in (1, 2, 3))
     kept = {key: Kept(str(key).encode(), {}) for key in (one, two, three)}
     cache.put(one, kept[one])
@@ -322,18 +323,27 @@ HARD = ChallengeSpec(
 )
 
 
-def _challenge_target(task_seed: int, cell: Cell, /, **given: str) -> str:
-    """The challenge route's target for the cell's task of that seed."""
+def _cell_query(cell: Cell) -> dict[str, object]:
+    """The cell's levels as a route's query names them."""
 
     spec = cell.spec
-    query: dict[str, object] = {
-        "task_seed": task_seed,
+
+    return {
         "num_sessions": cell.num_sessions,
         "versions": spec.versions,
         "mode": spec.mode.value,
         "lures": spec.lures,
         "status": spec.status.value,
         "hops": spec.hops,
+    }
+
+
+def _challenge_target(task_seed: int, cell: Cell, /, **given: str) -> str:
+    """The challenge route's target for the cell's task of that seed."""
+
+    query: dict[str, object] = {
+        "task_seed": task_seed,
+        **_cell_query(cell),
         # In place of a level or the seed, text the route may refuse.
         **given,
     }
@@ -900,3 +910,154 @@ def test_the_grid_route_gives_the_batch_directory_the_viewer_started_with(
     started = Viewer(viewer.benchmark, batch=listed)
 
     assert json.loads(started.respond("/grid").body)["batch"] == str(listed)
+
+
+def _saved_target(directory: Path, cell: Cell, index: int) -> str:
+    """The saved-task route's target for the batch's task of the cell."""
+
+    query = {"dir": str(directory), **_cell_query(cell), "index": index}
+
+    return "/saved?" + urlencode(query)
+
+
+def _saved(
+    viewer: Viewer, directory: Path, cell: Cell, index: int
+) -> SavedTask:
+    """The batch's saved task of the cell, as the reader gives it, filled."""
+
+    saved = read_task(viewer.benchmark, directory, cell, index)
+    assert isinstance(saved, SavedTask), saved
+
+    return saved
+
+
+def _ended_on(saved: SavedTask) -> int:
+    """The scenario seed a filled saved task ended on."""
+
+    seed = saved.metadata.ended_on_scenario_seed
+    assert seed is not None, saved
+
+    return seed
+
+
+MATCHES = {"matches": True, "target_spec": [], "evaluation_key": []}
+
+
+def test_the_saved_task_route_gives_the_export_and_that_it_matches(
+    viewer: Viewer, listed: Path
+) -> None:
+    response = viewer.respond(_saved_target(listed, SIMPLEST, 1))
+
+    assert response.status == HTTPStatus.OK
+    assert response.content_type == "application/json"
+    answer = json.loads(response.body)
+    assert answer.keys() == {"metadata", "export", "comparison"}
+    assert answer["comparison"] == MATCHES
+    saved = _saved(viewer, listed, SIMPLEST, 1)
+    assert answer["metadata"] == {
+        "cell": _levels(1),
+        "index": 1,
+        "batch_seed": LISTED_SEED,
+        "task_seed": saved.metadata.task_seed,
+        "first_scenario_seed": saved.metadata.first_scenario_seed,
+        "ended_on_scenario_seed": _ended_on(saved),
+        "backbone_draws": saved.metadata.backbone_draws,
+    }
+
+
+def test_a_saved_tasks_export_is_the_challenge_routes_for_its_seeds(
+    viewer: Viewer, listed: Path
+) -> None:
+    saved = _saved(viewer, listed, SIMPLEST, 0)
+    target = _challenge_target(
+        saved.metadata.task_seed,
+        SIMPLEST,
+        seed=str(_ended_on(saved)),
+        draws="1",
+    )
+    # Each its own viewer, so neither answer is one kept by the other.
+    challenge_answer = Viewer(viewer.benchmark).respond(target)
+
+    response = Viewer(viewer.benchmark).respond(
+        _saved_target(listed, SIMPLEST, 0)
+    )
+
+    assert challenge_answer.status == HTTPStatus.OK
+    assert json.loads(response.body)["export"] == json.loads(
+        challenge_answer.body
+    )
+
+
+def test_a_task_that_redrew_its_backbone_is_rebuilt_in_one_draw_on_its_last(
+    viewer: Viewer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    benchmark = viewer.benchmark
+    write_batch(
+        benchmark,
+        [SIMPLEST],
+        1,
+        LISTED_SEED,
+        tmp_path,
+        construction=_refusing_the_first_backbone(),
+    )
+    saved = _saved(viewer, tmp_path, SIMPLEST, 0)
+    ended_on = _ended_on(saved)
+    assert saved.metadata.backbone_draws == 2
+    assert ended_on != saved.metadata.first_scenario_seed
+    built = _patch_build(monkeypatch)
+
+    response = Viewer(benchmark).respond(_saved_target(tmp_path, SIMPLEST, 0))
+
+    assert built == [(task_on(SIMPLEST, ended_on, saved.metadata.task_seed), 1)]
+    answer = json.loads(response.body)
+    assert answer["comparison"] == MATCHES
+    assert answer["export"]["meta"]["seed"] == ended_on
+
+
+def test_the_comparison_follows_the_saved_file_though_the_rebuild_is_kept(
+    viewer: Viewer,
+    listed: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    benchmark = viewer.benchmark
+    copy = tmp_path / "batch"
+    shutil.copytree(listed, copy)
+    built = _patch_build(monkeypatch)
+    fresh = Viewer(benchmark)
+    target = _saved_target(copy, SIMPLEST, 0)
+    first = fresh.respond(target)
+    saved = _saved(viewer, copy, SIMPLEST, 0)
+    task = build_task(benchmark, saved.metadata.parameters, RegenerationLog())
+    assert isinstance(task, Task), task
+    challenge_built = task.challenge
+    key = replace(challenge_built.evaluation_key, oracle_sessions=())
+    altered = replace(
+        task, challenge=replace(challenge_built, evaluation_key=key)
+    )
+    write_task(copy, LISTED_SEED, 0, altered, ())
+
+    again = fresh.respond(target)
+
+    assert json.loads(first.body)["comparison"] == MATCHES
+    assert json.loads(again.body)["comparison"] == {
+        "matches": False,
+        "target_spec": [],
+        "evaluation_key": ["oracle_sessions"],
+    }
+    # The rebuild was kept; only the file was read again.
+    assert len(built) == 1
+    assert dict(again.headers)["Server-Timing"].endswith('desc="cached"')
+
+
+def test_a_saved_task_named_without_every_level_of_its_cell_is_refused(
+    viewer: Viewer, listed: Path
+) -> None:
+    query = {"dir": str(listed), **_cell_query(SIMPLEST), "index": 0}
+    del query["versions"], query["hops"]
+
+    response = viewer.respond("/saved?" + urlencode(query))
+
+    assert _refused_with(response) == (
+        "a saved task needs every level of its cell: versions, hops left out"
+    )

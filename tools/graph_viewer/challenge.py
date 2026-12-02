@@ -1,16 +1,19 @@
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from enum import Enum
 
 from mbench.challenge.construction import (
     Absence,
     Anchor,
     Challenge,
+    EvaluationKey,
     FilterReason,
     Hop,
     PlacementRefusal,
     Selector,
     Slot,
+    TargetSpec,
 )
 from mbench.challenge.cue import EVENT_FORMS, CueForm, DatedCue
 from mbench.challenge.spec import ChallengeSpec, Status
@@ -39,12 +42,21 @@ from tools.graph_viewer.timing import Step, Stopwatch
 ROLE_ORDER = tuple(Role)
 
 
+@dataclass(frozen=True)
+class TaskExport:
+    """A built task's viewer export, and what a saved task is compared on."""
+
+    export: Export
+    target_spec: TargetSpec
+    evaluation_key: EvaluationKey
+
+
 def task_export(
     benchmark: Benchmark,
     parameters: TaskParameters,
     stopwatch: Stopwatch,
     draws: int,
-) -> Export | UnfilledTask:
+) -> TaskExport | UnfilledTask:
     """The task's export after up to that many draws, or the task unfilled."""
 
     # The viewer reaches challenge construction only through the task
@@ -71,8 +83,12 @@ def task_export(
         levels=config.grid.num_sessions,
     )
 
-    return challenge_export(
-        task.challenge, parameters.spec, benchmark.pack, facts
+    built = task.challenge
+
+    return TaskExport(
+        challenge_export(built, parameters.spec, benchmark.pack, facts),
+        built.target_spec,
+        built.evaluation_key,
     )
 
 

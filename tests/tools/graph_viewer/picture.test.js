@@ -264,6 +264,17 @@ test("a seed too large for a number is read as its digits, exactly", () => {
   assert.equal(read.meta.num_sessions, 8);
 });
 
+test("a saved task's seeds too large for a number are read as digits", () => {
+  const read = GraphPicture.parseExport('{"metadata": {"index": 3, ' +
+    '"task_seed": 9007199254740993, "ended_on_scenario_seed": ' +
+    '16916323779412271114, "batch_seed": 7}}');
+
+  assert.equal(read.metadata.task_seed, "9007199254740993");
+  assert.equal(read.metadata.ended_on_scenario_seed, "16916323779412271114");
+  assert.equal(read.metadata.batch_seed, 7);
+  assert.equal(read.metadata.index, 3);
+});
+
 test("a seed a number holds is read as the number", () => {
   assert.equal(GraphPicture.parseExport('{"meta": {"seed": 7}}').meta.seed,
     7);

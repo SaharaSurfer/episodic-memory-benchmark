@@ -1,9 +1,10 @@
 "use strict";
 
 // What the page asks the server for and keeps in its address: a backbone's
-// seed and sessions, and a task's seed, levels and backbone draws. It looks
-// up nothing on the page: the page reads its forms and hands their values
-// over, and puts the query into the request and the address.
+// seed and sessions, and a task's seed, levels and backbone draws; and what
+// it asks for a saved task. It looks up nothing on the page: the page reads
+// its forms and hands their values over, and puts the query into the
+// request and the address.
 const PageAddress = (() => {
   // The axes of a cell beside its sessions, in grid order.
   const AXES = ["versions", "mode", "lures", "status", "hops"];
@@ -56,6 +57,15 @@ const PageAddress = (() => {
       challengeOn(seed, level, drawn);
   }
 
+  // A saved task's query: its batch directory, its cell's sessions and
+  // levels, and its index.
+  function savedQuery(dir, cell, index) {
+    const q = new URLSearchParams({ dir, num_sessions: cell.num_sessions });
+    for (const axis of AXES) q.set(axis, cell[axis]);
+    q.set("index", index);
+    return q;
+  }
+
   return { AXES, readSeed, readDraws, scenarioQuery, taskQuery, challengeOn,
-    addressOf };
+    addressOf, savedQuery };
 })();

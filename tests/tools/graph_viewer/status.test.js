@@ -66,3 +66,19 @@ test("a redraw names the seed asked and the one the task ended on", () => {
   assert.equal(StatusLine.redrawNote("1", "10090048240918203643"),
     "backbone redrawn: seed 1 → 10090048240918203643");
 });
+
+// A saved task's comparison as the server answers it, when it matches.
+const MATCHES = { matches: true, target_spec: [], evaluation_key: [] };
+
+test("a saved task that matches its rebuild is named in the banner", () => {
+  assert.deepEqual(
+    plain(StatusLine.savedBanner({ name: "8-1-latest-0-answerable-0/3",
+      comparison: MATCHES })),
+    { hidden: false,
+      text: "saved task 8-1-latest-0-answerable-0/3: matches" });
+});
+
+test("any control's answer opens no saved task, so the banner clears", () => {
+  assert.deepEqual(plain(StatusLine.savedBanner(null)),
+    { hidden: true, text: "" });
+});

@@ -2,7 +2,8 @@
 
 // What the status bar says an answer cost: the server's times, read from
 // its Server-Timing header, then the drawing's time and untangle's figures.
-// It touches neither the page nor a live graph; the page shows the line.
+// And the banner that names a saved task on screen. It touches neither the
+// page nor a live graph; the page shows the line and the banner.
 const StatusLine = (() => {
   // The server's steps, in the order they run.
   const STEPS = ["backbone", "challenge"];
@@ -46,5 +47,14 @@ const StatusLine = (() => {
   const redrawNote = (asked, endedOn) =>
     `backbone redrawn: seed ${asked} → ${endedOn}`;
 
-  return { serverTiming, timingLine, redrawNote };
+  // The banner beside the line: with a saved task on screen, its name and
+  // whether its rebuild matches what was saved; hidden with none, as after
+  // any control's answer, which is a new generation.
+  function savedBanner(saved) {
+    if (saved === null) return { hidden: true, text: "" };
+    const said = saved.comparison.matches ? "matches" : "differs";
+    return { hidden: false, text: `saved task ${saved.name}: ${said}` };
+  }
+
+  return { serverTiming, timingLine, redrawNote, savedBanner };
 })();

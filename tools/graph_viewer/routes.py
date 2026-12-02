@@ -2,20 +2,29 @@ import json
 import re
 from collections import OrderedDict
 from collections.abc import Hashable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from http import HTTPStatus
 from pathlib import Path
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
+from mbench.challenge.construction import EvaluationKey, TargetSpec
 from mbench.challenge.spec import ChallengeSpec
-from mbench.config import Cell
-from mbench.saved_task import SavedTaskError, cell_form, list_batch
+from mbench.config import CELL_AXES, Cell
+from mbench.saved_task import (
+    Json,
+    SavedTask,
+    SavedTaskError,
+    cell_form,
+    json_form,
+    list_batch,
+    read_task,
+)
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import Benchmark
 from mbench.task import TaskParameters, task_on
 from mbench.task_builder import UnfilledTask
-from tools.graph_viewer.challenge import task_export, unfilled_text
+from tools.graph_viewer.challenge import TaskExport, task_export, unfilled_text
 from tools.graph_viewer.scenario import scenario_export
 from tools.graph_viewer.timing import Step, Stopwatch, server_timing
 
@@ -35,9 +44,9 @@ VENDORED = (
 )
 
 # Every file the server hands out, by the path it answers. Only these: a
-# request names no file on disk itself, but the list route's may name a batch
-# directory, which only the saved-task reader opens; its answer holds only
-# what the reader parsed.
+# request names no file on disk itself, but the list and saved-task routes'
+# may name a batch directory, which only the saved-task reader opens; their
+# answers hold only what the reader parsed.
 FILES = {
     "/": (HERE / "index.html", HTML),
     "/picture.js": (HERE / "picture.js", SCRIPT),
@@ -52,6 +61,7 @@ EXPORT = "/export"
 CHALLENGE = "/challenge"
 GRID = "/grid"
 TASKS = "/tasks"
+SAVED = "/saved"
 DEFAULT_SEED = 0
 # The backbone draws a task gets when the query names none: the backbone on
 # screen alone.
@@ -93,18 +103,26 @@ class Kept:
         return Response(HTTPStatus.OK, JSON, self.body, (timing,))
 
 
-class ExportCache[K: Hashable]:
+@dataclass(frozen=True)
+class KeptTask(Kept):
+    """A task's export body and times, with what a saved task is compared on."""
+
+    target_spec: TargetSpec
+    evaluation_key: EvaluationKey
+
+
+class ExportCache[K: Hashable, V: Kept]:
     """The latest export bodies asked for, by what they are the export of."""
 
     def __init__(self, capacity: int) -> None:
         """Start with none kept, to hold at most `capacity`."""
 
         self._capacity = capacity
-        self._kept: OrderedDict[K, Kept] = OrderedDict()
+        self._kept: OrderedDict[K, V] = OrderedDict()
         # The server answers each request on a thread of its own.
         self._lock = Lock()
 
-    def get(self, key: K) -> Kept | None:
+    def get(self, key: K) -> V | None:
         """The key's body and times if kept, now the last to be dropped."""
 
         with self._lock:
@@ -114,7 +132,7 @@ class ExportCache[K: Hashable]:
 
             return kept
 
-    def put(self, key: K, kept: Kept) -> None:
+    def put(self, key: K, kept: V) -> None:
         """Keep the key's body and times, dropping the longest unasked."""
 
         with self._lock:
@@ -133,13 +151,13 @@ class Viewer:
     batch: Path | None = None
     # A scenario is its key's alone under one benchmark, and a task its
     # parameters' and backbone draws', so a kept export never goes stale.
-    _exports: ExportCache[ScenarioKey] = field(
+    _exports: ExportCache[ScenarioKey, Kept] = field(
         default_factory=lambda: ExportCache(EXPORTS_KEPT),
         init=False,
         repr=False,
         compare=False,
     )
-    _tasks: ExportCache[tuple[TaskParameters, int]] = field(
+    _tasks: ExportCache[tuple[TaskParameters, int], KeptTask] = field(
         default_factory=lambda: ExportCache(EXPORTS_KEPT),
         init=False,
         repr=False,
@@ -160,6 +178,8 @@ class Viewer:
                 return self._challenge(query)
             if path == TASKS:
                 return self._listing(query)
+            if path == SAVED:
+                return self._saved(query)
         except Refused as refused:
             return _text(HTTPStatus.BAD_REQUEST, str(refused))
         if path == GRID:
@@ -197,14 +217,86 @@ class Viewer:
         """The export of the query's task, built on the backbone it names."""
 
         config = self.benchmark.config
-        grid = config.grid
 
         # The backbone on screen, read as the export reads it.
         seed = _seed(query, "seed")
         task_seed = _seed(query, "task_seed")
         draws = _draws(query, config.challenge.backbone_draws)
-        # An axis left out takes its first level, and num_sessions, as the
-        # export does, its smallest.
+        parameters = task_on(self._cell(query), seed, task_seed)
+
+        built = self._task(parameters, draws)
+        if isinstance(built, UnfilledTask):
+            return _text(HTTPStatus.UNPROCESSABLE_ENTITY, unfilled_text(built))
+        kept, cached = built
+
+        return kept.response(cached)
+
+    def _saved(self, query: dict[str, list[str]]) -> Response:
+        """The query's saved task rebuilt, and whether it matches the file."""
+
+        directory = _directory(query)
+        # The cell names the file, so no axis is taken as its first level.
+        left_out = [axis for axis in CELL_AXES if axis not in query]
+        if left_out:
+            raise Refused(
+                "a saved task needs every level of its cell:"
+                f" {', '.join(left_out)} left out"
+            )
+        cell = self._cell(query)
+        index = _index(query)
+
+        # Read on every request, kept rebuild or not: the file may change
+        # under the server.
+        try:
+            saved = read_task(self.benchmark, directory, cell, index)
+        except SavedTaskError as error:
+            raise Refused(str(error)) from error
+        # Neither an unfilled saved task nor a rebuild left unfilled has a
+        # picture to draw, so each is refused, saying which it is.
+        if not isinstance(saved, SavedTask):
+            raise Refused(f"saved task {_cell_name(cell)}/{index}: unfilled")
+        metadata = saved.metadata
+        assert metadata.ended_on_scenario_seed is not None, metadata
+
+        # One draw on the backbone the task ended on rebuilds it without
+        # its redraws.
+        parameters = task_on(
+            cell, metadata.ended_on_scenario_seed, metadata.task_seed
+        )
+        built = self._task(parameters, 1)
+        if isinstance(built, UnfilledTask):
+            raise Refused(
+                f"saved task {_cell_name(cell)}/{index} no longer builds:"
+                f" {unfilled_text(built)}"
+            )
+        kept, cached = built
+
+        written = json_form(metadata)
+        assert isinstance(written, dict), written
+        # The comparison sits beside the export, which stays the one the
+        # challenge route gives for the same task.
+        answer = Kept(
+            b"".join(
+                (
+                    b'{"metadata": ',
+                    json.dumps({**written, "cell": cell_form(cell)}).encode(),
+                    b', "export": ',
+                    kept.body,
+                    b', "comparison": ',
+                    json.dumps(_comparison(saved, kept)).encode(),
+                    b"}",
+                )
+            ),
+            kept.spent,
+        )
+
+        return answer.response(cached)
+
+    def _cell(self, query: dict[str, list[str]]) -> Cell:
+        """The query's cell; an axis left out takes its first level."""
+
+        grid = self.benchmark.config.grid
+        # num_sessions, as the export reads it, takes its smallest.
         spec = ChallengeSpec(
             versions=_level(query, "versions", grid.versions, grid.versions[0]),
             mode=_level(query, "mode", grid.mode, grid.mode[0]),
@@ -215,34 +307,36 @@ class Viewer:
         num_sessions = _level(
             query, "num_sessions", grid.num_sessions, min(grid.num_sessions)
         )
-        parameters = task_on(Cell(num_sessions, spec), seed, task_seed)
+
+        return Cell(num_sessions, spec)
+
+    def _task(
+        self, parameters: TaskParameters, draws: int
+    ) -> tuple[KeptTask, bool] | UnfilledTask:
+        """The task built in up to that many draws, and whether it was kept."""
 
         kept = self._tasks.get((parameters, draws))
         if kept is not None:
-            return kept.response(cached=True)
+            return kept, True
 
         stopwatch = Stopwatch()
-        export = task_export(self.benchmark, parameters, stopwatch, draws)
-        if isinstance(export, UnfilledTask):
+        built = task_export(self.benchmark, parameters, stopwatch, draws)
+        if isinstance(built, UnfilledTask):
             # Not kept: the config may not change under the server, but an
             # unfilled task is rare and its message is cheap to redo.
-            return _text(HTTPStatus.UNPROCESSABLE_ENTITY, unfilled_text(export))
-        made = Kept(json.dumps(export).encode(), stopwatch.spent)
+            return built
+        made = _kept_task(built, stopwatch)
         self._tasks.put((parameters, draws), made)
 
-        return made.response(cached=False)
+        return made, False
 
     def _listing(self, query: dict[str, list[str]]) -> Response:
         """The batch the query's directory holds: its seed and its tasks."""
 
-        directory = _first_value(query, "dir", "")
-        if not directory:
-            raise Refused("dir needs a batch directory's path")
-
         # Read on every request: a batch being written changes under the
         # server.
         try:
-            listing = list_batch(self.benchmark, Path(directory))
+            listing = list_batch(self.benchmark, _directory(query))
         except SavedTaskError as error:
             raise Refused(str(error)) from error
 
@@ -278,6 +372,68 @@ class Viewer:
         }
 
         return Response(HTTPStatus.OK, JSON, json.dumps(levels).encode())
+
+
+def _kept_task(built: TaskExport, stopwatch: Stopwatch) -> KeptTask:
+    """The built task as kept: its export's body, times and comparands."""
+
+    return KeptTask(
+        json.dumps(built.export).encode(),
+        stopwatch.spent,
+        built.target_spec,
+        built.evaluation_key,
+    )
+
+
+def _comparison(saved: SavedTask, rebuilt: KeptTask) -> dict[str, Json]:
+    """Whether the rebuild matches the saved task, and each field it doesn't."""
+
+    target_spec = _differing(saved.target_spec, rebuilt.target_spec)
+    evaluation_key = _differing(saved.evaluation_key, rebuilt.evaluation_key)
+
+    return {
+        "matches": not target_spec and not evaluation_key,
+        "target_spec": target_spec,
+        "evaluation_key": evaluation_key,
+    }
+
+
+def _differing[T: TargetSpec | EvaluationKey](
+    saved: T, rebuilt: T
+) -> list[Json]:
+    """The names of the top-level fields the two hold unequal, in order."""
+
+    return [
+        each.name
+        for each in fields(saved)
+        if getattr(saved, each.name) != getattr(rebuilt, each.name)
+    ]
+
+
+def _cell_name(cell: Cell) -> str:
+    """The cell as the page names it: its levels joined, num_sessions first."""
+
+    return "-".join(str(level) for level in cell_form(cell).values())
+
+
+def _directory(query: dict[str, list[str]]) -> Path:
+    """The query's batch directory; refused if it names none."""
+
+    directory = _first_value(query, "dir", "")
+    if not directory:
+        raise Refused("dir needs a batch directory's path")
+
+    return Path(directory)
+
+
+def _index(query: dict[str, list[str]]) -> int:
+    """The query's task index; refused if left out or not a whole number."""
+
+    text = _first_value(query, "index", "")
+    if not WHOLE_NUMBER.fullmatch(text):
+        raise Refused(f"index needs a whole number of 0 or more: {text!r}")
+
+    return int(text)
 
 
 def _seed(query: dict[str, list[str]], name: str) -> int:

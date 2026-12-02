@@ -54,11 +54,16 @@ const GraphPicture = (() => {
     return `the export is ${schema}; this page reads ${SCHEMA}`;
   }
 
-  // The export from the server's text. A seed past what a number holds
-  // exactly, as a redrawn backbone's forked one is, is kept as its digits,
-  // so the page shows and asks for that seed and no neighbour of it.
+  // The seeds an answer may hold: an export's, and a saved task's metadata's.
+  const SEEDS = new Set(["seed", "batch_seed", "task_seed",
+    "first_scenario_seed", "ended_on_scenario_seed"]);
+
+  // The export, or a saved task's answer around one, from the server's
+  // text. A seed past what a number holds exactly, as a forked one is, is
+  // kept as its digits, so the page shows and asks for that seed and no
+  // neighbour of it.
   const parseExport = (text) => JSON.parse(text, (key, value, context) =>
-    key === "seed" && !Number.isSafeInteger(value) && context?.source
+    SEEDS.has(key) && !Number.isSafeInteger(value) && context?.source
       ? context.source : value);
 
   // The element id of each kind of edge. The ids are this script's own: the
