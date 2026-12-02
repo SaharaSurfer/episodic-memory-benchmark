@@ -39,7 +39,6 @@ from mbench.challenge._session_level import (
     SessionLevel,
     Tried,
     init_command,
-    shuffled_points,
     triaged,
 )
 from mbench.challenge._streams import Streams
@@ -530,17 +529,13 @@ def _placed_alone(
 
     # An INIT needs only what it links to live, so any session the base
     # has will do, and any boundary in it.
-    groups = trial.boundaries
-    level = SessionLevel()
+    level = SessionLevel.on(trial, streams)
     kept = level.walk(
-        shuffled_points(groups, sorted(groups), streams.sampler),
-        trial.dry_run,
+        sorted(trial.boundaries),
         lambda point, run: _tried(
             pack, (intent.name, step), bound, slot, streams, point, run
         ),
     )
-    if isinstance(kept, Kept):
-        trial.keep(kept.run)
     level.settle(recorder, kept)
 
     return None if isinstance(kept, Kept) else DecoyFailure.DECOY_UNPLACED

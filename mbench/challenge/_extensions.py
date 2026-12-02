@@ -5,21 +5,11 @@ from typing import Never
 from mbench.challenge._avoid import held_later
 from mbench.challenge._ladder import Kept, Skipped
 from mbench.challenge._merge import Slot, SlotPoint
-from mbench.challenge._mirrored import (
-    Mirrored,
-    allowed_sessions,
-    drawn_steps,
-    written_in,
-)
+from mbench.challenge._mirrored import Mirrored, drawn_steps, written_in
 from mbench.challenge._partial_log import DryRun, PartialMergedLog, Refused
 from mbench.challenge._recorder import Recorder
 from mbench.challenge._refusals import PlacementRefusal
-from mbench.challenge._session_level import (
-    SessionLevel,
-    Tried,
-    shuffled_points,
-    triaged,
-)
+from mbench.challenge._session_level import SessionLevel, Tried, triaged
 from mbench.challenge._streams import Streams
 from mbench.challenge._targets import Candidate
 from mbench.core.folds.registry import true_value
@@ -118,7 +108,7 @@ def place_extension(
         written_in(partial.merged().log, pair.entity),
         agreeing,
     )
-    level = SessionLevel()
+    level = SessionLevel.on(partial, extending.streams)
 
     # Every session offered follows the pair's last write, so the pair holds
     # one value at each, which decides the steps that may move it on.
@@ -129,9 +119,6 @@ def place_extension(
         )
         current = None if entry is None else true_value(entry, pair.relation)
 
-    # The step first, then only the sessions its window allows. A step
-    # allowing none, or refused at each point it allows, is dropped and
-    # drawn again among the rest.
     steps = (
         ()
         if current is None
@@ -149,25 +136,13 @@ def place_extension(
             shaped=True,
         )
     )
-    kept = None
-    for mirrored in steps:
-        sessions = allowed_sessions(
-            pack, mirrored[0], pair.sessions, extending.writes
-        )
-        if not sessions:
-            level.refuse(PlacementRefusal.NO_LEGAL_SESSION)
-            continue
-
-        kept = level.walk(
-            shuffled_points(
-                partial.boundaries, sessions, extending.streams.sampler
-            ),
-            partial.dry_run,
-            _at(extending, mirrored),
-        )
-        if isinstance(kept, Kept):
-            partial.keep(kept.run)
-            break
+    kept = level.walk_steps(
+        steps,
+        pack,
+        pair.sessions,
+        extending.writes,
+        lambda mirrored: _at(extending, mirrored),
+    )
 
     # The step is bound to its pair, so with no point left it fails: its
     # placement settles unplaced.

@@ -6,22 +6,10 @@ from typing import Never
 from mbench.challenge._avoid import held_later
 from mbench.challenge._ladder import Kept, Skipped, Stopped
 from mbench.challenge._merge import Slot, SlotPoint
-from mbench.challenge._mirrored import (
-    Mirrored,
-    allowed_sessions,
-    drawn_steps,
-    mirror,
-    written_in,
-)
+from mbench.challenge._mirrored import Mirrored, drawn_steps, mirror, written_in
 from mbench.challenge._partial_log import DryRun, PartialMergedLog, Refused
 from mbench.challenge._recorder import Recorder
-from mbench.challenge._refusals import PlacementRefusal
-from mbench.challenge._session_level import (
-    SessionLevel,
-    Tried,
-    shuffled_points,
-    triaged,
-)
+from mbench.challenge._session_level import SessionLevel, Tried, triaged
 from mbench.challenge._streams import Streams
 from mbench.challenge._targets import Candidate, HeldPair
 from mbench.core.folds.registry import true_value
@@ -86,7 +74,7 @@ def place_conflict(
         _contestable_step(pack, holder),
         written_in(partial.merged().log, holder.entity),
     )
-    level = SessionLevel()
+    level = SessionLevel.on(partial, contesting.streams)
 
     # A pack with no two sources of equal authority states no conflict. A
     # status's two values are two moves, each mirrored once the values are
@@ -94,12 +82,9 @@ def place_conflict(
     if not contesting.sources:
         contested = None
     elif holder.relation == pack.entity_types[holder.type].status:
-        contested = _walked(contesting, sessions, None, level)
+        contested = level.walk(sessions, _at(contesting, None))
     else:
         contested = _value_placed(contesting, probe, sessions, level)
-
-    if isinstance(contested, Kept):
-        partial.keep(contested.run)
 
     # Bound to its pair, like a top-up, so with no point left it fails:
     # its placement settles unplaced.
@@ -133,49 +118,31 @@ def _value_placed(
     if writer is None:
         return None
 
-    # The step first, then only the sessions its window allows. A step
-    # allowing none, or refused at each point it allows, is dropped and
-    # drawn again among the rest.
-    for mirrored in drawn_steps(
+    return level.walk_steps(
+        drawn_steps(
+            pack,
+            lambda step: contesting.mirrorable(step)
+            and step.action_type == writer.name,
+            probe.instance,
+            contesting.streams.mirror,
+            # A contest is the core's own shape, which no intent writes.
+            shaped=False,
+        ),
         pack,
-        lambda step: contesting.mirrorable(step)
-        and step.action_type == writer.name,
-        probe.instance,
-        contesting.streams.mirror,
-        # A contest is the core's own shape, which no intent writes.
-        shaped=False,
-    ):
-        allowed = allowed_sessions(
-            pack, mirrored[0], sessions, contesting.writes
-        )
-        if not allowed:
-            level.refuse(PlacementRefusal.NO_LEGAL_SESSION)
-            continue
-
-        contested = _walked(contesting, allowed, mirrored, level)
-        if contested is not None:
-            return contested
-
-    return None
+        sessions,
+        contesting.writes,
+        lambda mirrored: _at(contesting, mirrored),
+    )
 
 
-def _walked(
-    contesting: _Contesting,
-    sessions: Sequence[int],
-    mirrored: Mirrored | None,
-    level: SessionLevel,
-) -> Kept[tuple[ValueClass, ValueClass]] | Stopped[Never] | None:
-    """The conflict at the first point that takes it: its two values."""
+def _at(
+    contesting: _Contesting, mirrored: Mirrored | None
+) -> Callable[[SlotPoint, DryRun], Tried[tuple[ValueClass, ValueClass], Never]]:
+    """The conflict tried at a point, its step drawn before it or at it."""
 
     # `mirrored` is a value relation's step, drawn before the point; None
     # for a status, whose steps are drawn at each point.
-    return level.walk(
-        shuffled_points(
-            contesting.partial.boundaries, sessions, contesting.streams.sampler
-        ),
-        contesting.partial.dry_run,
-        lambda point, run: _tried(contesting, mirrored, point, run),
-    )
+    return lambda point, run: _tried(contesting, mirrored, point, run)
 
 
 def _tried(

@@ -44,7 +44,6 @@ from mbench.challenge._session_level import (
     Tried,
     Unplaced,
     init_command,
-    shuffled_points,
     triaged,
 )
 from mbench.challenge._streams import Streams
@@ -378,18 +377,14 @@ def _placed(
 
     # A far holder is bound up front, so its role is filled before the
     # first step and its tail run.
-    groups = lure.partial.boundaries
-    level = SessionLevel()
+    level = SessionLevel.on(lure.partial, lure.streams)
 
     # An INIT that names no entity needs nothing live, so any session will
     # do, and any boundary in it.
     kept = level.walk(
-        shuffled_points(groups, sorted(groups), lure.streams.sampler),
-        lure.partial.dry_run,
+        sorted(lure.partial.boundaries),
         lambda point, run: _tried(lure, anchor, arc, bound, point, run),
     )
-    if isinstance(kept, Kept):
-        lure.partial.keep(kept.run)
     level.settle(recorder, kept)
 
     if isinstance(kept, Kept):

@@ -12,7 +12,6 @@ from mbench.challenge._session_level import (
     Tried,
     Unplaced,
     init_command,
-    shuffled_points,
     triaged,
 )
 from mbench.core.records.commands import InitCommand, MutateCommand
@@ -99,11 +98,9 @@ def place_tail(
         ]
         # Each point on its own copy, so a refused one leaves nothing. The
         # tail's refusals are its caller's to record.
-        level = SessionLevel()
+        level = SessionLevel(groups, stream, run.fork)
         placed = level.walk(
-            shuffled_points(groups, sessions, stream),
-            run.fork,
-            _at(pack, intent, group, roles, off, anchors, stream),
+            sessions, _at(pack, intent, group, roles, off, anchors, stream)
         )
 
         if isinstance(placed, Stopped):
