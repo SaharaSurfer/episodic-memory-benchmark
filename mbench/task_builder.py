@@ -69,7 +69,7 @@ class Task:
 
 @dataclass(frozen=True)
 class UnfilledTask:
-    """A task no backbone up to the cap could take."""
+    """A task no backbone up to its cap of draws could take."""
 
     parameters: TaskParameters
     draws: tuple[BackboneDraw, ...]
@@ -91,13 +91,19 @@ def build_task(
     regeneration_log: RegenerationLog[TaskParameters],
     generation: ScenarioGeneration = generate_backbone,
     construction: ChallengeConstruction = construct_challenge,
+    draws: int | None = None,
 ) -> Task | UnfilledTask:
-    """The task the parameters decide, or unfilled once the cap is reached."""
+    """The task the parameters decide, or unfilled after that many draws."""
 
     config, pack = benchmark.config, benchmark.pack
-    draws: list[BackboneDraw] = []
+    # A caller may ask for fewer draws than the config's; the caller, not
+    # this function, bounds how many it asks for.
+    cap = config.challenge.backbone_draws if draws is None else draws
+    if cap < 1:
+        raise ValueError(f"backbone draws need 1 or more, not {cap}")
+    drawn: list[BackboneDraw] = []
 
-    for draw in range(config.challenge.backbone_draws):
+    for draw in range(cap):
         # Only the key reaches scenario generation and only the cell and task
         # seed reach challenge construction, so neither sees the other's half.
         key = _backbone_key(parameters, draw)
@@ -106,7 +112,7 @@ def build_task(
             base_log, pack, config, parameters.spec, parameters.task_seed
         )
         built = isinstance(outcome, Challenge)
-        draws.append(BackboneDraw(report, outcome.report))
+        drawn.append(BackboneDraw(report, outcome.report))
 
         # The draw's construction retries happened before it was judged,
         # so they come before its backbone record.
@@ -116,9 +122,9 @@ def build_task(
             regeneration_log.add(_redraw_record(parameters, built))
 
         if isinstance(outcome, Challenge):
-            return Task(parameters, base_log, outcome, tuple(draws))
+            return Task(parameters, base_log, outcome, tuple(drawn))
 
-    return UnfilledTask(parameters, tuple(draws))
+    return UnfilledTask(parameters, tuple(drawn))
 
 
 def build_batch(

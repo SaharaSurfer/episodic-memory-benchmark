@@ -4,8 +4,9 @@ import pytest
 
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import Cell
+from mbench.core.records.seeds import fork_seed
 from mbench.scenario.key import ScenarioKey
-from mbench.task import TaskParameters, seeded_task, task_parameters
+from mbench.task import TaskParameters, seeded_task, task_on, task_parameters
 
 
 def _spec() -> ChallengeSpec:
@@ -80,3 +81,23 @@ def test_a_batch_task_is_the_seeded_task_of_its_task_seed() -> None:
 
 def test_the_first_backbone_follows_the_task_seed() -> None:
     assert seeded_task(CELL, 9).key != seeded_task(CELL, 10).key
+
+
+def test_a_task_on_a_backbone_holds_its_key_cell_and_task_seed() -> None:
+    assert task_on(CELL, 4, 9) == TaskParameters(
+        ScenarioKey(4, CELL.num_sessions), CELL.spec, 9
+    )
+
+
+def test_a_seeded_task_is_on_the_backbone_forked_from_its_task_seed() -> None:
+    assert seeded_task(CELL, 9) == task_on(CELL, fork_seed(9, "scenario"), 9)
+
+
+# Pinned values: a change to how a batch derives its seeds changes every
+# batch's tasks, which equal-input comparisons cannot see.
+def test_a_batch_tasks_parameters_keep_their_values() -> None:
+    assert task_parameters(5, CELL, 2) == TaskParameters(
+        ScenarioKey(9075054618823479939, CELL.num_sessions),
+        CELL.spec,
+        15657738182151470086,
+    )

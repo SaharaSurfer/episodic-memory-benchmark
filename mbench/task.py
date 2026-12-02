@@ -47,7 +47,11 @@ def seeded_task(cell: Cell, task_seed: int) -> TaskParameters:
 
     # Forked from the task seed, so every task, in any cell, starts on a
     # backbone of its own.
-    scenario_seed = fork_seed(task_seed, "scenario")
+    return task_on(cell, fork_seed(task_seed, "scenario"), task_seed)
+
+
+def task_on(cell: Cell, scenario_seed: int, task_seed: int) -> TaskParameters:
+    """The cell's task with that task seed, on that scenario seed's backbone."""
 
     return TaskParameters(
         ScenarioKey(scenario_seed, cell.num_sessions), cell.spec, task_seed

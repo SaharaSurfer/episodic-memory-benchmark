@@ -2,6 +2,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum, auto
 
+import pytest
 from hypothesis import event, given, settings
 
 from mbench.challenge.construction import (
@@ -103,10 +104,11 @@ def _build(
     generation: ScriptedGeneration,
     parameters: TaskParameters = PARAMETERS,
     benchmark: Benchmark = BENCHMARK,
+    draws: int | None = None,
 ) -> tuple[Task | UnfilledTask, RegenerationLog[TaskParameters]]:
     log = RegenerationLog[TaskParameters]()
 
-    return build_task(benchmark, parameters, log, generation), log
+    return build_task(benchmark, parameters, log, generation, draws=draws), log
 
 
 def test_a_backbone_with_a_candidate_gives_a_task_on_its_first_draw() -> None:
@@ -173,6 +175,24 @@ def test_the_cap_is_the_configs() -> None:
 
     assert isinstance(task, UnfilledTask)
     assert len(generation.keys) == 2
+
+
+# One draw, fewer than the config's cap and more: the caller bounds them.
+@pytest.mark.parametrize("draws", [1, CAP - 1, CAP + 1])
+def test_a_task_with_no_candidate_stops_at_the_draws_asked(draws: int) -> None:
+    generation = ScriptedGeneration([_no_candidate()])
+
+    task, log = _build(generation, draws=draws)
+
+    assert isinstance(task, UnfilledTask)
+    assert len(task.draws) == draws
+    # One record per redraw: every draw but the first.
+    assert len(log.records) == draws - 1
+
+
+def test_no_draws_are_refused() -> None:
+    with pytest.raises(ValueError, match="1 or more"):
+        _build(ScriptedGeneration([_one_candidate()]), draws=0)
 
 
 def test_each_draw_keeps_its_own_generation_report() -> None:
