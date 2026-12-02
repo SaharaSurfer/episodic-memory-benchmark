@@ -9,6 +9,7 @@ from mbench import challenge_report
 from mbench.challenge.spec import ChallengeSpec
 from mbench.config import CELL_AXES, BenchmarkConfig, Cell, Grid, Tiers
 from mbench.packs.spec import LoadedPack
+from mbench.saved_task import BatchRefusedError, list_batch, write_batch
 from mbench.scenario.catalogue import Scenario, catalogue, render
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
@@ -27,6 +28,7 @@ DEFAULT_SEED = 0
 
 CATALOGUE = "catalogue"
 CHALLENGE = "challenge"
+BUILD = "build"
 
 
 class CellError(ValueError):
@@ -46,6 +48,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if options.subcommand == CHALLENGE:
         return _challenge(benchmark, options)
+    if options.subcommand == BUILD:
+        return _build(benchmark, options)
 
     return _catalogue(benchmark, options)
 
@@ -56,8 +60,8 @@ def _with_subcommand(argv: Sequence[str] | None) -> list[str]:
     args = list(sys.argv[1:] if argv is None else argv)
 
     # The command took no subcommand before the challenge one, so its
-    # invocations still run.
-    if args[:1] in ([CATALOGUE], [CHALLENGE], ["-h"], ["--help"]):
+    # invocations still run; only a named subcommand or help passes as is.
+    if args[:1] in ([CATALOGUE], [CHALLENGE], [BUILD], ["-h"], ["--help"]):
         return args
 
     return [CATALOGUE, *args]
@@ -99,6 +103,29 @@ def _challenge(benchmark: Benchmark, options: Namespace) -> int:
         f" {options.tasks} tasks per cell\n"
     )
     print(challenge_report.render(report), end="")
+
+    return 0
+
+
+def _build(benchmark: Benchmark, options: Namespace) -> int:
+    """Write a batch of tasks to the out directory; the exit status."""
+
+    out: Path = options.out
+
+    try:
+        cells = _cells(options.cell, benchmark.config.grid)
+        write_batch(benchmark, cells, options.tasks, options.seed, out)
+    except (CellError, BatchRefusedError) as error:
+        return _fail(str(error))
+    # An out directory that can't be made, say under a file, is the user's
+    # to fix, so it gets a line rather than a traceback.
+    except OSError as error:
+        return _fail(f"{error.filename or out}: {error.strerror or error}")
+
+    # Counted from what the directory holds, so the line says what was saved.
+    tasks = list_batch(benchmark, out).tasks
+    unfilled = sum(not task.filled for task in tasks)
+    print(f"Wrote {len(tasks)} tasks, {unfilled} unfilled, to {out}")
 
     return 0
 
@@ -186,8 +213,8 @@ def _parser() -> ArgumentParser:
     parser = ArgumentParser(
         prog="python -m mbench",
         description=(
-            "Measure the benchmark config's pack. Writes nothing. With no"
-            f" subcommand, runs {CATALOGUE}."
+            "Measure the benchmark config's pack, or build a batch of tasks"
+            f" and save it. With no subcommand, runs {CATALOGUE}."
         ),
     )
     subcommands = parser.add_subparsers(dest="subcommand", required=True)
@@ -196,7 +223,8 @@ def _parser() -> ArgumentParser:
         CATALOGUE,
         description=(
             "Generate one backbone per (seed, num_sessions level) of the"
-            " benchmark config and print the catalogue report."
+            " benchmark config and print the catalogue report. Writes"
+            " nothing."
         ),
     )
     catalogue_parser.add_argument(
@@ -211,10 +239,37 @@ def _parser() -> ArgumentParser:
         CHALLENGE,
         description=(
             "Build a batch of tasks for the chosen cells and print the"
-            " challenge report."
+            " challenge report. Writes nothing."
         ),
     )
-    challenge_parser.add_argument(
+    _cell_options(challenge_parser)
+
+    build_parser = subcommands.add_parser(
+        BUILD,
+        description=(
+            "Build a batch of tasks for the chosen cells and save it to a"
+            " directory."
+        ),
+    )
+    _cell_options(build_parser)
+    build_parser.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help=(
+            "the directory to save the batch to, missing or empty; point it"
+            " outside the repository, which would track every file"
+        ),
+    )
+
+    return parser
+
+
+def _cell_options(parser: ArgumentParser) -> None:
+    """Add the options naming a batch: its cells, tasks, seed and config."""
+
+    parser.add_argument(
         "--cell",
         type=_assignments,
         action="append",
@@ -225,21 +280,19 @@ def _parser() -> ArgumentParser:
             " first cell at each status)"
         ),
     )
-    challenge_parser.add_argument(
+    parser.add_argument(
         "--tasks",
         type=_positive,
         default=DEFAULT_TASKS,
         help=f"tasks per cell (default {DEFAULT_TASKS})",
     )
-    challenge_parser.add_argument(
+    parser.add_argument(
         "--seed",
         type=_whole,
         default=DEFAULT_SEED,
         help=f"the seed the task seeds fork from (default {DEFAULT_SEED})",
     )
-    _config_option(challenge_parser)
-
-    return parser
+    _config_option(parser)
 
 
 def _config_option(parser: ArgumentParser) -> None:

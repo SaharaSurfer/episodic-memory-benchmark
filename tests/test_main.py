@@ -1,15 +1,31 @@
+import ast
 import os
 import subprocess
 import sys
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from mbench import __main__ as command
-from mbench.config import Cell, load_config
+from mbench.challenge.construction import (
+    Challenge,
+    NoCandidateLeft,
+    construct_challenge,
+)
+from mbench.challenge.spec import ChallengeSpec, Status
+from mbench.config import BenchmarkConfig, Cell, load_config
+from mbench.core.records.log import Log
 from mbench.core.regeneration_log import RegenerationLog
-from mbench.startup import COMMITTED_CONFIG, Benchmark, BenchmarkLoadError
+from mbench.packs.spec import LoadedPack
+from mbench.saved_task import list_batch, write_batch
+from mbench.startup import (
+    COMMITTED_CONFIG,
+    Benchmark,
+    BenchmarkLoadError,
+    start_benchmark,
+)
 from mbench.task import TaskParameters
 from mbench.task_builder import Task, UnfilledTask
 from tests.benchmark_config import FINANCE_LINE, write_config
@@ -39,7 +55,8 @@ finally:
     print("writes:", writes, file=sys.stderr)
 """
 
-# A run of each subcommand, and a line its report prints for that run.
+# A run of each subcommand that writes nothing, and a line its report prints
+# for that run.
 RUNS = {
     "catalogue": (["--seeds", "2"], "Catalogue report: 2 scenarios"),
     "challenge": (
@@ -318,3 +335,188 @@ def test_a_task_count_or_seed_out_of_range_is_refused(
 
     assert raised.value.code != 0
     assert message in capsys.readouterr().err
+
+
+def test_build_writes_the_batch_the_options_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config, out = write_config(tmp_path), tmp_path / "batch"
+    args = [
+        "build",
+        "--cell",
+        "versions=2",
+        "--cell",
+        "versions=4",
+        "--tasks",
+        "2",
+        "--seed",
+        "5",
+        "--config",
+        str(config),
+        "--out",
+        str(out),
+    ]
+
+    assert command.main(args) == 0
+
+    listing = list_batch(start_benchmark(config), out)
+    assert listing.complete
+    assert listing.batch_seed == 5
+    assert [cell.spec.versions for cell in listing.cells] == [2, 4]
+    assert listing.tasks_per_cell == 2
+    assert len(listing.tasks) == 4
+    assert capsys.readouterr().out == f"Wrote 4 tasks, 0 unfilled, to {out}\n"
+
+
+def _none_when_absent(
+    base: Log,
+    pack: LoadedPack,
+    config: BenchmarkConfig,
+    spec: ChallengeSpec,
+    task_seed: int,
+) -> Challenge | NoCandidateLeft:
+    """Construction, finding no candidate for an absent cell's task."""
+
+    outcome = construct_challenge(base, pack, config, spec, task_seed)
+    if spec.status is Status.ABSENT:
+        return NoCandidateLeft(outcome.report)
+
+    return outcome
+
+
+# A stand-in construction, so the count is known: of the default cells, one
+# per status, the absent one's tasks are all unfilled.
+def test_build_counts_the_unfilled_tasks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config, out = write_config(tmp_path), tmp_path / "batch"
+    monkeypatch.setattr(
+        command,
+        "write_batch",
+        partial(write_batch, construction=_none_when_absent),
+    )
+    args = ["build", "--tasks", "2", "--config", str(config)]
+
+    assert command.main([*args, "--out", str(out)]) == 0
+
+    assert capsys.readouterr().out == f"Wrote 6 tasks, 2 unfilled, to {out}\n"
+
+
+def test_build_uses_an_empty_out_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "batch"
+    out.mkdir()
+    args = ["build", "--config", str(write_config(tmp_path)), "--out", str(out)]
+
+    assert command.main(args) == 0
+
+    assert capsys.readouterr().out == f"Wrote 3 tasks, 0 unfilled, to {out}\n"
+    assert (out / "batch.json").is_file()
+
+
+def test_build_refuses_an_out_it_cannot_make_in_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = write_config(tmp_path)
+    blocker = tmp_path / "a_file"
+    blocker.write_text("mine\n")
+    out = blocker / "batch"
+    args = ["build", "--config", str(config), "--out", str(out)]
+
+    assert command.main(args) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == f"error: {out}: Not a directory"
+
+
+def test_build_needs_an_out_directory(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        command.main(["build", "--tasks", "1"])
+
+    assert raised.value.code == 2
+    assert "the following arguments are required: --out" in (
+        capsys.readouterr().err
+    )
+
+
+def test_build_refuses_a_directory_that_holds_anything(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "batch"
+    out.mkdir()
+    (out / "notes.txt").write_text("mine\n")
+    args = ["build", "--config", str(write_config(tmp_path)), "--out", str(out)]
+
+    assert command.main(args) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    # The pack's load warnings may come before it.
+    errors = [
+        line for line in captured.err.splitlines() if line.startswith("error")
+    ]
+    assert errors == [f"error: {out}: holds files already"]
+    assert captured.err.endswith(f"{errors[0]}\n")
+    assert [path.name for path in out.iterdir()] == ["notes.txt"]
+
+
+# Run as a reader runs it, so a write anywhere else shows.
+def test_build_writes_only_under_its_out_directory(tmp_path: Path) -> None:
+    config, out = write_config(tmp_path), tmp_path / "batch"
+
+    done = _python(
+        "-c",
+        RECORD_WRITES,
+        "build",
+        "--config",
+        str(config),
+        "--out",
+        str(out),
+        env={"PYTHONDONTWRITEBYTECODE": "1"},
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == f"Wrote 3 tasks, 0 unfilled, to {out}\n"
+    *warnings, writes = done.stderr.splitlines()
+    assert "".join(f"{line}\n" for line in warnings) == FINANCE_LINE
+    written = [
+        Path(path) for path in ast.literal_eval(writes.removeprefix("writes: "))
+    ]
+    assert written
+    assert all(path.is_relative_to(out) for path in written)
+
+
+@pytest.mark.parametrize("subcommand", ["catalogue", "challenge"])
+def test_the_subcommands_that_write_nothing_say_so(
+    capsys: pytest.CaptureFixture[str], subcommand: str
+) -> None:
+    with pytest.raises(SystemExit):
+        command.main([subcommand, "--help"])
+
+    assert "Writes nothing." in " ".join(capsys.readouterr().out.split())
+
+
+def test_the_whole_commands_help_leaves_writing_to_its_subcommands(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        command.main(["--help"])
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Writes nothing" not in out
+    assert "build" in out
+
+
+def test_the_out_help_says_to_point_it_outside_the_repository(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        command.main(["build", "--help"])
+
+    assert "outside the repository" in " ".join(capsys.readouterr().out.split())
