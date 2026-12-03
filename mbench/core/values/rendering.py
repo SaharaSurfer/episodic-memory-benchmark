@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import cast
 
 from mbench.core.values.day_offset import DayOffset
@@ -42,6 +43,18 @@ def say(value: ValueClass, writing_date: date | None = None) -> str:
         raise TypeError(f"{cls.__name__} has no render hint")
 
     return cast(PackValueClass, value).render()
+
+
+def stored_string(value: ValueClass) -> str:
+    """A value's payload as a string, as it is stored."""
+
+    payload = getattr(value, "payload", None)
+    # A decimal keeps its trailing zeros, and a day offset is its offset,
+    # not the date it names: the stored string is the payload, not its saying.
+    if isinstance(payload, Decimal | str):
+        return str(payload)
+
+    raise TypeError(f"{type(value).__name__} has no stored string")
 
 
 def can_say(cls: type[ValueClass]) -> bool:

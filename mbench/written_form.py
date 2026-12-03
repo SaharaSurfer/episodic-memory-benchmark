@@ -20,6 +20,7 @@ from typing import (
 from mbench.core.records.ids import NodeId
 from mbench.core.values.contested import Contested
 from mbench.core.values.protocol import ValueClass
+from mbench.core.values.rendering import stored_string
 
 # A JSON document as the standard library reads and writes it.
 type Json = None | bool | int | str | list[Json] | dict[str, Json]
@@ -165,12 +166,7 @@ def _named_form(member: object) -> dict[str, Json]:
 def _value_form(value: ValueClass) -> dict[str, Json]:
     """The value as written: its class tag and its payload as a string."""
 
-    payload = getattr(value, "payload", None)
-    # A decimal's string keeps its trailing zeros, as it is stored.
-    if isinstance(payload, Decimal | str):
-        return {"class": value.tag, "payload": str(payload)}
-
-    raise TypeError(f"no written form for {type(value).__name__}")
+    return {"class": value.tag, "payload": stored_string(value)}
 
 
 def _arm_of(hint: Any, value: object) -> Any:

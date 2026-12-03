@@ -7,8 +7,13 @@ import pytest
 
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
-from mbench.core.values.rendering import can_say, needs_writing_date, say
-from tests.testpack.values import MonetaryAmount
+from mbench.core.values.rendering import (
+    can_say,
+    needs_writing_date,
+    say,
+    stored_string,
+)
+from tests.testpack.values import CaseKind, LastFour, MonetaryAmount
 
 WRITTEN_ON = date(2026, 3, 3)
 
@@ -110,3 +115,27 @@ def test_a_day_offset_or_its_subclass_needs_a_writing_date(
     cls: type[ValueClass], expected: bool
 ) -> None:
     assert needs_writing_date(cls) is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(
+            MonetaryAmount(Decimal("26.40")), "26.40", id="trailing-zeros"
+        ),
+        pytest.param(LastFour("0471"), "0471", id="leading-zeros"),
+        pytest.param(
+            CaseKind("fraud_report"), "fraud_report", id="a-stored-member"
+        ),
+        pytest.param(_offset(-3), "-3", id="a-day-offset-is-its-offset"),
+    ],
+)
+def test_a_value_is_stored_as_its_payload_string(
+    value: ValueClass, expected: str
+) -> None:
+    assert stored_string(value) == expected
+
+
+def test_a_value_whose_payload_is_no_decimal_or_string_is_refused() -> None:
+    with pytest.raises(TypeError, match="no stored string"):
+        stored_string(Unrendered(3))
