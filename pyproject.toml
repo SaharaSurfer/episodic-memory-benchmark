@@ -85,6 +85,8 @@ only_mutate = [
     "mbench/challenge/spec.py",
     "mbench/challenge/_targets.py",
     "mbench/challenge/_key.py",
+    # Scoring: the class every answer is counted under.
+    "mbench/evaluation/scoring.py",
 ]
 pytest_add_cli_args = [
     "--hypothesis-profile=mutation",
