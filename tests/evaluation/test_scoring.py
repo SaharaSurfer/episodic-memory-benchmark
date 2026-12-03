@@ -433,6 +433,7 @@ def test_a_rate_near_a_key_value_is_not_read_as_it_and_is_invalid(
 
 OLD_RATE = InterestRate(Decimal("24.90"))
 NEW_RATE = InterestRate(Decimal("27.15"))
+MID_RATE = InterestRate(Decimal("25.50"))
 SHARED_RATE = InterestRate(Decimal("19.99"))
 
 
@@ -452,30 +453,16 @@ def _rate_output(rate: str) -> str:
     return f'{{"answer": {rate}, "sessions": []}}'
 
 
-@pytest.mark.parametrize(
-    ("cue_form", "version_asked", "other", "answer"),
-    [
-        (None, 2, OLD_RATE, "24.90"),
-        # Under dated mode the version asked may be the first, so the value
-        # answered is a later one.
-        (CueForm.EXACT, 1, NEW_RATE, "27.15"),
-    ],
-)
-def test_another_versions_value_is_wrong_version(
-    pack: LoadedPack,
-    cue_form: CueForm | None,
-    version_asked: int,
-    other: InterestRate,
-    answer: str,
-) -> None:
+def test_another_versions_value_is_wrong_version(pack: LoadedPack) -> None:
+    # Under latest mode the version asked is the last, so the value answered
+    # is an older one, and no cue was ignored.
     key = replace(
         _key(RATE),
-        cue_form=cue_form,
-        version_asked=version_asked,
-        other_versions=(Version(other, Provenance.BACKBONE),),
+        version_asked=2,
+        other_versions=(Version(OLD_RATE, Provenance.BACKBONE),),
     )
 
-    assert score(_rate_output(answer), key, pack) == Score(
+    assert score(_rate_output("24.90"), key, pack) == Score(
         AnswerClass.WRONG_VERSION, support=0
     )
 
@@ -617,6 +604,80 @@ def test_a_valid_value_none_of_the_keys_holders_holds_is_other(
 
     assert score(_rate_output("22.00"), key, pack) == Score(
         AnswerClass.OTHER, support=0
+    )
+
+
+def _dated_key(version_asked: int, *others: InterestRate) -> EvaluationKey:
+    """A dated key on the rate: H's other versions, oldest first."""
+
+    return replace(
+        _key(RATE),
+        cue_form=CueForm.EXACT,
+        version_asked=version_asked,
+        other_versions=tuple(
+            Version(other, Provenance.BACKBONE) for other in others
+        ),
+    )
+
+
+def test_the_latest_value_where_an_earlier_was_asked_is_latest_given(
+    pack: LoadedPack,
+) -> None:
+    # The first of three asked: the chain is 26.40, 25.50, 27.15.
+    key = _dated_key(1, MID_RATE, NEW_RATE)
+
+    assert score(_rate_output("27.15"), key, pack) == Score(
+        AnswerClass.WRONG_VERSION, latest_given=True, support=0
+    )
+
+
+def test_a_middle_versions_value_where_the_first_was_asked_is_no_flag(
+    pack: LoadedPack,
+) -> None:
+    key = _dated_key(1, MID_RATE, NEW_RATE)
+
+    assert score(_rate_output("25.50"), key, pack) == Score(
+        AnswerClass.WRONG_VERSION, support=0
+    )
+
+
+def test_an_older_value_where_the_last_was_asked_under_dated_is_no_flag(
+    pack: LoadedPack,
+) -> None:
+    # The last of three asked: 25.50 is the last of H's other versions, but
+    # no later one than asked exists to have been given.
+    key = _dated_key(3, OLD_RATE, MID_RATE)
+
+    assert score(_rate_output("25.50"), key, pack) == Score(
+        AnswerClass.WRONG_VERSION, support=0
+    )
+
+
+def test_the_latest_value_a_far_sibling_holds_too_is_ambiguous_no_flag(
+    pack: LoadedPack,
+) -> None:
+    key = replace(
+        _dated_key(1, MID_RATE, NEW_RATE),
+        other_holders=(_holder("far-sibling", Provenance.BACKBONE, "27.15"),),
+    )
+
+    assert score(_rate_output("27.15"), key, pack) == Score(
+        AnswerClass.AMBIGUOUS,
+        captures=frozenset(
+            {AnswerClass.WRONG_VERSION, AnswerClass.OTHER_ENTITY}
+        ),
+        entities=frozenset({NodeId("far-sibling")}),
+        support=0,
+    )
+
+
+def test_a_correct_answer_where_an_earlier_was_asked_is_no_flag(
+    pack: LoadedPack,
+) -> None:
+    key = _dated_key(1, MID_RATE, NEW_RATE)
+
+    assert score(_rate_output("26.40"), key, pack) == Score(
+        AnswerClass.CORRECT, support=0
     )
 
 
@@ -778,12 +839,7 @@ def test_one_value_neither_side_nor_held_is_other(pack: LoadedPack) -> None:
 def test_gold_beside_the_latest_version_is_labelled_gold_and_other_version(
     pack: LoadedPack,
 ) -> None:
-    key = replace(
-        _key(RATE),
-        cue_form=CueForm.EXACT,
-        version_asked=1,
-        other_versions=(Version(NEW_RATE, Provenance.BACKBONE),),
-    )
+    key = _dated_key(1, NEW_RATE)
 
     assert score(_rate_output("[26.40, 27.15]"), key, pack) == Score(
         AnswerClass.HEDGE,

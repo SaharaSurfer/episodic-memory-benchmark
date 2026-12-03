@@ -89,6 +89,10 @@ class Score:
     # For lure capture, other entity and ambiguous, the lures and other
     # holders whose values matched; else empty.
     entities: frozenset[NodeId] = frozenset()
+    # Under dated mode, a wrong-version answer giving the chain's latest
+    # value where an earlier version was asked: the cue was ignored. Beside
+    # the class, never changing it.
+    latest_given: bool = False
     # For a list answer, one label per element in the answer's order,
     # repeats included; else empty. They never change the class.
     labels: tuple[ElementLabel, ...] = ()
@@ -402,9 +406,26 @@ def _captured(value: ValueClass, key: EvaluationKey) -> Score:
         return Score(AnswerClass.OTHER)
     if len(captures) == 1:
         (capture,) = captures
-        return Score(capture, entities=entities)
+        return Score(
+            capture,
+            entities=entities,
+            latest_given=capture is AnswerClass.WRONG_VERSION
+            and _latest_given(value, key),
+        )
 
     return Score(AnswerClass.AMBIGUOUS, captures=captures, entities=entities)
+
+
+def _latest_given(value: ValueClass, key: EvaluationKey) -> bool:
+    """Whether a dated question asking an earlier version got the latest."""
+
+    # The chain is H's other versions and the one asked, counted from 1; a
+    # cue form is held only under dated mode.
+    latest = len(key.other_versions) + 1
+    if key.cue_form is None or key.version_asked == latest:
+        return False
+
+    return value == key.other_versions[-1].value
 
 
 def _label(value: ValueClass, key: EvaluationKey) -> ElementLabel:
