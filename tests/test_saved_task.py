@@ -71,6 +71,7 @@ from tests.batches import (
     write_mixed_batch,
 )
 from tests.directory import files
+from tests.rendering.graph_twin_parser import assert_round_trips
 
 BATCH_SEED = 7
 
@@ -364,6 +365,8 @@ def test_a_task_written_twice_gives_the_same_bytes(
     ).read_bytes()
 
     assert first == second
+    # Its graph twin and its marker too.
+    assert files(tmp_path / "first") == files(tmp_path / "second")
     assert first.endswith(b"}\n")
     assert str(tmp_path).encode() not in first
 
@@ -1169,6 +1172,8 @@ def test_a_batch_written_twice_gives_the_same_bytes(
     write_mixed_batch(benchmark, again, BATCH_SEED)
 
     assert files(again) == files(batch)
+    # Exactly these: a filled task's graph twin, none for an unfilled one, and
+    # no temporary file.
     assert sorted(files(batch)) == [
         "batch.json",
         "reports/8-1-latest-0-answerable-0/0.json",
@@ -1177,8 +1182,10 @@ def test_a_batch_written_twice_gives_the_same_bytes(
         "reports/8-2-latest-0-answerable-0/1.json",
         "reports/regeneration_log.jsonl",
         "tasks/8-1-latest-0-answerable-0/0/.build.done",
+        "tasks/8-1-latest-0-answerable-0/0/graph.jsonl",
         "tasks/8-1-latest-0-answerable-0/0/task.json",
         "tasks/8-1-latest-0-answerable-0/1/.build.done",
+        "tasks/8-1-latest-0-answerable-0/1/graph.jsonl",
         "tasks/8-1-latest-0-answerable-0/1/task.json",
         "tasks/8-2-latest-0-answerable-0/0/.build.done",
         "tasks/8-2-latest-0-answerable-0/0/task.json",
@@ -1186,6 +1193,71 @@ def test_a_batch_written_twice_gives_the_same_bytes(
         "tasks/8-2-latest-0-answerable-0/1/task.json",
     ]
     assert files(batch)["tasks/8-1-latest-0-answerable-0/0/.build.done"] == b""
+
+
+def test_a_built_tasks_graph_twin_parses_back_into_its_rebuilt_g_noisy(
+    benchmark: Benchmark, batch: Path
+) -> None:
+    saved = _filled(read_task(benchmark, batch, TaskPlace(SIMPLEST, 1)))
+    challenge = _built(
+        _rebuilt(benchmark, saved.metadata.quick_rebuild)
+    ).challenge
+    dates = {
+        index: cast(datetime.date, row.date)
+        for index, row in challenge.merged_log.sessions.items()
+    }
+    graph = batch / "tasks" / "8-1-latest-0-answerable-0" / "1" / "graph.jsonl"
+
+    text = graph.read_text(encoding="utf-8")
+    # Split on newlines only, each kept, so a block holding another line
+    # break is refused by the parser.
+    lines = [f"{line}\n" for line in text.split("\n")[:-1]]
+
+    assert text.endswith("\n")
+    # A block per session, and nothing else: no format note.
+    assert len(lines) == 8
+    assert_round_trips(lines, challenge.g_noisy, benchmark.pack, dates)
+
+
+def test_a_saved_task_is_read_and_listed_without_its_graph_twin(
+    benchmark: Benchmark, batch: Path, tmp_path: Path
+) -> None:
+    copy = tmp_path / "batch"
+    shutil.copytree(batch, copy)
+    # A directory in its place, so any attempt to open it fails.
+    for graph in copy.rglob("graph.jsonl"):
+        graph.unlink()
+        graph.mkdir()
+    place = TaskPlace(SIMPLEST, 1)
+
+    assert read_task(benchmark, copy, place) == read_task(
+        benchmark, batch, place
+    )
+    assert list_batch(benchmark, copy) == list_batch(benchmark, batch)
+
+
+def test_a_failing_graph_serialization_stops_the_batch_naming_its_task(
+    benchmark: Benchmark, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(*_: object) -> object:
+        """Graph serialization, raising as a session with no date makes it."""
+
+        raise ValueError("session 3 has no date")
+
+    monkeypatch.setattr("mbench.saved_task.graph_twin", failing)
+
+    with pytest.raises(TaskFailedError) as raised:
+        write_batch(
+            benchmark, BatchParameters(BATCH_SEED, (SIMPLEST,), 2), tmp_path
+        )
+
+    assert raised.value.place == TaskPlace(SIMPLEST, 0)
+    assert "ValueError: session 3 has no date" in str(raised.value)
+    task = tmp_path / "tasks" / "8-1-latest-0-answerable-0" / "0"
+    # Written after the task file and before the marker.
+    assert (task / "task.json").is_file()
+    assert not (task / "graph.jsonl").exists()
+    assert not (task / ".build.done").exists()
 
 
 def _report(batch: Path, cell: str, index: int) -> dict[str, Any]:
@@ -1686,12 +1758,16 @@ def resumed(
 
     out = tmp_path_factory.mktemp("resumed") / "batch"
     shutil.copytree(stopped.out, out)
-    # A task stopped between its task file and its marker.
-    (out / "tasks" / "8-1-latest-0-answerable-0" / "1" / ".build.done").unlink()
+    # A task stopped between its task file and its marker, with a graph twin
+    # the resume writes over.
+    stopped_task = out / "tasks" / "8-1-latest-0-answerable-0" / "1"
+    (stopped_task / ".build.done").unlink()
+    (stopped_task / "graph.jsonl").write_text('{"id": "S-01"}\n')
     # A temporary file no task of the resume writes again, so only the
     # resume's clearing removes it.
     finished = out / "tasks" / "8-1-latest-0-answerable-0" / "0"
     (finished / "task.json.tmp").write_text('{"metadata": ')
+    (finished / "graph.jsonl.tmp").write_text('{"id": ')
     (finished / ".build.done.tmp").write_text("")
     # A file of the user's that shares the temporary suffix, which stays.
     (out / "notes.tmp").write_text("mine")
@@ -1721,7 +1797,7 @@ def test_a_resumed_batch_equals_one_built_in_one_go(
     assert not resumed.complete_already
     # Every file, so the leftover temporary file is gone too.
     assert files(resumed.out) == {**files(whole), "notes.tmp": b"mine"}
-    assert len(files(whole)) == 14
+    assert len(files(whole)) == 18
 
 
 def test_a_resume_builds_only_the_tasks_without_a_build_marker(
@@ -1900,9 +1976,9 @@ def test_a_batch_built_in_one_job_or_four_is_the_same_bytes(
     in_one_job: Path, in_four_jobs: Path
 ) -> None:
     assert files(in_four_jobs) == files(in_one_job)
-    # Every task, its marker and its report, the regeneration log and the
-    # batch file.
-    assert len(files(in_one_job)) == 14
+    # Every task, its graph twin, its marker and its report, the regeneration
+    # log and the batch file.
+    assert len(files(in_one_job)) == 18
 
 
 def test_a_batch_built_in_several_jobs_reads_back_equal_to_one_in_memory(

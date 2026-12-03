@@ -34,6 +34,7 @@ from mbench.core.regeneration_log import (
     RegenerationRecord,
     Stage,
 )
+from mbench.rendering.graph_twin import graph_twin
 from mbench.startup import Benchmark, reload_benchmark
 from mbench.task import (
     BatchParameters,
@@ -53,6 +54,8 @@ from mbench.task_builder import (
 from mbench.written_form import FormError, Json, read_form, written_form
 
 _TASK_FILE = "task.json"
+# A filled task's graph twin, one block per line; an unfilled task has none.
+_GRAPH_FILE = "graph.jsonl"
 # Written empty once the build pass has written the task's every file, so a
 # task whose directory lacks it is built again.
 _BUILD_DONE = ".build.done"
@@ -752,6 +755,13 @@ def _task_file(names: _TaskNames) -> str:
     return f"tasks/{cell}/{index}/{_TASK_FILE}"
 
 
+def _graph_file(names: _TaskNames) -> str:
+    """The task's graph twin, under the batch."""
+
+    cell, index = names
+    return f"tasks/{cell}/{index}/{_GRAPH_FILE}"
+
+
 def _build_marker(names: _TaskNames) -> str:
     """The task's mark that the build pass is done for it, under the batch."""
 
@@ -767,7 +777,7 @@ def _report_file(names: _TaskNames) -> str:
 
 
 # Every file the batch writes for a task.
-_TASK_FILES = (_task_file, _build_marker, _report_file)
+_TASK_FILES = (_task_file, _graph_file, _build_marker, _report_file)
 
 
 def _names(place: TaskPlace) -> _TaskNames:
@@ -780,6 +790,12 @@ def _task_path(batch: Path, place: TaskPlace) -> Path:
     """Where the batch saves the task at that place."""
 
     return batch / _task_file(_names(place))
+
+
+def _graph_path(batch: Path, place: TaskPlace) -> Path:
+    """Where the batch saves the graph twin of the task at that place."""
+
+    return batch / _graph_file(_names(place))
 
 
 def _build_marker_path(batch: Path, place: TaskPlace) -> Path:
@@ -866,6 +882,12 @@ def write_task(
     path = _task_path(batch, place)
 
     _write_whole(path, _json_text(written_form(document)))
+    if isinstance(task, Task):
+        # Saved so a reader can hand a model the twin without the generator;
+        # never read back, since a rebuild gives G_noisy itself.
+        challenge = task.challenge
+        twin = graph_twin(challenge.g_noisy, challenge.merged_log.sessions)
+        _write_whole(_graph_path(batch, place), "".join(twin.lines))
     # Last, so a task marked built has every file the build pass writes.
     _write_whole(_build_marker_path(batch, place), "")
 
