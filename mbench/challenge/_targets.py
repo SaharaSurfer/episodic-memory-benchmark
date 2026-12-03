@@ -45,7 +45,6 @@ from mbench.core.records.log import (
     written_pairs,
 )
 from mbench.core.step_groups import record_seqs
-from mbench.core.values.contested import Contested
 from mbench.core.values.factory import Factory, FillRefusal
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import (
@@ -543,16 +542,8 @@ def _recipe(
 def chain_values(chain: Sequence[ValueNode]) -> frozenset[ValueClass]:
     """Every value the chain holds, either side of a conflict."""
 
-    # The backbone never writes a conflict, but G_noisy may hold one.
-    return frozenset(
-        member
-        for node in chain
-        for member in (
-            node.value.members
-            if isinstance(node.value, Contested)
-            else (node.value,)
-        )
-    )
+    # A conflict is two value nodes, one per side, so each node holds one.
+    return frozenset(node.value for node in chain)
 
 
 def kept(

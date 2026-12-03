@@ -98,6 +98,12 @@ pytest_add_cli_args = [
     # Built challenges over every swept cell: minutes of CPU a mutant, so
     # the accounting's mutants are killed by hand-built cases instead.
     "--deselect=tests/challenge/test_properties.py",
+    # Built tasks served by the viewer and written as saved tasks: they
+    # reach the key by building whole tasks, and were two thirds of a key
+    # mutant's time. Without them the key's and the scorer's mutants are
+    # killed as before.
+    "--deselect=tests/tools/graph_viewer/test_routes.py",
+    "--deselect=tests/test_saved_task.py",
     # A mutant that loops forever fails its first test here, where mutmut's
     # own limit scales with every test it reaches: most of an hour. The
     # slowest test kept takes under 30 seconds.

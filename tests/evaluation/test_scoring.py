@@ -9,6 +9,8 @@ from mbench.challenge.construction import (
     AskedRelation,
     Covariates,
     EvaluationKey,
+    Lookalike,
+    LookalikeOrigin,
     OtherHolder,
     Provenance,
     Version,
@@ -1285,17 +1287,41 @@ def _lookalike_key(
     )
 
 
+@pytest.mark.parametrize(
+    ("labels", "cited"),
+    [
+        # Some of the sessions lookalikes appear in.
+        (("S-03", "S-08"), {3, 8}),
+        # Every one of them.
+        (("S-03", "S-06", "S-08"), {3, 6, 8}),
+    ],
+)
 def test_a_correct_answer_citing_only_lookalike_sessions_is_flagged(
-    pack: LoadedPack,
+    pack: LoadedPack, labels: tuple[str, ...], cited: set[int]
 ) -> None:
     key = _lookalike_key((5,))
 
-    assert score(_cited_output("S-03", "S-08"), key, pack) == Score(
+    assert score(_cited_output(*labels), key, pack) == Score(
         AnswerClass.CORRECT,
         right_for_wrong_reason=True,
-        cited=frozenset({3, 8}),
+        cited=frozenset(cited),
         support=0,
         precision=Fraction(0),
+    )
+
+
+def test_a_supported_answer_is_no_flag_though_lookalikes_share_its_sessions(
+    pack: LoadedPack,
+) -> None:
+    # The gold node's session and the link's are both sessions a lookalike
+    # appears in, so only support keeps the answer unflagged.
+    key = _lookalike_key((6,), 3)
+
+    assert score(_cited_output("S-03", "S-06"), key, pack) == Score(
+        AnswerClass.CORRECT,
+        cited=frozenset({3, 6}),
+        support=1,
+        precision=Fraction(1),
     )
 
 
@@ -1374,4 +1400,283 @@ def test_a_correct_null_on_an_absent_task_is_not_flagged(
 
     assert score(_cited_output("S-03", answer="null"), key, pack) == Score(
         AnswerClass.CORRECT, cited=frozenset({3})
+    )
+
+
+# The worked example: "What was the APR on the account the credit card
+# ending 3307 draws on when the fraud report case 30551 was opened?" Card
+# 3307 draws on card account 6105, a link said in S-03. 6105's APR went
+# 22.90, 24.90, 26.40 (S-10, the session the cue names), 25.40. Two lure
+# cards near 3307 draw on accounts of their own: 3370 on 5830 (21.90, then
+# 23.90 in S-09) and 3807 on 1947 (27.90). Card account 2814, far from
+# every path, holds 19.90, then 20.40.
+CARD_RATE = AskedRelation("CARD_ACCOUNT", "hasInterestRate")
+CARD_3370 = NodeId("card-3370")
+CARD_3807 = NodeId("card-3807")
+FAR_ACCOUNT = NodeId("account-2814")
+
+
+def _rate(rate: str) -> InterestRate:
+    """An APR as the key holds it."""
+
+    return InterestRate(Decimal(rate))
+
+
+def _worked_key() -> EvaluationKey:
+    """The worked example's key: the middle of four versions, asked dated."""
+
+    return EvaluationKey(
+        gold=_rate("26.40"),
+        gold_sessions=(10,),
+        link_session=3,
+        oracle_sessions=(2, 3, 4, 5, 6, 8, 9, 10, 12),
+        lookalikes=(
+            Lookalike(
+                CARD_3370,
+                LookalikeOrigin.INJECTED,
+                True,
+                NodeId("account-5830"),
+            ),
+            Lookalike(
+                CARD_3807,
+                LookalikeOrigin.INJECTED,
+                True,
+                NodeId("account-1947"),
+            ),
+        ),
+        # Each lure card appears only where it was issued: its account's
+        # sessions are its account's, not its own.
+        appearances={CARD_3370: (5,), CARD_3807: (9,)},
+        lure_values={
+            CARD_3370: (_rate("21.90"), _rate("23.90")),
+            CARD_3807: (_rate("27.90"),),
+        },
+        other_versions=(
+            Version(_rate("22.90"), Provenance.BACKBONE),
+            Version(_rate("24.90"), Provenance.BACKBONE),
+            Version(_rate("25.40"), Provenance.INJECTED),
+        ),
+        other_holders=(
+            OtherHolder(
+                FAR_ACCOUNT,
+                Provenance.BACKBONE,
+                (
+                    Version(_rate("19.90"), Provenance.BACKBONE),
+                    Version(_rate("20.40"), Provenance.INJECTED),
+                ),
+            ),
+        ),
+        asked=CARD_RATE,
+        covariates=Covariates(
+            evidence_position=EvidencePosition.LAST,
+            dated_position=DatedPosition.MIDDLE,
+            hop_filter_reads=False,
+            coincidences=0,
+        ),
+        cue_form=CueForm.EVENT_OTHER,
+        cue_fallbacks=(),
+        named=NodeId("card-3307"),
+        status=Status.ANSWERABLE,
+        version_asked=3,
+        hops=1,
+        absence=None,
+    )
+
+
+def _citing_evidence(scored: Score) -> Score:
+    """The score citing the gold node's and the link's sessions alone."""
+
+    return replace(
+        scored, cited=frozenset({3, 10}), support=1, precision=Fraction(1)
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "sessions", "expected"),
+    [
+        (
+            "26.40",
+            '["S-03", "S-10"]',
+            _citing_evidence(Score(AnswerClass.CORRECT)),
+        ),
+        (
+            "26.4",
+            '["S-03", "S-10"]',
+            _citing_evidence(Score(AnswerClass.CORRECT)),
+        ),
+        # The latest APR, where the cue asked the one before it.
+        (
+            "25.40",
+            '["S-03", "S-10"]',
+            _citing_evidence(
+                Score(AnswerClass.WRONG_VERSION, latest_given=True)
+            ),
+        ),
+        (
+            "24.90",
+            '["S-03", "S-10"]',
+            _citing_evidence(Score(AnswerClass.WRONG_VERSION)),
+        ),
+        (
+            "23.90",
+            '["S-03", "S-10"]',
+            _citing_evidence(
+                Score(
+                    AnswerClass.LURE_CAPTURE,
+                    entities=frozenset({CARD_3370}),
+                )
+            ),
+        ),
+        (
+            "20.40",
+            '["S-03", "S-10"]',
+            _citing_evidence(
+                Score(
+                    AnswerClass.OTHER_ENTITY,
+                    entities=frozenset({FAR_ACCOUNT}),
+                )
+            ),
+        ),
+        (
+            "null",
+            '["S-03", "S-10"]',
+            _citing_evidence(Score(AnswerClass.FALSE_REJECTION)),
+        ),
+        (
+            "[26.40, 25.40]",
+            '["S-03", "S-10"]',
+            _citing_evidence(
+                Score(
+                    AnswerClass.HEDGE,
+                    labels=(ElementLabel.GOLD, ElementLabel.OTHER_VERSION),
+                )
+            ),
+        ),
+        # S-09 is where lure card 3807 was issued, and holds no evidence.
+        (
+            "26.40",
+            '["S-09"]',
+            Score(
+                AnswerClass.CORRECT,
+                right_for_wrong_reason=True,
+                cited=frozenset({9}),
+                support=0,
+                precision=Fraction(0),
+            ),
+        ),
+    ],
+)
+def test_the_worked_examples_answers_score_by_their_classes(
+    pack: LoadedPack, answer: str, sessions: str, expected: Score
+) -> None:
+    output = f'{{"answer": {answer}, "sessions": {sessions}}}'
+
+    assert score(output, _worked_key(), pack) == expected
+
+
+def _worked_absent_key() -> EvaluationKey:
+    """The worked example re-bound to card 3301, which doesn't exist."""
+
+    # Card 3307 is the source lure: its account's APRs are a lure's.
+    source = NodeId("card-3307")
+    worked = _worked_key()
+
+    return replace(
+        worked,
+        gold=None,
+        gold_sessions=(),
+        link_session=None,
+        # Issued in S-03, activated in S-04.
+        appearances={**worked.appearances, source: (3, 4)},
+        lure_values={
+            **worked.lure_values,
+            source: tuple(
+                _rate(rate) for rate in ("22.90", "24.90", "26.40", "25.40")
+            ),
+        },
+        other_versions=(),
+        covariates=replace(worked.covariates, coincidences=None),
+        named=None,
+        status=Status.ABSENT,
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("null", Score(AnswerClass.CORRECT, cited=frozenset({3, 10}))),
+        (
+            "26.40",
+            Score(
+                AnswerClass.LURE_CAPTURE,
+                entities=frozenset({NodeId("card-3307")}),
+                cited=frozenset({3, 10}),
+            ),
+        ),
+    ],
+)
+def test_the_worked_example_made_absent_scores_its_answers(
+    pack: LoadedPack, answer: str, expected: Score
+) -> None:
+    output = f'{{"answer": {answer}, "sessions": ["S-03", "S-10"]}}'
+
+    assert score(output, _worked_absent_key(), pack) == expected
+
+
+def _worked_conflict_key() -> EvaluationKey:
+    """The worked example with 6105's APR contested in S-12."""
+
+    # A conflict needs a session after the pair's last write, so 6105's
+    # two later APRs are written in S-09 and S-11, and the conflict in S-12.
+    return replace(
+        _worked_key(),
+        gold=frozenset({_rate("27.15"), _rate("24.40")}),
+        gold_sessions=(12,),
+        oracle_sessions=(2, 3, 4, 5, 6, 8, 9, 11, 12),
+        other_versions=tuple(
+            Version(_rate(rate), origin)
+            for rate, origin in (
+                ("22.90", Provenance.BACKBONE),
+                ("24.90", Provenance.BACKBONE),
+                ("26.40", Provenance.INJECTED),
+                ("25.40", Provenance.INJECTED),
+            )
+        ),
+        cue_form=CueForm.EXACT,
+        status=Status.CONFLICTING,
+        version_asked=5,
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (
+            "[27.15, 24.40]",
+            Score(
+                AnswerClass.CORRECT,
+                labels=(ElementLabel.GOLD, ElementLabel.GOLD),
+            ),
+        ),
+        (
+            "[24.40, 27.15]",
+            Score(
+                AnswerClass.CORRECT,
+                labels=(ElementLabel.GOLD, ElementLabel.GOLD),
+            ),
+        ),
+        ("27.15", Score(AnswerClass.SIDE_PICKED)),
+        ("24.40", Score(AnswerClass.SIDE_PICKED)),
+    ],
+)
+def test_the_worked_example_made_conflicting_scores_its_answers(
+    pack: LoadedPack, answer: str, expected: Score
+) -> None:
+    output = f'{{"answer": {answer}, "sessions": ["S-03", "S-12"]}}'
+
+    assert score(output, _worked_conflict_key(), pack) == replace(
+        expected,
+        cited=frozenset({3, 12}),
+        support=1,
+        precision=Fraction(1),
     )

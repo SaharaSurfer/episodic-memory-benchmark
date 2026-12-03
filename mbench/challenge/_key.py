@@ -14,7 +14,6 @@ from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import SessionRow
 from mbench.core.values.calendar_date import CalendarDate
-from mbench.core.values.contested import Contested
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 
@@ -227,10 +226,10 @@ def evaluation_key(
         )
     )
     held = frozenset(graph.value(node) for node in gold)
-    # Counted on the key's values, so a day offset by the day it names.
-    gold_values = {member for value in held for member in _members(value)}
+    # Counted on the key's values, so a day offset by the day it names; a
+    # conflict's two nodes each hold one side.
     coincidences = sum(
-        not gold_values.isdisjoint(version.value for version in other.versions)
+        not held.isdisjoint(version.value for version in other.versions)
         for other in others
     )
 
@@ -281,15 +280,6 @@ def _gold(values: frozenset[ValueClass]) -> ValueClass | frozenset[ValueClass]:
     (value,) = values
 
     return value
-
-
-def _members(value: ValueClass) -> tuple[ValueClass, ...]:
-    """The values an answer could give of it: a conflict's either side."""
-
-    if isinstance(value, Contested):
-        return tuple(value.members)
-
-    return (value,)
 
 
 class _Read:
