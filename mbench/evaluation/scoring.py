@@ -9,8 +9,13 @@ from fractions import Fraction
 from mbench.challenge.construction import EvaluationKey
 from mbench.challenge.spec import Status
 from mbench.core.records.ids import NodeId
+from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.protocol import ValueClass, payload_type
-from mbench.core.values.rendering import session_label
+from mbench.core.values.rendering import (
+    needs_writing_date,
+    read_said_date,
+    session_label,
+)
 from mbench.packs.spec import LoadedPack
 
 # The keys of the answer form, its only ones.
@@ -73,7 +78,9 @@ class InvalidReason(StrEnum):
     # A value of another JSON type than its class asks: a string for a
     # decimal class, a number for any other, a boolean for either.
     WRONG_TYPE = auto()
-    # A value its class's validity check refuses.
+    # A value its class's validity check refuses. A date is built only from
+    # its said form of a real day, "3 March 2022", so any other writing, or
+    # "31 February 2022", fails its class.
     FAILS_CLASS = auto()
 
 
@@ -353,20 +360,27 @@ def _value(
     """The answer as a value of the class the key's asked pair holds."""
 
     # Two types may share a relation's name, so the class is found by both.
+    # The key holds a `DayOffset` relation's values as the days they name,
+    # so its answer is a day too: no offset is ever compared.
     entity_type = pack.entity_types[key.asked.type]
     cls = entity_type.relations[key.asked.relation]
+    if needs_writing_date(cls):
+        cls = CalendarDate
 
     # The JSON type is read off the type the class's constructor takes its
     # payload as, so no pack class is named: a decimal payload is a number,
-    # any other a string in its stored form. A boolean is neither, though
-    # Python counts it an int. A date payload is built here from the string
-    # and so fails its class, until the said date form is parsed.
+    # any other a string, in its stored form or, for a date, its said form.
+    # A boolean is neither, though Python counts it an int.
     asked = Decimal if payload_type(cls) is Decimal else str
     if type(payload) is not asked:
         raise _Invalid(InvalidReason.WRONG_TYPE)
 
     # The class may store the payload in canonical form: 26.4 is 26.40.
-    value: ValueClass = cls(payload)  # type: ignore[call-arg]
+    value: ValueClass
+    if cls is CalendarDate:
+        value = _calendar_date(payload)
+    else:
+        value = cls(payload)  # type: ignore[call-arg]
 
     # A value equal, by its class's own equality, to one the key holds is
     # read as that one, so every later rule compares valid values: "chang
@@ -380,6 +394,21 @@ def _value(
         raise _Invalid(InvalidReason.FAILS_CLASS)
 
     return value
+
+
+def _calendar_date(said: _Payload) -> CalendarDate:
+    """The date an answer says in the core's date form, else `_Invalid`."""
+
+    # The JSON type is checked first, so the payload is a string.
+    assert isinstance(said, str), said
+
+    # The core's date form is the one reference: a day written any other
+    # way is no `CalendarDate`, as a day that doesn't exist is none.
+    day = read_said_date(said)
+    if day is None:
+        raise _Invalid(InvalidReason.FAILS_CLASS)
+
+    return CalendarDate(day)
 
 
 @dataclass(frozen=True)

@@ -1,3 +1,4 @@
+import datetime
 from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
@@ -16,6 +17,7 @@ from mbench.challenge.cue import CueForm
 from mbench.challenge.draw import DatedPosition, EvidencePosition
 from mbench.challenge.spec import Status
 from mbench.core.records.ids import NodeId
+from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.protocol import ValueClass
 from mbench.evaluation.scoring import (
     AnswerClass,
@@ -42,6 +44,8 @@ LAST_FOUR = AskedRelation("DEPOSIT_ACCOUNT", "lastFour")
 DUE_DAY = AskedRelation("CARD_ACCOUNT", "paymentDueDay")
 STATUS = AskedRelation("DEPOSIT_ACCOUNT", "hasStatus")
 COUNTERPARTY = AskedRelation("TRANSACTION", "counterparty")
+# A `DayOffset` relation: the key holds its values as calendar dates.
+EFFECTIVE_DATE = AskedRelation("TRANSACTION", "effectiveDate")
 
 
 def _key(
@@ -604,6 +608,116 @@ def test_a_valid_value_none_of_the_keys_holders_holds_is_other(
 
     assert score(_rate_output("22.00"), key, pack) == Score(
         AnswerClass.OTHER, support=0
+    )
+
+
+GOLD_DATE = CalendarDate(datetime.date(2022, 3, 3))
+LURE_DATE = CalendarDate(datetime.date(2022, 3, 10))
+HELD_DATE = CalendarDate(datetime.date(2022, 4, 1))
+
+
+def _date_key() -> EvaluationKey:
+    """A key on the effective date: gold, a lure's date and a holder's."""
+
+    return replace(
+        _key(GOLD_DATE, EFFECTIVE_DATE),
+        lure_values={NodeId("lure"): (LURE_DATE,)},
+        other_holders=(
+            OtherHolder(
+                NodeId("far-sibling"),
+                Provenance.BACKBONE,
+                (Version(HELD_DATE, Provenance.BACKBONE),),
+            ),
+        ),
+    )
+
+
+def _date_output(answer: str) -> str:
+    """An output answering this JSON value and citing nothing."""
+
+    return f'{{"answer": {answer}, "sessions": []}}'
+
+
+def test_the_gold_date_in_the_said_form_is_correct(pack: LoadedPack) -> None:
+    assert score(_date_output('"3 March 2022"'), _date_key(), pack) == Score(
+        AnswerClass.CORRECT, support=0
+    )
+
+
+@pytest.mark.parametrize(
+    "date",
+    [
+        "2022-03-03",
+        "March 3, 2022",
+        "03 March 2022",
+        "3 march 2022",
+        "3 March 22",
+        "31 February 2022",
+    ],
+)
+def test_a_date_other_than_the_said_form_of_a_real_day_is_invalid(
+    pack: LoadedPack, date: str
+) -> None:
+    assert score(_date_output(f'"{date}"'), _date_key(), pack) == Score(
+        AnswerClass.INVALID, InvalidReason.FAILS_CLASS
+    )
+
+
+@pytest.mark.parametrize("answer", ["20220303", "3"])
+def test_a_date_answered_as_a_number_is_invalid(
+    pack: LoadedPack, answer: str
+) -> None:
+    assert score(_date_output(answer), _date_key(), pack) == Score(
+        AnswerClass.INVALID, InvalidReason.WRONG_TYPE
+    )
+
+
+def test_a_lures_date_in_the_said_form_is_lure_capture(
+    pack: LoadedPack,
+) -> None:
+    assert score(_date_output('"10 March 2022"'), _date_key(), pack) == Score(
+        AnswerClass.LURE_CAPTURE,
+        entities=frozenset({NodeId("lure")}),
+        support=0,
+    )
+
+
+def test_another_holders_date_is_other_entity(pack: LoadedPack) -> None:
+    # The holder's offset, counted from its own INIT session, differs from
+    # every offset converted for gold; the key holds days, so only the day
+    # it names is compared.
+    assert score(_date_output('"1 April 2022"'), _date_key(), pack) == Score(
+        AnswerClass.OTHER_ENTITY,
+        entities=frozenset({NodeId("far-sibling")}),
+        support=0,
+    )
+
+
+def test_a_said_date_nothing_holds_is_other(pack: LoadedPack) -> None:
+    assert score(_date_output('"4 March 2022"'), _date_key(), pack) == Score(
+        AnswerClass.OTHER, support=0
+    )
+
+
+def test_null_on_a_date_question_is_a_false_rejection(
+    pack: LoadedPack,
+) -> None:
+    assert score(_date_output("null"), _date_key(), pack) == Score(
+        AnswerClass.FALSE_REJECTION, support=0
+    )
+
+
+def test_a_list_of_dates_is_labelled_by_origin(pack: LoadedPack) -> None:
+    output = _date_output('["1 April 2022", "3 March 2022", "10 March 2022"]')
+
+    assert score(output, _date_key(), pack) == Score(
+        AnswerClass.HEDGE,
+        labels=(
+            ElementLabel.OTHER_ENTITY,
+            ElementLabel.GOLD,
+            ElementLabel.LURE,
+        ),
+        support=0,
     )
 
 

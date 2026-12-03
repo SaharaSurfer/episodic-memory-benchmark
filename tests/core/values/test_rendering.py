@@ -11,6 +11,8 @@ from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import (
     can_say,
     needs_writing_date,
+    read_said_date,
+    said_date,
     say,
     session_label,
     stored_string,
@@ -155,3 +157,33 @@ def test_a_session_label_pads_its_index_to_two_digits(
     index: int, expected: str
 ) -> None:
     assert session_label(index) == expected
+
+
+@pytest.mark.parametrize(
+    "day", [date(2022, 3, 3), date(2024, 2, 29), date(2026, 12, 31)]
+)
+def test_a_said_date_is_read_back_as_its_day(day: date) -> None:
+    assert read_said_date(said_date(day)) == day
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2022-03-03",
+        "March 3, 2022",
+        "03 March 2022",
+        "3 march 2022",
+        "3 Mar 2022",
+        "3 March 22",
+        "3 March 02022",
+        "3  March 2022",
+        " 3 March 2022",
+        "31 February 2022",
+        "29 February 2023",
+        "0 March 2022",
+    ],
+)
+def test_a_date_not_exactly_the_said_form_of_a_real_day_is_not_read(
+    text: str,
+) -> None:
+    assert read_said_date(text) is None
