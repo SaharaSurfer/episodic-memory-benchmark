@@ -2,7 +2,7 @@ from collections.abc import Iterator
 from decimal import Decimal
 from enum import Enum, auto
 from functools import cache
-from typing import ClassVar, Protocol, Self, runtime_checkable
+from typing import ClassVar, Protocol, Self, get_type_hints, runtime_checkable
 
 
 class UniquenessScope(Enum):
@@ -50,6 +50,14 @@ def provides(cls: type[ValueClass], methods: tuple[str, ...]) -> bool:
     """Whether the class gives every one of the named methods."""
 
     return all(callable(getattr(cls, name, None)) for name in methods)
+
+
+# Kept per class: every value read back or answered asks it.
+@cache
+def payload_type(cls: type[ValueClass]) -> object:
+    """The type the class's constructor takes its payload as."""
+
+    return get_type_hints(cls.__init__).get("payload", str)
 
 
 @runtime_checkable

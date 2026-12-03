@@ -19,7 +19,7 @@ from typing import (
 
 from mbench.core.records.ids import NodeId
 from mbench.core.values.contested import Contested
-from mbench.core.values.protocol import ValueClass
+from mbench.core.values.protocol import ValueClass, payload_type
 from mbench.core.values.rendering import stored_string
 
 # A JSON document as the standard library reads and writes it.
@@ -294,11 +294,11 @@ class _Reader:
         cls = self._values[tag]
         # A class builds a value of any payload, valid or not, so it is asked.
         value: ValueClass | None = None
-        payload_type = _payload_type(cls)
-        if payload_type is Decimal:
+        wanted = payload_type(cls)
+        if wanted is Decimal:
             if (number := _decimal(payload)) is not None:
                 value = cls(number)  # type: ignore[call-arg]
-        elif payload_type is datetime.date:
+        elif wanted is datetime.date:
             if (day := _iso_date(payload)) is not None:
                 value = cls(day)  # type: ignore[call-arg]
         else:
@@ -545,10 +545,3 @@ def _decimal(payload: str) -> Decimal | None:
 
     # As written, never another spelling such as " 1.00" or "100E-2".
     return number if str(number) == payload else None
-
-
-@cache
-def _payload_type(cls: type[ValueClass]) -> object:
-    """The type the class's constructor takes its payload as."""
-
-    return get_type_hints(cls.__init__).get("payload", str)

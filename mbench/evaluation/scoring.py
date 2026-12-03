@@ -4,7 +4,7 @@ from decimal import Decimal
 from enum import StrEnum, auto
 
 from mbench.challenge.construction import EvaluationKey
-from mbench.core.values.protocol import ValueClass
+from mbench.core.values.protocol import ValueClass, payload_type
 from mbench.packs.spec import LoadedPack
 
 # The keys of the answer form, its only ones.
@@ -33,10 +33,17 @@ class InvalidReason(StrEnum):
 
     # Not one JSON document, the whole text: nothing is extracted from it.
     NOT_JSON = auto()
+    # NaN or an infinity, anywhere in the document: no number at all.
+    NOT_FINITE = auto()
     NOT_AN_OBJECT = auto()
     NOT_ANSWER_AND_SESSIONS = auto()
     # The answer is neither null nor one value.
     NOT_A_VALUE = auto()
+    # A value of another JSON type than its class asks: a string for a
+    # decimal class, a number for any other, a boolean for either.
+    WRONG_TYPE = auto()
+    # A value its class's validity check refuses.
+    FAILS_CLASS = auto()
 
 
 @dataclass(frozen=True)
@@ -66,24 +73,37 @@ def score(output: str, key: EvaluationKey, pack: LoadedPack) -> Score:
     """The output's score: the class of its answer against the key."""
 
     try:
-        answer = _answer(output)
+        return _classed(output, key, pack)
     except _Invalid as invalid:
         return Score(AnswerClass.INVALID, invalid.reason)
 
+
+def _classed(output: str, key: EvaluationKey, pack: LoadedPack) -> Score:
+    """The score of an output with the answer form, else `_Invalid`."""
+
+    answer = _answer(output)
     if answer is None:
         if key.gold is None:
             return Score(AnswerClass.CORRECT)
         return Score(AnswerClass.FALSE_REJECTION)
 
-    value = _value(answer, key, pack)
-    if value == key.gold:
+    if _value(answer, key, pack) == key.gold:
         return Score(AnswerClass.CORRECT)
 
     return Score(AnswerClass.OTHER)
 
 
-def _answer(output: str) -> Decimal | str | None:
+def _answer(output: str) -> Decimal | str | bool | None:
     """The answer the output gives, if it has the answer form."""
+
+    # Noted, not raised, so a text that is no JSON is refused as that first.
+    non_finite: list[str] = []
+
+    def held(constant: str) -> Decimal:
+        """`NaN` or an infinity, noted to be refused once the parse is done."""
+
+        non_finite.append(constant)
+        return Decimal(constant)
 
     # Numbers are read straight to decimals, so `26.40` never is a float.
     try:
@@ -91,11 +111,15 @@ def _answer(output: str) -> Decimal | str | None:
             output,
             parse_float=Decimal,
             parse_int=Decimal,
+            parse_constant=held,
             object_pairs_hook=_Object,
         )
     # Nesting deeper than the parser's recursion is no answer form either.
     except (json.JSONDecodeError, RecursionError):
         raise _Invalid(InvalidReason.NOT_JSON) from None
+
+    if non_finite:
+        raise _Invalid(InvalidReason.NOT_FINITE)
 
     # Whitespace around the document is no text around it: the parse skips
     # it.
@@ -107,14 +131,15 @@ def _answer(output: str) -> Decimal | str | None:
         raise _Invalid(InvalidReason.NOT_ANSWER_AND_SESSIONS)
 
     answer = dict(document)[_ANSWER]
-    if answer is not None and not isinstance(answer, Decimal | str):
+    # A boolean is one value, of a type no class asks: its type refuses it.
+    if answer is not None and not isinstance(answer, Decimal | str | bool):
         raise _Invalid(InvalidReason.NOT_A_VALUE)
 
     return answer
 
 
 def _value(
-    payload: Decimal | str, key: EvaluationKey, pack: LoadedPack
+    payload: Decimal | str | bool, key: EvaluationKey, pack: LoadedPack
 ) -> ValueClass:
     """The answer as a value of the class the key's asked pair holds."""
 
@@ -122,4 +147,18 @@ def _value(
     entity_type = pack.entity_types[key.asked.type]
     cls = entity_type.relations[key.asked.relation]
 
-    return cls(payload)  # type: ignore[call-arg]
+    # The JSON type is read off the type the class's constructor takes its
+    # payload as, so no pack class is named: a decimal payload is a number,
+    # any other a string in its stored form. A boolean is neither, though
+    # Python counts it an int. A date payload is built here from the string
+    # and so fails its class, until the said date form is parsed.
+    asked = Decimal if payload_type(cls) is Decimal else str
+    if type(payload) is not asked:
+        raise _Invalid(InvalidReason.WRONG_TYPE)
+
+    # The class may store the payload in canonical form: 26.4 is 26.40.
+    value: ValueClass = cls(payload)  # type: ignore[call-arg]
+    if not value.is_valid():
+        raise _Invalid(InvalidReason.FAILS_CLASS)
+
+    return value

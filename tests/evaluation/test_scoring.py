@@ -12,15 +12,21 @@ from mbench.challenge.spec import Status
 from mbench.core.values.protocol import ValueClass
 from mbench.evaluation.scoring import AnswerClass, InvalidReason, Score, score
 from mbench.packs.finance.values import (
+    ACTIVE,
     DEPOSIT,
     SAVINGS,
+    DayOfMonth,
     InterestRate,
+    LastFour,
     MonetaryAmount,
 )
 from mbench.packs.spec import LoadedPack
 
 DEPOSIT_RATE = AskedRelation("DEPOSIT_ACCOUNT", "hasInterestRate")
 RATE = InterestRate(Decimal("26.40"))
+LAST_FOUR = AskedRelation("DEPOSIT_ACCOUNT", "lastFour")
+DUE_DAY = AskedRelation("CARD_ACCOUNT", "paymentDueDay")
+STATUS = AskedRelation("DEPOSIT_ACCOUNT", "hasStatus")
 
 
 def _key(
@@ -135,6 +141,7 @@ def test_a_number_reaches_its_class_as_written_never_through_a_float(
         "",
         "I could not find that in the conversations.",
         '{"answer": 26.40, "sessi',
+        '{"answer": NaN, "sessi',
         '```json\n{"answer": 26.40, "sessions": []}\n```',
         'The rate is: {"answer": 26.40, "sessions": []}',
         "[" * 100_000 + "]" * 100_000,
@@ -187,3 +194,82 @@ def test_an_answer_that_is_not_null_or_one_value_is_invalid(
     assert score(output, _key(RATE), pack) == Score(
         AnswerClass.INVALID, InvalidReason.NOT_A_VALUE
     )
+
+
+@pytest.mark.parametrize(
+    ("asked", "gold", "output"),
+    [
+        (DEPOSIT_RATE, RATE, '{"answer": "26.40", "sessions": []}'),
+        (LAST_FOUR, LastFour("4471"), '{"answer": 4471, "sessions": []}'),
+        (DEPOSIT_RATE, RATE, '{"answer": true, "sessions": []}'),
+        (LAST_FOUR, LastFour("4471"), '{"answer": false, "sessions": []}'),
+    ],
+)
+def test_an_answer_of_another_json_type_than_its_class_asks_is_invalid(
+    pack: LoadedPack, asked: AskedRelation, gold: ValueClass, output: str
+) -> None:
+    # A boolean is neither a number nor a string.
+    assert score(output, _key(gold, asked), pack) == Score(
+        AnswerClass.INVALID, InvalidReason.WRONG_TYPE
+    )
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        '{"answer": NaN, "sessions": []}',
+        '{"answer": Infinity, "sessions": []}',
+        '{"answer": -Infinity, "sessions": []}',
+        '{"answer": 26.40, "sessions": [NaN]}',
+    ],
+)
+def test_a_non_finite_number_is_refused_at_the_parse(
+    pack: LoadedPack, output: str
+) -> None:
+    assert score(output, _key(RATE), pack) == Score(
+        AnswerClass.INVALID, InvalidReason.NOT_FINITE
+    )
+
+
+@pytest.mark.parametrize(
+    ("asked", "gold", "answer"),
+    [
+        (DEPOSIT_RATE, RATE, "26.401"),
+        (DEPOSIT_RATE, RATE, "100"),
+        (DEPOSIT_RATE, RATE, "100.00"),
+        (DUE_DAY, DayOfMonth(Decimal("15")), "15.5"),
+        (DUE_DAY, DayOfMonth(Decimal("15")), "31"),
+        (STATUS, ACTIVE, '"dormant"'),
+    ],
+)
+def test_a_value_its_class_refuses_is_invalid(
+    pack: LoadedPack, asked: AskedRelation, gold: ValueClass, answer: str
+) -> None:
+    output = f'{{"answer": {answer}, "sessions": []}}'
+
+    assert score(output, _key(gold, asked), pack) == Score(
+        AnswerClass.INVALID, InvalidReason.FAILS_CLASS
+    )
+
+
+def test_a_day_of_the_month_is_answered_as_a_number(pack: LoadedPack) -> None:
+    output = '{"answer": 15, "sessions": []}'
+    key = _key(DayOfMonth(Decimal("15")), DUE_DAY)
+
+    assert score(output, key, pack) == Score(AnswerClass.CORRECT)
+
+
+@pytest.mark.parametrize(
+    ("asked", "gold", "answer"),
+    [
+        (DUE_DAY, DayOfMonth(Decimal("15")), "28"),
+        (LAST_FOUR, LastFour("4471"), '"4417"'),
+        (STATUS, ACTIVE, '"closed"'),
+    ],
+)
+def test_a_valid_value_that_is_not_gold_is_classed_not_invalid(
+    pack: LoadedPack, asked: AskedRelation, gold: ValueClass, answer: str
+) -> None:
+    output = f'{{"answer": {answer}, "sessions": []}}'
+
+    assert score(output, _key(gold, asked), pack) == Score(AnswerClass.OTHER)
