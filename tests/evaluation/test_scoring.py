@@ -192,15 +192,27 @@ def test_an_object_without_exactly_answer_and_sessions_is_invalid(
 @pytest.mark.parametrize(
     "output",
     [
-        '{"answer": [26.40], "sessions": []}',
         '{"answer": {"rate": 26.40}, "sessions": []}',
+        '{"answer": [26.40, null], "sessions": []}',
+        '{"answer": [26.40, [26.40]], "sessions": []}',
+        '{"answer": [{"rate": 26.40}], "sessions": []}',
+        # Every element is a value before any is typed.
+        '{"answer": [true, null], "sessions": []}',
     ],
 )
-def test_an_answer_that_is_not_null_or_one_value_is_invalid(
+def test_an_answer_that_is_not_null_a_value_or_a_list_of_values_is_invalid(
     pack: LoadedPack, output: str
 ) -> None:
     assert score(output, _key(RATE), pack) == Score(
         AnswerClass.INVALID, InvalidReason.NOT_A_VALUE
+    )
+
+
+def test_an_empty_list_is_invalid(pack: LoadedPack) -> None:
+    output = '{"answer": [], "sessions": []}'
+
+    assert score(output, _key(RATE), pack) == Score(
+        AnswerClass.INVALID, InvalidReason.EMPTY_LIST
     )
 
 
@@ -412,7 +424,7 @@ def _holder(entity: str, origin: Provenance, *rates: str) -> OtherHolder:
 
 
 def _rate_output(rate: str) -> str:
-    """An output answering this rate and citing nothing."""
+    """An output answering this rate, or list of rates, and citing nothing."""
 
     return f'{{"answer": {rate}, "sessions": []}}'
 
@@ -572,3 +584,76 @@ def test_a_valid_value_none_of_the_keys_holders_holds_is_other(
     )
 
     assert score(_rate_output("22.00"), key, pack) == Score(AnswerClass.OTHER)
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        ("[26.40, 100]", InvalidReason.FAILS_CLASS),
+        ('[26.40, "24.90"]', InvalidReason.WRONG_TYPE),
+        ("[26.40, true]", InvalidReason.WRONG_TYPE),
+    ],
+)
+def test_a_list_with_one_invalid_element_is_invalid_for_its_reason(
+    pack: LoadedPack, answer: str, reason: InvalidReason
+) -> None:
+    assert score(_rate_output(answer), _key(RATE), pack) == Score(
+        AnswerClass.INVALID, reason
+    )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "[26.40, 24.90]",
+        "[26.40]",
+        "[24.90, 27.15, 19.99]",
+    ],
+)
+def test_a_list_on_an_answerable_task_is_a_hedge(
+    pack: LoadedPack, answer: str
+) -> None:
+    # Gold among other versions, or gold alone: a list where one value was
+    # asked, whatever it holds.
+    key = replace(
+        _key(RATE),
+        version_asked=2,
+        other_versions=(Version(OLD_RATE, Provenance.BACKBONE),),
+    )
+
+    assert score(_rate_output(answer), key, pack) == Score(AnswerClass.HEDGE)
+
+
+@pytest.mark.parametrize(
+    "answer", ["[26.40]", "[24.90, 26.40]", "[19.99, 19.99, 22.00]"]
+)
+def test_a_list_on_an_absent_task_is_a_hedge(
+    pack: LoadedPack, answer: str
+) -> None:
+    key = replace(
+        _key(None, status=Status.ABSENT),
+        lure_values={NodeId("source"): (OLD_RATE, RATE)},
+    )
+
+    assert score(_rate_output(answer), key, pack) == Score(AnswerClass.HEDGE)
+
+
+@pytest.mark.parametrize(
+    ("given", "same_set"),
+    [
+        ('["Hayes-Walker"]', '["Hayes-Walker", "Hayes-Walker"]'),
+        ('["Hayes-Walker"]', '["hayes walker", "HAYES-WALKER"]'),
+        ('["Hayes-Walker", "Smith LLC"]', '["smith llc", "Hayes-Walker"]'),
+    ],
+)
+def test_order_and_repeats_never_change_a_lists_score(
+    pack: LoadedPack, given: str, same_set: str
+) -> None:
+    # Repeats are by the class's equality: two spellings of one name are one.
+    key = _counterparty_key()
+    first, second = (
+        score(f'{{"answer": {answer}, "sessions": []}}', key, pack)
+        for answer in (given, same_set)
+    )
+
+    assert first == second == Score(AnswerClass.HEDGE)

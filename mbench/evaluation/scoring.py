@@ -5,6 +5,7 @@ from decimal import Decimal
 from enum import StrEnum, auto
 
 from mbench.challenge.construction import EvaluationKey
+from mbench.challenge.spec import Status
 from mbench.core.records.ids import NodeId
 from mbench.core.values.protocol import ValueClass, payload_type
 from mbench.packs.spec import LoadedPack
@@ -12,6 +13,9 @@ from mbench.packs.spec import LoadedPack
 # The keys of the answer form, its only ones.
 _ANSWER = "answer"
 _SESSIONS = "sessions"
+
+# One value as the JSON gives it, before its class is built.
+type _Payload = Decimal | str | bool
 
 
 class AnswerClass(StrEnum):
@@ -39,8 +43,11 @@ class InvalidReason(StrEnum):
     NOT_FINITE = auto()
     NOT_AN_OBJECT = auto()
     NOT_ANSWER_AND_SESSIONS = auto()
-    # The answer is neither null nor one value.
+    # The answer is neither null, one value nor a list of values: an
+    # object, or a list holding null, a list or an object.
     NOT_A_VALUE = auto()
+    # A list of no values: "no answer" is null, its one form.
+    EMPTY_LIST = auto()
     # A value of another JSON type than its class asks: a string for a
     # decimal class, a number for any other, a boolean for either.
     WRONG_TYPE = auto()
@@ -94,6 +101,10 @@ def _classed(output: str, key: EvaluationKey, pack: LoadedPack) -> Score:
             return Score(AnswerClass.CORRECT)
         return Score(AnswerClass.FALSE_REJECTION)
 
+    if isinstance(answer, tuple):
+        values = tuple(_value(payload, key, pack) for payload in answer)
+        return _listed(values, key)
+
     value = _value(answer, key, pack)
     if value == key.gold:
         return Score(AnswerClass.CORRECT)
@@ -104,7 +115,17 @@ def _classed(output: str, key: EvaluationKey, pack: LoadedPack) -> Score:
     return _captured(value, key)
 
 
-def _answer(output: str) -> Decimal | str | bool | None:
+def _listed(values: tuple[ValueClass, ...], key: EvaluationKey) -> Score:
+    """The score of a list, given its values in the answer's order."""
+
+    # A list where one value, or none, was asked, whatever it holds.
+    if key.status is not Status.CONFLICTING:
+        return Score(AnswerClass.HEDGE)
+    # Left to be read by hand until a conflicting task's list is classed.
+    return Score(AnswerClass.OTHER)
+
+
+def _answer(output: str) -> _Payload | tuple[_Payload, ...] | None:
     """The answer the output gives, if it has the answer form."""
 
     # Noted, not raised, so a text that is no JSON is refused as that first.
@@ -142,15 +163,29 @@ def _answer(output: str) -> Decimal | str | bool | None:
         raise _Invalid(InvalidReason.NOT_ANSWER_AND_SESSIONS)
 
     answer = dict(document)[_ANSWER]
+    if answer is None:
+        return None
+    if isinstance(answer, list):
+        if not answer:
+            raise _Invalid(InvalidReason.EMPTY_LIST)
+        return tuple(_one_value(element) for element in answer)
+
+    return _one_value(answer)
+
+
+def _one_value(element: object) -> _Payload:
+    """One value as the JSON gives it, else `_Invalid`."""
+
     # A boolean is one value, of a type no class asks: its type refuses it.
-    if answer is not None and not isinstance(answer, Decimal | str | bool):
+    # Null, a list and an object are no value.
+    if not isinstance(element, Decimal | str | bool):
         raise _Invalid(InvalidReason.NOT_A_VALUE)
 
-    return answer
+    return element
 
 
 def _value(
-    payload: Decimal | str | bool, key: EvaluationKey, pack: LoadedPack
+    payload: _Payload, key: EvaluationKey, pack: LoadedPack
 ) -> ValueClass:
     """The answer as a value of the class the key's asked pair holds."""
 
