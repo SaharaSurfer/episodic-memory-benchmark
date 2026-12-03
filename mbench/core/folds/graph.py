@@ -59,6 +59,9 @@ class SessionBlock:
     # The earlier value nodes this session re-said. Whole nodes, not ids, so a
     # reader of the block has each value without looking it up.
     mentions: frozenset[ValueNode]
+    # The value and structural edges above and a `saidIn` edge per mention,
+    # in the order the fold met their disclosures: layout, not a fact.
+    edges: tuple[Edge, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -86,6 +89,11 @@ class Graph:
     )
     # Each link disclosed, by its INIT only: a link is never re-said.
     _links: Mapping[Pair, NodeId] = field(default_factory=lambda: freeze({}))
+    # Each session's edges in the order the fold met them, for a block to be
+    # written in. Layout, not a fact, so two graphs equal but for it are equal.
+    _edge_order: Mapping[int, tuple[Edge, ...]] = field(
+        default_factory=lambda: freeze({}), compare=False
+    )
 
     def entity_nodes(self) -> frozenset[EntityNode]:
         """Every entity something was said about."""
@@ -186,6 +194,7 @@ class Graph:
                 for node, sessions in self._said_in.items()
                 if session in sessions
             ),
+            edges=self._edge_order.get(session, ()),
         )
 
     def edges(self) -> frozenset[Edge]:
@@ -242,10 +251,17 @@ def evolve_trace(
     if isinstance(disclosure.value, Link):
         # A link is disclosed once, by its INIT, so it never re-says one.
         graph = _with_entity(graph, disclosure, pack)
-        return replace(
-            graph,
-            _links=freeze({**graph._links, pair: disclosure.value.target}),
+        target = disclosure.value.target
+        # Said again, the link adds nothing, so it is not ordered twice.
+        if graph._links.get(pair) == target:
+            return graph
+
+        graph = replace(graph, _links=freeze({**graph._links, pair: target}))
+        edge = Edge(
+            EdgeKind.STRUCTURAL, disclosure.entity, target, disclosure.relation
         )
+
+        return _with_edge(graph, edge, disclosure.session)
 
     restated = _restated(graph, disclosure)
     if restated is not None:
@@ -255,7 +271,7 @@ def evolve_trace(
     nodes = graph._value_nodes_by_pair.get(pair, frozenset())
     node = ValueNode(disclosure.node_id, disclosure.value)
 
-    return replace(
+    graph = replace(
         graph,
         _occurred_in=freeze(
             {**graph._occurred_in, node.id: disclosure.session}
@@ -264,6 +280,20 @@ def evolve_trace(
         _value_nodes_by_pair=freeze(
             {**graph._value_nodes_by_pair, pair: nodes | {node.id}}
         ),
+    )
+    edge = Edge(EdgeKind.VALUE, disclosure.entity, node.id, disclosure.relation)
+
+    return _with_edge(graph, edge, disclosure.session)
+
+
+def _with_edge(graph: Graph, edge: Edge, session: int) -> Graph:
+    """The graph with the edge last in its session's order."""
+
+    order = graph._edge_order.get(session, ())
+
+    return replace(
+        graph,
+        _edge_order=freeze({**graph._edge_order, session: (*order, edge)}),
     )
 
 
@@ -311,11 +341,16 @@ def _mentioned(graph: Graph, node: ValueNode, session: int) -> Graph:
     if session <= graph._occurred_in[node.id]:
         return graph
 
+    # Re-said twice in one later session, it is still one mention.
     said_in = graph._said_in.get(node.id, frozenset())
+    if session in said_in:
+        return graph
 
-    return replace(
+    graph = replace(
         graph, _said_in=freeze({**graph._said_in, node.id: said_in | {session}})
     )
+
+    return _with_edge(graph, Edge(EdgeKind.SAID_IN, node.id, session), session)
 
 
 def fold_trace(

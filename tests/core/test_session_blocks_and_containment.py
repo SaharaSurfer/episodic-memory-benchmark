@@ -15,9 +15,13 @@ from mbench.core.folds.graph import (
 )
 from mbench.core.records.commands import Command
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import Link
+from mbench.core.records.log import Disclosure, Link
 from mbench.core.values.protocol import ValueClass
-from tests.core.records.handmade import OPEN_ACCOUNT, disclosure_of
+from tests.core.records.handmade import (
+    OPEN_ACCOUNT,
+    STATED_NODE,
+    disclosure_of,
+)
 from tests.core.world import (
     CARD_LINK,
     FEE,
@@ -292,3 +296,137 @@ def test_appending_an_accepted_command_strictly_grows_the_graph(
 
     assert world.graph.contains(earlier)
     assert not earlier.contains(world.graph)
+
+
+ACCOUNT = NodeId("aaaaa")
+OTHER = NodeId("ccccc")
+FIRST_RATE = NodeId("rate1")
+OTHER_FEE = NodeId("fee01")
+FIVE = MonetaryAmount(Decimal("5"))
+
+
+def _opening_and_busy_session() -> list[Disclosure]:
+    """An opening, then a session that writes, re-says and links in turn."""
+
+    def said(
+        entity: NodeId,
+        relation: str,
+        value: ValueClass | Link,
+        session: int,
+        node: NodeId = STATED_NODE,
+    ) -> Disclosure:
+        return disclosure_of(
+            entity,
+            relation,
+            value,
+            session=session,
+            action_type=OPEN_ACCOUNT,
+            node_id=node,
+        )
+
+    return [
+        said(ACCOUNT, RATE, STATED_RATE, OPENED_IN, FIRST_RATE),
+        said(OTHER, FEE, FIVE, 3, OTHER_FEE),
+        disclosure_of(ACCOUNT, RATE, STATED_RATE, session=3),
+        said(OTHER, CARD_LINK, Link(ACCOUNT), 3),
+    ]
+
+
+def test_a_block_gives_its_edges_in_the_order_of_their_disclosures() -> None:
+    graph = fold_trace(_opening_and_busy_session(), LOADED_PACK)
+
+    assert graph.block(3).edges == (
+        Edge(EdgeKind.VALUE, OTHER, OTHER_FEE, FEE),
+        Edge(EdgeKind.SAID_IN, FIRST_RATE, 3),
+        Edge(EdgeKind.STRUCTURAL, OTHER, ACCOUNT, CARD_LINK),
+    )
+
+
+def test_a_conflicts_two_value_edges_come_in_disclosure_order() -> None:
+    world = World()
+    account = world.open()
+    halves = disclosures_in(world.accept(contest(account, 3, "3.70", "3.60")))
+
+    assert world.graph.block(3).edges == tuple(
+        Edge(EdgeKind.VALUE, account, d.node_id, d.relation) for d in halves
+    )
+
+
+def test_an_agreeing_double_disclosure_gives_one_edge() -> None:
+    world = World()
+    account = world.open()
+    first, _ = disclosures_in(world.accept(agree(account, 3, "3.80")))
+
+    assert world.graph.block(3).edges == (
+        Edge(EdgeKind.VALUE, account, first.node_id, first.relation),
+    )
+
+
+def test_a_read_in_the_session_of_its_write_gives_no_edge() -> None:
+    world = World()
+    account = world.open()
+    [write] = disclosures_in(world.accept(reprice(account, 3, "3.90")))
+    world.accept(read(account, 3))
+
+    edges = world.graph.block(3).edges
+
+    assert [
+        edge for edge in edges if write.node_id in (edge.target, edge.source)
+    ] == [Edge(EdgeKind.VALUE, account, write.node_id, RATE)]
+
+
+def test_a_reordered_session_folds_to_an_equal_graph_in_another_order() -> None:
+    opening, *busy = _opening_and_busy_session()
+
+    graph = fold_trace([opening, *busy], LOADED_PACK)
+    reordered = fold_trace([opening, *reversed(busy)], LOADED_PACK)
+
+    assert graph == reordered
+    assert graph.contains(reordered) and reordered.contains(graph)
+    assert reordered.block(3).edges == (
+        Edge(EdgeKind.STRUCTURAL, OTHER, ACCOUNT, CARD_LINK),
+        Edge(EdgeKind.SAID_IN, FIRST_RATE, 3),
+        Edge(EdgeKind.VALUE, OTHER, OTHER_FEE, FEE),
+    )
+
+
+def test_a_blocks_sequence_holds_each_of_its_edges_once() -> None:
+    for block in _blocks(_busy_graph()):
+        mentions = {
+            Edge(EdgeKind.SAID_IN, node.id, block.session)
+            for node in block.mentions
+        }
+
+        assert len(block.edges) == len(set(block.edges))
+        assert set(block.edges) == (
+            block.value_edges | block.structural_edges | mentions
+        )
+
+
+def test_a_fold_from_a_given_graph_continues_its_order() -> None:
+    opening, *busy = _opening_and_busy_session()
+    whole = fold_trace([opening, *busy], LOADED_PACK)
+
+    start = fold_trace([opening, busy[0]], LOADED_PACK)
+    continued = fold_trace(busy[1:], LOADED_PACK, start=start)
+
+    assert continued.block(3).edges == whole.block(3).edges
+
+
+def test_a_value_re_said_twice_in_one_session_is_one_mention() -> None:
+    opening, *_ = _opening_and_busy_session()
+    again = disclosure_of(ACCOUNT, RATE, STATED_RATE, session=3)
+
+    graph = fold_trace([opening, again, again], LOADED_PACK)
+
+    assert graph.block(3).edges == (Edge(EdgeKind.SAID_IN, FIRST_RATE, 3),)
+
+
+def test_a_link_said_twice_is_ordered_once() -> None:
+    *_, link = _opening_and_busy_session()
+
+    graph = fold_trace([link, link], LOADED_PACK)
+
+    assert graph.block(3).edges == (
+        Edge(EdgeKind.STRUCTURAL, OTHER, ACCOUNT, CARD_LINK),
+    )
