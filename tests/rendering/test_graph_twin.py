@@ -8,6 +8,7 @@ import pytest
 from mbench.core.folds.graph import fold_trace
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import READ, Disclosure, Link, SessionRow
+from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.finance import values as finance
 from mbench.packs.spec import LoadedPack
@@ -26,6 +27,7 @@ from tests.testpack.values import (
 ACCOUNT = NodeId("q81zk")
 OTHER_ACCOUNT = NodeId("w3bn8")
 CARD = NodeId("7c0kx")
+TRANSACTION = NodeId("t4x8p")
 
 DATES = {
     1: date(2022, 7, 4),
@@ -33,6 +35,8 @@ DATES = {
     3: date(2022, 8, 4),
     8: date(2022, 7, 15),
     10: date(2022, 8, 4),
+    11: date(2022, 12, 28),
+    12: date(2023, 1, 3),
 }
 
 
@@ -326,3 +330,78 @@ def test_a_reprice_a_fraud_report_and_a_card_lock_give_one_block() -> None:
     lines = _lines(_dated(8, 10), *earlier, *s10, pack=load_finance())
 
     assert lines[1] == REPORTED_FRAUD_BLOCK
+
+
+def _purchase(offset: int, *, session: int) -> tuple[Disclosure, ...]:
+    """A card purchase made in the session, effective `offset` days on."""
+
+    return tuple(
+        _said(
+            relation,
+            value,
+            node_id,
+            entity=TRANSACTION,
+            session=session,
+            action_type="POST_CARD_TRANSACTION",
+        )
+        for relation, value, node_id in (
+            ("amount", finance.MonetaryAmount(Decimal("42.10")), "a9m3d"),
+            ("effectiveDate", DayOffset(Decimal(offset)), "e2f6g"),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("session", "offset", "said"),
+    [
+        (10, 0, "4 August 2022"),
+        (10, 30, "3 September 2022"),
+        (10, -7, "28 July 2022"),
+        (11, 5, "2 January 2023"),
+        (12, -7, "27 December 2022"),
+    ],
+)
+def test_a_day_offset_is_written_as_its_sessions_date_plus_the_offset(
+    session: int, offset: int, said: str
+) -> None:
+    lines = _lines(
+        _dated(session),
+        *_purchase(offset, session=session),
+        pack=load_finance(),
+    )
+
+    # The amount beside it is still written as stored.
+    assert lines[0].endswith(
+        '"edges": ['
+        '{"source": {"type": "TRANSACTION", "id": "t4x8p"},'
+        ' "relation": "amount", "target": {"id": "a9m3d", "value": "42.10"}},'
+        ' {"source": {"type": "TRANSACTION", "id": "t4x8p"},'
+        ' "relation": "effectiveDate",'
+        f' "target": {{"id": "e2f6g", "value": "{said}"}}}}'
+        "]}\n"
+    )
+
+
+def test_a_later_mention_of_a_day_offset_says_its_creating_sessions_date() -> (
+    None
+):
+    read = _said(
+        "effectiveDate",
+        DayOffset(Decimal(5)),
+        "r0000",
+        entity=TRANSACTION,
+        session=12,
+        action_type=READ,
+    )
+
+    lines = _lines(
+        _dated(11, 12), *_purchase(5, session=11), read, pack=load_finance()
+    )
+
+    assert lines[1] == (
+        '{"id": "S-12", "date": "3 January 2023", "edges": ['
+        '{"source": {"id": "e2f6g", "value": "2 January 2023"},'
+        ' "relation": "saidIn",'
+        ' "target": {"id": "S-12", "date": "3 January 2023"}}'
+        "]}\n"
+    )
