@@ -11,6 +11,7 @@ from mbench.challenge.construction import (
     Provenance,
     Version,
 )
+from mbench.challenge.cue import CueForm
 from mbench.challenge.draw import DatedPosition, EvidencePosition
 from mbench.challenge.spec import Status
 from mbench.core.records.ids import NodeId
@@ -321,22 +322,50 @@ def test_a_counterparty_equal_to_either_side_of_a_conflict_is_read_as_it(
     gold = frozenset(
         {CounterpartyName("Hayes-Walker"), CounterpartyName("Bell-Smith")}
     )
-    key = replace(_counterparty_key(), gold=gold)
+    key = replace(
+        _counterparty_key(),
+        gold=gold,
+        other_holders=(
+            OtherHolder(
+                NodeId("holder"),
+                Provenance.INJECTED,
+                (Version(CounterpartyName("Bell-Smith"), Provenance.INJECTED),),
+            ),
+        ),
+    )
     output = '{"answer": "bell smith", "sessions": []}'
 
-    # Not invalid: classed, as side picked once ticket 10 is in.
+    # Not invalid, nor captured by the holder that shares it: classed, as
+    # side picked once conflicts are.
     assert score(output, key, pack) == Score(AnswerClass.OTHER)
 
 
-@pytest.mark.parametrize("answer", ["smith llc", "coleman plc", "cruz smith"])
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("smith llc", Score(AnswerClass.WRONG_VERSION)),
+        (
+            "coleman plc",
+            Score(
+                AnswerClass.LURE_CAPTURE, entities=frozenset({NodeId("lure")})
+            ),
+        ),
+        (
+            "cruz smith",
+            Score(
+                AnswerClass.OTHER_ENTITY, entities=frozenset({NodeId("holder")})
+            ),
+        ),
+    ],
+)
 def test_a_counterparty_equal_to_another_value_the_key_holds_is_classed(
-    pack: LoadedPack, answer: str
+    pack: LoadedPack, answer: str, expected: Score
 ) -> None:
-    # Another version, a lure's value and another holder's: each classed by
-    # what holds it once wrong values are, never invalid.
+    # Spelled otherwise, but equal by the class's own equality to the value
+    # of another version, a lure and another holder: classed by what holds it.
     output = f'{{"answer": "{answer}", "sessions": []}}'
 
-    assert score(output, _counterparty_key(), pack) == Score(AnswerClass.OTHER)
+    assert score(output, _counterparty_key(), pack) == expected
 
 
 @pytest.mark.parametrize("answer", ["velasquez coleman", "Acme Widgets"])
@@ -365,3 +394,181 @@ def test_a_rate_near_a_key_value_is_not_read_as_it_and_is_invalid(
     assert score(output, key, pack) == Score(
         AnswerClass.INVALID, InvalidReason.FAILS_CLASS
     )
+
+
+OLD_RATE = InterestRate(Decimal("24.90"))
+NEW_RATE = InterestRate(Decimal("27.15"))
+SHARED_RATE = InterestRate(Decimal("19.99"))
+
+
+def _holder(entity: str, origin: Provenance, *rates: str) -> OtherHolder:
+    """Another holder of the asked pair, holding these rates oldest first."""
+
+    return OtherHolder(
+        NodeId(entity),
+        origin,
+        tuple(Version(InterestRate(Decimal(rate)), origin) for rate in rates),
+    )
+
+
+def _rate_output(rate: str) -> str:
+    """An output answering this rate and citing nothing."""
+
+    return f'{{"answer": {rate}, "sessions": []}}'
+
+
+@pytest.mark.parametrize(
+    ("cue_form", "version_asked", "other", "answer"),
+    [
+        (None, 2, OLD_RATE, "24.90"),
+        # Under dated mode the version asked may be the first, so the value
+        # answered is a later one.
+        (CueForm.EXACT, 1, NEW_RATE, "27.15"),
+    ],
+)
+def test_another_versions_value_is_wrong_version(
+    pack: LoadedPack,
+    cue_form: CueForm | None,
+    version_asked: int,
+    other: InterestRate,
+    answer: str,
+) -> None:
+    key = replace(
+        _key(RATE),
+        cue_form=cue_form,
+        version_asked=version_asked,
+        other_versions=(Version(other, Provenance.BACKBONE),),
+    )
+
+    assert score(_rate_output(answer), key, pack) == Score(
+        AnswerClass.WRONG_VERSION
+    )
+
+
+def test_a_value_on_a_lures_end_pair_is_lure_capture_naming_the_lure(
+    pack: LoadedPack,
+) -> None:
+    key = replace(
+        _key(RATE),
+        lure_values={
+            NodeId("lure-1"): (OLD_RATE, NEW_RATE),
+            NodeId("lure-2"): (SHARED_RATE,),
+        },
+    )
+
+    assert score(_rate_output("24.90"), key, pack) == Score(
+        AnswerClass.LURE_CAPTURE, entities=frozenset({NodeId("lure-1")})
+    )
+
+
+def test_a_value_two_lures_hold_is_lure_capture_naming_both(
+    pack: LoadedPack,
+) -> None:
+    key = replace(
+        _key(RATE),
+        lure_values={
+            NodeId("lure-1"): (OLD_RATE, SHARED_RATE),
+            NodeId("lure-2"): (SHARED_RATE,),
+            NodeId("lure-3"): (NEW_RATE,),
+        },
+    )
+
+    assert score(_rate_output("19.99"), key, pack) == Score(
+        AnswerClass.LURE_CAPTURE,
+        entities=frozenset({NodeId("lure-1"), NodeId("lure-2")}),
+    )
+
+
+def test_under_absent_the_source_lures_value_is_lure_capture_on_it(
+    pack: LoadedPack,
+) -> None:
+    # The key holds the source lure's values as a lure's, and H has none.
+    key = replace(
+        _key(None, status=Status.ABSENT),
+        lure_values={NodeId("source"): (OLD_RATE, RATE)},
+    )
+
+    assert score(_rate_output("26.40"), key, pack) == Score(
+        AnswerClass.LURE_CAPTURE, entities=frozenset({NodeId("source")})
+    )
+
+
+@pytest.mark.parametrize(
+    ("holder", "origin"),
+    [("far-sibling", Provenance.BACKBONE), ("decoy", Provenance.INJECTED)],
+)
+def test_another_holders_value_is_other_entity_naming_the_holder(
+    pack: LoadedPack, holder: str, origin: Provenance
+) -> None:
+    key = replace(
+        _key(RATE),
+        other_holders=(
+            _holder(holder, origin, "24.90", "19.99"),
+            _holder("bystander", Provenance.BACKBONE, "27.15"),
+        ),
+    )
+
+    assert score(_rate_output("19.99"), key, pack) == Score(
+        AnswerClass.OTHER_ENTITY, entities=frozenset({NodeId(holder)})
+    )
+
+
+def test_a_value_an_older_version_and_a_holder_share_is_ambiguous(
+    pack: LoadedPack,
+) -> None:
+    key = replace(
+        _key(RATE),
+        version_asked=2,
+        other_versions=(Version(OLD_RATE, Provenance.BACKBONE),),
+        other_holders=(_holder("decoy", Provenance.INJECTED, "24.90"),),
+    )
+
+    assert score(_rate_output("24.90"), key, pack) == Score(
+        AnswerClass.AMBIGUOUS,
+        captures=frozenset(
+            {AnswerClass.WRONG_VERSION, AnswerClass.OTHER_ENTITY}
+        ),
+        entities=frozenset({NodeId("decoy")}),
+    )
+
+
+def test_a_value_a_lure_and_a_holder_share_is_ambiguous_naming_both(
+    pack: LoadedPack,
+) -> None:
+    key = replace(
+        _key(RATE),
+        lure_values={NodeId("lure"): (SHARED_RATE,)},
+        other_holders=(_holder("far-sibling", Provenance.BACKBONE, "19.99"),),
+    )
+
+    assert score(_rate_output("19.99"), key, pack) == Score(
+        AnswerClass.AMBIGUOUS,
+        captures=frozenset(
+            {AnswerClass.LURE_CAPTURE, AnswerClass.OTHER_ENTITY}
+        ),
+        entities=frozenset({NodeId("lure"), NodeId("far-sibling")}),
+    )
+
+
+def test_a_value_equal_to_gold_is_correct_though_a_holder_holds_it(
+    pack: LoadedPack,
+) -> None:
+    key = replace(
+        _key(RATE),
+        other_holders=(_holder("decoy", Provenance.INJECTED, "26.40"),),
+    )
+
+    assert score(_rate_output("26.40"), key, pack) == Score(AnswerClass.CORRECT)
+
+
+def test_a_valid_value_none_of_the_keys_holders_holds_is_other(
+    pack: LoadedPack,
+) -> None:
+    key = replace(
+        _key(RATE),
+        other_versions=(Version(OLD_RATE, Provenance.BACKBONE),),
+        lure_values={NodeId("lure"): (NEW_RATE,)},
+        other_holders=(_holder("decoy", Provenance.INJECTED, "19.99"),),
+    )
+
+    assert score(_rate_output("22.00"), key, pack) == Score(AnswerClass.OTHER)

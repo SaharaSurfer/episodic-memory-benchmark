@@ -5,6 +5,7 @@ from decimal import Decimal
 from enum import StrEnum, auto
 
 from mbench.challenge.construction import EvaluationKey
+from mbench.core.records.ids import NodeId
 from mbench.core.values.protocol import ValueClass, payload_type
 from mbench.packs.spec import LoadedPack
 
@@ -54,6 +55,11 @@ class Score:
     answer_class: AnswerClass
     # Why the output is invalid; None for every other class.
     invalid_reason: InvalidReason | None = None
+    # For ambiguous, the capture classes the value belongs to; else empty.
+    captures: frozenset[AnswerClass] = frozenset()
+    # For lure capture, other entity and ambiguous, the lures and other
+    # holders whose values matched; else empty.
+    entities: frozenset[NodeId] = frozenset()
 
 
 class _Invalid(Exception):
@@ -88,10 +94,14 @@ def _classed(output: str, key: EvaluationKey, pack: LoadedPack) -> Score:
             return Score(AnswerClass.CORRECT)
         return Score(AnswerClass.FALSE_REJECTION)
 
-    if _value(answer, key, pack) == key.gold:
+    value = _value(answer, key, pack)
+    if value == key.gold:
         return Score(AnswerClass.CORRECT)
+    # A conflict's a or b alone is no capture, whoever else holds it.
+    if isinstance(key.gold, frozenset) and value in key.gold:
+        return Score(AnswerClass.OTHER)
 
-    return Score(AnswerClass.OTHER)
+    return _captured(value, key)
 
 
 def _answer(output: str) -> Decimal | str | bool | None:
@@ -172,6 +182,40 @@ def _value(
         raise _Invalid(InvalidReason.FAILS_CLASS)
 
     return value
+
+
+def _captured(value: ValueClass, key: EvaluationKey) -> Score:
+    """The score of one value that is not gold, by what in the key holds it."""
+
+    # Membership is by the class's own equality, which `in` uses.
+    lures = frozenset(
+        lure for lure, values in key.lure_values.items() if value in values
+    )
+    holders = frozenset(
+        holder.entity
+        for holder in key.other_holders
+        if value in (version.value for version in holder.versions)
+    )
+    other_version = value in (version.value for version in key.other_versions)
+
+    captures = frozenset(
+        capture
+        for capture, held in (
+            (AnswerClass.WRONG_VERSION, other_version),
+            (AnswerClass.LURE_CAPTURE, bool(lures)),
+            (AnswerClass.OTHER_ENTITY, bool(holders)),
+        )
+        if held
+    )
+    if not captures:
+        return Score(AnswerClass.OTHER)
+    if len(captures) == 1:
+        (capture,) = captures
+        return Score(capture, entities=lures | holders)
+
+    return Score(
+        AnswerClass.AMBIGUOUS, captures=captures, entities=lures | holders
+    )
 
 
 def _key_values(key: EvaluationKey) -> Iterator[ValueClass]:
