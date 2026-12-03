@@ -1,7 +1,8 @@
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import date
 from decimal import Decimal
+from typing import Any, cast
 
 import pytest
 
@@ -15,9 +16,16 @@ from mbench.packs.spec import LoadedPack
 from mbench.rendering.graph_twin import graph_twin
 from tests.core.records.handmade import OPEN_ACCOUNT, disclosure_of
 from tests.packs.finance.shapes import load_finance
+from tests.rendering.graph_twin_parser import (
+    TwinParseError,
+    assert_round_trips,
+    parse_graph_twin,
+)
 from tests.testpack.pack import LOADED_PACK
 from tests.testpack.values import (
+    ACTIVE,
     INACTIVE,
+    LOCKED,
     DepositKind,
     InterestRate,
     LastFour,
@@ -68,9 +76,20 @@ def _lines(
     *disclosures: Disclosure,
     pack: LoadedPack = LOADED_PACK,
 ) -> tuple[str, ...]:
-    graph = fold_trace(disclosures, pack)
+    """Write the log's graph twin, check it parses back, give its lines."""
 
-    return graph_twin(graph, sessions).lines
+    graph = fold_trace(disclosures, pack)
+    lines = graph_twin(graph, sessions).lines
+
+    assert_round_trips(lines, graph, pack, _dates(sessions))
+
+    return lines
+
+
+def _dates(sessions: Mapping[int, SessionRow]) -> dict[int, date]:
+    """Each session's date, which a hand-made table always has."""
+
+    return {index: cast(date, row.date) for index, row in sessions.items()}
 
 
 def test_a_session_gives_one_block_of_its_first_values_as_stored() -> None:
@@ -405,3 +424,154 @@ def test_a_later_mention_of_a_day_offset_says_its_creating_sessions_date() -> (
         ' "target": {"id": "S-12", "date": "3 January 2023"}}'
         "]}\n"
     )
+
+
+def _repriced(rate: str, node_id: str, session: int = 2) -> Disclosure:
+    """The account's rate written in the session by a reprice."""
+
+    return _said(
+        "hasInterestRate",
+        InterestRate(Decimal(rate)),
+        node_id,
+        session=session,
+        action_type="REPRICE_DEPOSIT_ACCOUNT",
+    )
+
+
+OPENED_AT_4_25 = _said(
+    "hasInterestRate", InterestRate(Decimal("4.25")), "h2wp4"
+)
+
+
+def test_a_conflict_is_two_value_edges_in_the_order_of_its_disclosures() -> (
+    None
+):
+    disclosures = (
+        OPENED_AT_4_25,
+        _repriced("3.75", "k3v8n"),
+        _repriced("3.60", "p0d5r"),
+    )
+
+    lines = _lines(_dated(1, 2), *disclosures)
+
+    assert lines[1] == (
+        '{"id": "S-02", "date": "15 July 2022", "edges": ['
+        '{"source": {"type": "DEPOSIT_ACCOUNT", "id": "q81zk"},'
+        ' "relation": "hasInterestRate",'
+        ' "target": {"id": "k3v8n", "value": "3.75"}},'
+        ' {"source": {"type": "DEPOSIT_ACCOUNT", "id": "q81zk"},'
+        ' "relation": "hasInterestRate",'
+        ' "target": {"id": "p0d5r", "value": "3.60"}}'
+        "]}\n"
+    )
+
+
+def test_an_agreeing_double_disclosure_is_one_value_edge() -> None:
+    # The second disclosure's node id is never written: it makes no node.
+    lines = _lines(
+        _dated(1, 2),
+        OPENED_AT_4_25,
+        _repriced("3.90", "t5n2a"),
+        _repriced("3.90", "x0000"),
+    )
+
+    assert lines[1] == (
+        '{"id": "S-02", "date": "15 July 2022", "edges": ['
+        '{"source": {"type": "DEPOSIT_ACCOUNT", "id": "q81zk"},'
+        ' "relation": "hasInterestRate",'
+        ' "target": {"id": "t5n2a", "value": "3.90"}}'
+        "]}\n"
+    )
+
+
+def test_a_status_returning_to_a_value_is_a_new_node_with_a_new_id() -> None:
+    said_dates = {1: "4 July 2022", 2: "15 July 2022", 3: "4 August 2022"}
+
+    def status(value: str, node_id: str, session: int) -> str:
+        return (
+            f'{{"id": "S-0{session}", "date": "{said_dates[session]}",'
+            ' "edges": [{"source": {"type": "PAYMENT_CARD", "id": "7c0kx"},'
+            ' "relation": "hasStatus",'
+            f' "target": {{"id": "{node_id}", "value": "{value}"}}}}'
+            "]}\n"
+        )
+
+    moves = (
+        (ACTIVE, "a4c7e", 1, "ISSUE_CARD"),
+        (LOCKED, "b0rq3", 2, "LOCK_CARD"),
+        (ACTIVE, "d8k2w", 3, "UNLOCK_CARD"),
+    )
+
+    lines = _lines(
+        _dated(1, 2, 3),
+        *(
+            _said(
+                "hasStatus",
+                value,
+                node_id,
+                entity=CARD,
+                session=session,
+                action_type=action_type,
+            )
+            for value, node_id, session, action_type in moves
+        ),
+    )
+
+    assert lines == (
+        status("active", "a4c7e", 1),
+        status("locked", "b0rq3", 2),
+        status("active", "d8k2w", 3),
+    )
+
+
+def _edited(line: str, edit: Callable[[list[Any]], None]) -> str:
+    """The block line with its edges edited by hand."""
+
+    block = json.loads(line)
+    edit(block["edges"])
+
+    return json.dumps(block, separators=(", ", ": ")) + "\n"
+
+
+# A rate and a last four said in S-01, the rate re-said in S-02.
+RE_SAID = (
+    OPENED_AT_4_25,
+    _said("lastFour", LastFour("0471"), "b0rq3"),
+    _said("hasInterestRate", InterestRate(Decimal("4.25")), "r0000", session=2),
+)
+
+
+def test_a_repeat_that_differs_from_its_first_writing_is_refused() -> None:
+    first, second = _lines(_dated(1, 2), *RE_SAID)
+
+    def misquote(edges: list[Any]) -> None:
+        edges[0]["source"]["value"] = "4.26"
+
+    with pytest.raises(TwinParseError, match="node h2wp4 differs"):
+        parse_graph_twin(
+            (first, _edited(second, misquote)),
+            LOADED_PACK,
+            _dates(_dated(1, 2)),
+        )
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda edges: edges.pop(1), id="dropped"),
+        pytest.param(lambda edges: edges.append(edges[1]), id="doubled"),
+    ],
+)
+def test_a_twin_with_an_edge_dropped_or_doubled_does_not_round_trip(
+    edit: Callable[[list[Any]], None],
+) -> None:
+    first, second = _lines(_dated(1, 2), *RE_SAID)
+    graph = fold_trace(RE_SAID, LOADED_PACK)
+
+    with pytest.raises(AssertionError):
+        assert_round_trips(
+            (_edited(first, edit), second),
+            graph,
+            LOADED_PACK,
+            _dates(_dated(1, 2)),
+        )
