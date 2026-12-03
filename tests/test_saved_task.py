@@ -271,7 +271,7 @@ def test_a_full_rebuild_ending_on_another_backbone_names_the_metadata(
         target_spec=("selector",),
         evaluation_key=(
             "gold",
-            "evidence",
+            "gold_sessions",
             "oracle_sessions",
             "other_holders",
             "covariates",
@@ -531,6 +531,24 @@ def test_every_field_is_filled_by_a_dated_task_or_another_status(
     assert {frozenset, type(None), MonetaryAmount} <= golds
     # Every origin a holder or a version can have.
     assert {holder.origin for holder in holders} == set(Provenance)
+
+
+def test_a_saved_key_holds_evidences_two_parts_and_not_their_union(
+    benchmark: Benchmark, dated: dict[CueForm, Task], tmp_path: Path
+) -> None:
+    # Asked through a hop, so both parts are filled.
+    key = dated[CueForm.EVENT_OWN].challenge.evaluation_key
+    path = _written(dated, CueForm.EVENT_OWN, tmp_path)
+
+    written = json.loads(path.read_text())["evaluation_key"]
+    saved = _read(benchmark, CueForm.EVENT_OWN, tmp_path)
+
+    assert key.gold_sessions != ()
+    assert key.link_session is not None
+    assert written["gold_sessions"] == list(key.gold_sessions)
+    assert written["link_session"] == key.link_session
+    assert "evidence" not in written
+    assert saved.evaluation_key == key
 
 
 def test_a_backward_hop_reads_back_backward(

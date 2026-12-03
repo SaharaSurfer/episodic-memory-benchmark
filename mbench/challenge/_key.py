@@ -69,9 +69,12 @@ class EvaluationKey:
     # One value; under conflicting, the set of the two contested; under
     # absent, None.
     gold: ValueClass | frozenset[ValueClass] | None
-    # Every session a gold value node was written or re-said in, and the
-    # hop link's, in order.
-    evidence: tuple[int, ...]
+    # Every session a gold value node was written or re-said in, in order;
+    # under conflicting, the conflict's alone; empty under absent.
+    gold_sessions: tuple[int, ...]
+    # The session the hop link was disclosed in; None at hops 0 and under
+    # absent.
+    link_session: int | None
     # Every session disclosing H's pair, a lure's end pair, a lure's path or
     # the hop link, in order; under absent, the source lure's as a lure's.
     oracle_sessions: tuple[int, ...]
@@ -108,6 +111,16 @@ class EvaluationKey:
         """Hold the mappings read-only."""
 
         freeze_fields(self)
+
+    @property
+    def evidence(self) -> tuple[int, ...]:
+        """The gold node's sessions and the link's, in order."""
+
+        # The link's session may also be a gold node's, where H was created
+        # by the INIT that wrote the link.
+        link = () if self.link_session is None else (self.link_session,)
+
+        return tuple(sorted({*self.gold_sessions, *link}))
 
 
 @dataclass(frozen=True)
@@ -147,14 +160,16 @@ def evaluation_key(
 
     # The source lure is scored as a lure: its end pair is H's, its path
     # the hop link.
-    oracle = {
-        *graph.said(pair),
-        *graph.link_sessions(target.path, target.named, holder.entity),
-    }
+    link_session = graph.link_session(target.path, target.named, holder.entity)
+    link_sessions = [link_session]
+    oracle = set(graph.said(pair))
     for lure in lures:
         assert lure.end is not None, lure
         oracle.update(graph.said((lure.end, holder.relation)))
-        oracle.update(graph.link_sessions(target.path, lure.entity, lure.end))
+        link_sessions.append(
+            graph.link_session(target.path, lure.entity, lure.end)
+        )
+    oracle.update(session for session in link_sessions if session is not None)
 
     appearances = {
         lookalike.entity: graph.appearances(lookalike.entity)
@@ -180,6 +195,12 @@ def evaluation_key(
     )
 
     (gold_session,) = {g_noisy.occurred_in(node.id) for node in gold}
+    # A conflict's two nodes share their session, and neither is said again.
+    gold_sessions = tuple(
+        sorted(
+            {session for node in gold for session in graph.node_said(node.id)}
+        )
+    )
     gold_values = {member for node in gold for member in _members(node.value)}
     coincidences = sum(
         not gold_values.isdisjoint(version.value for version in other.versions)
@@ -188,7 +209,8 @@ def evaluation_key(
 
     return EvaluationKey(
         gold=_gold(gold) if absent is None else None,
-        evidence=() if absent is not None else _evidence(target, gold, graph),
+        gold_sessions=() if absent is not None else gold_sessions,
+        link_session=None if absent is not None else link_session,
         oracle_sessions=tuple(sorted(oracle)),
         lookalikes=lookalikes,
         appearances=appearances,
@@ -232,21 +254,6 @@ def _gold(gold: frozenset[ValueNode]) -> ValueClass | frozenset[ValueClass]:
     (value,) = values
 
     return value
-
-
-def _evidence(
-    target: Candidate, gold: frozenset[ValueNode], graph: "_Read"
-) -> tuple[int, ...]:
-    """Every session a gold node was written or re-said in, and the link's."""
-
-    # A link is disclosed once, by the INIT of the entity it leaves, so a
-    # reader finds the holder only through that session.
-    sessions = {
-        *(session for node in gold for session in graph.node_said(node.id)),
-        *graph.link_sessions(target.path, target.named, target.holder.entity),
-    }
-
-    return tuple(sorted(sessions))
 
 
 def _members(value: ValueClass) -> tuple[ValueClass, ...]:
@@ -304,16 +311,18 @@ class _Read:
         for node in self._graph.update_chain(pair):
             yield from self.node_said(node.id)
 
-    def link_sessions(
+    def link_session(
         self, path: tuple[Hop, ...], start: NodeId, end: NodeId
-    ) -> tuple[int, ...]:
+    ) -> int | None:
         """The session the path's one link was disclosed in; none at hops 0."""
 
+        # A link is disclosed once, by the INIT of the entity it leaves, so a
+        # reader finds the holder only through that session.
         if not path:
-            return ()
+            return None
         (hop,) = path
 
-        return (self._graph.occurred_in(hop.owner(start, end)),)
+        return self._graph.occurred_in(hop.owner(start, end))
 
     def appearances(self, entity: NodeId) -> tuple[int, ...]:
         """The sessions the entity, a value of it or a link of it entered."""

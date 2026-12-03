@@ -1165,7 +1165,7 @@ def test_every_differing_field_is_named_under_its_own_object(
     viewer: Viewer, copied: Path
 ) -> None:
     rekeyed = _keyed(
-        lambda key: replace(key, gold=None, evidence=(), cue_fallbacks=())
+        lambda key: replace(key, gold=None, gold_sessions=(), cue_fallbacks=())
     )
 
     _resave(
@@ -1179,7 +1179,7 @@ def test_every_differing_field_is_named_under_its_own_object(
     assert _comparison(viewer, copied) == {
         "matches": False,
         "target_spec": ["selector"],
-        "evaluation_key": ["gold", "evidence"],
+        "evaluation_key": ["gold", "gold_sessions"],
     }
 
 

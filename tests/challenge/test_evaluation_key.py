@@ -20,23 +20,33 @@ from tests.challenge.building import (
     HOP_LURE_TOP_UP,
     NO_LURE_UPDATES,
     ONE_LURE,
+    ONE_VERSION,
     TWO_VERSIONS,
     HopLureTopUp,
     built,
+    contests,
 )
 from tests.challenge.writer import (
+    CONDITION_UNASKED,
     CONTESTABLE_SERIAL_PACK,
     LOOKALIKE_MAGNIFICATION_ASKED,
+    NAMED_CAMERA_CONDITION_ASKED,
+    REFOCUSED_NAMED_CAMERA_MAGNIFICATION_ASKED,
+    SERIAL,
     WIDE_LOOKALIKE_PACK,
     Writer,
     serial_left_to_contest,
 )
+from tests.packs.base.pack import MAGNIFICATION
 from tests.packs.base.values import (
     A1,
     A2,
     EXTREME,
     HIGH,
     LOW,
+    NAMED_REFLEX,
+    NORTH,
+    P1,
     WIDE_A1,
     WIDE_A2,
     WIDE_B1,
@@ -44,6 +54,8 @@ from tests.packs.base.values import (
     WIDE_D8,
     WIDE_D9,
 )
+
+ONE_HOP = replace(ONE_VERSION, hops=1)
 
 
 def _built(scopes: HopLureTopUp, task_seed: int) -> Challenge:
@@ -258,6 +270,10 @@ def test_under_absent_the_source_lure_is_scored_as_a_lure() -> None:
         # though the source lure held two.
         assert key.named is None
         assert key.other_versions == ()
+        # No gold node exists, and no hop link to it.
+        assert key.gold_sessions == ()
+        assert key.link_session is None
+        assert key.evidence == ()
         assert key.status is Status.ABSENT
         assert key.covariates.coincidences is None
 
@@ -330,3 +346,97 @@ def test_a_conflict_is_asked_as_the_version_after_the_cells() -> None:
         )
 
         assert challenge.evaluation_key.version_asked == 3
+
+
+def test_at_hops_0_the_gold_nodes_sessions_are_its_creating_one() -> None:
+    writer = Writer()
+    writer.install(1)
+
+    key = built(writer.log, ONE_VERSION).evaluation_key
+
+    # Whichever relation is asked, its one value was written at the install.
+    assert key.gold_sessions == (1,)
+    assert key.link_session is None
+    assert key.evidence == (1,)
+
+
+def test_a_gold_node_re_said_later_has_both_sessions_in_order() -> None:
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.refocus(scope, 2, HIGH)
+    writer.read(scope, 4)
+
+    key = built(writer.log, TWO_VERSIONS, pack=CONDITION_UNASKED).evaluation_key
+
+    assert key.gold_sessions == (2, 4)
+    assert key.link_session is None
+    assert key.evidence == (2, 4)
+
+
+def test_at_hops_1_the_link_session_is_the_inits_that_wrote_the_link() -> None:
+    writer = Writer(NAMED_CAMERA_CONDITION_ASKED)
+    scope = writer.install(1, NORTH)
+    writer.attach(scope, 3, model=NAMED_REFLEX)
+
+    key = built(
+        writer.log, ONE_HOP, pack=NAMED_CAMERA_CONDITION_ASKED
+    ).evaluation_key
+
+    # The telescope's condition was said at its install only; the camera's
+    # INIT in session 3 wrote the link.
+    assert key.gold_sessions == (1,)
+    assert key.link_session == 3
+    assert key.evidence == (1, 3)
+
+
+def test_h_created_where_the_link_was_disclosed_is_in_both_parts() -> None:
+    writer = Writer()
+    scope = writer.install(1, NORTH)
+    writer.attach(scope, 2)
+
+    key = built(writer.log, ONE_HOP).evaluation_key
+
+    # The camera, H, is created by the INIT that writes its link.
+    assert key.gold_sessions == (2,)
+    assert key.link_session == 2
+    assert key.evidence == (2,)
+
+
+def test_under_conflicting_the_gold_nodes_sessions_are_the_conflicts() -> None:
+    base, scope = serial_left_to_contest()
+    cell = replace(TWO_VERSIONS, status=Status.CONFLICTING)
+
+    for seed in FEW_SEEDS:
+        challenge = built(
+            base, cell, pack=CONTESTABLE_SERIAL_PACK, task_seed=seed
+        )
+        key = challenge.evaluation_key
+
+        (contest,) = contests(challenge, (scope, SERIAL))
+        session = challenge.merged_log.records[contest].session
+        assert key.gold_sessions == (session,)
+        assert key.link_session is None
+        assert key.evidence == (session,)
+
+
+def test_under_conflicting_at_hops_1_the_links_session_is_beside() -> None:
+    pack = REFOCUSED_NAMED_CAMERA_MAGNIFICATION_ASKED
+    writer = Writer(pack)
+    scope = writer.install(1, NORTH, magnification=LOW)
+    # The camera named, whose INIT in session 3 writes the link.
+    camera = writer.attach(scope, 3, model=P1)
+    for session in range(4, 8):
+        writer.read(camera, session)
+    cell = replace(ONE_HOP, status=Status.CONFLICTING)
+
+    for seed in FEW_SEEDS:
+        challenge = built(writer.log, cell, pack=pack, task_seed=seed)
+        key = challenge.evaluation_key
+
+        (contest,) = contests(challenge, (scope, MAGNIFICATION))
+        session = challenge.merged_log.records[contest].session
+        # The install's magnification is older than the conflict, so its
+        # session is not gold's.
+        assert key.gold_sessions == (session,)
+        assert key.link_session == 3
+        assert key.evidence == tuple(sorted({session, 3}))

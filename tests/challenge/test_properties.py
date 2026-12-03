@@ -288,12 +288,19 @@ def _hop_link_sessions(case: Case) -> set[int]:
     return sessions
 
 
-def the_evidence_holds_the_hop_links_session(case: Case) -> None:
-    evidence = case.challenge.evaluation_key.evidence
+def the_link_session_is_the_hop_links_and_evidence_the_union(
+    case: Case,
+) -> None:
+    key = case.challenge.evaluation_key
+    link = {key.link_session} - {None}
+
+    # In order, each session once, though a session may be in both parts.
+    assert list(key.evidence) == sorted(set(key.evidence))
+    assert set(key.evidence) == set(key.gold_sessions) | link
     if case.spec.status is Status.ABSENT:
         return
 
-    assert _hop_link_sessions(case) <= set(evidence)
+    assert link == _hop_link_sessions(case)
 
 
 def the_merged_log_replays_clean(case: Case) -> None:
@@ -351,9 +358,9 @@ def a_conflicts_values_are_new_and_gold_is_their_set(case: Case) -> None:
         sources[0].kind is SourceKind.DOCUMENT
     )
     assert key.gold == frozenset({first.value, second.value})
-    assert key.evidence == tuple(
-        sorted({event.session, *_hop_link_sessions(case)})
-    )
+    # Neither contested node is said again; the link's session is beside.
+    assert key.gold_sessions == (event.session,)
+    assert {key.link_session} - {None} == _hop_link_sessions(case)
 
 
 def _type_of(case: Case, entity: NodeId) -> str:
@@ -1105,7 +1112,8 @@ def an_absent_question_names_no_entity_and_no_uncounted_lookalike(
     absence = key.absence
     assert absence is not None
     assert key.gold is None
-    assert key.evidence == ()
+    assert key.gold_sessions == ()
+    assert key.link_session is None
     anchor = case.challenge.target_spec.selector.anchor
     asked = dict(anchor.values)
     of_type = _anchors_of_type(case, anchor.type)
@@ -1247,7 +1255,7 @@ def no_two_entities_share_a_scoped_identifier_in_its_scope(case: Case) -> None:
 PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_path_walks_the_cells_hops,
     each_hop_is_single_valued_in_g_noisy,
-    the_evidence_holds_the_hop_links_session,
+    the_link_session_is_the_hop_links_and_evidence_the_union,
     the_merged_log_replays_clean,
     the_base_graph_is_contained_in_g_noisy,
     the_pair_holds_exactly_the_cells_versions,

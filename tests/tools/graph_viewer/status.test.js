@@ -83,14 +83,14 @@ test("any control's answer opens no saved task, so the banner clears", () => {
 test("a saved task whose rebuild differs names each field, by its object",
   () => {
     const comparison = { matches: false, target_spec: ["selector"],
-      evaluation_key: ["gold", "evidence"] };
+      evaluation_key: ["gold", "gold_sessions"] };
 
     assert.deepEqual(
       plain(StatusLine.savedBanner({ name: "8-1-latest-0-answerable-0/3",
         comparison })),
       { hidden: false, text: "saved task 8-1-latest-0-answerable-0/3: " +
         "differs in target_spec.selector, evaluation_key.gold, " +
-        "evaluation_key.evidence" });
+        "evaluation_key.gold_sessions" });
   });
 
 // The server's line says whether the saved task no longer builds, why it
