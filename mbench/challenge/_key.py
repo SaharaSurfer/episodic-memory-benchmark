@@ -63,6 +63,17 @@ class Covariates:
 
 
 @dataclass(frozen=True)
+class AskedRelation:
+    """The relation asked and the type holding it: the answer's class's key."""
+
+    # Two types may share a relation's name, so the pack finds a class by
+    # both.
+
+    type: str
+    relation: str
+
+
+@dataclass(frozen=True)
 class EvaluationKey:
     """What evaluation reads: the answer, and everything it could be."""
 
@@ -92,6 +103,9 @@ class EvaluationKey:
     # Every other entity holding values on the asked relation of H's type,
     # by creation.
     other_holders: tuple[OtherHolder, ...]
+    # H's type and the relation asked; under absent, where no H exists, the
+    # pair the build targeted.
+    asked: AskedRelation
     covariates: Covariates
     # Under dated mode, the cue's form, and each form ranked above it that
     # named no cue; None and empty under latest.
@@ -225,6 +239,7 @@ def evaluation_key(
             )
         ),
         other_holders=others,
+        asked=AskedRelation(holder.type, holder.relation),
         covariates=Covariates(
             evidence_position=position_of(gold_session, sessions),
             dated_position=asked.dated_position,

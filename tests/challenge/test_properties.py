@@ -12,6 +12,7 @@ from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from mbench.challenge.construction import (
+    AskedRelation,
     Challenge,
     FalseAnchorRelation,
     Hop,
@@ -301,6 +302,18 @@ def the_link_session_is_the_hop_links_and_evidence_the_union(
         return
 
     assert link == _hop_link_sessions(case)
+
+
+def the_key_asks_the_held_pairs_type_and_the_selectors_relation(
+    case: Case,
+) -> None:
+    holder, relation = _held_pair(case)
+
+    # Under absent, the pair is found from the source lure, as the build
+    # targeted it.
+    assert case.challenge.evaluation_key.asked == AskedRelation(
+        _type_of(case, holder), relation
+    )
 
 
 def the_merged_log_replays_clean(case: Case) -> None:
@@ -1256,6 +1269,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_path_walks_the_cells_hops,
     each_hop_is_single_valued_in_g_noisy,
     the_link_session_is_the_hop_links_and_evidence_the_union,
+    the_key_asks_the_held_pairs_type_and_the_selectors_relation,
     the_merged_log_replays_clean,
     the_base_graph_is_contained_in_g_noisy,
     the_pair_holds_exactly_the_cells_versions,

@@ -13,6 +13,7 @@ from mbench.challenge._backbone import Backbone
 from mbench.challenge._dates import UndatableLog as UndatableLog
 from mbench.challenge._dates import dated
 from mbench.challenge._key import Asked, evaluation_key
+from mbench.challenge._key import AskedRelation as AskedRelation
 from mbench.challenge._key import Covariates as Covariates
 from mbench.challenge._key import EvaluationKey as EvaluationKey
 from mbench.challenge._key import OtherHolder as OtherHolder

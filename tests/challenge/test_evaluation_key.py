@@ -1,6 +1,7 @@
 from dataclasses import replace
 
 from mbench.challenge.construction import (
+    AskedRelation,
     Challenge,
     Covariates,
     Injection,
@@ -37,7 +38,7 @@ from tests.challenge.writer import (
     Writer,
     serial_left_to_contest,
 )
-from tests.packs.base.pack import MAGNIFICATION
+from tests.packs.base.pack import CONDITION, MAGNIFICATION, TELESCOPE
 from tests.packs.base.values import (
     A1,
     A2,
@@ -440,3 +441,45 @@ def test_under_conflicting_at_hops_1_the_links_session_is_beside() -> None:
         assert key.gold_sessions == (session,)
         assert key.link_session == 3
         assert key.evidence == tuple(sorted({session, 3}))
+
+
+def test_at_hops_0_the_named_entitys_type_and_relation_are_asked() -> None:
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.refocus(scope, 2, HIGH)
+
+    key = built(writer.log, TWO_VERSIONS, pack=CONDITION_UNASKED).evaluation_key
+
+    assert key.named == scope
+    assert key.asked == AskedRelation(TELESCOPE, MAGNIFICATION)
+
+
+def test_at_hops_1_the_holders_type_is_asked_not_the_named_ones() -> None:
+    writer = Writer(NAMED_CAMERA_CONDITION_ASKED)
+    scope = writer.install(1, NORTH)
+    camera = writer.attach(scope, 3, model=NAMED_REFLEX)
+
+    key = built(
+        writer.log, ONE_HOP, pack=NAMED_CAMERA_CONDITION_ASKED
+    ).evaluation_key
+
+    # The camera is named; the telescope it is mounted on holds the value.
+    assert key.named == camera
+    assert key.asked == AskedRelation(TELESCOPE, CONDITION)
+
+
+def test_under_absent_the_pair_the_build_targeted_is_asked() -> None:
+    writer = Writer(WIDE_LOOKALIKE_PACK)
+    first = writer.install(1, WIDE_A1, magnification=LOW)
+    writer.refocus(first, 2, EXTREME)
+    writer.install(2, WIDE_B1, magnification=HIGH)
+    absent = replace(ONE_LURE, versions=2, status=Status.ABSENT)
+
+    for seed in FEW_SEEDS:
+        key = built(
+            writer.log, absent, pack=WIDE_LOOKALIKE_PACK, task_seed=seed
+        ).evaluation_key
+
+        # No entity holds the value asked, but its type and relation stand.
+        assert key.named is None
+        assert key.asked == AskedRelation(TELESCOPE, MAGNIFICATION)

@@ -160,6 +160,19 @@ def test_a_saved_task_reads_back_equal(
     assert saved.evaluation_key.gold == MonetaryAmount(Decimal("0.00"))
 
 
+def test_a_saved_key_holds_the_asked_type_and_relation_by_name(
+    task: Task, tmp_path: Path
+) -> None:
+    path = write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
+
+    written = json.loads(path.read_text())["evaluation_key"]
+
+    assert written["asked"] == {
+        "type": "DEPOSIT_ACCOUNT",
+        "relation": "hasMonthlyFee",
+    }
+
+
 def _refusing_the_first() -> ChallengeConstruction:
     """Construction finding no candidate on the first backbone it is given."""
 
