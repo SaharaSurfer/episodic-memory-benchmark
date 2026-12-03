@@ -1,6 +1,7 @@
 import json
 import re
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Any, get_type_hints
@@ -86,14 +87,49 @@ def parse_graph_twin(
     return reader.graph()
 
 
+@dataclass(frozen=True)
+class OracleReading:
+    """What an oracle text tells of its nodes, short of a graph."""
+
+    # Each node the text writes, by id, as it first writes it.
+    written: Mapping[str, dict[str, Any]]
+    # Each node whose first block is in the text: the session it entered in.
+    occurred_in: Mapping[NodeId, int]
+    # Each node whose first block lies outside the text, so it can't be
+    # placed, nor a day offset's value told from its date.
+    unplaced: frozenset[NodeId]
+
+
+def read_oracle_text(
+    lines: Iterable[str], pack: LoadedPack, dates: Mapping[int, date]
+) -> OracleReading:
+    """An oracle text's nodes, placing only those its own blocks created."""
+
+    reader = _Reader(pack, dates, oracle=True)
+    for line in lines:
+        reader.block(line)
+
+    return reader.oracle_reading()
+
+
 class _Reader:
     """Rebuilds a graph block by block, each node from its first writing."""
 
-    def __init__(self, pack: LoadedPack, dates: Mapping[int, date]) -> None:
+    def __init__(
+        self,
+        pack: LoadedPack,
+        dates: Mapping[int, date],
+        *,
+        oracle: bool = False,
+    ) -> None:
         """Start from no node, reading values through the pack's classes."""
 
         self._pack = pack
         self._dates = dates
+        # An oracle text may write a node first in a later block than its
+        # own, which lies outside it: such a node is left unplaced.
+        self._oracle = oracle
+        self._unplaced: set[NodeId] = set()
         # Each node's first writing, by id, which every repeat must equal.
         self._written: dict[str, dict[str, Any]] = {}
         self._occurred_in: dict[NodeId, int] = {}
@@ -121,9 +157,11 @@ class _Reader:
         if session in self._edge_order:
             raise TwinParseError(f"session {block['id']} has two blocks")
 
-        self._edge_order[session] = [
-            self._edge(edge, session) for edge in block["edges"]
-        ]
+        known = set(self._entity_nodes)
+        edges = [self._edge(edge, session) for edge in block["edges"]]
+        self._edge_order[session] = edges
+        if self._oracle:
+            self._place(self._entity_nodes.keys() - known, edges)
 
     def graph(self) -> Graph:
         """The graph read so far."""
@@ -149,6 +187,35 @@ class _Reader:
                 }
             ),
         )
+
+    def oracle_reading(self) -> OracleReading:
+        """The nodes read so far, placed where their own block was read."""
+
+        return OracleReading(
+            written=freeze(self._written),
+            occurred_in=freeze(self._occurred_in),
+            unplaced=frozenset(self._unplaced),
+        )
+
+    def _place(self, entities: Iterable[NodeId], edges: list[Edge]) -> None:
+        """Keep each new entity in the block only if it wrote its anchor."""
+
+        # An entity's block is its INIT's, the one block writing its anchor:
+        # no other action writes an anchor part, and an INIT discloses all
+        # it writes. One first written anywhere else entered outside the
+        # text. The built tasks' twins check this holds.
+        anchored = set()
+        for edge in edges:
+            if edge.kind is not EdgeKind.VALUE:
+                continue
+            entity_type = self._entity_nodes[edge.source].type
+            if edge.relation in self._pack.entity_types[entity_type].anchor:
+                anchored.add(edge.source)
+
+        for node in entities:
+            if node not in anchored:
+                del self._occurred_in[node]
+                self._unplaced.add(node)
 
     def _edge(self, edge: Any, session: int) -> Edge:
         """One edge, its kind told by its ends' field sets and its relation."""
@@ -251,10 +318,14 @@ class _Reader:
     def _mentioned(self, written: dict[str, Any]) -> NodeId:
         """The value node a mention re-says, which an earlier edge wrote."""
 
+        node = NodeId(written["id"])
         if not self._repeat(written):
-            raise TwinParseError(f"node {written['id']} first written re-said")
+            if not self._oracle:
+                raise TwinParseError(f"node {node} first written re-said")
+            # Re-said here, it entered outside the text.
+            self._unplaced.add(node)
 
-        return NodeId(written["id"])
+        return node
 
     def _repeat(self, written: dict[str, Any]) -> bool:
         """Whether the node was written before, refusing a differing repeat."""

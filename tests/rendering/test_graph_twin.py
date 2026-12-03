@@ -13,13 +13,14 @@ from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.finance import values as finance
 from mbench.packs.spec import LoadedPack
-from mbench.rendering.graph_twin import graph_twin
+from mbench.rendering.graph_twin import GraphTwin, graph_twin
 from tests.core.records.handmade import OPEN_ACCOUNT, disclosure_of
 from tests.packs.finance.shapes import load_finance
 from tests.rendering.graph_twin_parser import (
     TwinParseError,
     assert_round_trips,
     parse_graph_twin,
+    read_oracle_text,
 )
 from tests.testpack.pack import LOADED_PACK
 from tests.testpack.values import (
@@ -575,3 +576,102 @@ def test_a_twin_with_an_edge_dropped_or_doubled_does_not_round_trip(
             LOADED_PACK,
             _dates(_dated(1, 2)),
         )
+
+
+# The account opened in S-01; a rate written in S-02, a last four re-said
+# in S-03 by a READ, and the rate re-said in S-03 too.
+THREE_SESSIONS = (
+    OPENED_AT_4_25,
+    _said("lastFour", LastFour("0471"), "b0rq3"),
+    _repriced("3.90", "k3v8n"),
+    _said("lastFour", LastFour("0471"), "r0000", session=3, action_type=READ),
+    _said(
+        "hasInterestRate",
+        InterestRate(Decimal("3.90")),
+        "r0001",
+        session=3,
+        action_type=READ,
+    ),
+)
+THREE_DATES = _dates(_dated(1, 2, 3))
+
+
+def _three_session_twin() -> GraphTwin:
+    """The graph twin of the three sessions' log."""
+
+    return graph_twin(fold_trace(THREE_SESSIONS, LOADED_PACK), _dated(1, 2, 3))
+
+
+@pytest.mark.parametrize(
+    ("chosen", "labels"),
+    [
+        pytest.param([3, 1], ["S-01", "S-03"], id="some, out of order"),
+        pytest.param([2], ["S-02"], id="one"),
+        pytest.param([1, 2, 3], ["S-01", "S-02", "S-03"], id="every"),
+    ],
+)
+def test_the_lines_for_some_sessions_are_the_full_twins_in_index_order(
+    chosen: list[int], labels: list[str]
+) -> None:
+    twin = _three_session_twin()
+
+    lines = twin.lines_for(chosen)
+
+    assert [json.loads(line)["id"] for line in lines] == labels
+    # Byte for byte the full twin's blocks: a scope rewrites none.
+    assert set(lines) <= set(twin.lines)
+
+
+def test_the_lines_for_a_session_not_in_the_twin_are_refused() -> None:
+    with pytest.raises(ValueError, match=r"sessions \[4\] are not in"):
+        _three_session_twin().lines_for([2, 4])
+
+
+def test_an_oracle_block_writes_a_node_from_an_earlier_session_in_full() -> (
+    None
+):
+    twin = _three_session_twin()
+
+    oracle = twin.lines_for([3])
+    oracle_nodes = read_oracle_text(oracle, LOADED_PACK, THREE_DATES).written
+    full_nodes = read_oracle_text(twin.lines, LOADED_PACK, THREE_DATES).written
+
+    # The last four was first written in S-01, outside the chosen sessions,
+    # and is written whole all the same.
+    assert oracle == (
+        '{"id": "S-03", "date": "4 August 2022", "edges": ['
+        '{"source": {"id": "b0rq3", "value": "0471"}, "relation": "saidIn",'
+        ' "target": {"id": "S-03", "date": "4 August 2022"}},'
+        ' {"source": {"id": "k3v8n", "value": "3.90"}, "relation": "saidIn",'
+        ' "target": {"id": "S-03", "date": "4 August 2022"}}'
+        "]}\n",
+    )
+    assert oracle_nodes.keys() == {"S-03", "b0rq3", "k3v8n"}
+    assert {node: full_nodes[node] for node in oracle_nodes} == oracle_nodes
+
+
+def test_an_oracle_text_leaves_a_node_from_an_earlier_session_unplaced() -> (
+    None
+):
+    lines = _three_session_twin().lines_for([2, 3])
+
+    reading = read_oracle_text(lines, LOADED_PACK, THREE_DATES)
+
+    # The account and its last four entered in S-01; the S-02 rate's own
+    # block is in the text.
+    assert reading.occurred_in == {NodeId("k3v8n"): 2}
+    assert reading.unplaced == {ACCOUNT, NodeId("b0rq3")}
+
+
+def test_a_full_twin_read_as_an_oracle_text_places_every_node() -> None:
+    lines = _three_session_twin().lines
+
+    reading = read_oracle_text(lines, LOADED_PACK, THREE_DATES)
+
+    assert reading.occurred_in == {
+        ACCOUNT: 1,
+        NodeId("h2wp4"): 1,
+        NodeId("b0rq3"): 1,
+        NodeId("k3v8n"): 2,
+    }
+    assert reading.unplaced == set()
