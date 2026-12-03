@@ -57,6 +57,7 @@ from mbench.core.records.log import (
 )
 from mbench.core.step_groups import boundaries
 from mbench.core.values.contested import Contested
+from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import (
     UniquenessScope,
     ValueClass,
@@ -1153,11 +1154,16 @@ def the_key_lists_exactly_the_cells_lures(case: Case) -> None:
     assert sum(lookalike.lure for lookalike in lookalikes) == case.spec.lures
 
 
-def _held_values(graph: Graph, pair: Pair) -> set[ValueClass]:
-    """Every value the pair held on the graph, either side of a conflict."""
+def _held_values(
+    graph: Graph, pair: Pair, log: Log
+) -> set[ValueClass | datetime.date]:
+    """Every value the pair held on the graph, a day offset as its day."""
 
+    # A day offset counts from the session its node occurred in.
     return {
-        member
+        member.day(_session_date(log, graph.occurred_in(node.id)))
+        if isinstance(member, DayOffset)
+        else member
         for node in graph.update_chain(pair)
         for member in (
             node.value.members
@@ -1167,17 +1173,28 @@ def _held_values(graph: Graph, pair: Pair) -> set[ValueClass]:
     }
 
 
+def _session_date(log: Log, session: int) -> datetime.date:
+    """The session's date in the dated log."""
+
+    date = log.sessions[session].date
+    assert date is not None, session
+
+    return date
+
+
 def a_lookalike_is_a_lure_just_when_it_holds_none_of_the_pairs_values(
     case: Case,
 ) -> None:
     graph = case.challenge.g_noisy
+    log = case.challenge.merged_log
     pair = _held_pair(case)
     holder, relation = pair
-    held = _held_values(graph, pair)
+    held = _held_values(graph, pair, log)
     path = case.challenge.target_spec.selector.path
 
     # Read off G_noisy, so a write on the pair that took a lure's value, or
-    # left a lookalike none in common, shows. A lookalike's path is built
+    # left a lookalike none in common, shows; a day offset by its day, so a
+    # lure's day is never one the pair holds. A lookalike's path is built
     # like the named entity's, and must end on the holder's type.
     for lookalike in case.challenge.evaluation_key.lookalikes:
         if lookalike.end is None:
@@ -1185,7 +1202,7 @@ def a_lookalike_is_a_lure_just_when_it_holds_none_of_the_pairs_values(
             continue
         assert _path_end(graph, lookalike.entity, path) == lookalike.end
         theirs = (
-            _held_values(graph, (lookalike.end, relation))
+            _held_values(graph, (lookalike.end, relation), log)
             if _type_of(case, lookalike.end) == _type_of(case, holder)
             else set()
         )

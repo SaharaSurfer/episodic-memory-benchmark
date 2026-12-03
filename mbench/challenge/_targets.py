@@ -11,6 +11,7 @@ from mbench.challenge._anchors import (
     near_entities,
     some_near_edit_legal,
 )
+from mbench.challenge._days import DateProblem, written_days
 from mbench.challenge._merge import SlotPoint
 from mbench.challenge._paths import Hop, Paths
 from mbench.challenge._recipes import (
@@ -21,6 +22,7 @@ from mbench.challenge._recipes import (
 from mbench.challenge._room import Room
 from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
+from mbench.core.dates import log_constraints
 from mbench.core.folds.graph import Graph, Pair, ValueNode
 from mbench.core.folds.registry import (
     Entry,
@@ -194,6 +196,10 @@ def candidates(
     paths = Paths(g_base)
     filters = _link_filters(base)
     edits = _NearEdits(by_type)
+    # Before any injection, the base's own bounds are all a day has.
+    problem = DateProblem(
+        max(base.sessions, default=0), tuple(log_constraints(base, pack))
+    )
 
     # The log's order is fixed before any draw, unlike the ids it allocated.
     for named, named_type in _created(base, pack):
@@ -205,9 +211,15 @@ def candidates(
                 chain = g_base.update_chain((end, relation))
                 if not chain:
                     continue
-                held = chain_values(chain)
                 lookalikes, lure_values = _lookalikes(
-                    near, path, end_type, relation, held, g_base, paths
+                    near,
+                    path,
+                    end_type,
+                    relation,
+                    chain,
+                    g_base,
+                    paths,
+                    problem,
                 )
                 listed.append(
                     Candidate(
@@ -429,24 +441,26 @@ def noisy_lookalikes(
     g_noisy: Graph,
     pack: LoadedPack,
     injected: frozenset[NodeId],
+    problem: DateProblem,
 ) -> tuple[Lookalike, ...]:
     """The named entity's lookalikes in G_noisy, with origins, by creation."""
 
-    # `injected` holds every entity an injection made.
+    # `injected` holds every entity an injection made. A lure's day is
+    # judged against `problem`, so it must hold the sides drawn for lures.
     holder = target.holder
     near = near_entities(
         target.named, anchors(merged, g_noisy, pack)[target.named_type]
     )
-    held = chain_values(g_noisy.update_chain((holder.entity, holder.relation)))
 
     lookalikes, _ = _lookalikes(
         near,
         target.path,
         holder.type,
         holder.relation,
-        held,
+        g_noisy.update_chain((holder.entity, holder.relation)),
         g_noisy,
         Paths(g_noisy),
+        problem,
         injected,
     )
 
@@ -458,9 +472,10 @@ def _lookalikes(
     path: Sequence[Hop],
     held_type: str,
     relation: str,
-    held: frozenset[ValueClass],
+    held_chain: Sequence[ValueNode],
     graph: Graph,
     paths: Paths,
+    problem: DateProblem,
     injected: frozenset[NodeId] = frozenset(),
 ) -> tuple[tuple[Lookalike, ...], frozenset[ValueClass]]:
     """The near entities as lookalikes, and the lures' values."""
@@ -468,20 +483,30 @@ def _lookalikes(
     # `injected` holds every entity an injection made: none on G_base.
     lookalikes: list[Lookalike] = []
     lure_values: set[ValueClass] = set()
+    held = chain_values(held_chain)
+    # A day offset is compared by the day it names, which the date problem
+    # may not yet fix: a lookalike is a lure unless its day is pinned to
+    # one the held pair holds, and construction keeps a lure's apart.
+    held_days = written_days(graph, held_chain)
 
     # A lookalike's path is built like the named entity's: at hops 0 it ends
     # on the lookalike itself. Its end pair on the asked relation is the one
     # compared with the held pair, if the end is of the holder's type.
     for entity in near:
         end = paths.end(entity, path)
-        values = (
-            chain_values(graph.update_chain((end, relation)))
+        chain = (
+            graph.update_chain((end, relation))
             if end is not None and paths.type_of(end) == held_type
-            else frozenset()
+            else ()
         )
+        values = chain_values(chain)
         # An INIT may leave the relation unwritten, and a lookalike holding
         # nothing on it offers no wrong answer.
-        lure = bool(values) and values.isdisjoint(held)
+        if held_days is None:
+            lure = bool(values) and values.isdisjoint(held)
+        else:
+            days = written_days(graph, chain)
+            lure = days is not None and not problem.holds_a_day(days, held_days)
         made = entity in injected
         lookalikes.append(
             Lookalike(

@@ -7,6 +7,7 @@ from mbench.challenge.construction import (
     Challenge,
     Covariates,
     Injection,
+    Lookalike,
     LookalikeOrigin,
     OtherHolder,
     Provenance,
@@ -18,7 +19,7 @@ from mbench.challenge.draw import DatedPosition, position_of
 from mbench.challenge.spec import Mode, Status
 from mbench.config import DateRange
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import InitEvent
+from mbench.core.records.log import InitEvent, Log
 from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
@@ -28,6 +29,7 @@ from tests.challenge.building import (
     NO_LURE_UPDATES,
     ONE_LURE,
     ONE_VERSION,
+    SEEDS,
     TWO_VERSIONS,
     HopLureTopUp,
     built,
@@ -649,6 +651,175 @@ def test_under_absent_the_source_lures_value_is_a_calendar_date() -> None:
             camera: (scopes.by_camera[camera],) for camera in scopes.by_camera
         }
         assert source in scopes.by_camera
+
+
+def _two_cameras(
+    first: tuple[int, int], second: tuple[int, int]
+) -> tuple[Log, dict[NodeId, NodeId]]:
+    """Telescopes installed (session, days back), cameras alike; by camera."""
+
+    # The cameras are mounted in the two sessions after the later install.
+
+    writer = Writer(NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED)
+    scopes = [
+        writer.install(session, mount, installed_on=_days(days))
+        for (session, days), mount in ((first, WIDE_A1), (second, WIDE_B1))
+    ]
+    last = max(first[0], second[0])
+    cameras = {
+        writer.attach(scope, last + 1 + index, model=model): scope
+        for index, (scope, model) in enumerate(
+            zip(scopes, (P1, P2), strict=True)
+        )
+    }
+
+    return writer.log, cameras
+
+
+def test_a_backbone_lookalike_at_golds_offset_on_another_day_is_a_lure() -> (
+    None
+):
+    # Both telescopes two days back, of sessions 1 and 3.
+    log, cameras = _two_cameras((1, -2), (3, -2))
+
+    for seed in FEW_SEEDS:
+        key = built(
+            log,
+            replace(ONE_HOP, lures=1),
+            pack=NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED,
+            task_seed=seed,
+            config=ONE_DAY_FIRST,
+        ).evaluation_key
+
+        # Counted, so none is injected.
+        (lure,) = key.lookalikes
+        assert lure == Lookalike(
+            lure.entity, LookalikeOrigin.BACKBONE, True, cameras[lure.entity]
+        )
+        (day,) = key.lure_values[lure.entity]
+        assert {key.gold, day} == {_date(1, -2), _date(3, -2)}
+
+
+def test_a_backbone_lure_that_could_name_golds_day_is_kept_off_it() -> None:
+    # Session 1's day, and two days back of session 3: one day, were the
+    # sessions a day apart.
+    log, _ = _two_cameras((1, 0), (3, -2))
+
+    for seed in FEW_SEEDS:
+        key = built(
+            log,
+            replace(ONE_HOP, lures=1),
+            pack=NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED,
+            task_seed=seed,
+            config=ONE_DAY_FIRST,
+        ).evaluation_key
+
+        (lure,) = key.lookalikes
+        assert lure.origin is LookalikeOrigin.BACKBONE and lure.lure
+        (day,) = key.lure_values[lure.entity]
+        # Only the later side is open: session 3 is pushed a day further
+        # from session 1, so the second telescope's day is the 11th.
+        assert {key.gold, day} == {
+            CalendarDate(FIRST),
+            CalendarDate(FIRST + datetime.timedelta(1)),
+        }
+
+
+def test_a_backbone_lookalike_pinned_to_golds_day_is_no_lure() -> None:
+    # Both installed in session 1, two days back.
+    log, cameras = _two_cameras((1, -2), (1, -2))
+
+    key = built(
+        log,
+        ONE_HOP,
+        pack=NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED,
+        config=ONE_DAY_FIRST,
+    ).evaluation_key
+
+    (lookalike,) = key.lookalikes
+    assert lookalike == Lookalike(
+        lookalike.entity,
+        LookalikeOrigin.BACKBONE,
+        False,
+        cameras[lookalike.entity],
+    )
+    assert key.gold == _date(1, -2)
+    assert key.lure_values == {}
+
+
+def _end_offset(challenge: Challenge, end: NodeId) -> DayOffset:
+    """The install day the INIT that made the end wrote."""
+
+    (init,) = (
+        record
+        for record in challenge.merged_log.records
+        if isinstance(record, InitEvent) and record.new_id == end
+    )
+    offset = init.writes[INSTALLED_ON]
+    assert isinstance(offset, DayOffset)
+
+    return offset
+
+
+def test_an_injected_lures_day_is_never_golds_its_offset_may_be() -> None:
+    writer = Writer(NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED)
+    # D8 looks only like D9, which a lure of it takes.
+    scope = writer.install(1, WIDE_D8, installed_on=_days(-3))
+    for session in range(2, 6):
+        writer.read(scope, session)
+    offsets = []
+
+    for seed in range(SEEDS):
+        challenge = built(
+            writer.log,
+            ONE_LURE,
+            pack=NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED,
+            task_seed=seed,
+            config=ONE_DAY_FIRST,
+        )
+        key = challenge.evaluation_key
+
+        (lure,) = key.lookalikes
+        assert lure.origin is LookalikeOrigin.INJECTED and lure.end
+        (day,) = key.lure_values[lure.entity]
+        assert key.gold == _date(1, -3) != day
+        offsets.append(_end_offset(challenge, lure.end))
+
+    # Gold's offset is no longer kept off a lure's end.
+    assert _days(-3) in offsets
+
+
+def test_a_far_holder_is_kept_off_golds_day_or_skipped() -> None:
+    writer = Writer(NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED)
+    held = writer.install(1, WIDE_A1, installed_on=_days(-1))
+    # Far from the held telescope: one on its day, one that could be.
+    pinned = writer.install(1, WIDE_D8, installed_on=_days(-1))
+    writer.attach(held, 2, model=P1)
+    open_day = writer.install(3, WIDE_D9, installed_on=_days(-3))
+    writer.read(held, 4)
+    far_ends = []
+
+    for seed in FEW_SEEDS:
+        challenge = built(
+            writer.log,
+            replace(ONE_HOP, lures=1),
+            pack=NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED,
+            task_seed=seed,
+            config=ONE_DAY_FIRST,
+        )
+        key = challenge.evaluation_key
+
+        (lure,) = key.lookalikes
+        assert lure.origin is LookalikeOrigin.INJECTED and lure.end
+        assert lure.end != pinned
+        (day,) = key.lure_values[lure.entity]
+        assert key.gold == _date(1, -1) != day
+        if lure.end == open_day:
+            far_ends.append(day)
+
+    # Session 3 is pushed a day further from session 1, so the open
+    # holder's day is the 10th, not gold's 9th.
+    assert far_ends and set(far_ends) == {CalendarDate(FIRST)}
 
 
 def test_a_key_asking_no_day_offset_holds_no_calendar_date() -> None:

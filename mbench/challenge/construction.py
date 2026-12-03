@@ -11,7 +11,7 @@ from mbench.challenge._anchors import Edit as Edit
 from mbench.challenge._anchors import edited
 from mbench.challenge._backbone import Backbone
 from mbench.challenge._dates import UndatableLog as UndatableLog
-from mbench.challenge._dates import dated
+from mbench.challenge._dates import date_problem, dated
 from mbench.challenge._key import Asked, evaluation_key
 from mbench.challenge._key import AskedRelation as AskedRelation
 from mbench.challenge._key import Covariates as Covariates
@@ -195,7 +195,12 @@ def construct_challenge(
         g_noisy = fold_trace(merged.log.records, pack)
         gold = _gold(target, g_noisy, spec, asked)
         lookalikes = noisy_lookalikes(
-            target, merged.log, g_noisy, pack, made(injections)
+            target,
+            merged.log,
+            g_noisy,
+            pack,
+            made(injections),
+            date_problem(merged.log, injections, pack, placed.apart),
         )
 
         # Under absent, the history stays the answerable one's, and only
@@ -220,6 +225,8 @@ def construct_challenge(
             pack,
             config.challenge.first_date,
             fork_stream(task_seed, "dates"),
+            # The sides drawn to keep each lure's day off gold's.
+            placed.apart,
         )
 
         # Drawn on the finished, dated history, so it is checked once. Under

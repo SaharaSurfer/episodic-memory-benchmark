@@ -36,6 +36,7 @@ def on_paths(target: Candidate, partial: PartialMergedLog) -> OnPaths:
         partial.graph(),
         partial.pack,
         made(placed.injections),
+        partial.date_problem(),
     )
     entities = {target.named, target.holder.entity} | {
         entity

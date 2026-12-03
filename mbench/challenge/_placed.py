@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum, auto
 
 from mbench.challenge._merge import Injection, Merged, SlotKind
+from mbench.core.dates import DateConstraint
 from mbench.packs.spec import DecoyEntry
 
 
@@ -41,3 +42,6 @@ class Placed:
     empty: Mapping[SlotKind, int] = field(default_factory=dict)
     # Every decoy drawn, in the order drawn.
     decoys: tuple[Decoy, ...] = ()
+    # The sides drawn to keep each lure's day off the held pair's, which
+    # the dating meets.
+    apart: tuple[DateConstraint, ...] = ()

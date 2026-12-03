@@ -3,6 +3,7 @@ from dataclasses import replace
 
 from mbench.challenge._backbone import Backbone
 from mbench.challenge._conflict import place_conflict
+from mbench.challenge._days import days_on
 from mbench.challenge._decoys import place_decoys
 from mbench.challenge._extensions import (
     Extended,
@@ -21,7 +22,7 @@ from mbench.challenge._recipes import (
     Transition,
 )
 from mbench.challenge._recorder import Recorder
-from mbench.challenge._refusals import LureUpdateFailure
+from mbench.challenge._refusals import LureUpdateFailure, PlacementRefusal
 from mbench.challenge._targets import Candidate, base_reads
 from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.config import ChallengeNumbers
@@ -58,6 +59,12 @@ def place_injections(
             SlotKind.DOUBLE_DISCLOSURE: numbers.double_disclosure_slots,
         },
     )
+    # A backbone lure on a day offset is counted while its day may still
+    # meet gold's, so it is kept apart before anything else is placed.
+    if not _backbone_lures_apart(partial, target):
+        recorder.placement_refused(PlacementRefusal.DATE_INFEASIBLE)
+        return None
+
     # Every value the held pair holds, the injected ones included, which an
     # injected lure's value is kept off.
     asked = (target.holder.entity, target.holder.relation)
@@ -138,6 +145,23 @@ def place_injections(
     )
 
     return replace(partial.placed(), decoys=decoys)
+
+
+def _backbone_lures_apart(partial: PartialMergedLog, target: Candidate) -> bool:
+    """Keep each backbone lure's day off the held pair's; False if one can't."""
+
+    relation = target.holder.relation
+    held = days_on(partial.graph(), (target.holder.entity, relation))
+    # Any other relation's lures differ from it by value already.
+    if held is None:
+        return True
+
+    for lure in target.lures:
+        assert lure.end is not None, lure
+        if not partial.keep_apart((lure.end, relation), held):
+            return False
+
+    return True
 
 
 def lure_updated(

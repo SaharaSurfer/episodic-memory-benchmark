@@ -15,6 +15,7 @@ from mbench.challenge._anchors import (
     near_edits,
 )
 from mbench.challenge._avoid import held_later, held_later_per_relation
+from mbench.challenge._days import WrittenDay, days_on
 from mbench.challenge._far import OnPaths, far_from, on_paths, too_close
 from mbench.challenge._ladder import (
     FAR_FAILURES,
@@ -78,6 +79,10 @@ class _Lure:
     keep_far: bool
     slot: Slot
     streams: Streams
+    # The held pair's days, where the relation is a day offset: the end's
+    # day is kept off them inside the date problem, so `held` is left empty
+    # and no offset is avoided. None for any other relation, and for decoys.
+    held_days: tuple[WrittenDay, ...] | None = None
 
 
 def place_lure(
@@ -90,7 +95,18 @@ def place_lure(
 ) -> NodeId | None:
     """One more lure kept: the end of its path; None if none goes."""
 
-    lure = _lure(partial, target, held, build=build, keep_far=True)
+    # A day offset is kept off gold's by its day, not its offset.
+    held_days = days_on(
+        partial.graph(), (target.holder.entity, target.holder.relation)
+    )
+    lure = _lure(
+        partial,
+        target,
+        held if held_days is None else frozenset(),
+        build=build,
+        keep_far=True,
+        held_days=held_days,
+    )
     if lure is None:
         return None
 
@@ -155,6 +171,7 @@ def _lure(
     keep_far: bool,
     streams: Streams | None = None,
     build: int = 0,
+    held_days: tuple[WrittenDay, ...] | None = None,
 ) -> _Lure | None:
     """What every try of a lure of the target reads; None with no slot left."""
 
@@ -186,6 +203,7 @@ def _lure(
         keep_far,
         slot,
         partial.streams(slot, build) if streams is None else streams,
+        held_days,
     )
 
 
@@ -480,6 +498,11 @@ def _tried(
         lure.paths.anchors,
     ):
         return Refused(PlacementRefusal.ANCHOR_TOO_CLOSE)
+    # Its day, the end's own or a far holder's, kept off the held pair's.
+    if lure.held_days is not None:
+        refused = tailed.run.keep_apart((end, relation), lure.held_days)
+        if refused is not None:
+            return refused
 
     return Kept(tailed.run, end)
 
@@ -494,6 +517,8 @@ def _far_holders(lure: _Lure) -> list[NodeId]:
     of_holder_type = partial.anchors().get(holder.type, {})
     close = lure.paths.anchors.get(holder.type, ())
     found: list[NodeId] = []
+    graph = partial.graph()
+    problem = partial.date_problem()
 
     # The backbone's, by creation: the base's order is fixed before any draw.
     for record in partial.base.records:
@@ -509,6 +534,14 @@ def _far_holders(lure: _Lure) -> list[NodeId]:
         # A value the held pair holds, or none at all, would make no lure.
         values = partial.values_on((entity, holder.relation))
         if not values or not values.isdisjoint(lure.held):
+            continue
+        # A day pinned to one the held pair holds can't be kept off it.
+        days = days_on(graph, (entity, holder.relation))
+        if (
+            lure.held_days is not None
+            and days is not None
+            and problem.holds_a_day(days, lure.held_days)
+        ):
             continue
         found.append(entity)
 

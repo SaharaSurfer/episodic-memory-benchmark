@@ -4,7 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from mbench.challenge._anchors import Anchors, anchors
-from mbench.challenge._dates import datable
+from mbench.challenge._dates import datable, date_problem
+from mbench.challenge._days import DateProblem, WrittenDay, days_on
 from mbench.challenge._merge import (
     Injection,
     Merged,
@@ -19,6 +20,7 @@ from mbench.challenge._placed import Placed
 from mbench.challenge._refusals import PlacementRefusal
 from mbench.challenge._streams import Streams
 from mbench.challenge._targets import chain_values, last_writes
+from mbench.core.dates import DateConstraint
 from mbench.core.folds.graph import Graph, Pair, fold_trace
 from mbench.core.folds.registry import Registry, fold_world
 from mbench.core.legality.predicate import Refusal, decide
@@ -103,6 +105,9 @@ class PartialMergedLog:
         # Per kind, the slots the budget holds.
         self._slots = dict(slots)
         self._kept: tuple[Injection, ...] = ()
+        # The sides drawn to keep a lure's day off the held pair's, which
+        # every later dating meets.
+        self._apart: tuple[DateConstraint, ...] = ()
         self._empty: Counter[SlotKind] = Counter()
         self._runs_kept = 0
         self._highest_instance = _highest_instance(base)
@@ -173,6 +178,23 @@ class PartialMergedLog:
 
         return chain_values(self.graph().update_chain(pair))
 
+    def date_problem(self) -> DateProblem:
+        """The kept merged log's sessions and every bound on their dates."""
+
+        return date_problem(
+            self.merged().log, self._kept, self._pack, self._apart
+        )
+
+    def keep_apart(self, pair: Pair, held: tuple[WrittenDay, ...]) -> bool:
+        """Keep each day on the pair off every held one; False if one can't."""
+
+        sides = self._sides(self.graph(), (), (), pair, held)
+        if sides is None:
+            return False
+        self._apart += sides
+
+        return True
+
     def last_write(self, pair: Pair) -> SlotPoint:
         """The slot point just after the last command writing the pair."""
 
@@ -195,7 +217,7 @@ class PartialMergedLog:
         """A recipe instance at slot points, on its own copy of the ids."""
 
         return DryRun(
-            self, self._next_instance(), (), copy.copy(self._allocator)
+            self, self._next_instance(), (), copy.copy(self._allocator), ()
         )
 
     def keep(self, run: "DryRun") -> None:
@@ -205,11 +227,13 @@ class PartialMergedLog:
         if run._partial is not self or run.instance != self._next_instance():
             raise ValueError("this dry run was opened on another state")
 
-        # A run with nothing in it uses no instance number.
+        # A run with nothing in it uses no instance number, and draws no
+        # side, which only follows a step.
         if not run._injections:
             return
 
         self._kept += run._injections
+        self._apart += run._apart
         self._runs_kept += 1
         self._allocator = run._allocator
         self._cache = _KeptCache()
@@ -240,12 +264,14 @@ class PartialMergedLog:
                 mine is not theirs
                 for mine, theirs in zip(self._kept, trial._kept, strict=False)
             )
+            or trial._apart[: len(self._apart)] != self._apart
         ):
             raise ValueError("this trial was opened on another state")
 
         self._kept = trial._kept[:kept] + tuple(
             replace(injection, decoy=decoy) for injection in trial._kept[kept:]
         )
+        self._apart = trial._apart
         self._runs_kept = trial._runs_kept
         self._allocator = trial._allocator
         self._cache = _KeptCache()
@@ -268,7 +294,9 @@ class PartialMergedLog:
     def placed(self) -> Placed:
         """The kept injections in placement order, and their merged log."""
 
-        return Placed(self._kept, self.merged(), Counter(self._empty))
+        return Placed(
+            self._kept, self.merged(), Counter(self._empty), apart=self._apart
+        )
 
     def _next_instance(self) -> int:
         """The number the next kept run takes: above the base's and the kept."""
@@ -334,9 +362,36 @@ class PartialMergedLog:
 
         return decide(command, registry, self._pack, allocator)
 
-    def _check_merged(self, run: tuple[Injection, ...]) -> Refused | None:
+    def _sides(
+        self,
+        graph: Graph,
+        run: tuple[Injection, ...],
+        apart: tuple[DateConstraint, ...],
+        pair: Pair,
+        held: tuple[WrittenDay, ...],
+    ) -> tuple[DateConstraint, ...] | None:
+        """The sides keeping the pair's days off the held; None if pinned."""
+
+        # `graph` is the merged log with the run in it, `apart` the sides
+        # the run drew, after the kept ones.
+        days = days_on(graph, pair)
+        assert days is not None, pair
+        injections = self._kept + run
+        problem = date_problem(
+            merge(self._base, injections).log,
+            injections,
+            self._pack,
+            self._apart + apart,
+        )
+
+        return problem.sides(days, held, self._attempt_seed)
+
+    def _check_merged(
+        self, run: tuple[Injection, ...], apart: tuple[DateConstraint, ...]
+    ) -> Refused | None:
         """The merged log with the run in it, checked downstream and dated."""
 
+        # `apart` holds the sides the run drew, after the kept ones.
         injections = self._kept + run
         log = merge(self._base, injections).log
 
@@ -346,7 +401,7 @@ class PartialMergedLog:
         if illegal is not None:
             return Refused(PlacementRefusal.DOWNSTREAM_REPLAY, illegal)
 
-        if not datable(log, injections, self._pack):
+        if not datable(log, injections, self._pack, self._apart + apart):
             return Refused(PlacementRefusal.DATE_INFEASIBLE)
 
         return None
@@ -361,6 +416,7 @@ class DryRun:
         instance: int,
         injections: tuple[Injection, ...],
         allocator: IdAllocator,
+        apart: tuple[DateConstraint, ...],
     ) -> None:
         """Open on the partial merged log as it is, numbered as given."""
 
@@ -369,6 +425,8 @@ class DryRun:
         # The steps accepted so far, in recipe order.
         self._injections = injections
         self._allocator = allocator
+        # The sides drawn so far to keep a lure's day off the held pair's.
+        self._apart = apart
 
     def fork(self) -> "DryRun":
         """A run going on from this one, with the same instance number."""
@@ -378,6 +436,7 @@ class DryRun:
             self.instance,
             self._injections,
             copy.copy(self._allocator),
+            self._apart,
         )
 
     @property
@@ -448,7 +507,9 @@ class DryRun:
             second_mirrored,
             counted_from=counted_from,
         )
-        refused = self._partial._check_merged(self._injections + (injection,))
+        refused = self._partial._check_merged(
+            self._injections + (injection,), self._apart
+        )
         if refused is not None:
             return refused
 
@@ -456,6 +517,21 @@ class DryRun:
         self._allocator = allocator
 
         return injection
+
+    def keep_apart(
+        self, pair: Pair, held: tuple[WrittenDay, ...]
+    ) -> Refused | None:
+        """Keep each day on the pair off every held one, or refuse the run."""
+
+        partial = self._partial
+        graph = fold_trace(self.merged().log.records, partial.pack)
+        sides = partial._sides(graph, self._injections, self._apart, pair, held)
+        # A day pinned to a held one leaves no side a dating can meet.
+        if sides is None:
+            return Refused(PlacementRefusal.DATE_INFEASIBLE)
+        self._apart += sides
+
+        return None
 
     def _check_point(self, point: SlotPoint) -> None:
         """Raise if the point is before the run's previous step."""

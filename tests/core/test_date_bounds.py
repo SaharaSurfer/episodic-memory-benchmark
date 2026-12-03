@@ -2,7 +2,14 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from mbench.core.dates import DateBounds, DateConstraint, feasible, next_bounds
+from mbench.core.dates import (
+    DateBounds,
+    DateConstraint,
+    GapBounds,
+    feasible,
+    gap_bounds,
+    next_bounds,
+)
 from tests.core.datings import chain, extends, meets
 
 
@@ -211,3 +218,44 @@ def test_the_bounds_are_the_furthest_dates_that_still_extend(
     else:
         assert extends_to(bounds.latest)
         assert not extends_to(bounds.latest + 1)
+
+
+def test_an_unconstrained_gap_has_no_longest() -> None:
+    assert gap_bounds(3, chain(3), 1, 3) == GapBounds(shortest=2, longest=None)
+
+
+def test_a_window_gives_a_gap_across_it_a_longest() -> None:
+    window = DateConstraint(earlier=1, later=3, lower=0, upper=5)
+
+    assert gap_bounds(3, [*chain(3), window], 2, 3) == GapBounds(
+        shortest=1, longest=4
+    )
+
+
+@given(small_gapped_constraints(), st.data())
+def test_a_gaps_bounds_are_the_furthest_gaps_a_dating_has(
+    drawn: tuple[int, list[DateConstraint], list[int]], data: st.DataObject
+) -> None:
+    num_sessions, constraints, _ = drawn
+    sessions = st.integers(min_value=1, max_value=num_sessions)
+    earlier, later = sorted((data.draw(sessions), data.draw(sessions)))
+
+    bounds = gap_bounds(num_sessions, constraints, earlier, later)
+
+    if bounds is None:
+        assert not feasible(num_sessions, constraints)
+        return
+
+    def dated_with(gap: int) -> bool:
+        """Whether some dating has the later session the gap after."""
+
+        pin = DateConstraint(earlier, later, lower=gap, upper=gap)
+        return feasible(num_sessions, [*constraints, pin])
+
+    assert dated_with(bounds.shortest)
+    assert not dated_with(bounds.shortest - 1)
+    if bounds.longest is None:
+        assert dated_with(bounds.shortest + FAR)
+    else:
+        assert dated_with(bounds.longest)
+        assert not dated_with(bounds.longest + 1)

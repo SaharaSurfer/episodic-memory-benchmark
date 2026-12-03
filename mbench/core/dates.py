@@ -155,12 +155,58 @@ def next_bounds(
     )
 
 
-def _shortest_paths(num_sessions: int, edges: list[_Edge]) -> dict[int, int]:
-    """Each session's shortest path from session 1, if it has one."""
+@dataclass(frozen=True)
+class GapBounds:
+    """The days one session can still be after another: shortest, longest."""
+
+    shortest: int
+    longest: int | None
+
+
+def gap_bounds(
+    num_sessions: int,
+    constraints: Iterable[DateConstraint],
+    earlier: int,
+    later: int,
+) -> GapBounds | None:
+    """How far after the earlier session the later can be; None if undatable."""
+
+    if not 1 <= earlier <= later <= num_sessions:
+        raise ValueError(
+            f"sessions {earlier} and {later} are not an ordered pair "
+            f"among sessions 1 to {num_sessions}"
+        )
+
+    # The sessions keep their order, so the shortest path back from the
+    # later session always exists.
+    ordered = [
+        *constraints,
+        *(
+            DateConstraint(session, session + 1, lower=0)
+            for session in range(1, num_sessions)
+        ),
+    ]
+    if not feasible(num_sessions, ordered):
+        return None
+
+    # An edge (start, end, weight) says end - start <= weight, so the
+    # shortest path from the earlier session is the longest gap, and the one
+    # back to it the shortest gap, negated.
+    edges = _all_edges(num_sessions, ordered)
+    longest = _shortest_paths(num_sessions, edges, earlier).get(later)
+    back = _shortest_paths(num_sessions, edges, later)[earlier]
+
+    return GapBounds(shortest=-back, longest=longest)
+
+
+def _shortest_paths(
+    num_sessions: int, edges: list[_Edge], source: int = 1
+) -> dict[int, int]:
+    """Each session's shortest path from the source, if it has one."""
 
     # Bellman-Ford; the caller has ruled out a negative cycle, so a session's
     # shortest path crosses at most num_sessions - 1 edges.
-    distance = {1: 0}
+    distance = {source: 0}
     for _ in range(num_sessions - 1):
         for start, end, weight in edges:
             if start in distance and (
