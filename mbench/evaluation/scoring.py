@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum, auto
@@ -158,7 +159,32 @@ def _value(
 
     # The class may store the payload in canonical form: 26.4 is 26.40.
     value: ValueClass = cls(payload)  # type: ignore[call-arg]
+
+    # A value equal, by its class's own equality, to one the key holds is
+    # read as that one, so every later rule compares valid values: "chang
+    # fisher" is the counterparty "Chang-Fisher". Where equality is exact,
+    # an equal value is already valid, so this changes no outcome.
+    for known in _key_values(key):
+        if value == known:
+            return known
+
     if not value.is_valid():
         raise _Invalid(InvalidReason.FAILS_CLASS)
 
     return value
+
+
+def _key_values(key: EvaluationKey) -> Iterator[ValueClass]:
+    """Every value the key holds on the asked relation, gold first."""
+
+    if isinstance(key.gold, frozenset):
+        yield from key.gold
+    elif key.gold is not None:
+        yield key.gold
+    for version in key.other_versions:
+        yield version.value
+    for values in key.lure_values.values():
+        yield from values
+    for holder in key.other_holders:
+        for version in holder.versions:
+            yield version.value

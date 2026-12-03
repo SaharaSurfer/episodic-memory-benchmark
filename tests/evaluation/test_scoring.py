@@ -1,3 +1,4 @@
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
@@ -6,15 +7,20 @@ from mbench.challenge.construction import (
     AskedRelation,
     Covariates,
     EvaluationKey,
+    OtherHolder,
+    Provenance,
+    Version,
 )
 from mbench.challenge.draw import DatedPosition, EvidencePosition
 from mbench.challenge.spec import Status
+from mbench.core.records.ids import NodeId
 from mbench.core.values.protocol import ValueClass
 from mbench.evaluation.scoring import AnswerClass, InvalidReason, Score, score
 from mbench.packs.finance.values import (
     ACTIVE,
     DEPOSIT,
     SAVINGS,
+    CounterpartyName,
     DayOfMonth,
     InterestRate,
     LastFour,
@@ -27,6 +33,7 @@ RATE = InterestRate(Decimal("26.40"))
 LAST_FOUR = AskedRelation("DEPOSIT_ACCOUNT", "lastFour")
 DUE_DAY = AskedRelation("CARD_ACCOUNT", "paymentDueDay")
 STATUS = AskedRelation("DEPOSIT_ACCOUNT", "hasStatus")
+COUNTERPARTY = AskedRelation("TRANSACTION", "counterparty")
 
 
 def _key(
@@ -265,6 +272,7 @@ def test_a_day_of_the_month_is_answered_as_a_number(pack: LoadedPack) -> None:
         (DUE_DAY, DayOfMonth(Decimal("15")), "28"),
         (LAST_FOUR, LastFour("4471"), '"4417"'),
         (STATUS, ACTIVE, '"closed"'),
+        (COUNTERPARTY, CounterpartyName("Hayes-Walker"), '"Velasquez-Coleman"'),
     ],
 )
 def test_a_valid_value_that_is_not_gold_is_classed_not_invalid(
@@ -273,3 +281,87 @@ def test_a_valid_value_that_is_not_gold_is_classed_not_invalid(
     output = f'{{"answer": {answer}, "sessions": []}}'
 
     assert score(output, _key(gold, asked), pack) == Score(AnswerClass.OTHER)
+
+
+def _counterparty_key() -> EvaluationKey:
+    """A counterparty key holding a value in each place a key holds one."""
+
+    return replace(
+        _key(CounterpartyName("Hayes-Walker"), COUNTERPARTY),
+        other_versions=(
+            Version(CounterpartyName("Smith LLC"), Provenance.BACKBONE),
+        ),
+        lure_values={NodeId("lure"): (CounterpartyName("Coleman PLC"),)},
+        other_holders=(
+            OtherHolder(
+                NodeId("holder"),
+                Provenance.INJECTED,
+                (Version(CounterpartyName("Cruz-Smith"), Provenance.INJECTED),),
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "answer", ["hayes walker", "HAYES-WALKER", "Hayes Walker."]
+)
+def test_a_counterparty_spelled_otherwise_but_equal_to_gold_is_correct(
+    pack: LoadedPack, answer: str
+) -> None:
+    output = f'{{"answer": "{answer}", "sessions": []}}'
+
+    assert score(output, _counterparty_key(), pack) == Score(
+        AnswerClass.CORRECT
+    )
+
+
+def test_a_counterparty_equal_to_either_side_of_a_conflict_is_read_as_it(
+    pack: LoadedPack,
+) -> None:
+    gold = frozenset(
+        {CounterpartyName("Hayes-Walker"), CounterpartyName("Bell-Smith")}
+    )
+    key = replace(_counterparty_key(), gold=gold)
+    output = '{"answer": "bell smith", "sessions": []}'
+
+    # Not invalid: classed, as side picked once ticket 10 is in.
+    assert score(output, key, pack) == Score(AnswerClass.OTHER)
+
+
+@pytest.mark.parametrize("answer", ["smith llc", "coleman plc", "cruz smith"])
+def test_a_counterparty_equal_to_another_value_the_key_holds_is_classed(
+    pack: LoadedPack, answer: str
+) -> None:
+    # Another version, a lure's value and another holder's: each classed by
+    # what holds it once wrong values are, never invalid.
+    output = f'{{"answer": "{answer}", "sessions": []}}'
+
+    assert score(output, _counterparty_key(), pack) == Score(AnswerClass.OTHER)
+
+
+@pytest.mark.parametrize("answer", ["velasquez coleman", "Acme Widgets"])
+def test_a_counterparty_off_the_list_equal_to_no_key_value_is_invalid(
+    pack: LoadedPack, answer: str
+) -> None:
+    # Listed, but in another spelling, and held by no key value; or unlisted.
+    output = f'{{"answer": "{answer}", "sessions": []}}'
+
+    assert score(output, _counterparty_key(), pack) == Score(
+        AnswerClass.INVALID, InvalidReason.FAILS_CLASS
+    )
+
+
+def test_a_rate_near_a_key_value_is_not_read_as_it_and_is_invalid(
+    pack: LoadedPack,
+) -> None:
+    key = replace(
+        _key(RATE),
+        other_versions=(
+            Version(InterestRate(Decimal("26.41")), Provenance.BACKBONE),
+        ),
+    )
+    output = '{"answer": 26.401, "sessions": []}'
+
+    assert score(output, key, pack) == Score(
+        AnswerClass.INVALID, InvalidReason.FAILS_CLASS
+    )
