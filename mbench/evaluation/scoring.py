@@ -93,6 +93,11 @@ class Score:
     # value where an earlier version was asked: the cue was ignored. Beside
     # the class, never changing it.
     latest_given: bool = False
+    # A correct answer citing at least one session, unsupported, whose every
+    # cited session is one where a lookalike of the named entity
+    # appears: a lucky answer.
+    # Never under absent. Beside the class, never changing it.
+    right_for_wrong_reason: bool = False
     # For a list answer, one label per element in the answer's order,
     # repeats included; else empty. They never change the class.
     labels: tuple[ElementLabel, ...] = ()
@@ -139,9 +144,12 @@ def _classed(output: str, key: EvaluationKey, pack: LoadedPack) -> Score:
     if key.status is Status.ABSENT:
         return classed
 
+    support = _support(cited, key)
     return replace(
         classed,
-        support=_support(cited, key),
+        right_for_wrong_reason=classed.answer_class is AnswerClass.CORRECT
+        and _cites_only_lookalikes(cited, support, key),
+        support=support,
         precision=_precision(cited, key),
     )
 
@@ -211,6 +219,20 @@ def _support(cited: frozenset[int], key: EvaluationKey) -> int:
     link = key.link_session is None or key.link_session in cited
 
     return int(gold and link)
+
+
+def _cites_only_lookalikes(
+    cited: frozenset[int], support: int, key: EvaluationKey
+) -> bool:
+    """Whether unsupported citations hold only lookalikes' sessions."""
+
+    # A session that is both evidence and a lookalike's counts as the
+    # lookalike's here: support 0 already says the evidence fell short.
+    lookalikes = {
+        session for sessions in key.appearances.values() for session in sessions
+    }
+
+    return bool(cited) and not support and cited <= lookalikes
 
 
 def _precision(cited: frozenset[int], key: EvaluationKey) -> Fraction | None:

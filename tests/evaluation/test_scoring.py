@@ -1157,3 +1157,107 @@ def test_an_invalid_answers_score_carries_no_citations_or_measures(
     assert score(output, _evidence_key((5,)), pack) == Score(
         AnswerClass.INVALID, InvalidReason.FAILS_CLASS
     )
+
+
+def _lookalike_key(
+    gold_sessions: tuple[int, ...], link_session: int | None = None
+) -> EvaluationKey:
+    """A rate key whose lookalikes of the named entity appear in 3, 6, 8."""
+
+    return replace(
+        _evidence_key(gold_sessions, link_session),
+        appearances={NodeId("lure-1"): (3, 6), NodeId("near"): (8,)},
+        lure_values={NodeId("lure-1"): (OLD_RATE,)},
+    )
+
+
+def test_a_correct_answer_citing_only_lookalike_sessions_is_flagged(
+    pack: LoadedPack,
+) -> None:
+    key = _lookalike_key((5,))
+
+    assert score(_cited_output("S-03", "S-08"), key, pack) == Score(
+        AnswerClass.CORRECT,
+        right_for_wrong_reason=True,
+        cited=frozenset({3, 8}),
+        support=0,
+        precision=Fraction(0),
+    )
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        # Supported, though a lookalike's session is cited beside.
+        ("S-05", "S-03"),
+        # A session neither a lookalike's nor evidence.
+        ("S-03", "S-09"),
+        # Nothing cited.
+        (),
+    ],
+)
+def test_a_correct_answer_supported_off_lookalikes_or_uncited_is_no_flag(
+    pack: LoadedPack, labels: tuple[str, ...]
+) -> None:
+    key = _lookalike_key((5,))
+
+    scored = score(_cited_output(*labels), key, pack)
+
+    assert scored.answer_class is AnswerClass.CORRECT
+    assert not scored.right_for_wrong_reason
+
+
+@pytest.mark.parametrize(
+    ("gold_sessions", "link_session", "label", "index"),
+    [
+        # The link's session, where a lookalike also appears, alone.
+        ((5,), 3, "S-03", 3),
+        # The gold node's session, where a lookalike also appears, alone.
+        ((6,), 2, "S-06", 6),
+    ],
+)
+def test_at_hops_1_one_part_of_the_evidence_a_lookalike_shares_is_flagged(
+    pack: LoadedPack,
+    gold_sessions: tuple[int, ...],
+    link_session: int,
+    label: str,
+    index: int,
+) -> None:
+    key = _lookalike_key(gold_sessions, link_session)
+
+    assert score(_cited_output(label), key, pack) == Score(
+        AnswerClass.CORRECT,
+        right_for_wrong_reason=True,
+        cited=frozenset({index}),
+        support=0,
+        precision=Fraction(1),
+    )
+
+
+def test_a_lure_capture_citing_only_lookalike_sessions_is_not_flagged(
+    pack: LoadedPack,
+) -> None:
+    key = _lookalike_key((5,))
+    output = _cited_output("S-03", answer="24.90")
+
+    assert score(output, key, pack) == Score(
+        AnswerClass.LURE_CAPTURE,
+        entities=frozenset({NodeId("lure-1")}),
+        cited=frozenset({3}),
+        support=0,
+        precision=Fraction(0),
+    )
+
+
+def test_a_correct_null_on_an_absent_task_is_not_flagged(
+    pack: LoadedPack,
+) -> None:
+    # Under absent the key holds the source lure's appearances.
+    key = replace(
+        _key(None, status=Status.ABSENT),
+        appearances={NodeId("source"): (3,)},
+    )
+
+    assert score(_cited_output("S-03", answer="null"), key, pack) == Score(
+        AnswerClass.CORRECT, cited=frozenset({3})
+    )
