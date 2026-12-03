@@ -15,7 +15,8 @@ class EdgeKind(Enum):
     VALUE = auto()
     STRUCTURAL = auto()
     OCCURRED_IN = auto()
-    SAID_IN = auto()
+    # The relation a mention is written with, the same for every pack.
+    SAID_IN = "saidIn"
 
 
 @dataclass(frozen=True)

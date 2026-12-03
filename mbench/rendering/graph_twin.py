@@ -30,33 +30,57 @@ def graph_twin(graph: Graph, sessions: Mapping[int, SessionRow]) -> GraphTwin:
     entity_types = {node.id: node.type for node in graph.entity_nodes()}
     values = {node.id: node.value for node in graph.value_nodes()}
 
-    def written_edge(edge: Edge) -> _Json:
-        """An edge with its source and target nodes written whole."""
+    def entity(node: NodeId) -> _Json:
+        """An entity node written whole: its type and id."""
 
-        if edge.kind is not EdgeKind.VALUE:
-            raise ValueError(f"{edge.kind.name} edges are not written yet")
-        # A value edge targets a value node; only a mention targets a session.
-        target = cast(NodeId, edge.target)
-        value = values[target]
+        return {"type": entity_types[node], "id": node}
+
+    def value_node(node: NodeId) -> _Json:
+        """A value node written whole: its id and stored value."""
+
+        value = values[node]
         if isinstance(value, DayOffset):
             raise ValueError("a day offset is not written yet")
 
-        return {
-            "source": {"type": entity_types[edge.source], "id": edge.source},
-            "relation": edge.relation,
-            "target": {"id": target, "value": stored_string(value)},
-        }
+        return {"id": node, "value": stored_string(value)}
 
-    lines = []
-    for index in sorted(sessions):
+    def session_node(index: int) -> _Json:
+        """A session node written whole: its label's short name and date."""
+
         day = sessions[index].date
         # The build pass always hands over a dated table.
         if day is None:
             raise ValueError(f"session {index} has no date")
 
+        return {"id": session_label(index), "date": said_date(day)}
+
+    def written_edge(edge: Edge) -> _Json:
+        """An edge with its source and target nodes written whole."""
+
+        match edge.kind:
+            case EdgeKind.VALUE:
+                source = entity(edge.source)
+                relation = edge.relation
+                target = value_node(cast(NodeId, edge.target))
+            case EdgeKind.STRUCTURAL:
+                # A link points only at an entity that already exists.
+                source = entity(edge.source)
+                relation = edge.relation
+                target = entity(cast(NodeId, edge.target))
+            case EdgeKind.SAID_IN:
+                source = value_node(edge.source)
+                relation = EdgeKind.SAID_IN.value
+                target = session_node(cast(int, edge.target))
+            case EdgeKind.OCCURRED_IN:
+                # A block stands for its nodes' `occurredIn`: never printed.
+                raise ValueError("an occurredIn edge is never written")
+
+        return {"source": source, "relation": relation, "target": target}
+
+    lines = []
+    for index in sorted(sessions):
         block = {
-            "id": session_label(index),
-            "date": said_date(day),
+            **session_node(index),
             "edges": [written_edge(edge) for edge in graph.block(index).edges],
         }
         lines.append(_line(block))
