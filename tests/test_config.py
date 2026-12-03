@@ -6,6 +6,7 @@ import pytest
 
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import (
+    CELL_AXES,
     BadConfig,
     Band,
     BenchmarkConfig,
@@ -15,6 +16,7 @@ from mbench.config import (
     DateRange,
     Grid,
     Tiers,
+    UnknownLevel,
     load_config,
     parse_config,
 )
@@ -167,7 +169,7 @@ def test_every_level_of_every_axis_gives_324_cells() -> None:
 def test_cells_come_in_the_order_the_axes_and_their_levels_are_listed() -> None:
     grid = parse_config(
         _document(
-            num_sessions="[8, 4]",
+            num_sessions="[4, 8]",
             versions="[4]",
             mode='["dated", "latest"]',
             lures="[2, 0]",
@@ -184,14 +186,6 @@ def test_cells_come_in_the_order_the_axes_and_their_levels_are_listed() -> None:
         return Cell(num_sessions=num_sessions, spec=spec)
 
     assert grid.cells() == (
-        cell(8, Mode.DATED, 2, 1),
-        cell(8, Mode.DATED, 2, 0),
-        cell(8, Mode.DATED, 0, 1),
-        cell(8, Mode.DATED, 0, 0),
-        cell(8, Mode.LATEST, 2, 1),
-        cell(8, Mode.LATEST, 2, 0),
-        cell(8, Mode.LATEST, 0, 1),
-        cell(8, Mode.LATEST, 0, 0),
         cell(4, Mode.DATED, 2, 1),
         cell(4, Mode.DATED, 2, 0),
         cell(4, Mode.DATED, 0, 1),
@@ -200,6 +194,14 @@ def test_cells_come_in_the_order_the_axes_and_their_levels_are_listed() -> None:
         cell(4, Mode.LATEST, 2, 0),
         cell(4, Mode.LATEST, 0, 1),
         cell(4, Mode.LATEST, 0, 0),
+        cell(8, Mode.DATED, 2, 1),
+        cell(8, Mode.DATED, 2, 0),
+        cell(8, Mode.DATED, 0, 1),
+        cell(8, Mode.DATED, 0, 0),
+        cell(8, Mode.LATEST, 2, 1),
+        cell(8, Mode.LATEST, 2, 0),
+        cell(8, Mode.LATEST, 0, 1),
+        cell(8, Mode.LATEST, 0, 0),
     )
 
 
@@ -340,6 +342,15 @@ def test_an_axis_with_no_level_is_refused(field: str) -> None:
 def test_a_level_given_twice_is_refused(field: str, levels: str) -> None:
     assert _refusal(_document(**{field: levels})) == (
         f"grid.{field}: a level is repeated"
+    )
+
+
+@pytest.mark.parametrize(
+    "levels", ["[8, 4]", "[4, 12, 8]"], ids=["decreasing", "unsorted"]
+)
+def test_num_sessions_not_strictly_increasing_is_refused(levels: str) -> None:
+    assert _refusal(_document(num_sessions=levels)) == (
+        "grid.num_sessions: not strictly increasing"
     )
 
 
@@ -796,3 +807,117 @@ def test_the_cue_weights_and_the_exact_share_load_as_floats() -> None:
             weights.exact_share,
         )
     )
+
+
+# A grid whose first levels are not each axis's smallest or first written,
+# so a default taken another way shows.
+NAMED_GRID = Grid(
+    num_sessions=(4, 8),
+    versions=(4, 1),
+    mode=(Mode.DATED, Mode.LATEST),
+    lures=(2, 0),
+    status=(Status.ABSENT, Status.ANSWERABLE),
+    hops=(1, 0),
+    m=3,
+)
+
+
+# Every axis at its first level, as NAMED_GRID lists them.
+FIRST_CELL = Cell(
+    num_sessions=4,
+    spec=ChallengeSpec(
+        versions=4, mode=Mode.DATED, lures=2, status=Status.ABSENT, hops=1
+    ),
+)
+
+
+def test_a_cell_named_by_nothing_is_at_every_axiss_first_level() -> None:
+    assert NAMED_GRID.cell({}) == FIRST_CELL
+
+
+def test_a_named_level_is_read_and_the_rest_take_their_first() -> None:
+    cell = NAMED_GRID.cell({"num_sessions": "8", "mode": "latest", "hops": "0"})
+
+    assert cell == Cell(
+        num_sessions=8,
+        spec=ChallengeSpec(
+            versions=4,
+            mode=Mode.LATEST,
+            lures=2,
+            status=Status.ABSENT,
+            hops=0,
+        ),
+    )
+
+
+def test_every_cell_is_named_by_its_levels_written() -> None:
+    for cell in NAMED_GRID.cells():
+        named = {axis: str(cell.level(axis)) for axis in CELL_AXES}
+
+        assert NAMED_GRID.cell(named) == cell
+
+
+def test_leading_zeros_name_the_same_level() -> None:
+    cell = NAMED_GRID.cell({"num_sessions": "08", "lures": "00"})
+
+    assert cell == Cell(
+        num_sessions=8,
+        spec=ChallengeSpec(
+            versions=4, mode=Mode.DATED, lures=0, status=Status.ABSENT, hops=1
+        ),
+    )
+
+
+# A caller's other names, such as a query's dir or index, are its own.
+def test_a_name_that_is_no_axis_is_passed_over() -> None:
+    assert NAMED_GRID.cell({"index": "x", "dir": ""}) == FIRST_CELL
+
+
+@pytest.mark.parametrize(
+    ("axis", "said", "levels", "message"),
+    [
+        ("num_sessions", "7", (4, 8), "4, 8: '7'"),
+        ("versions", "3", (4, 1), "4, 1: '3'"),
+        ("versions", "", (4, 1), "4, 1: ''"),
+        (
+            "mode",
+            "sometime",
+            (Mode.DATED, Mode.LATEST),
+            "dated, latest: 'sometime'",
+        ),
+        (
+            "mode",
+            "LATEST",
+            (Mode.DATED, Mode.LATEST),
+            "dated, latest: 'LATEST'",
+        ),
+        ("lures", "one", (2, 0), "2, 0: 'one'"),
+        (
+            "status",
+            "unknown",
+            (Status.ABSENT, Status.ANSWERABLE),
+            "absent, answerable: 'unknown'",
+        ),
+        ("hops", "2", (1, 0), "1, 0: '2'"),
+        ("hops", "-1", (1, 0), "1, 0: '-1'"),
+        ("hops", "+1", (1, 0), "1, 0: '+1'"),
+        ("hops", " 1", (1, 0), "1, 0: ' 1'"),
+    ],
+)
+def test_a_level_the_grid_does_not_hold_is_refused_with_its_levels(
+    axis: str, said: str, levels: tuple[object, ...], message: str
+) -> None:
+    with pytest.raises(UnknownLevel) as refused:
+        NAMED_GRID.cell({axis: said})
+
+    assert (refused.value.axis, refused.value.said) == (axis, said)
+    assert refused.value.levels == levels
+    assert str(refused.value) == f"{axis} needs one of the levels {message}"
+
+
+def test_the_levels_are_each_axiss_in_the_order_of_a_cells_axes() -> None:
+    levels = NAMED_GRID.levels()
+
+    assert tuple(levels) == CELL_AXES
+    assert levels["mode"] == (Mode.DATED, Mode.LATEST)
+    assert levels["num_sessions"] == (4, 8)

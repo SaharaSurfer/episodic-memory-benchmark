@@ -1,7 +1,7 @@
 import json
 import re
 from collections import OrderedDict
-from collections.abc import Hashable, Mapping
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from http import HTTPStatus
 from pathlib import Path
@@ -9,8 +9,7 @@ from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
 from mbench.challenge.construction import EvaluationKey, TargetSpec
-from mbench.challenge.spec import ChallengeSpec
-from mbench.config import CELL_AXES, Cell
+from mbench.config import CELL_AXES, Cell, Grid, UnknownLevel
 from mbench.saved_task import (
     SavedTask,
     SavedTaskError,
@@ -193,12 +192,9 @@ class Viewer:
     def _export(self, query: dict[str, list[str]]) -> Response:
         """The viewer export of the scenario the query names."""
 
-        levels = self.benchmark.config.grid.num_sessions
-
-        key = ScenarioKey(
-            _seed(query, "seed"),
-            _level(query, "num_sessions", levels, min(levels)),
-        )
+        # Its level is read as a cell's, so it is the first left out.
+        cell = _cell(query, self.benchmark.config.grid, axes=("num_sessions",))
+        key = ScenarioKey(_seed(query, "seed"), cell.num_sessions)
         kept = self._exports.get(key)
         if kept is not None:
             return kept.response(cached=True)
@@ -221,7 +217,7 @@ class Viewer:
         seed = _seed(query, "seed")
         task_seed = _seed(query, "task_seed")
         draws = _draws(query, config.challenge.backbone_draws)
-        parameters = task_on(self._cell(query), seed, task_seed)
+        parameters = task_on(_cell(query, config.grid), seed, task_seed)
 
         built = self._task(parameters, draws)
         if isinstance(built, UnfilledTask):
@@ -241,7 +237,7 @@ class Viewer:
                 "a saved task needs every level of its cell:"
                 f" {', '.join(left_out)} left out"
             )
-        cell = self._cell(query)
+        cell = _cell(query, self.benchmark.config.grid)
         index = _index(query)
 
         # Read on every request, kept rebuild or not: the file may change
@@ -303,24 +299,6 @@ class Viewer:
             HTTPStatus.CONFLICT, "unfilled when saved, but its rebuild builds"
         )
 
-    def _cell(self, query: dict[str, list[str]]) -> Cell:
-        """The query's cell; an axis left out takes its first level."""
-
-        grid = self.benchmark.config.grid
-        # num_sessions, as the export reads it, takes its smallest.
-        spec = ChallengeSpec(
-            versions=_level(query, "versions", grid.versions, grid.versions[0]),
-            mode=_level(query, "mode", grid.mode, grid.mode[0]),
-            lures=_level(query, "lures", grid.lures, grid.lures[0]),
-            status=_level(query, "status", grid.status, grid.status[0]),
-            hops=_level(query, "hops", grid.hops, grid.hops[0]),
-        )
-        num_sessions = _level(
-            query, "num_sessions", grid.num_sessions, min(grid.num_sessions)
-        )
-
-        return Cell(num_sessions, spec)
-
     def _task(
         self, parameters: TaskParameters, draws: int
     ) -> tuple[KeptTask, bool] | UnfilledTask:
@@ -370,14 +348,8 @@ class Viewer:
         """Every axis's levels, the draws cap and the batch to list at start."""
 
         config = self.benchmark.config
-        grid = config.grid
         levels = {
-            "num_sessions": grid.num_sessions,
-            "versions": grid.versions,
-            "mode": grid.mode,
-            "lures": grid.lures,
-            "status": grid.status,
-            "hops": grid.hops,
+            **config.grid.levels(),
             "backbone_draws": config.challenge.backbone_draws,
             "batch": None if self.batch is None else str(self.batch),
         }
@@ -461,21 +433,16 @@ def _draws(query: dict[str, list[str]], cap: int) -> int:
     return int(text)
 
 
-def _level[L: int | str](
-    query: dict[str, list[str]], axis: str, levels: tuple[L, ...], default: L
-) -> L:
-    """The query's level of the axis, refused if the config doesn't hold it."""
+def _cell(
+    query: dict[str, list[str]], grid: Grid, axes: Sequence[str] = CELL_AXES
+) -> Cell:
+    """The grid's cell at the query's levels of the axes, the rest first."""
 
-    text = _first_value(query, axis, str(default))
-    # A number is read by its value, so "08" names the level 8; a mode or a
-    # status by its name, as the config spells it.
-    said = str(int(text)) if WHOLE_NUMBER.fullmatch(text) else text
-    held = {str(level): level for level in levels}
-    if said not in held:
-        listed = ", ".join(str(level) for level in levels)
-        raise Refused(f"{axis} needs one of the levels {listed}: {text!r}")
-
-    return held[said]
+    named = {axis: query[axis][0] for axis in axes if axis in query}
+    try:
+        return grid.cell(named)
+    except UnknownLevel as error:
+        raise Refused(str(error)) from error
 
 
 def _first_value(query: dict[str, list[str]], name: str, default: str) -> str:

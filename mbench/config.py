@@ -1,6 +1,7 @@
 import dataclasses
 import datetime
 import math
+import re
 import tomllib
 from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass
@@ -80,6 +81,22 @@ class Tiers:
 # The axes of a cell, in the order a cell is written.
 CELL_AXES = ("num_sessions", "versions", "mode", "lures", "status", "hops")
 
+# A level written as a whole number, read by its value.
+_WHOLE_NUMBER = re.compile(r"[0-9]+")
+
+
+class UnknownLevel(Exception):
+    """A level named that its axis lacks; holds the levels the axis has."""
+
+    def __init__(self, axis: str, said: str, levels: Sequence[object]) -> None:
+        """Hold the axis, the text and the axis's levels, and state them."""
+
+        self.axis = axis
+        self.said = said
+        self.levels = levels
+        listed = ", ".join(str(level) for level in levels)
+        super().__init__(f"{axis} needs one of the levels {listed}: {said!r}")
+
 
 @dataclass(frozen=True)
 class Cell:
@@ -114,12 +131,17 @@ class Grid:
     def __post_init__(self) -> None:
         """Refuse an axis no cell could be enumerated from, and m below 1."""
 
-        for name, levels in self._axes().items():
+        for name, levels in self.levels().items():
             field = f"grid.{name}"
             if not levels:
                 raise BadConfig(field, "needs one or more levels")
             if len(set(levels)) != len(levels):
                 raise BadConfig(field, "a level is repeated")
+
+        # Listed ascending, the first level a cell takes by default is the
+        # smallest, the scenario the viewer opens on.
+        if any(low >= high for low, high in pairwise(self.num_sessions)):
+            raise BadConfig("grid.num_sessions", "not strictly increasing")
 
         # num_sessions is checked against the tiers by the config, and the
         # enumerations' levels are known by their type.
@@ -151,17 +173,37 @@ class Grid:
             for num_sessions, versions, mode, lures, status, hops in rows
         )
 
-    def _axes(self) -> dict[str, Sequence[object]]:
-        """Each axis's levels by its field name."""
+    def cell(self, named: Mapping[str, str]) -> Cell:
+        """The cell at the levels named by axis; the rest at their first."""
 
-        return {
-            "num_sessions": self.num_sessions,
-            "versions": self.versions,
-            "mode": self.mode,
-            "lures": self.lures,
-            "status": self.status,
-            "hops": self.hops,
+        # A name that is no axis is the caller's own, so it is passed over.
+        levels: dict[str, Any] = {
+            axis: held[0]
+            if axis not in named
+            else _level(axis, held, named[axis])
+            for axis, held in self.levels().items()
         }
+        num_sessions = levels.pop("num_sessions")
+
+        return Cell(num_sessions, ChallengeSpec(**levels))
+
+    def levels(self) -> dict[str, tuple[object, ...]]:
+        """Each axis's levels, in the order of a cell's axes."""
+
+        return {axis: getattr(self, axis) for axis in CELL_AXES}
+
+
+def _level(axis: str, levels: Sequence[object], said: str) -> object:
+    """The axis's level the text names; refused if the axis doesn't hold it."""
+
+    # A number is read by its value, so "08" names the level 8; a mode or a
+    # status by its name, as the config spells it.
+    text = str(int(said)) if _WHOLE_NUMBER.fullmatch(said) else said
+    for level in levels:
+        if str(level) == text:
+            return level
+
+    raise UnknownLevel(axis, said, levels)
 
 
 def _known_levels(

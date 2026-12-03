@@ -21,10 +21,10 @@ class Exported:
 
 
 def generate_backbone() -> Exported:
-    """Seed 0 of the committed config's pack at its smallest level."""
+    """Seed 0 of the committed config's pack at its first, smallest level."""
 
     benchmark = load_benchmark(COMMITTED_CONFIG)
-    key = ScenarioKey(SEED, min(benchmark.config.grid.num_sessions))
+    key = ScenarioKey(SEED, benchmark.config.grid.num_sessions[0])
 
     scenario = scenario_export(benchmark, key, Stopwatch())
 

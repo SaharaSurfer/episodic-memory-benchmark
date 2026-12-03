@@ -1,13 +1,17 @@
 import sys
 from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 from mbench import challenge_report
-from mbench.challenge.spec import ChallengeSpec
-from mbench.config import CELL_AXES, BenchmarkConfig, Cell, Grid, Tiers
+from mbench.config import (
+    CELL_AXES,
+    BenchmarkConfig,
+    Cell,
+    Grid,
+    Tiers,
+    UnknownLevel,
+)
 from mbench.packs.spec import LoadedPack
 from mbench.saved_task import (
     BatchRefusedError,
@@ -172,15 +176,11 @@ def _cells(
 ) -> list[Cell]:
     """The cells the options name, or one per status for none."""
 
-    first = grid.cells()[0]
     # The grid's first cell at each of its statuses, for a quick first run.
     if not options:
-        return [
-            Cell(first.num_sessions, replace(first.spec, status=status))
-            for status in grid.status
-        ]
+        return [grid.cell({"status": str(status)}) for status in grid.status]
 
-    cells = [_cell(levels, grid, first) for levels in options]
+    cells = [_cell(levels, grid) for levels in options]
 
     # A cell named twice would merge its tasks into one block.
     for index, cell in enumerate(cells):
@@ -190,29 +190,13 @@ def _cells(
     return cells
 
 
-def _cell(levels: Mapping[str, str], grid: Grid, first: Cell) -> Cell:
-    """The grid's cell with the named levels, the rest the first cell's."""
+def _cell(levels: Mapping[str, str], grid: Grid) -> Cell:
+    """The grid's cell with the named levels, the rest at their first."""
 
-    named: dict[str, Any] = {}
-    for axis in CELL_AXES:
-        known = getattr(grid, axis)
-        if axis not in levels:
-            named[axis] = first.level(axis)
-            continue
-
-        # Each level is matched by how it is written, enumerations included.
-        matching = [level for level in known if str(level) == levels[axis]]
-        if not matching:
-            written = ", ".join(str(level) for level in known)
-            raise CellError(
-                f"{axis} = {levels[axis]} is not a level of the grid"
-                f" ({written})"
-            )
-        named[axis] = matching[0]
-
-    num_sessions = named.pop("num_sessions")
-
-    return Cell(num_sessions, ChallengeSpec(**named))
+    try:
+        return grid.cell(levels)
+    except UnknownLevel as error:
+        raise CellError(str(error)) from error
 
 
 def _keys(config: BenchmarkConfig, seeds: range) -> list[ScenarioKey]:

@@ -152,7 +152,7 @@ def test_every_script_of_the_page_is_served(
     assert response.body == (VIEWER_DIR / script.lstrip("/")).read_bytes()
 
 
-def test_the_export_route_gives_seed_0_at_the_smallest_level(
+def test_the_export_route_gives_seed_0_at_the_first_level(
     viewer: Viewer,
 ) -> None:
     levels = viewer.benchmark.config.grid.num_sessions
@@ -164,7 +164,7 @@ def test_the_export_route_gives_seed_0_at_the_smallest_level(
     exported = json.loads(response.body)
     assert exported["schema"] == SCHEMA
     assert exported["meta"]["seed"] == 0
-    assert exported["meta"]["num_sessions"] == min(levels)
+    assert exported["meta"]["num_sessions"] == levels[0]
     assert exported["entities"]
 
 
@@ -172,9 +172,9 @@ def test_a_named_seed_and_level_give_that_scenarios_export(
     viewer: Viewer,
 ) -> None:
     config = viewer.benchmark.config
-    levels = sorted(config.grid.num_sessions)
-    # The smallest level is the default, so the next one shows the level is
-    # read; it is the cheapest to generate of the others.
+    levels = config.grid.num_sessions
+    # The first level is the default, so the next one shows the level is
+    # read; listed ascending, it is the cheapest to generate of the others.
     assert len(levels) > 1, "the config needs a level beside the default"
     key = ScenarioKey(seed=7, num_sessions=levels[1])
     expected = scenario_export(viewer.benchmark, key, Stopwatch()).export
@@ -197,22 +197,13 @@ def test_a_named_seed_and_level_give_that_scenarios_export(
     assert exported == json.loads(json.dumps(expected))
 
 
-def test_a_seed_alone_is_at_the_smallest_level(viewer: Viewer) -> None:
+def test_a_seed_alone_is_at_the_first_level(viewer: Viewer) -> None:
     levels = viewer.benchmark.config.grid.num_sessions
 
     exported = json.loads(viewer.respond("/export?seed=4").body)
 
     assert exported["meta"]["seed"] == 4
-    assert exported["meta"]["num_sessions"] == min(levels)
-
-
-def test_leading_zeros_name_the_same_seed_and_level(viewer: Viewer) -> None:
-    exported = json.loads(
-        viewer.respond("/export?seed=007&num_sessions=08").body
-    )
-
-    assert exported["meta"]["seed"] == 7
-    assert exported["meta"]["num_sessions"] == 8
+    assert exported["meta"]["num_sessions"] == levels[0]
 
 
 def test_a_scenario_asked_for_again_is_not_generated_again_but_keeps_its_time(
@@ -238,8 +229,11 @@ def test_a_scenario_asked_for_again_is_not_generated_again_but_keeps_its_time(
     again = fresh.respond("/export?seed=011")
     other = fresh.respond("/export?seed=12")
 
-    smallest = min(viewer.benchmark.config.grid.num_sessions)
-    assert generated == [ScenarioKey(11, smallest), ScenarioKey(12, smallest)]
+    first_level = viewer.benchmark.config.grid.num_sessions[0]
+    assert generated == [
+        ScenarioKey(11, first_level),
+        ScenarioKey(12, first_level),
+    ]
     assert first.headers == (("Server-Timing", "backbone;dur=200.0"),)
     # The time it took when it was made, though answering took none.
     assert again.headers == (
@@ -278,18 +272,21 @@ def test_a_seed_not_a_whole_number_of_0_or_more_is_refused(
     )
 
 
-@pytest.mark.parametrize("num_sessions", ["7", "eight", ""])
+# The export reads only num_sessions of a cell's axes, so its refusal is
+# its own.
 def test_a_num_sessions_outside_the_levels_is_refused_listing_them(
-    viewer: Viewer, num_sessions: str
+    viewer: Viewer,
 ) -> None:
-    levels = ", ".join(map(str, viewer.benchmark.config.grid.num_sessions))
+    levels = viewer.benchmark.config.grid.num_sessions
+    assert 7 not in levels, "the config needs 7 not to be a level"
+    listed = ", ".join(map(str, levels))
 
-    response = viewer.respond(f"/export?num_sessions={quote(num_sessions)}")
+    response = viewer.respond("/export?num_sessions=7")
 
     assert response.status == HTTPStatus.BAD_REQUEST
     assert response.content_type == "text/plain; charset=utf-8"
     assert response.body.decode() == (
-        f"num_sessions needs one of the levels {levels}: {num_sessions!r}\n"
+        f"num_sessions needs one of the levels {listed}: '7'\n"
     )
 
 
@@ -366,9 +363,9 @@ def _challenge_target(task_seed: int, cell: Cell, /, **given: str) -> str:
 
 
 def _smallest(viewer: Viewer, spec: ChallengeSpec) -> Cell:
-    """The cell of the spec at the config's smallest level."""
+    """The cell of the spec at the config's first level, its smallest."""
 
-    return Cell(min(viewer.benchmark.config.grid.num_sessions), spec)
+    return Cell(viewer.benchmark.config.grid.num_sessions[0], spec)
 
 
 def _narrowed(benchmark: Benchmark, grid: Grid) -> Viewer:
@@ -600,14 +597,10 @@ def test_an_unfilled_task_is_refused_with_its_refusals_by_reason(
     ("axis", "level"),
     [
         ("versions", "3"),
-        ("versions", ""),
         ("mode", "sometime"),
-        ("mode", "LATEST"),
         ("lures", "9"),
-        ("lures", "one"),
         ("status", "unknown"),
         ("hops", "2"),
-        ("hops", "-1"),
         ("num_sessions", "7"),
     ],
 )

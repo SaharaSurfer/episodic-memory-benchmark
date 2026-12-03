@@ -283,7 +283,7 @@ def test_a_cell_off_the_grid_ends_with_a_message(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.splitlines()[-1] == (
-        "error: versions = 3 is not a level of the grid (1, 2, 4)"
+        "error: versions needs one of the levels 1, 2, 4: '3'"
     )
 
 
