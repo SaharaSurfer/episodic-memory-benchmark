@@ -11,6 +11,7 @@ from mbench.core.values.rendering import (
     can_say,
     needs_writing_date,
     say,
+    session_label,
     stored_string,
 )
 from tests.testpack.values import CaseKind, LastFour, MonetaryAmount
@@ -139,3 +140,12 @@ def test_a_value_is_stored_as_its_payload_string(
 def test_a_value_whose_payload_is_no_decimal_or_string_is_refused() -> None:
     with pytest.raises(TypeError, match="no stored string"):
         stored_string(Unrendered(3))
+
+
+@pytest.mark.parametrize(
+    ("index", "expected"), [(3, "S-03"), (10, "S-10"), (100, "S-100")]
+)
+def test_a_session_label_pads_its_index_to_two_digits(
+    index: int, expected: str
+) -> None:
+    assert session_label(index) == expected

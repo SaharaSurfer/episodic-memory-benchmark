@@ -37,7 +37,7 @@ def say(value: ValueClass, writing_date: date | None = None) -> str:
             raise ValueError(f"{value} has no writing date to count from")
 
         offset = cast(DayOffset, value)
-        return _header_date(writing_date + timedelta(days=int(offset.payload)))
+        return said_date(writing_date + timedelta(days=int(offset.payload)))
 
     if not can_say(cls):
         raise TypeError(f"{cls.__name__} has no render hint")
@@ -69,7 +69,13 @@ def needs_writing_date(cls: type[ValueClass]) -> bool:
     return issubclass(cls, DayOffset)
 
 
-def _header_date(day: date) -> str:
-    """A date as session headers write it, as in "3 March 2026"."""
+def said_date(day: date) -> str:
+    """A date as twins, cues and answers write it, as in "3 March 2026"."""
 
     return f"{day.day} {MONTHS[day.month - 1]} {day.year}"
+
+
+def session_label(index: int) -> str:
+    """A session's short name, as in "S-03"."""
+
+    return f"S-{index:02d}"
