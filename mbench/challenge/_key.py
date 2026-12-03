@@ -12,7 +12,10 @@ from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.core.folds.graph import EdgeKind, Graph, Pair, ValueNode
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
+from mbench.core.records.log import SessionRow
+from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.contested import Contested
+from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 
 
@@ -58,7 +61,8 @@ class Covariates:
     # None at hops 0.
     hop_filter_reads: bool | None
     # How many other holders held gold, either value of a conflict's, at
-    # some version; None under absent, which has no gold.
+    # some version, a day offset counted by the day it names; None under
+    # absent, which has no gold.
     coincidences: int | None
 
 
@@ -75,7 +79,12 @@ class AskedRelation:
 
 @dataclass(frozen=True)
 class EvaluationKey:
-    """What evaluation reads: the answer, and everything it could be."""
+    """What evaluation reads: the answer, and everything it could be.
+
+    Where the relation asked is of class `DayOffset`, every value of it
+    held here is the `CalendarDate` it names: offsets on two entities
+    count from two sessions, so only their days compare.
+    """
 
     # One value; under conflicting, the set of the two contested; under
     # absent, None.
@@ -159,15 +168,17 @@ def evaluation_key(
     lookalikes: tuple[Lookalike, ...],
     absent: Absence | None,
     sessions: int,
+    rows: Mapping[int, SessionRow],
 ) -> EvaluationKey:
     """The key, read once off G_noisy, G_base for origins, and the target."""
 
     # `sessions` is the scenario's length, which a last session holding no
-    # disclosure leaves G_noisy short of.
+    # disclosure leaves G_noisy short of. `rows` are the dated log's
+    # session rows, which a day offset is counted from.
 
     # `gold` is the version asked's nodes on H's pair, a conflict's two;
     # under absent, the source lure's, which only placed the evidence.
-    graph = _Read(g_noisy, g_base)
+    graph = _Read(g_noisy, g_base, rows)
     holder = target.holder
     pair = (holder.entity, holder.relation)
     lures = tuple(lookalike for lookalike in lookalikes if lookalike.lure)
@@ -215,14 +226,16 @@ def evaluation_key(
             {session for node in gold for session in graph.node_said(node.id)}
         )
     )
-    gold_values = {member for node in gold for member in _members(node.value)}
+    held = frozenset(graph.value(node) for node in gold)
+    # Counted on the key's values, so a day offset by the day it names.
+    gold_values = {member for value in held for member in _members(value)}
     coincidences = sum(
         not gold_values.isdisjoint(version.value for version in other.versions)
         for other in others
     )
 
     return EvaluationKey(
-        gold=_gold(gold) if absent is None else None,
+        gold=_gold(held) if absent is None else None,
         gold_sessions=() if absent is not None else gold_sessions,
         link_session=None if absent is not None else link_session,
         oracle_sessions=tuple(sorted(oracle)),
@@ -233,7 +246,7 @@ def evaluation_key(
             ()
             if absent is not None
             else tuple(
-                Version(node.value, graph.origin(node.id))
+                Version(graph.value(node), graph.origin(node.id))
                 for node in g_noisy.update_chain(pair)
                 if node not in gold
             )
@@ -260,10 +273,9 @@ def evaluation_key(
     )
 
 
-def _gold(gold: frozenset[ValueNode]) -> ValueClass | frozenset[ValueClass]:
+def _gold(values: frozenset[ValueClass]) -> ValueClass | frozenset[ValueClass]:
     """The value asked; a conflict's two as their set."""
 
-    values = frozenset(node.value for node in gold)
     if len(values) > 1:
         return values
     (value,) = values
@@ -283,10 +295,13 @@ def _members(value: ValueClass) -> tuple[ValueClass, ...]:
 class _Read:
     """G_noisy read for the key, each node's origin told by G_base."""
 
-    def __init__(self, g_noisy: Graph, g_base: Graph) -> None:
+    def __init__(
+        self, g_noisy: Graph, g_base: Graph, rows: Mapping[int, SessionRow]
+    ) -> None:
         """Index the edges each entity has, and what the backbone made."""
 
         self._graph = g_noisy
+        self._rows = rows
         # Node ids are kept from G_base to G_noisy, so a node G_base holds
         # is the backbone's.
         self._base = frozenset(
@@ -306,6 +321,19 @@ class _Read:
                 assert isinstance(edge.target, str), edge
                 node = NodeId(edge.target)
                 self._entered[edge.source].update(self.node_said(node))
+
+    def value(self, node: ValueNode) -> ValueClass:
+        """The node's value as the key holds it: an offset as its day."""
+
+        if not isinstance(node.value, DayOffset):
+            return node.value
+
+        # A `DayOffset` relation is a once relation, so its node was written
+        # by its pair's INIT, whose session the offset counts from.
+        date = self._rows[self._graph.occurred_in(node.id)].date
+        assert date is not None, "the log is not dated"
+
+        return CalendarDate(node.value.day(date))
 
     def origin(self, node: NodeId) -> Provenance:
         """Whether the backbone made the node, or an injection did."""
@@ -349,13 +377,15 @@ class _Read:
     def values(self, pair: Pair) -> tuple[ValueClass, ...]:
         """The values the pair held, oldest first."""
 
-        return tuple(node.value for node in self._graph.update_chain(pair))
+        return tuple(
+            self.value(node) for node in self._graph.update_chain(pair)
+        )
 
     def versions(self, pair: Pair) -> tuple[Version, ...]:
         """The values the pair held with their origins, oldest first."""
 
         return tuple(
-            Version(node.value, self.origin(node.id))
+            Version(self.value(node), self.origin(node.id))
             for node in self._graph.update_chain(pair)
         )
 

@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 from typing import cast
 
@@ -37,7 +37,7 @@ def say(value: ValueClass, writing_date: date | None = None) -> str:
             raise ValueError(f"{value} has no writing date to count from")
 
         offset = cast(DayOffset, value)
-        return said_date(writing_date + timedelta(days=int(offset.payload)))
+        return said_date(offset.day(writing_date))
 
     if not can_say(cls):
         raise TypeError(f"{cls.__name__} has no render hint")

@@ -11,8 +11,10 @@ from typing import Any, cast
 import pytest
 
 from mbench.challenge.construction import (
+    AskedRelation,
     Challenge,
     DecoyFailure,
+    Hop,
     NoCandidateLeft,
     PlacementRefusal,
     Provenance,
@@ -30,7 +32,14 @@ from mbench.core.regeneration_log import (
     Retry,
     Stage,
 )
+from mbench.core.values.calendar_date import CalendarDate
 from mbench.packs.finance.values import MonetaryAmount
+from mbench.packs.finance.world import (
+    EFFECTIVE_DATE,
+    IS_ABOUT,
+    SERVICE_CASE,
+    TRANSACTION,
+)
 from mbench.packs.spec import Direction, LoadedPack
 from mbench.saved_task import (
     Agreement,
@@ -2096,3 +2105,44 @@ def test_no_task_starts_after_one_fails_in_a_job(
     for tree in ("tasks", "reports"):
         after = stopped_in_jobs.out / tree / "8-2-latest-0-answerable-0"
         assert not after.exists()
+
+
+# A hops 1 cell whose task of index 2 asks the effective date of the
+# transaction a service case is about: a `DayOffset` relation.
+EFFECTIVE_DATE_ASKED = (
+    replace(SIMPLEST, spec=replace(SIMPLEST.spec, hops=1)),
+    2,
+)
+
+
+def test_a_task_asking_a_day_offset_reads_back_with_calendar_dates(
+    benchmark: Benchmark, tmp_path: Path
+) -> None:
+    place = TaskPlace(*EFFECTIVE_DATE_ASKED)
+    task = _built(
+        build_task(
+            benchmark,
+            task_parameters(BATCH_SEED, *EFFECTIVE_DATE_ASKED),
+            RegenerationLog(),
+        )
+    )
+    write_task(tmp_path, BATCH_SEED, place, task, ())
+
+    saved = _filled(read_task(benchmark, tmp_path, place))
+
+    key = task.challenge.evaluation_key
+    selector = task.challenge.target_spec.selector
+    assert selector.anchor.type == SERVICE_CASE
+    assert selector.path == (Hop(IS_ABOUT, Direction.FORWARD),)
+    assert key.asked == AskedRelation(TRANSACTION, EFFECTIVE_DATE)
+    # Gold and every other holder's value are dates, never offsets.
+    assert isinstance(key.gold, CalendarDate)
+    assert key.other_holders
+    assert all(
+        isinstance(version.value, CalendarDate)
+        for holder in key.other_holders
+        for version in holder.versions
+    )
+    assert saved.metadata.full_rebuild.parameters == task.parameters
+    assert saved.target_spec == task.challenge.target_spec
+    assert saved.evaluation_key == key

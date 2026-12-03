@@ -266,6 +266,7 @@ def construct_challenge(
             lookalikes,
             absent,
             sessions,
+            dated_log.sessions,
         )
 
         return Challenge(

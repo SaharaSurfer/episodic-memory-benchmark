@@ -1,3 +1,4 @@
+import datetime
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import ClassVar
@@ -27,3 +28,8 @@ class DayOffset(ValueClass):
             and self.payload.is_finite()
             and self.payload == self.payload.to_integral_value()
         )
+
+    def day(self, counted_from: datetime.date) -> datetime.date:
+        """The day it names, counted from the date given."""
+
+        return counted_from + datetime.timedelta(days=int(self.payload))

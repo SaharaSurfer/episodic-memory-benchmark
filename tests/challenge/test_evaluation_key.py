@@ -1,4 +1,6 @@
+import datetime
 from dataclasses import replace
+from decimal import Decimal
 
 from mbench.challenge.construction import (
     AskedRelation,
@@ -14,7 +16,11 @@ from mbench.challenge.construction import (
 from mbench.challenge.cue import CueFallback, CueForm, FallbackReason
 from mbench.challenge.draw import DatedPosition, position_of
 from mbench.challenge.spec import Mode, Status
+from mbench.config import DateRange
 from mbench.core.records.ids import NodeId
+from mbench.core.records.log import InitEvent
+from mbench.core.values.calendar_date import CalendarDate
+from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 from tests.challenge.building import (
     FEW_SEEDS,
@@ -32,6 +38,8 @@ from tests.challenge.writer import (
     CONTESTABLE_SERIAL_PACK,
     LOOKALIKE_MAGNIFICATION_ASKED,
     NAMED_CAMERA_CONDITION_ASKED,
+    NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED,
+    NEAR_NAMED_CAMERA_INSTALL_DAY_UNASKED,
     REFOCUSED_NAMED_CAMERA_MAGNIFICATION_ASKED,
     SERIAL,
     WIDE_LOOKALIKE_PACK,
@@ -39,6 +47,7 @@ from tests.challenge.writer import (
     serial_left_to_contest,
 )
 from tests.packs.base.pack import CONDITION, MAGNIFICATION, TELESCOPE
+from tests.packs.base.samplers import INSTALLED_ON
 from tests.packs.base.values import (
     A1,
     A2,
@@ -48,12 +57,14 @@ from tests.packs.base.values import (
     NAMED_REFLEX,
     NORTH,
     P1,
+    P2,
     WIDE_A1,
     WIDE_A2,
     WIDE_B1,
     WIDE_B2,
     WIDE_D8,
     WIDE_D9,
+    Z9,
 )
 
 ONE_HOP = replace(ONE_VERSION, hops=1)
@@ -483,3 +494,185 @@ def test_under_absent_the_pair_the_build_targeted_is_asked() -> None:
         # No entity holds the value asked, but its type and relation stand.
         assert key.named is None
         assert key.asked == AskedRelation(TELESCOPE, MAGNIFICATION)
+
+
+# The first session's date, every scenario's: under the install day packs
+# sessions are a day apart, so session k is dated k - 1 days after it.
+FIRST = datetime.date(2022, 3, 10)
+ONE_DAY_FIRST = replace(
+    NO_LURE_UPDATES,
+    challenge=replace(
+        NO_LURE_UPDATES.challenge, first_date=DateRange(FIRST, FIRST)
+    ),
+)
+
+
+def _days(days: int) -> DayOffset:
+    """An install day this many days from its install's session."""
+
+    return DayOffset(Decimal(days))
+
+
+def _date(session: int, days: int) -> CalendarDate:
+    """The day an offset written in the session names."""
+
+    return CalendarDate(FIRST + datetime.timedelta(session - 1 + days))
+
+
+class _OneCamera:
+    """A named camera's telescope among three others, by install day.
+
+    The first, a session before the held one at a day back, and the last,
+    three sessions after it at five days back, name the held one's day by
+    other offsets; the third, two sessions after it at its offset, names
+    another day. Only the held one has a camera, which looks like no other.
+    """
+
+    def __init__(self) -> None:
+        writer = Writer(NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED)
+        self.day_before = writer.install(1, WIDE_A1, installed_on=_days(-1))
+        self.held = writer.install(2, WIDE_A2, installed_on=_days(-2))
+        writer.attach(self.held, 3, model=Z9)
+        self.same_offset = writer.install(4, WIDE_B1, installed_on=_days(-2))
+        self.day_after = writer.install(5, WIDE_B2, installed_on=_days(-5))
+        self.key = built(
+            writer.log,
+            ONE_HOP,
+            pack=NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED,
+            config=ONE_DAY_FIRST,
+        ).evaluation_key
+
+
+def test_gold_on_a_day_offset_is_its_init_sessions_date_plus_the_offset() -> (
+    None
+):
+    key = _OneCamera().key
+
+    # Two days back of session 2, the 11th.
+    assert key.gold == CalendarDate(datetime.date(2022, 3, 9))
+
+
+def test_holders_dates_are_counted_from_their_own_inits_sessions() -> None:
+    scopes = _OneCamera()
+
+    def held_on(session: int, days: int) -> tuple[Version, ...]:
+        """The one version of a telescope installed so."""
+
+        return (Version(_date(session, days), Provenance.BACKBONE),)
+
+    assert scopes.key.other_holders == (
+        OtherHolder(scopes.day_before, Provenance.BACKBONE, held_on(1, -1)),
+        OtherHolder(scopes.same_offset, Provenance.BACKBONE, held_on(4, -2)),
+        OtherHolder(scopes.day_after, Provenance.BACKBONE, held_on(5, -5)),
+    )
+    # Gold's offset two sessions on names another day; other offsets on
+    # either side name gold's.
+    assert _date(1, -1) == _date(5, -5) == scopes.key.gold != _date(4, -2)
+
+
+def test_the_coincidences_count_holders_of_golds_day_not_its_offset() -> None:
+    key = _OneCamera().key
+
+    # The two telescopes at gold's day, and not the one at gold's offset.
+    assert key.covariates.coincidences == 2
+
+
+class _TwoCameras:
+    """Two telescopes, each with a camera like the other's, by install day.
+
+    The first is installed in session 1 two days back; the second in
+    session 3 one day back.
+    """
+
+    def __init__(self) -> None:
+        writer = Writer(NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED)
+        first = writer.install(1, WIDE_A1, installed_on=_days(-2))
+        first_camera = writer.attach(first, 2, model=P1)
+        second = writer.install(3, WIDE_B1, installed_on=_days(-1))
+        second_camera = writer.attach(second, 4, model=P2)
+        self.log = writer.log
+        self.dates = {first: _date(1, -2), second: _date(3, -1)}
+        self.by_camera = {
+            first_camera: self.dates[first],
+            second_camera: self.dates[second],
+        }
+
+
+def test_a_lures_value_is_counted_from_its_own_end_pairs_init() -> None:
+    scopes = _TwoCameras()
+
+    for seed in FEW_SEEDS:
+        challenge = built(
+            scopes.log,
+            replace(ONE_HOP, lures=1),
+            pack=NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED,
+            task_seed=seed,
+            config=ONE_DAY_FIRST,
+        )
+        key = challenge.evaluation_key
+
+        (lure,) = key.lookalikes
+        assert lure.end is not None
+        (end_init,) = (
+            record
+            for record in challenge.merged_log.records
+            if isinstance(record, InitEvent) and record.new_id == lure.end
+        )
+        offset = end_init.writes[INSTALLED_ON]
+        assert isinstance(offset, DayOffset)
+        # Counted from the lure's end's install, not from H's.
+        assert key.lure_values == {
+            lure.entity: (_date(end_init.session, int(offset.payload)),)
+        }
+        assert key.gold in scopes.dates.values()
+
+
+def test_under_absent_the_source_lures_value_is_a_calendar_date() -> None:
+    scopes = _TwoCameras()
+    # The other camera is counted as a lure of the false anchor.
+    absent = replace(ONE_HOP, lures=1, status=Status.ABSENT)
+
+    for seed in FEW_SEEDS:
+        key = built(
+            scopes.log,
+            absent,
+            pack=NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED,
+            task_seed=seed,
+            config=ONE_DAY_FIRST,
+        ).evaluation_key
+
+        assert key.absence is not None
+        source = key.absence.source_lure
+        assert key.gold is None
+        # Each camera's telescope's day, the source lure's and the lure's.
+        assert key.lure_values == {
+            camera: (scopes.by_camera[camera],) for camera in scopes.by_camera
+        }
+        assert source in scopes.by_camera
+
+
+def test_a_key_asking_no_day_offset_holds_no_calendar_date() -> None:
+    writer = Writer(NEAR_NAMED_CAMERA_INSTALL_DAY_UNASKED)
+    scope = writer.install(
+        1, WIDE_A1, magnification=LOW, installed_on=_days(-2)
+    )
+    writer.attach(scope, 2, model=Z9)
+    other = writer.install(
+        3, WIDE_B1, magnification=HIGH, installed_on=_days(-1)
+    )
+
+    key = built(
+        writer.log,
+        ONE_HOP,
+        pack=NEAR_NAMED_CAMERA_INSTALL_DAY_UNASKED,
+        config=ONE_DAY_FIRST,
+    ).evaluation_key
+
+    # Each telescope holds an install day, but the magnification is asked.
+    assert key.asked == AskedRelation(TELESCOPE, MAGNIFICATION)
+    assert key.gold == LOW
+    assert key.other_holders == (
+        OtherHolder(
+            other, Provenance.BACKBONE, (Version(HIGH, Provenance.BACKBONE),)
+        ),
+    )

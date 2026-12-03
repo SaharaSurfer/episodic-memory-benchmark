@@ -7,6 +7,7 @@ from mbench.core.recipes import RecipeName
 from mbench.core.records.commands import InitCommand, MutateCommand, ReadCommand
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import AcceptedCommand, InitEvent, IntentStep, Log
+from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.samplers import Choice, Range, Step
 from mbench.packs.declared import (
@@ -81,6 +82,8 @@ from tests.packs.base.pack import (
 from tests.packs.base.samplers import (
     FOCAL_LENGTH,
     FOCAL_LENGTHS,
+    INSTALL_DAYS,
+    INSTALLED_ON,
     REFIT_TELESCOPE,
     REFOCUS,
     drawing_a_telescope_relation,
@@ -136,6 +139,7 @@ from tests.packs.base.values import (
     ThirdCameraModel,
     WideMountCode,
 )
+from tests.packs.base.wording import worded
 
 # The synthetic pack with no decoy weights, so its empty mix leaves every
 # slot a cell doesn't need empty: what a test of one rule builds holds only
@@ -470,6 +474,37 @@ NEAR_NAMED_CAMERAS = unweighted(
 NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED = load(NEAR_NAMED_CAMERAS)
 
 
+def _install_days(pack: Pack) -> Pack:
+    """The pack whose telescope holds an install day, sessions a day apart.
+
+    The install day is a `DayOffset` a question may ask. Its idle range is
+    one day, so a log with no ETA dates session k k - 1 days after the
+    first.
+    """
+
+    def dated(block: TypeBlock) -> TypeBlock:
+        (install,) = block.inits
+        provenance = {**install.provenance, INSTALLED_ON: Sampled()}
+        rel = Rel(DayOffset, askable=True)
+
+        return replace(
+            block,
+            relations={**block.relations, INSTALLED_ON: rel},
+            inits=(replace(install, provenance=provenance),),
+        )
+
+    drawn = with_init_sampler(
+        INSTALL_TELESCOPE,
+        INSTALLED_ON,
+        INSTALL_DAYS,
+        _telescope_changed(pack, dated),
+    )
+    assert drawn.behaviour is not None
+    daily = replace(drawn.behaviour, idle_range=(1, 1))
+
+    return worded(replace(drawn, behaviour=daily))
+
+
 def _cameras_stacked(pack: Pack) -> Pack:
     """The pack whose camera holds a magnification and mounts on a camera."""
 
@@ -568,8 +603,19 @@ FAR_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
 )
 # As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, from the wide mount codes, so
 # two telescopes far from the held one may still look like each other.
-WIDE_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED = load(
-    _near_mounts(NEAR_NAMED_CAMERAS, WideMountCode)
+_WIDE_NAMED_CAMERAS = _near_mounts(NEAR_NAMED_CAMERAS, WideMountCode)
+WIDE_MOUNT_NAMED_CAMERA_MAGNIFICATION_ASKED = load(_WIDE_NAMED_CAMERAS)
+# As `NEAR_NAMED_CAMERA_MAGNIFICATION_ASKED`, but asking only a telescope's
+# install day, sessions a day apart, and its mount codes the wide set, so a
+# backbone holds more telescopes than the plain set has codes. Write it
+# naming each camera's model, each telescope's mount and its install day.
+_WIDE_INSTALL_DAYS = _install_days(_WIDE_NAMED_CAMERAS)
+NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED = load(
+    asking_only(_WIDE_INSTALL_DAYS, INSTALLED_ON)
+)
+# As `NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED`, asking only the magnification.
+NEAR_NAMED_CAMERA_INSTALL_DAY_UNASKED = load(
+    asking_only(_WIDE_INSTALL_DAYS, MAGNIFICATION)
 )
 
 
@@ -740,10 +786,12 @@ class Writer:
         magnification: ValueClass | None = LOW,
         step: IntentStep | None = None,
         serial: Serial | None = None,
+        installed_on: DayOffset | None = None,
     ) -> NodeId:
         """Install a telescope with a small mirror; return its id.
 
-        Under `SERIAL_PACK`, name its serial.
+        Under `SERIAL_PACK`, name its serial; under a pack with an install
+        day, its install day.
         """
 
         relations = self._pack.entity_types[TELESCOPE].relations
@@ -757,6 +805,7 @@ class Writer:
             **({} if magnification is None else {MAGNIFICATION: magnification}),
             **self._installs_with,
             **({} if serial is None else {SERIAL: serial}),
+            **({} if installed_on is None else {INSTALLED_ON: installed_on}),
         }
         command = InitCommand(
             session, ASTRONOMER.name, INSTALL_TELESCOPE, writes=writes
