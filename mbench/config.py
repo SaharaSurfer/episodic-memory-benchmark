@@ -349,13 +349,28 @@ class ChallengeNumbers:
 
 
 @dataclass(frozen=True)
+class ContextTexts:
+    """The fixed texts a Subject's context holds besides the task's own."""
+
+    # Put before the graph twin's first block: how to read the blocks.
+    format_note: str
+
+    def __post_init__(self) -> None:
+        """Refuse a text that says nothing."""
+
+        if not self.format_note.strip():
+            raise BadConfig("texts.format_note", "needs some text")
+
+
+@dataclass(frozen=True)
 class BenchmarkConfig:
-    """The pack, tiers, grid and challenge numbers a batch is built from."""
+    """The pack, tiers, grid, numbers and texts a batch is built from."""
 
     pack: str
     tiers: Tiers
     grid: Grid
     challenge: ChallengeNumbers
+    texts: ContextTexts
 
     def __post_init__(self) -> None:
         """Refuse numbers no scenario could be generated from."""
@@ -387,7 +402,7 @@ def parse_config(text: str) -> BenchmarkConfig:
     """The benchmark config a TOML text states, checked."""
 
     document = tomllib.loads(text)
-    _only_known(document, "", {"pack", "tiers", "grid", "challenge"})
+    _only_known(document, "", {"pack", "tiers", "grid", "challenge", "texts"})
 
     tiers = _table(document, "tiers", {"edges", "mix"})
     grid = _table(
@@ -417,6 +432,7 @@ def parse_config(text: str) -> BenchmarkConfig:
             "exact_cue_share",
         },
     )
+    texts = _table(document, "texts", {"format_note"})
 
     pack = _pack_name(document, "pack")
     edges = _integers(tiers, "tiers.edges")
@@ -448,6 +464,7 @@ def parse_config(text: str) -> BenchmarkConfig:
     coarse_cue_weight = _number(challenge, "challenge.coarse_cue_weight")
     exact_cue_weight = _number(challenge, "challenge.exact_cue_weight")
     exact_cue_share = _number(challenge, "challenge.exact_cue_share")
+    format_note = _text(texts, "texts.format_note")
 
     # Every field is read and typed before Tiers and Grid check their rules.
     return BenchmarkConfig(
@@ -482,6 +499,7 @@ def parse_config(text: str) -> BenchmarkConfig:
                 exact_share=exact_cue_share,
             ),
         ),
+        texts=ContextTexts(format_note=format_note),
     )
 
 

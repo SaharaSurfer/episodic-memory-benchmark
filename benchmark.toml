@@ -9,6 +9,13 @@ edges = [8, 16, 28, 44]
 # Integer shares of the sessions, one per tier: short, medium, long.
 mix = [1, 2, 1]
 
+[texts]
+# The fixed texts a Subject's context holds besides the task's own, each core
+# text: the same for every task, naming no pack. The format note goes before
+# the graph twin's first block and says what the graph holds, never how to
+# answer. Its wording is the design doc's, word for word, on one line.
+format_note = '''The memory below is a graph, written as one block per conversation, oldest first. Each block is a JSON object: the conversation's `id` and `date`, and the `edges` that conversation added. Each edge is `{"source": …, "relation": …, "target": …}`. A node is written in full wherever it appears: an entity as `{"type", "id"}`, a value as `{"id", "value"}`, a conversation as `{"id", "date"}`. A value node is one value as stated in the conversation that added it; a value stated later for the same entity and relation is a new node. The relation `saidIn` means a value was stated again, unchanged, in that conversation. Entity and value ids are internal labels: conversations and questions name an entity by its values. Two values added for the same entity and relation in one conversation were both stated there, and neither replaces the other.'''
+
 [grid]
 # Every level must be a positive multiple of the mix's sum, so each tier gets
 # a whole number of sessions.

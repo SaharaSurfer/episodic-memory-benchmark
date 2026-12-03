@@ -11,6 +11,9 @@ pack = "finance"
 edges = [8, 16, 28, 44]
 mix = [1, 2, 1]
 
+[texts]
+format_note = "Read the blocks."
+
 [grid]
 num_sessions = [8]
 versions = [1, 2, 4]
