@@ -7,13 +7,11 @@ from mbench.challenge.construction import (
     Absence,
     Anchor,
     Challenge,
-    EvaluationKey,
     FilterReason,
     Hop,
     PlacementRefusal,
     Selector,
     Slot,
-    TargetSpec,
 )
 from mbench.challenge.cue import EVENT_FORMS, CueForm, DatedCue
 from mbench.challenge.spec import ChallengeSpec, Status
@@ -22,6 +20,7 @@ from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Disclosure, InitEvent, Link
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.packs.spec import Direction, LoadedPack
+from mbench.saved_task import Comparands
 from mbench.startup import Benchmark
 from mbench.task import TaskParameters
 from mbench.task_builder import UnfilledTask, build_task, generate_backbone
@@ -47,8 +46,7 @@ class TaskExport:
     """A built task's viewer export, and what a saved task is compared on."""
 
     export: Export
-    target_spec: TargetSpec
-    evaluation_key: EvaluationKey
+    comparands: Comparands
 
 
 def task_export(
@@ -87,8 +85,7 @@ def task_export(
 
     return TaskExport(
         challenge_export(built, parameters.spec, benchmark.pack, facts),
-        built.target_spec,
-        built.evaluation_key,
+        Comparands.of(task),
     )
 
 

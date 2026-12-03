@@ -1044,7 +1044,10 @@ def _resave(
     """Write the batch's task of the simplest cell again, altered, as built."""
 
     saved = read_task(benchmark, directory, TaskPlace(SIMPLEST, index))
-    task = build_task(benchmark, saved.metadata.parameters, RegenerationLog())
+    rebuild = saved.metadata.quick_rebuild
+    task = build_task(
+        benchmark, rebuild.parameters, RegenerationLog(), draws=rebuild.draws
+    )
     assert isinstance(task, Task), task
     altered = replace(task, challenge=alter(task.challenge))
 
@@ -1220,7 +1223,7 @@ def _unfilled_saved(
     return saved
 
 
-def test_a_saved_unfilled_task_answers_as_challenge_does_at_the_draw_cap(
+def test_a_saved_unfilled_task_answers_as_challenge_does_at_its_draws(
     viewer: Viewer, listed: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     benchmark = viewer.benchmark
@@ -1237,7 +1240,9 @@ def test_a_saved_unfilled_task_answers_as_challenge_does_at_the_draw_cap(
 
     response = Viewer(benchmark).respond(_saved_target(listed, REFUSED, 1))
 
-    assert built[-1] == (metadata.parameters, cap)
+    # An unfilled task took the cap of draws, which its rebuild is given.
+    assert metadata.backbone_draws == cap
+    assert built[-1] == (metadata.full_rebuild.parameters, cap)
     assert _unfilled_with(response) == _unfilled_with(challenge_answer)
     assert _unfilled_with(response).startswith(
         f"unfilled after {cap} backbone draws: "

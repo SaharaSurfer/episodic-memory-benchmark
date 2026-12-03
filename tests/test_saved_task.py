@@ -33,8 +33,12 @@ from mbench.core.regeneration_log import (
 from mbench.packs.finance.values import MonetaryAmount
 from mbench.packs.spec import Direction, LoadedPack
 from mbench.saved_task import (
+    Agreement,
     BatchRefusedError,
+    Comparison,
     ListedTask,
+    Rebuild,
+    RebuildWay,
     SavedTask,
     SavedTaskError,
     TaskFailedError,
@@ -149,15 +153,15 @@ def test_a_saved_task_reads_back_equal(
 
     saved = _filled(read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 1)))
 
-    assert saved.metadata.parameters == task.parameters
+    assert saved.metadata.full_rebuild.parameters == task.parameters
     assert saved.target_spec == task.challenge.target_spec
     assert saved.evaluation_key == task.challenge.evaluation_key
     assert saved.evaluation_key.gold == MonetaryAmount(Decimal("0.00"))
 
 
-def test_a_saved_task_rebuilds_in_one_draw_on_the_seed_it_ended_on(
-    benchmark: Benchmark, tmp_path: Path
-) -> None:
+def _refusing_the_first() -> ChallengeConstruction:
+    """Construction finding no candidate on the first backbone it is given."""
+
     calls = 0
 
     def refusing_the_first(
@@ -177,33 +181,176 @@ def test_a_saved_task_rebuilds_in_one_draw_on_the_seed_it_ended_on(
 
         return outcome
 
-    parameters = task_parameters(BATCH_SEED, SIMPLEST, 0)
-    redrawn = _built(
-        build_task(
-            benchmark,
-            parameters,
-            RegenerationLog(),
-            construction=refusing_the_first,
-        )
-    )
-    write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 0), redrawn, ())
+    return refusing_the_first
 
-    metadata = read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 0)).metadata
-    assert metadata.ended_on_scenario_seed is not None
-    rebuilt = _built(
+
+@pytest.fixture(scope="module")
+def redrawn(
+    benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
+) -> SavedTask:
+    """The simplest cell's task of index 0, saved after one redraw."""
+
+    built = _built(
         build_task(
             benchmark,
-            task_on(
-                SIMPLEST, metadata.ended_on_scenario_seed, metadata.task_seed
-            ),
+            task_parameters(BATCH_SEED, SIMPLEST, 0),
             RegenerationLog(),
-            draws=1,
+            construction=_refusing_the_first(),
         )
     )
+    out = tmp_path_factory.mktemp("redrawn")
+    write_task(out, BATCH_SEED, TaskPlace(SIMPLEST, 0), built, ())
+
+    return _filled(read_task(benchmark, out, TaskPlace(SIMPLEST, 0)))
+
+
+def _rebuilt(
+    benchmark: Benchmark,
+    rebuild: Rebuild,
+    construction: ChallengeConstruction = construct_challenge,
+) -> Task | UnfilledTask:
+    """The task the rebuild gives."""
+
+    return build_task(
+        benchmark,
+        rebuild.parameters,
+        RegenerationLog(),
+        construction=construction,
+        draws=rebuild.draws,
+    )
+
+
+MATCHES = Comparison(Agreement.MATCHES)
+
+
+def test_a_quick_rebuild_is_one_draw_on_the_seed_the_task_ended_on(
+    benchmark: Benchmark, redrawn: SavedTask
+) -> None:
+    metadata = redrawn.metadata
+    assert metadata.ended_on_scenario_seed is not None
+    rebuild = metadata.quick_rebuild
 
     assert metadata.backbone_draws == 2
-    assert metadata.ended_on_scenario_seed != parameters.key.seed
-    assert rebuilt.challenge.evaluation_key == redrawn.challenge.evaluation_key
+    assert metadata.ended_on_scenario_seed != metadata.first_scenario_seed
+    assert rebuild == Rebuild(
+        RebuildWay.QUICK,
+        task_on(SIMPLEST, metadata.ended_on_scenario_seed, metadata.task_seed),
+        1,
+    )
+    assert redrawn.compare(rebuild, _rebuilt(benchmark, rebuild)) == MATCHES
+
+
+def test_a_full_rebuild_of_a_redrawn_task_matches_with_its_redraws(
+    benchmark: Benchmark, redrawn: SavedTask
+) -> None:
+    metadata = redrawn.metadata
+    rebuild = metadata.full_rebuild
+
+    rebuilt = _rebuilt(benchmark, rebuild, _refusing_the_first())
+
+    assert rebuild == Rebuild(
+        RebuildWay.FULL,
+        task_on(SIMPLEST, metadata.first_scenario_seed, metadata.task_seed),
+        2,
+    )
+    assert redrawn.compare(rebuild, rebuilt) == MATCHES
+
+
+def test_a_full_rebuild_ending_on_another_backbone_names_the_metadata(
+    benchmark: Benchmark, redrawn: SavedTask
+) -> None:
+    rebuild = redrawn.metadata.full_rebuild
+
+    # The first backbone takes the task now, so no redraw is needed.
+    rebuilt = _rebuilt(benchmark, rebuild)
+
+    # Another backbone gives another challenge, so its fields differ too.
+    assert redrawn.compare(rebuild, rebuilt) == Comparison(
+        Agreement.DIFFERS,
+        target_spec=("selector",),
+        evaluation_key=(
+            "gold",
+            "evidence",
+            "oracle_sessions",
+            "other_holders",
+            "covariates",
+            "named",
+        ),
+        metadata=("ended_on_scenario_seed", "backbone_draws"),
+    )
+
+
+def test_a_rebuild_differing_in_a_key_field_names_it(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
+    saved = _filled(read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 1)))
+    built = task.challenge
+    rekeyed = replace(
+        task,
+        challenge=replace(
+            built, evaluation_key=replace(built.evaluation_key, gold=None)
+        ),
+    )
+
+    assert saved.compare(saved.metadata.quick_rebuild, rekeyed) == Comparison(
+        Agreement.DIFFERS, evaluation_key=("gold",)
+    )
+
+
+def test_a_saved_task_whose_rebuild_is_unfilled_no_longer_builds(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
+    saved = _filled(read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 1)))
+    rebuild = saved.metadata.quick_rebuild
+
+    unfilled = UnfilledTask(rebuild.parameters, ())
+
+    assert saved.compare(rebuild, unfilled) == Comparison(
+        Agreement.NO_LONGER_BUILDS
+    )
+
+
+def _unfilled_saved(
+    benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
+) -> UnfilledSavedTask:
+    """The unfilled task, saved and read back."""
+
+    write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), unfilled, ())
+    saved = read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 1))
+    assert isinstance(saved, UnfilledSavedTask), saved
+
+    return saved
+
+
+def test_a_saved_unfilled_task_whose_full_rebuild_builds_now_builds(
+    benchmark: Benchmark, unfilled: UnfilledTask, task: Task, tmp_path: Path
+) -> None:
+    saved = _unfilled_saved(benchmark, unfilled, tmp_path)
+
+    assert saved.compare(saved.metadata.full_rebuild, task) == Comparison(
+        Agreement.NOW_BUILDS
+    )
+
+
+def test_a_saved_unfilled_task_still_unfilled_matches(
+    benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
+) -> None:
+    saved = _unfilled_saved(benchmark, unfilled, tmp_path)
+    rebuild = saved.metadata.full_rebuild
+
+    assert rebuild.draws == 5
+    assert saved.compare(rebuild, unfilled) == MATCHES
+
+
+def test_an_unfilled_task_has_no_quick_rebuild(
+    benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
+) -> None:
+    saved = _unfilled_saved(benchmark, unfilled, tmp_path)
+
+    with pytest.raises(ValueError, match="no backbone took the task"):
+        _ = saved.metadata.quick_rebuild
 
 
 def test_a_task_written_twice_gives_the_same_bytes(
@@ -701,7 +848,7 @@ def test_an_unfilled_task_reads_back_unfilled(
     saved = read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 1))
 
     assert isinstance(saved, UnfilledSavedTask)
-    assert saved.metadata.parameters == unfilled.parameters
+    assert saved.metadata.full_rebuild.parameters == unfilled.parameters
     assert saved.metadata.ended_on_scenario_seed is None
     assert [field.name for field in fields(saved)] == ["metadata"]
 
@@ -778,7 +925,7 @@ def test_a_written_batch_reads_back_equal_to_one_built_in_memory(
     ]
     for place, task in zip(places, built, strict=True):
         saved = read_task(benchmark, batch, place)
-        assert saved.metadata.parameters == task.parameters
+        assert saved.metadata.full_rebuild.parameters == task.parameters
         if isinstance(task, Task):
             assert isinstance(saved, SavedTask)
             assert saved.target_spec == task.challenge.target_spec
@@ -1771,7 +1918,7 @@ def test_a_batch_built_in_several_jobs_reads_back_equal_to_one_in_memory(
                 benchmark, in_four_jobs, TaskPlace(task.parameters.cell, 0)
             )
         )
-        assert saved.metadata.parameters == task.parameters
+        assert saved.metadata.full_rebuild.parameters == task.parameters
         assert saved.target_spec == task.challenge.target_spec
         assert saved.evaluation_key == task.challenge.evaluation_key
     read = read_regeneration_log(in_four_jobs).records

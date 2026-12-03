@@ -2,15 +2,17 @@ import json
 import re
 from collections import OrderedDict
 from collections.abc import Hashable, Mapping, Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
-from mbench.challenge.construction import EvaluationKey, TargetSpec
 from mbench.config import CELL_AXES, Cell, Grid, UnknownLevel
 from mbench.saved_task import (
+    Agreement,
+    Comparands,
+    Comparison,
     SavedTask,
     SavedTaskError,
     UnfilledSavedTask,
@@ -105,8 +107,7 @@ class Kept:
 class KeptTask(Kept):
     """A task's export body and times, with what a saved task is compared on."""
 
-    target_spec: TargetSpec
-    evaluation_key: EvaluationKey
+    comparands: Comparands
 
 
 class ExportCache[K: Hashable, V: Kept]:
@@ -249,14 +250,9 @@ class Viewer:
         if not isinstance(saved, SavedTask):
             return self._saved_unfilled(saved)
         metadata = saved.metadata
-        assert metadata.ended_on_scenario_seed is not None, metadata
 
-        # One draw on the backbone the task ended on rebuilds it without
-        # its redraws.
-        parameters = task_on(
-            cell, metadata.ended_on_scenario_seed, metadata.task_seed
-        )
-        built = self._task(parameters, 1)
+        rebuild = metadata.quick_rebuild
+        built = self._task(rebuild.parameters, rebuild.draws)
         # A mismatch with no picture to draw, so its text says why.
         if isinstance(built, UnfilledTask):
             return _text(
@@ -275,7 +271,11 @@ class Viewer:
                     b', "export": ',
                     kept.body,
                     b', "comparison": ',
-                    json.dumps(_comparison(saved, kept)).encode(),
+                    json.dumps(
+                        _comparison_form(
+                            saved.compare(rebuild, kept.comparands)
+                        )
+                    ).encode(),
                     b"}",
                 )
             ),
@@ -287,17 +287,23 @@ class Viewer:
     def _saved_unfilled(self, saved: UnfilledSavedTask) -> Response:
         """Why no backbone took the saved task, rebuilt as its batch was."""
 
-        # From its first backbone at the config's cap, as the challenge route
-        # answers the same task, and kept if it now builds.
-        cap = self.benchmark.config.challenge.backbone_draws
-        built = self._task(saved.metadata.parameters, cap)
-        if isinstance(built, UnfilledTask):
-            return _text(HTTPStatus.UNPROCESSABLE_ENTITY, unfilled_text(built))
-
-        # A mismatch too, but the saved file holds no key to name fields of.
-        return _text(
-            HTTPStatus.CONFLICT, "unfilled when saved, but its rebuild builds"
+        # From its first backbone in as many draws as its batch took, and
+        # kept if it now builds.
+        rebuild = saved.metadata.full_rebuild
+        built = self._task(rebuild.parameters, rebuild.draws)
+        rebuilt = (
+            built if isinstance(built, UnfilledTask) else built[0].comparands
         )
+        # A mismatch too, but the saved file holds no key to name fields of.
+        if saved.compare(rebuild, rebuilt).agreement is Agreement.NOW_BUILDS:
+            return _text(
+                HTTPStatus.CONFLICT,
+                "unfilled when saved, but its rebuild builds",
+            )
+        # Unfilled again at its saved draws, which matches.
+        assert isinstance(rebuilt, UnfilledTask), rebuilt
+
+        return _text(HTTPStatus.UNPROCESSABLE_ENTITY, unfilled_text(rebuilt))
 
     def _task(
         self, parameters: TaskParameters, draws: int
@@ -363,34 +369,21 @@ def _kept_task(built: TaskExport, stopwatch: Stopwatch) -> KeptTask:
     return KeptTask(
         json.dumps(built.export).encode(),
         stopwatch.spent,
-        built.target_spec,
-        built.evaluation_key,
+        built.comparands,
     )
 
 
-def _comparison(saved: SavedTask, rebuilt: KeptTask) -> dict[str, Json]:
-    """Whether the rebuild matches the saved task, and each field it doesn't."""
+def _comparison_form(comparison: Comparison) -> dict[str, Json]:
+    """The comparison as the page reads it: whether it matches, each field."""
 
-    target_spec = _differing(saved.target_spec, rebuilt.target_spec)
-    evaluation_key = _differing(saved.evaluation_key, rebuilt.evaluation_key)
+    # Of a quick rebuild, which compares no metadata.
+    assert not comparison.metadata, comparison
 
     return {
-        "matches": not target_spec and not evaluation_key,
-        "target_spec": target_spec,
-        "evaluation_key": evaluation_key,
+        "matches": comparison.agreement is Agreement.MATCHES,
+        "target_spec": list(comparison.target_spec),
+        "evaluation_key": list(comparison.evaluation_key),
     }
-
-
-def _differing[T: TargetSpec | EvaluationKey](
-    saved: T, rebuilt: T
-) -> list[Json]:
-    """The names of the top-level fields the two hold unequal, in order."""
-
-    return [
-        each.name
-        for each in fields(saved)
-        if getattr(saved, each.name) != getattr(rebuilt, each.name)
-    ]
 
 
 def _directory(query: dict[str, list[str]]) -> Path:

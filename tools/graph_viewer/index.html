@@ -1301,7 +1301,7 @@ async function request(route, query,
   const faults = build(D);
   const ms = performance.now() - t0;
   const { meta } = D;
-  // A saved task is rebuilt in one draw on the backbone it ended on.
+  // A saved task takes a quick rebuild: one draw on the backbone it ended on.
   const task = route === SAVED ? { cell: D.challenge.cell,
     taskSeed: savedSeed, draws: 1, saved } :
     route === CHALLENGE ? { cell: D.challenge.cell,
