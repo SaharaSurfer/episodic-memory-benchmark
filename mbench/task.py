@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from mbench.challenge.spec import ChallengeSpec
@@ -22,6 +23,35 @@ class TaskParameters:
         """The grid cell the task was built for."""
 
         return Cell(self.key.num_sessions, self.spec)
+
+
+@dataclass(frozen=True)
+class TaskPlace:
+    """Where a task sits in its batch: its cell, and its index there."""
+
+    cell: Cell
+    # The task's index in its cell, from 0.
+    index: int
+
+
+@dataclass(frozen=True)
+class BatchParameters:
+    """What decides a batch's every task, and the order they come in."""
+
+    batch_seed: int
+    # In the order the batch was given them, which is the batch's order.
+    cells: tuple[Cell, ...]
+    tasks_per_cell: int
+
+    def tasks(self) -> Iterator[tuple[TaskPlace, TaskParameters]]:
+        """Each task's place and parameters in the batch's order, by cell."""
+
+        for cell in self.cells:
+            for index in range(self.tasks_per_cell):
+                yield (
+                    TaskPlace(cell, index),
+                    task_parameters(self.batch_seed, cell, index),
+                )
 
 
 def task_parameters(batch_seed: int, cell: Cell, index: int) -> TaskParameters:

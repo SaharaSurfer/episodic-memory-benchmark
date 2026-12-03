@@ -1,4 +1,4 @@
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum, auto
 
@@ -9,7 +9,7 @@ from mbench.challenge.construction import (
     construct_challenge,
 )
 from mbench.challenge.spec import ChallengeSpec
-from mbench.config import BenchmarkConfig, Cell, Tiers
+from mbench.config import BenchmarkConfig, Tiers
 from mbench.core.records.log import Log
 from mbench.core.records.seeds import fork_seed
 from mbench.core.regeneration_log import (
@@ -25,7 +25,7 @@ from mbench.scenario.generate import generate
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import GenerationReport
 from mbench.startup import Benchmark
-from mbench.task import TaskParameters, task_parameters
+from mbench.task import BatchParameters, TaskParameters
 
 # Scenario generation as the task builder calls it: a key, never a cell.
 type ScenarioGeneration = Callable[
@@ -129,9 +129,7 @@ def build_task(
 
 def build_batch(
     benchmark: Benchmark,
-    cells: Iterable[Cell],
-    tasks_per_cell: int,
-    seed: int,
+    batch: BatchParameters,
     generation: ScenarioGeneration = generate_backbone,
     construction: ChallengeConstruction = construct_challenge,
 ) -> tuple[tuple[Task | UnfilledTask, ...], RegenerationLog[TaskParameters]]:
@@ -142,20 +140,10 @@ def build_batch(
         build_task(
             benchmark, parameters, regeneration_log, generation, construction
         )
-        for _, parameters in batch_parameters(cells, tasks_per_cell, seed)
+        for _, parameters in batch.tasks()
     )
 
     return tasks, regeneration_log
-
-
-def batch_parameters(
-    cells: Iterable[Cell], tasks_per_cell: int, seed: int
-) -> Iterator[tuple[int, TaskParameters]]:
-    """Each task's parameters in the batch's order, by cell, with its index."""
-
-    for cell in cells:
-        for index in range(tasks_per_cell):
-            yield index, task_parameters(seed, cell, index)
 
 
 def _backbone_key(parameters: TaskParameters, draw: int) -> ScenarioKey:

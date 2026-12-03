@@ -33,7 +33,7 @@ from mbench.saved_task import (
 )
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
-from mbench.task import TaskParameters, task_on
+from mbench.task import BatchParameters, TaskParameters, TaskPlace, task_on
 from mbench.task_builder import (
     ChallengeConstruction,
     ScenarioGeneration,
@@ -938,7 +938,7 @@ def _saved(
 ) -> SavedTask:
     """The batch's saved task of the cell, as the reader gives it, filled."""
 
-    saved = read_task(viewer.benchmark, directory, cell, index)
+    saved = read_task(viewer.benchmark, directory, TaskPlace(cell, index))
     assert isinstance(saved, SavedTask), saved
 
     return saved
@@ -1007,9 +1007,7 @@ def test_a_task_that_redrew_its_backbone_is_rebuilt_in_one_draw_on_its_last(
     benchmark = viewer.benchmark
     write_batch(
         benchmark,
-        [SIMPLEST],
-        1,
-        LISTED_SEED,
+        BatchParameters(LISTED_SEED, (SIMPLEST,), 1),
         tmp_path,
         construction=_refusing_the_first_backbone(),
     )
@@ -1045,12 +1043,12 @@ def _resave(
 ) -> None:
     """Write the batch's task of the simplest cell again, altered, as built."""
 
-    saved = read_task(benchmark, directory, SIMPLEST, index)
+    saved = read_task(benchmark, directory, TaskPlace(SIMPLEST, index))
     task = build_task(benchmark, saved.metadata.parameters, RegenerationLog())
     assert isinstance(task, Task), task
     altered = replace(task, challenge=alter(task.challenge))
 
-    write_task(directory, LISTED_SEED, index, altered, ())
+    write_task(directory, LISTED_SEED, TaskPlace(SIMPLEST, index), altered, ())
 
 
 def _keyed(
@@ -1216,7 +1214,7 @@ def _unfilled_saved(
 ) -> UnfilledSavedTask:
     """The batch's saved task of the refused cell, as the reader gives it."""
 
-    saved = read_task(viewer.benchmark, directory, REFUSED, index)
+    saved = read_task(viewer.benchmark, directory, TaskPlace(REFUSED, index))
     assert isinstance(saved, UnfilledSavedTask), saved
 
     return saved
@@ -1286,7 +1284,7 @@ def test_a_saved_task_the_reader_refuses_is_refused_with_its_message(
     path = copied / "tasks" / "8-1-latest-0-answerable-0" / "0" / "task.json"
     path.write_text(document)
     with pytest.raises(SavedTaskError) as refused:
-        read_task(viewer.benchmark, copied, SIMPLEST, 0)
+        read_task(viewer.benchmark, copied, TaskPlace(SIMPLEST, 0))
 
     response = viewer.respond(_saved_target(copied, SIMPLEST, 0))
 

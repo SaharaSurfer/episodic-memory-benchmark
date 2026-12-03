@@ -38,7 +38,6 @@ from mbench.saved_task import (
     SavedTask,
     SavedTaskError,
     TaskFailedError,
-    TaskPlace,
     UnfilledSavedTask,
     list_batch,
     read_regeneration_log,
@@ -47,7 +46,12 @@ from mbench.saved_task import (
     write_task,
 )
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
-from mbench.task import task_on, task_parameters
+from mbench.task import (
+    BatchParameters,
+    TaskPlace,
+    task_on,
+    task_parameters,
+)
 from mbench.task_builder import (
     ChallengeConstruction,
     RedrawReason,
@@ -106,7 +110,7 @@ def _filled(saved: SavedTask | UnfilledSavedTask) -> SavedTask:
 def test_a_task_is_saved_under_its_cells_levels_and_its_index(
     task: Task, tmp_path: Path
 ) -> None:
-    write_task(tmp_path, BATCH_SEED, 1, task, ())
+    write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
 
     assert (
         tmp_path / "tasks" / "8-1-latest-0-answerable-0" / "1" / "task.json"
@@ -116,7 +120,7 @@ def test_a_task_is_saved_under_its_cells_levels_and_its_index(
 def test_a_saved_task_holds_its_metadata_target_spec_and_key(
     task: Task, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
+    path = write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
     saved = json.loads(path.read_text())
 
     assert list(saved) == ["metadata", "target_spec", "evaluation_key"]
@@ -141,9 +145,9 @@ def test_a_saved_task_holds_its_metadata_target_spec_and_key(
 def test_a_saved_task_reads_back_equal(
     benchmark: Benchmark, task: Task, tmp_path: Path
 ) -> None:
-    write_task(tmp_path, BATCH_SEED, 1, task, ())
+    write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
 
-    saved = _filled(read_task(benchmark, tmp_path, SIMPLEST, 1))
+    saved = _filled(read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 1)))
 
     assert saved.metadata.parameters == task.parameters
     assert saved.target_spec == task.challenge.target_spec
@@ -182,9 +186,9 @@ def test_a_saved_task_rebuilds_in_one_draw_on_the_seed_it_ended_on(
             construction=refusing_the_first,
         )
     )
-    write_task(tmp_path, BATCH_SEED, 0, redrawn, ())
+    write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 0), redrawn, ())
 
-    metadata = read_task(benchmark, tmp_path, SIMPLEST, 0).metadata
+    metadata = read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 0)).metadata
     assert metadata.ended_on_scenario_seed is not None
     rebuilt = _built(
         build_task(
@@ -205,9 +209,11 @@ def test_a_saved_task_rebuilds_in_one_draw_on_the_seed_it_ended_on(
 def test_a_task_written_twice_gives_the_same_bytes(
     task: Task, tmp_path: Path
 ) -> None:
-    first = write_task(tmp_path / "first", BATCH_SEED, 1, task, ()).read_bytes()
+    first = write_task(
+        tmp_path / "first", BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ()
+    ).read_bytes()
     second = write_task(
-        tmp_path / "second", BATCH_SEED, 1, task, ()
+        tmp_path / "second", BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ()
     ).read_bytes()
 
     assert first == second
@@ -228,7 +234,7 @@ def test_a_writer_failing_part_way_leaves_no_task_file(
     monkeypatch.setattr(Path, "write_text", half_then_fail)
 
     with pytest.raises(OSError, match="disk full"):
-        write_task(tmp_path, BATCH_SEED, 1, task, ())
+        write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
 
     assert list(tmp_path.rglob("task.json")) == []
 
@@ -290,15 +296,15 @@ def dated(benchmark: Benchmark) -> dict[CueForm, Task]:
 def _written(dated: dict[CueForm, Task], form: CueForm, batch: Path) -> Path:
     """The file the task of the cue form is written to in the batch."""
 
-    _, index = CUE_FORMS[form]
-
-    return write_task(batch, BATCH_SEED, index, dated[form], ())
+    return write_task(
+        batch, BATCH_SEED, TaskPlace(*CUE_FORMS[form]), dated[form], ()
+    )
 
 
 def _read(benchmark: Benchmark, form: CueForm, batch: Path) -> SavedTask:
     """The task of the cue form, as read back from the batch."""
 
-    return _filled(read_task(benchmark, batch, *CUE_FORMS[form]))
+    return _filled(read_task(benchmark, batch, TaskPlace(*CUE_FORMS[form])))
 
 
 @pytest.mark.parametrize("form", CueForm)
@@ -437,9 +443,9 @@ def test_a_conflicting_task_reads_back_equal_and_its_gold_is_a_set(
     benchmark: Benchmark, conflicting: Task, tmp_path: Path
 ) -> None:
     key = conflicting.challenge.evaluation_key
-    write_task(tmp_path, BATCH_SEED, CONFLICTING[1], conflicting, ())
+    write_task(tmp_path, BATCH_SEED, TaskPlace(*CONFLICTING), conflicting, ())
 
-    saved = _filled(read_task(benchmark, tmp_path, *CONFLICTING))
+    saved = _filled(read_task(benchmark, tmp_path, TaskPlace(*CONFLICTING)))
 
     assert saved.target_spec == conflicting.challenge.target_spec
     assert saved.evaluation_key == key
@@ -450,10 +456,10 @@ def test_an_absent_task_reads_back_equal(
     benchmark: Benchmark, absent: Task, tmp_path: Path
 ) -> None:
     challenge = absent.challenge
-    path = write_task(tmp_path, BATCH_SEED, ABSENT[1], absent, ())
+    path = write_task(tmp_path, BATCH_SEED, TaskPlace(*ABSENT), absent, ())
 
     key = json.loads(path.read_text())["evaluation_key"]
-    saved = _filled(read_task(benchmark, tmp_path, *ABSENT))
+    saved = _filled(read_task(benchmark, tmp_path, TaskPlace(*ABSENT)))
 
     assert key["gold"] is None
     assert key["named"] is None
@@ -496,7 +502,9 @@ def test_an_absent_tasks_target_spec_has_an_answerable_ones_shape(
     )
     assert absent.challenge.target_spec.cue is not None
     assert absent.challenge.target_spec.cue.form is form
-    absent_path = write_task(tmp_path, BATCH_SEED, ABSENT[1], absent, ())
+    absent_path = write_task(
+        tmp_path, BATCH_SEED, TaskPlace(*ABSENT), absent, ()
+    )
     answerable_path = _written(dated, form, tmp_path)
 
     absent_spec = json.loads(absent_path.read_text())["target_spec"]
@@ -543,7 +551,7 @@ def _refused(benchmark: Benchmark, batch: Path, *names: str) -> None:
     """Reading the simplest cell's task of index 1 is refused, naming all."""
 
     with pytest.raises(SavedTaskError) as refusal:
-        read_task(benchmark, batch, SIMPLEST, 1)
+        read_task(benchmark, batch, TaskPlace(SIMPLEST, 1))
 
     for name in names:
         assert name in str(refusal.value)
@@ -552,7 +560,7 @@ def _refused(benchmark: Benchmark, batch: Path, *names: str) -> None:
 def test_a_file_that_is_not_json_is_refused_by_name(
     benchmark: Benchmark, task: Task, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
+    path = write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
     path.write_text(path.read_text()[:-20])
 
     _refused(benchmark, tmp_path, f"{path}: not JSON")
@@ -561,7 +569,7 @@ def test_a_file_that_is_not_json_is_refused_by_name(
 def test_a_file_that_is_not_text_is_refused_by_name(
     benchmark: Benchmark, task: Task, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
+    path = write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
     path.write_bytes(b"\xff\xfe{}")
 
     _refused(benchmark, tmp_path, f"{path}: not JSON")
@@ -595,7 +603,7 @@ def test_a_missing_field_is_refused_by_file_and_field(
     benchmark: Benchmark, task: Task, tmp_path: Path, at: str
 ) -> None:
     sits, held = OBJECTS[at]
-    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
+    path = write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
     _rewritten(path, lambda document: sits(document).pop(held))
 
     _refused(benchmark, tmp_path, f"{path}: {at}{held} is missing")
@@ -606,7 +614,7 @@ def test_a_task_holding_only_one_of_spec_and_key_is_refused(
     benchmark: Benchmark, task: Task, tmp_path: Path, dropped: str
 ) -> None:
     # Only both absent marks an unfilled task.
-    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
+    path = write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
     _rewritten(path, lambda document: document.pop(dropped))
 
     _refused(benchmark, tmp_path, f"{path}: {dropped} is missing")
@@ -615,7 +623,7 @@ def test_a_task_holding_only_one_of_spec_and_key_is_refused(
 def test_a_file_whose_top_level_is_no_object_is_refused_by_name(
     benchmark: Benchmark, task: Task, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
+    path = write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
     path.write_text("[]")
 
     _refused(benchmark, tmp_path, f"{path}: needs an object, not []")
@@ -653,7 +661,9 @@ def unfilled(benchmark: Benchmark) -> UnfilledTask:
 def test_an_unfilled_task_is_saved_with_its_metadata_only(
     unfilled: UnfilledTask, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, unfilled, ())
+    path = write_task(
+        tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), unfilled, ()
+    )
 
     assert list(json.loads(path.read_text())) == ["metadata"]
 
@@ -661,7 +671,9 @@ def test_an_unfilled_task_is_saved_with_its_metadata_only(
 def test_an_unfilled_task_ended_on_no_seed_and_drew_the_cap(
     unfilled: UnfilledTask, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, unfilled, ())
+    path = write_task(
+        tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), unfilled, ()
+    )
     metadata = json.loads(path.read_text())["metadata"]
 
     # The committed config's cap is 5 draws.
@@ -684,9 +696,9 @@ def test_an_unfilled_task_ended_on_no_seed_and_drew_the_cap(
 def test_an_unfilled_task_reads_back_unfilled(
     benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
 ) -> None:
-    write_task(tmp_path, BATCH_SEED, 1, unfilled, ())
+    write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), unfilled, ())
 
-    saved = read_task(benchmark, tmp_path, SIMPLEST, 1)
+    saved = read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 1))
 
     assert isinstance(saved, UnfilledSavedTask)
     assert saved.metadata.parameters == unfilled.parameters
@@ -698,7 +710,7 @@ def test_an_unfilled_task_reads_back_unfilled(
 def test_a_filled_task_ended_on_no_seed_is_refused(
     benchmark: Benchmark, task: Task, tmp_path: Path, seed: str | None
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, task, ())
+    path = write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
     _rewritten(
         path,
         lambda document: document["metadata"].update(
@@ -716,7 +728,9 @@ def test_a_filled_task_ended_on_no_seed_is_refused(
 def test_an_unfilled_task_ended_on_a_seed_is_refused(
     benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
 ) -> None:
-    path = write_task(tmp_path, BATCH_SEED, 1, unfilled, ())
+    path = write_task(
+        tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), unfilled, ()
+    )
     _rewritten(
         path,
         lambda document: document["metadata"].update(ended_on_scenario_seed=3),
@@ -746,12 +760,15 @@ def test_a_written_batch_reads_back_equal_to_one_built_in_memory(
 ) -> None:
     built, _ = build_batch(
         benchmark,
-        [SIMPLEST, REFUSED],
-        2,
-        BATCH_SEED,
+        BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
         construction=refusing_one_cell,
     )
-    places = [(SIMPLEST, 0), (SIMPLEST, 1), (REFUSED, 0), (REFUSED, 1)]
+    places = [
+        TaskPlace(SIMPLEST, 0),
+        TaskPlace(SIMPLEST, 1),
+        TaskPlace(REFUSED, 0),
+        TaskPlace(REFUSED, 1),
+    ]
 
     assert [isinstance(task, Task) for task in built] == [
         True,
@@ -759,8 +776,8 @@ def test_a_written_batch_reads_back_equal_to_one_built_in_memory(
         False,
         False,
     ]
-    for (cell, index), task in zip(places, built, strict=True):
-        saved = read_task(benchmark, batch, cell, index)
+    for place, task in zip(places, built, strict=True):
+        saved = read_task(benchmark, batch, place)
         assert saved.metadata.parameters == task.parameters
         if isinstance(task, Task):
             assert isinstance(saved, SavedTask)
@@ -818,7 +835,10 @@ def test_a_batch_is_marked_partial_until_its_last_task_is_written(
         return construct_challenge(base, pack, config, spec, task_seed)
 
     write_batch(
-        benchmark, [SIMPLEST], 2, BATCH_SEED, tmp_path, construction=watching
+        benchmark,
+        BatchParameters(BATCH_SEED, (SIMPLEST,), 2),
+        tmp_path,
+        construction=watching,
     )
 
     assert markers == [(True, False), (True, False)]
@@ -832,12 +852,12 @@ def test_a_listing_gives_every_task_and_says_the_batch_is_complete(
     listing = list_batch(benchmark, batch)
 
     assert listing.complete
-    assert listing.batch_seed == 7
+    assert listing.parameters.batch_seed == 7
     assert listing.tasks == (
-        ListedTask(SIMPLEST, 0, filled=True),
-        ListedTask(SIMPLEST, 1, filled=True),
-        ListedTask(REFUSED, 0, filled=False),
-        ListedTask(REFUSED, 1, filled=False),
+        ListedTask(TaskPlace(SIMPLEST, 0), filled=True),
+        ListedTask(TaskPlace(SIMPLEST, 1), filled=True),
+        ListedTask(TaskPlace(REFUSED, 0), filled=False),
+        ListedTask(TaskPlace(REFUSED, 1), filled=False),
     )
 
 
@@ -853,8 +873,8 @@ def test_a_partial_batch_lists_the_tasks_present_as_incomplete(
 
     assert not listing.complete
     assert listing.tasks == (
-        ListedTask(REFUSED, 0, filled=False),
-        ListedTask(REFUSED, 1, filled=False),
+        ListedTask(TaskPlace(REFUSED, 0), filled=False),
+        ListedTask(TaskPlace(REFUSED, 1), filled=False),
     )
 
 
@@ -947,9 +967,7 @@ def test_a_directory_holding_anything_is_refused_before_writing(
     with pytest.raises(BatchRefusedError, match=f"{tmp_path}: holds files"):
         write_batch(
             benchmark,
-            [SIMPLEST],
-            1,
-            BATCH_SEED,
+            BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
             tmp_path,
             construction=_never_built,
         )
@@ -965,7 +983,10 @@ def test_a_file_is_refused_as_a_batch_directory(
 
     with pytest.raises(BatchRefusedError, match=f"{out}: is no directory"):
         write_batch(
-            benchmark, [SIMPLEST], 1, BATCH_SEED, out, construction=_never_built
+            benchmark,
+            BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
+            out,
+            construction=_never_built,
         )
 
     assert out.read_text() == "mine"
@@ -980,7 +1001,7 @@ def test_an_empty_or_missing_directory_takes_a_batch(
         out.mkdir(parents=True)
 
     # No task, so the test builds none.
-    write_batch(benchmark, [SIMPLEST], 0, BATCH_SEED, out)
+    write_batch(benchmark, BatchParameters(BATCH_SEED, (SIMPLEST,), 0), out)
 
     assert files(out) == {
         "batch.json": (
@@ -1008,11 +1029,16 @@ def test_a_batch_written_twice_gives_the_same_bytes(
         "reports/8-2-latest-0-answerable-0/0.json",
         "reports/8-2-latest-0-answerable-0/1.json",
         "reports/regeneration_log.jsonl",
+        "tasks/8-1-latest-0-answerable-0/0/.build.done",
         "tasks/8-1-latest-0-answerable-0/0/task.json",
+        "tasks/8-1-latest-0-answerable-0/1/.build.done",
         "tasks/8-1-latest-0-answerable-0/1/task.json",
+        "tasks/8-2-latest-0-answerable-0/0/.build.done",
         "tasks/8-2-latest-0-answerable-0/0/task.json",
+        "tasks/8-2-latest-0-answerable-0/1/.build.done",
         "tasks/8-2-latest-0-answerable-0/1/task.json",
     ]
+    assert files(batch)["tasks/8-1-latest-0-answerable-0/0/.build.done"] == b""
 
 
 def _report(batch: Path, cell: str, index: int) -> dict[str, Any]:
@@ -1067,14 +1093,12 @@ def test_a_task_that_redrew_has_a_report_entry_per_draw(
 
     write_batch(
         benchmark,
-        [SIMPLEST],
-        1,
-        BATCH_SEED,
+        BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
         tmp_path,
         construction=refusing_first_draws,
     )
 
-    saved = _filled(read_task(benchmark, tmp_path, SIMPLEST, 0))
+    saved = _filled(read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 0)))
     report = _report(tmp_path, "8-1-latest-0-answerable-0", 0)
     assert saved.metadata.backbone_draws == 2
     assert len(report["draws"]) == 2
@@ -1095,7 +1119,16 @@ class _Colour(StrEnum):
     RED = auto()
 
 
-def test_a_writer_failing_after_the_report_leaves_no_task_file(
+def test_a_task_written_at_another_cells_place_is_refused(
+    task: Task, tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError, match="another cell"):
+        write_task(tmp_path, BATCH_SEED, TaskPlace(REFUSED, 1), task, ())
+
+    assert files(tmp_path) == {}
+
+
+def test_a_writer_failing_after_the_report_leaves_no_task_file_or_marker(
     task: Task, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_text = Path.write_text
@@ -1110,11 +1143,9 @@ def test_a_writer_failing_after_the_report_leaves_no_task_file(
     monkeypatch.setattr(Path, "write_text", failing_on_the_task)
 
     with pytest.raises(OSError, match="disk full"):
-        write_task(tmp_path, BATCH_SEED, 1, task, ())
+        write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ())
 
-    assert sorted(
-        str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*.json")
-    ) == ["reports/8-1-latest-0-answerable-0/1.json"]
+    assert list(files(tmp_path)) == ["reports/8-1-latest-0-answerable-0/1.json"]
 
 
 def test_a_batch_without_its_reports_still_reads_back_and_lists(
@@ -1126,15 +1157,15 @@ def test_a_batch_without_its_reports_still_reads_back_and_lists(
 
     listing = list_batch(benchmark, copy)
 
-    assert [(task.cell, task.index, task.filled) for task in listing.tasks] == [
-        (SIMPLEST, 0, True),
-        (SIMPLEST, 1, True),
-        (REFUSED, 0, False),
-        (REFUSED, 1, False),
-    ]
+    assert listing.tasks == (
+        ListedTask(TaskPlace(SIMPLEST, 0), filled=True),
+        ListedTask(TaskPlace(SIMPLEST, 1), filled=True),
+        ListedTask(TaskPlace(REFUSED, 0), filled=False),
+        ListedTask(TaskPlace(REFUSED, 1), filled=False),
+    )
     for task in listing.tasks:
-        saved = read_task(benchmark, copy, task.cell, task.index)
-        assert saved == read_task(benchmark, batch, task.cell, task.index)
+        saved = read_task(benchmark, copy, task.place)
+        assert saved == read_task(benchmark, batch, task.place)
 
 
 def _reason_forms(
@@ -1226,9 +1257,7 @@ def test_the_regeneration_log_reads_back_equal_to_one_built_in_memory(
 ) -> None:
     _, built = build_batch(
         benchmark,
-        [SIMPLEST, REFUSED],
-        2,
-        BATCH_SEED,
+        BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
         construction=refusing_one_cell,
     )
     places = {
@@ -1316,9 +1345,7 @@ def test_an_unknown_reason_is_refused_by_file_and_line(
 ) -> None:
     write_batch(
         benchmark,
-        [SIMPLEST],
-        1,
-        BATCH_SEED,
+        BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
         tmp_path,
         construction=_retrying(*_SHARING_A_VALUE),
     )
@@ -1347,7 +1374,7 @@ def test_a_reason_of_no_known_enumeration_is_refused_when_written(
     )
 
     with pytest.raises(TypeError, match="for reason _Colour"):
-        write_task(tmp_path, BATCH_SEED, 1, task, [record])
+        write_task(tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, [record])
 
 
 # A cell that builds after SIMPLEST, so a batch of the two has a third task.
@@ -1393,9 +1420,7 @@ def stopped(
     with pytest.raises(TaskFailedError) as raised:
         write_batch(
             benchmark,
-            [SIMPLEST, TWO_VERSIONS],
-            2,
-            BATCH_SEED,
+            BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
             out,
             construction=failing_on_the_third,
         )
@@ -1417,14 +1442,14 @@ def test_the_tasks_before_a_failed_one_read_back_whole(
     benchmark: Benchmark, stopped: Stopped
 ) -> None:
     for index in range(2):
-        saved = read_task(benchmark, stopped.out, SIMPLEST, index)
+        saved = read_task(benchmark, stopped.out, TaskPlace(SIMPLEST, index))
         assert isinstance(saved, SavedTask)
 
     listing = list_batch(benchmark, stopped.out)
     assert not listing.complete
     assert listing.tasks == (
-        ListedTask(SIMPLEST, 0, filled=True),
-        ListedTask(SIMPLEST, 1, filled=True),
+        ListedTask(TaskPlace(SIMPLEST, 0), filled=True),
+        ListedTask(TaskPlace(SIMPLEST, 1), filled=True),
     )
     assert not (stopped.out / "batch.json").exists()
     assert not (stopped.out / "reports" / "regeneration_log.jsonl").exists()
@@ -1449,12 +1474,28 @@ def test_a_temporary_task_file_is_neither_listed_nor_read(
 
     listing = list_batch(benchmark, copy)
 
-    assert [(task.cell, task.index) for task in listing.tasks] == [
+    assert [(task.place.cell, task.place.index) for task in listing.tasks] == [
         (SIMPLEST, 0),
         (SIMPLEST, 1),
     ]
     with pytest.raises(SavedTaskError, match=r"0/task\.json: No such file"):
-        read_task(benchmark, copy, TWO_VERSIONS, 0)
+        read_task(benchmark, copy, TaskPlace(TWO_VERSIONS, 0))
+
+
+def test_a_task_without_its_build_marker_is_not_listed(
+    benchmark: Benchmark, stopped: Stopped, tmp_path: Path
+) -> None:
+    # A copy, so the module's stopped batch stays as the batch left it.
+    copy = tmp_path / "batch"
+    shutil.copytree(stopped.out, copy)
+    # What a task stopped between its task file and its marker leaves.
+    (
+        copy / "tasks" / "8-1-latest-0-answerable-0" / "1" / ".build.done"
+    ).unlink()
+
+    listing = list_batch(benchmark, copy)
+
+    assert listing.tasks == (ListedTask(TaskPlace(SIMPLEST, 0), filled=True),)
 
 
 @dataclass(frozen=True)
@@ -1494,25 +1535,24 @@ def resumed(
     benchmark: Benchmark,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Resumed:
-    """The stopped batch, its second task cut to its report, resumed."""
+    """The stopped batch, its second task without its marker, resumed."""
 
     out = tmp_path_factory.mktemp("resumed") / "batch"
     shutil.copytree(stopped.out, out)
-    # A task stopped between its report and its task file.
-    (out / "tasks" / "8-1-latest-0-answerable-0" / "1" / "task.json").unlink()
+    # A task stopped between its task file and its marker.
+    (out / "tasks" / "8-1-latest-0-answerable-0" / "1" / ".build.done").unlink()
     # A temporary file no task of the resume writes again, so only the
     # resume's clearing removes it.
     finished = out / "tasks" / "8-1-latest-0-answerable-0" / "0"
     (finished / "task.json.tmp").write_text('{"metadata": ')
+    (finished / ".build.done.tmp").write_text("")
     # A file of the user's that shares the temporary suffix, which stays.
     (out / "notes.tmp").write_text("mine")
     built: list[int] = []
 
     complete_already = write_batch(
         benchmark,
-        [SIMPLEST, TWO_VERSIONS],
-        2,
-        BATCH_SEED,
+        BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
         out,
         construction=_recording(built),
         resume=True,
@@ -1525,18 +1565,22 @@ def test_a_resumed_batch_equals_one_built_in_one_go(
     benchmark: Benchmark, resumed: Resumed, tmp_path: Path
 ) -> None:
     whole = tmp_path / "whole"
-    write_batch(benchmark, [SIMPLEST, TWO_VERSIONS], 2, BATCH_SEED, whole)
+    write_batch(
+        benchmark,
+        BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
+        whole,
+    )
 
     assert not resumed.complete_already
     # Every file, so the leftover temporary file is gone too.
     assert files(resumed.out) == {**files(whole), "notes.tmp": b"mine"}
-    assert len(files(whole)) == 10
+    assert len(files(whole)) == 14
 
 
-def test_a_resume_builds_only_the_tasks_without_a_task_file(
+def test_a_resume_builds_only_the_tasks_without_a_build_marker(
     resumed: Resumed,
 ) -> None:
-    # The first task is skipped; the second had its report only.
+    # The first task is skipped; the second had its task file, not its marker.
     # The task seeds of the first cell's second task and the second cell's
     # two.
     assert resumed.built == (
@@ -1596,9 +1640,7 @@ def test_a_resume_of_another_batch_is_refused_saying_what_differs(
     with pytest.raises(BatchRefusedError) as raised:
         write_batch(
             benchmark,
-            cells,
-            tasks_per_cell,
-            seed,
+            BatchParameters(seed, tuple(cells), tasks_per_cell),
             out,
             construction=_never_built,
             resume=True,
@@ -1624,9 +1666,7 @@ def test_a_resume_of_a_directory_with_no_batch_is_refused(
     ):
         write_batch(
             benchmark,
-            [SIMPLEST],
-            1,
-            BATCH_SEED,
+            BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
             out,
             construction=_never_built,
             resume=True,
@@ -1647,9 +1687,7 @@ def test_a_resume_of_a_batch_file_that_is_not_json_is_refused_by_name(
     with pytest.raises(SavedTaskError, match=r"batch\.partial\.json: not JSON"):
         write_batch(
             benchmark,
-            [SIMPLEST, TWO_VERSIONS],
-            2,
-            BATCH_SEED,
+            BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
             out,
             construction=_never_built,
             resume=True,
@@ -1665,9 +1703,7 @@ def test_a_resume_of_a_complete_batch_changes_nothing_and_says_so(
 
     complete_already = write_batch(
         benchmark,
-        [SIMPLEST, REFUSED],
-        2,
-        BATCH_SEED,
+        BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
         batch,
         construction=_never_built,
         resume=True,
@@ -1694,7 +1730,7 @@ def in_one_job(
     """A batch of several cells, one task each, built in one job."""
 
     out = tmp_path_factory.mktemp("one_job") / "batch"
-    write_batch(benchmark, SEVERAL_CELLS, 1, BATCH_SEED, out)
+    write_batch(benchmark, BatchParameters(BATCH_SEED, SEVERAL_CELLS, 1), out)
 
     return out
 
@@ -1706,7 +1742,9 @@ def in_four_jobs(
     """The same batch, built in four jobs."""
 
     out = tmp_path_factory.mktemp("four_jobs") / "batch"
-    write_batch(benchmark, SEVERAL_CELLS, 1, BATCH_SEED, out, jobs=4)
+    write_batch(
+        benchmark, BatchParameters(BATCH_SEED, SEVERAL_CELLS, 1), out, jobs=4
+    )
 
     return out
 
@@ -1715,20 +1753,23 @@ def test_a_batch_built_in_one_job_or_four_is_the_same_bytes(
     in_one_job: Path, in_four_jobs: Path
 ) -> None:
     assert files(in_four_jobs) == files(in_one_job)
-    # Every task and its report, the regeneration log and the batch file.
-    assert len(files(in_one_job)) == 10
+    # Every task, its marker and its report, the regeneration log and the
+    # batch file.
+    assert len(files(in_one_job)) == 14
 
 
 def test_a_batch_built_in_several_jobs_reads_back_equal_to_one_in_memory(
     benchmark: Benchmark, in_four_jobs: Path
 ) -> None:
     built, regeneration_log = build_batch(
-        benchmark, SEVERAL_CELLS, 1, BATCH_SEED
+        benchmark, BatchParameters(BATCH_SEED, SEVERAL_CELLS, 1)
     )
 
     for task in map(_built, built):
         saved = _filled(
-            read_task(benchmark, in_four_jobs, task.parameters.cell, 0)
+            read_task(
+                benchmark, in_four_jobs, TaskPlace(task.parameters.cell, 0)
+            )
         )
         assert saved.metadata.parameters == task.parameters
         assert saved.target_spec == task.challenge.target_spec
@@ -1759,9 +1800,7 @@ def stopped_in_jobs(
     with pytest.raises(TaskFailedError) as raised:
         write_batch(
             benchmark,
-            [SIMPLEST, UNSPLIT, TWO_VERSIONS],
-            2,
-            BATCH_SEED,
+            BatchParameters(BATCH_SEED, (SIMPLEST, UNSPLIT, TWO_VERSIONS), 2),
             out,
             jobs=2,
         )
@@ -1787,7 +1826,9 @@ def test_the_tasks_running_beside_a_failed_one_finish_whole(
     # Both run before the unsplit cell's, and each finishes, whichever was
     # still running when it failed; no temporary file is left.
     for index in range(2):
-        assert isinstance(read_task(benchmark, out, SIMPLEST, index), SavedTask)
+        assert isinstance(
+            read_task(benchmark, out, TaskPlace(SIMPLEST, index)), SavedTask
+        )
     assert not [path for path in out.rglob("*.tmp")]
     assert not (out / "batch.json").exists()
 

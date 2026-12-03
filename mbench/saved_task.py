@@ -35,20 +35,27 @@ from mbench.core.regeneration_log import (
     Stage,
 )
 from mbench.startup import Benchmark, reload_benchmark
-from mbench.task import TaskParameters, task_on
+from mbench.task import (
+    BatchParameters,
+    TaskParameters,
+    TaskPlace,
+    task_on,
+)
 from mbench.task_builder import (
     ChallengeConstruction,
     RedrawReason,
     ScenarioGeneration,
     Task,
     UnfilledTask,
-    batch_parameters,
     build_task,
     generate_backbone,
 )
 from mbench.written_form import FormError, Json, read_form, written_form
 
 _TASK_FILE = "task.json"
+# Written empty once the build pass has written the task's every file, so a
+# task whose directory lacks it is built again.
+_BUILD_DONE = ".build.done"
 # A batch is opened by its partial file, renamed to the whole one when its
 # last task is written, so a batch without the whole one is incomplete.
 _BATCH_FILE = "batch.json"
@@ -56,7 +63,7 @@ _PARTIAL_BATCH_FILE = "batch.partial.json"
 # A file is written under its name with this suffix and then renamed, so a
 # file under its own name is whole.
 _TEMPORARY = ".tmp"
-_REGENERATION_LOG = "regeneration_log.jsonl"
+_REGENERATION_LOG = "reports/regeneration_log.jsonl"
 # The field of a task's file a filled task and an unfilled one hold apart.
 _ENDED_ON = "metadata.ended_on_scenario_seed"
 
@@ -127,21 +134,6 @@ class UnfilledSavedTask:
 
 
 @dataclass(frozen=True)
-class TaskPlace:
-    """Where a task sits in its batch, which names it on disk."""
-
-    cell: Cell
-    # The task's index in its cell, from 0.
-    index: int
-
-    @property
-    def name(self) -> str:
-        """The task as a message names it: its cell's directory and index."""
-
-        return f"task {_cell_name(self.cell)} index {self.index}"
-
-
-@dataclass(frozen=True)
 class _RecordLine:
     """A regeneration record as written, its task by its place."""
 
@@ -198,7 +190,10 @@ class TaskFailedError(Exception):
     def __str__(self) -> str:
         """The task's name, then the error's type and message."""
 
-        return f"{self.place.name}: {type(self.cause).__name__}: {self.cause}"
+        return (
+            f"{_place_name(self.place)}: {type(self.cause).__name__}:"
+            f" {self.cause}"
+        )
 
 
 class TaskInterruptedError(KeyboardInterrupt):
@@ -213,15 +208,14 @@ class TaskInterruptedError(KeyboardInterrupt):
     def __str__(self) -> str:
         """The task's name, and that it was interrupted."""
 
-        return f"{self.place.name}: interrupted"
+        return f"{_place_name(self.place)}: interrupted"
 
 
 @dataclass(frozen=True)
 class ListedTask:
     """One task of a batch as its listing gives it."""
 
-    cell: Cell
-    index: int
+    place: TaskPlace
     # Whether a backbone took the task: unfilled tasks are saved too.
     filled: bool
 
@@ -230,21 +224,16 @@ class ListedTask:
 class BatchListing:
     """What a batch directory says of itself, and the tasks it holds."""
 
-    batch_seed: int
-    # In the order the batch was given them.
-    cells: tuple[Cell, ...]
-    tasks_per_cell: int
-    # Whether every task is written; if not, the tasks are those present.
+    parameters: BatchParameters
+    # Whether every task is built; if not, the tasks are those built.
     complete: bool
-    # By cell, then index.
+    # In the batch's order.
     tasks: tuple[ListedTask, ...]
 
 
 def write_batch(
     benchmark: Benchmark,
-    cells: Iterable[Cell],
-    tasks_per_cell: int,
-    seed: int,
+    batch: BatchParameters,
     out: Path,
     generation: ScenarioGeneration = generate_backbone,
     construction: ChallengeConstruction = construct_challenge,
@@ -253,39 +242,34 @@ def write_batch(
 ) -> bool:
     """Build each cell's tasks and save them; whether all were saved already."""
 
-    cells = tuple(cells)
-
     # Refused before anything is written, so two batches never mix. A resume
     # goes on with the batch the directory holds, which must be this one.
     if out.exists() and not out.is_dir():
         raise BatchRefusedError(f"{out}: is no directory")
     if resume:
-        if _batch_to_resume(out, seed, cells, tasks_per_cell).complete:
+        if _batch_to_resume(out, batch).complete:
             return True
         _remove_temporary_files(out)
     else:
         if out.exists() and any(out.iterdir()):
             raise BatchRefusedError(f"{out}: holds files already")
-        document = _BatchDocument(seed, cells, tasks_per_cell)
-        _write_whole(
-            out / _PARTIAL_BATCH_FILE, _json_text(written_form(document))
-        )
+        _write_whole(out / _PARTIAL_BATCH_FILE, _json_text(written_form(batch)))
 
-    # A task is whole once its file exists, so a resume skips it.
+    # A task is built once its marker exists, so a resume skips it.
     to_build = [
-        (index, parameters)
-        for index, parameters in batch_parameters(cells, tasks_per_cell, seed)
-        if not _task_path(out, parameters.cell, index).is_file()
+        (place, parameters)
+        for place, parameters in batch.tasks()
+        if not _build_marker_path(out, place).is_file()
     ]
     if jobs == 1:
         # The first task to raise stops the batch, so none after it is
         # built, and the ones before it stay whole.
-        for index, parameters in to_build:
+        for place, parameters in to_build:
             _save_task(
                 benchmark,
                 out,
-                seed,
-                index,
+                batch.batch_seed,
+                place,
                 parameters,
                 generation,
                 construction,
@@ -296,7 +280,7 @@ def write_batch(
         _save_in_workers(
             _WorkerStart(benchmark.config, generation, construction),
             out,
-            seed,
+            batch.batch_seed,
             to_build,
             jobs,
         )
@@ -305,7 +289,7 @@ def write_batch(
     # so its bytes don't depend on which run or process built which task.
     _write_whole(
         _regeneration_log_path(out),
-        _regeneration_text(out, cells, tasks_per_cell),
+        _regeneration_text(out, batch),
     )
     # Read back before the batch is marked whole, so a complete batch's log
     # always reads: two tasks may log one value under two enumerations, which
@@ -320,14 +304,13 @@ def _save_task(
     benchmark: Benchmark,
     out: Path,
     seed: int,
-    index: int,
+    place: TaskPlace,
     parameters: TaskParameters,
     generation: ScenarioGeneration,
     construction: ChallengeConstruction,
 ) -> None:
-    """Build the batch's task of that index and save it, or name it raising."""
+    """Build the batch's task at that place and save it, or name it raising."""
 
-    place = TaskPlace(parameters.cell, index)
     try:
         # A log of its own, so the task's file holds the records it logged,
         # whatever process built the tasks before it.
@@ -335,7 +318,7 @@ def _save_task(
         task = build_task(
             benchmark, parameters, regeneration_log, generation, construction
         )
-        write_task(out, seed, index, task, regeneration_log.records)
+        write_task(out, seed, place, task, regeneration_log.records)
     except Exception as error:
         raise TaskFailedError(place, error) from error
     except KeyboardInterrupt as interrupt:
@@ -366,7 +349,7 @@ def _start_worker(start: _WorkerStart) -> None:
 
 
 def _save_in_worker(
-    out: Path, seed: int, index: int, parameters: TaskParameters
+    out: Path, seed: int, place: TaskPlace, parameters: TaskParameters
 ) -> None:
     """Build and save the task, in a worker process that has started."""
 
@@ -376,7 +359,7 @@ def _save_in_worker(
         benchmark,
         out,
         seed,
-        index,
+        place,
         parameters,
         start.generation,
         start.construction,
@@ -398,7 +381,7 @@ def _save_in_workers(
     start: _WorkerStart,
     out: Path,
     seed: int,
-    to_build: Sequence[tuple[int, TaskParameters]],
+    to_build: Sequence[tuple[TaskPlace, TaskParameters]],
     jobs: int,
 ) -> None:
     """Build and save the tasks in that many worker processes at most."""
@@ -425,13 +408,13 @@ def _save_in_workers(
                 and started < len(to_build)
                 and not (failures or interrupted)
             ):
-                index, parameters = to_build[started]
+                place, parameters = to_build[started]
                 # A worker is spawned as a task is handed to it; one that
                 # inherits the ignored interrupt can't die of the terminal's
                 # Ctrl-C while it starts, which would break the pool.
                 with _interrupts_ignored():
                     future = pool.submit(
-                        _save_in_worker, out, seed, index, parameters
+                        _save_in_worker, out, seed, place, parameters
                     )
                 running[future] = started
                 started += 1
@@ -461,8 +444,8 @@ def _save_in_workers(
     # An interrupt that came once every task had started stopped nothing:
     # those finished, and the batch is closed as if it never came.
     if interrupted and started < len(to_build):
-        index, parameters = to_build[started]
-        raise TaskInterruptedError(TaskPlace(parameters.cell, index))
+        place, _ = to_build[started]
+        raise TaskInterruptedError(place)
 
 
 def read_regeneration_log(batch: Path) -> RegenerationLog[TaskPlace]:
@@ -499,46 +482,26 @@ def list_batch(benchmark: Benchmark, batch: Path) -> BatchListing:
         raise SavedTaskError(f"{batch}: no batch here")
 
     # A complete batch holds every task, so a missing one is the reader's
-    # error; an incomplete one holds those written so far.
+    # error; an incomplete one holds those built so far.
     tasks = tuple(
         ListedTask(
-            cell,
-            index,
-            filled=isinstance(
-                read_task(benchmark, batch, cell, index), SavedTask
-            ),
+            place,
+            filled=isinstance(read_task(benchmark, batch, place), SavedTask),
         )
-        for cell in found.cells
-        for index in range(found.tasks_per_cell)
-        if found.complete or _task_path(batch, cell, index).is_file()
+        for place, _ in found.parameters.tasks()
+        if found.complete or _build_marker_path(batch, place).is_file()
     )
 
     return BatchListing(
-        batch_seed=found.batch_seed,
-        cells=found.cells,
-        tasks_per_cell=found.tasks_per_cell,
-        complete=found.complete,
-        tasks=tasks,
+        parameters=found.parameters, complete=found.complete, tasks=tasks
     )
-
-
-@dataclass(frozen=True)
-class _BatchDocument:
-    """What a batch's file holds."""
-
-    batch_seed: int
-    # In the order the batch was given them.
-    cells: tuple[Cell, ...]
-    tasks_per_cell: int
 
 
 @dataclass(frozen=True)
 class _BatchFile:
     """What a batch's file says of it."""
 
-    batch_seed: int
-    cells: tuple[Cell, ...]
-    tasks_per_cell: int
+    parameters: BatchParameters
     # Whether the file is the whole batch's rather than the partial one.
     complete: bool
 
@@ -553,33 +516,37 @@ def _batch_file(batch: Path) -> _BatchFile | None:
 
     # The batch file holds no value, so it is read through no value classes.
     try:
-        found = read_form(_json_of(path), _BatchDocument)
+        parameters = read_form(_json_of(path), BatchParameters)
     except FormError as error:
         raise _refusal(path, error) from error
 
-    return _BatchFile(
-        batch_seed=found.batch_seed,
-        cells=found.cells,
-        tasks_per_cell=found.tasks_per_cell,
-        complete=complete,
-    )
+    return _BatchFile(parameters, complete)
 
 
-def _batch_to_resume(
-    out: Path, seed: int, cells: tuple[Cell, ...], tasks_per_cell: int
-) -> _BatchFile:
+def _batch_to_resume(out: Path, batch: BatchParameters) -> _BatchFile:
     """The batch the directory holds, refused unless it is the one named."""
 
     found = _batch_file(out)
     if found is None:
         raise BatchRefusedError(f"{out}: holds no batch to resume")
 
+    saved = found.parameters
     differences = [
         f"its {name} {verb} {there}, not {here}"
         for name, verb, there, here in (
-            ("seed", "is", found.batch_seed, seed),
-            ("cells", "are", _cell_names(found.cells), _cell_names(cells)),
-            ("tasks per cell", "are", found.tasks_per_cell, tasks_per_cell),
+            ("seed", "is", saved.batch_seed, batch.batch_seed),
+            (
+                "cells",
+                "are",
+                _cell_names(saved.cells),
+                _cell_names(batch.cells),
+            ),
+            (
+                "tasks per cell",
+                "are",
+                saved.tasks_per_cell,
+                batch.tasks_per_cell,
+            ),
         )
         if there != here
     ]
@@ -604,9 +571,8 @@ def _remove_temporary_files(batch: Path) -> None:
     # to share the suffix stays.
     patterns = (
         _PARTIAL_BATCH_FILE,
-        f"tasks/*/*/{_TASK_FILE}",
-        "reports/*/*.json",
-        f"reports/{_REGENERATION_LOG}",
+        _REGENERATION_LOG,
+        *(task_file(_ANY_TASK) for task_file in _TASK_FILES),
     )
     leftovers = [
         path
@@ -618,22 +584,65 @@ def _remove_temporary_files(batch: Path) -> None:
         path.unlink()
 
 
-def _task_path(batch: Path, cell: Cell, index: int) -> Path:
-    """Where the batch saves the cell's task of that index."""
+# A task's cell and index as its files' paths name them.
+type _TaskNames = tuple[str, str]
+# Any task's, so a glob of a task's file finds every task's.
+_ANY_TASK: _TaskNames = ("*", "*")
 
-    return batch / "tasks" / _cell_name(cell) / str(index) / _TASK_FILE
+
+def _task_file(names: _TaskNames) -> str:
+    """The task's saved file, under the batch."""
+
+    cell, index = names
+    return f"tasks/{cell}/{index}/{_TASK_FILE}"
 
 
-def _report_path(batch: Path, cell: Cell, index: int) -> Path:
-    """Where the batch saves the reports of the cell's task of that index."""
+def _build_marker(names: _TaskNames) -> str:
+    """The task's mark that the build pass is done for it, under the batch."""
 
-    return batch / "reports" / _cell_name(cell) / f"{index}.json"
+    cell, index = names
+    return f"tasks/{cell}/{index}/{_BUILD_DONE}"
+
+
+def _report_file(names: _TaskNames) -> str:
+    """The task's reports, under the batch."""
+
+    cell, index = names
+    return f"reports/{cell}/{index}.json"
+
+
+# Every file the batch writes for a task.
+_TASK_FILES = (_task_file, _build_marker, _report_file)
+
+
+def _names(place: TaskPlace) -> _TaskNames:
+    """The place's cell and index as the batch's paths name them."""
+
+    return _cell_name(place.cell), str(place.index)
+
+
+def _task_path(batch: Path, place: TaskPlace) -> Path:
+    """Where the batch saves the task at that place."""
+
+    return batch / _task_file(_names(place))
+
+
+def _build_marker_path(batch: Path, place: TaskPlace) -> Path:
+    """Where the batch marks the task at that place built."""
+
+    return batch / _build_marker(_names(place))
+
+
+def _report_path(batch: Path, place: TaskPlace) -> Path:
+    """Where the batch saves the reports of the task at that place."""
+
+    return batch / _report_file(_names(place))
 
 
 def _regeneration_log_path(batch: Path) -> Path:
     """Where the batch saves its regeneration log."""
 
-    return batch / "reports" / _REGENERATION_LOG
+    return batch / _REGENERATION_LOG
 
 
 def _cell_name(cell: Cell) -> str:
@@ -642,17 +651,26 @@ def _cell_name(cell: Cell) -> str:
     return "-".join(str(cell.level(axis)) for axis in CELL_AXES)
 
 
+def _place_name(place: TaskPlace) -> str:
+    """The task as a message names it: its cell's directory and index."""
+
+    return f"task {_cell_name(place.cell)} index {place.index}"
+
+
 def write_task(
     batch: Path,
     batch_seed: int,
-    index: int,
+    place: TaskPlace,
     task: Task | UnfilledTask,
     records: Iterable[RegenerationRecord[TaskParameters]],
 ) -> Path:
-    """Save the batch's task of that index, with its records; its path."""
+    """Save the batch's task at that place, with its records; its path."""
 
     parameters = task.parameters
-    place = TaskPlace(parameters.cell, index)
+    if parameters.cell != place.cell:
+        raise ValueError(
+            f"a task of another cell than its place's: {parameters.cell}"
+        )
     # Before the task, so a task whose file exists has its reports: what
     # generation and construction logged on every backbone it drew, and
     # the task's regeneration records in the order they were logged.
@@ -662,13 +680,11 @@ def write_task(
             _record_form(place, parameters, record) for record in records
         ],
     }
-    _write_whole(
-        _report_path(batch, parameters.cell, index), _json_text(report)
-    )
+    _write_whole(_report_path(batch, place), _json_text(report))
 
     metadata = Metadata(
-        cell=parameters.cell,
-        index=index,
+        cell=place.cell,
+        index=place.index,
         batch_seed=batch_seed,
         task_seed=parameters.task_seed,
         first_scenario_seed=parameters.key.seed,
@@ -691,19 +707,21 @@ def write_task(
         if isinstance(task, Task)
         else UnfilledSavedTask(metadata)
     )
-    path = _task_path(batch, parameters.cell, index)
+    path = _task_path(batch, place)
 
     _write_whole(path, _json_text(written_form(document)))
+    # Last, so a task marked built has every file the build pass writes.
+    _write_whole(_build_marker_path(batch, place), "")
 
     return path
 
 
 def read_task(
-    benchmark: Benchmark, batch: Path, cell: Cell, index: int
+    benchmark: Benchmark, batch: Path, place: TaskPlace
 ) -> SavedTask | UnfilledSavedTask:
-    """The batch's saved task of that index in the cell, as typed objects."""
+    """The batch's saved task at that place, as typed objects."""
 
-    path = _task_path(batch, cell, index)
+    path = _task_path(batch, place)
     document = _json_of(path)
 
     values = benchmark.pack.value_classes
@@ -791,25 +809,22 @@ def _write_whole(path: Path, text: str) -> None:
     os.replace(temporary, path)
 
 
-def _regeneration_text(
-    batch: Path, cells: Iterable[Cell], tasks_per_cell: int
-) -> str:
-    """Every task's records copied out, in cell and index order, per line."""
+def _regeneration_text(batch: Path, parameters: BatchParameters) -> str:
+    """Every task's records copied out, in the batch's order, per line."""
 
     lines: list[str] = []
-    for cell in cells:
-        for index in range(tasks_per_cell):
-            path = _report_path(batch, cell, index)
-            report = _json_of(path)
-            records = (
-                report.get("regeneration") if isinstance(report, dict) else None
-            )
-            # Read only to be copied out: the log is read back once whole.
-            if not isinstance(records, list):
-                raise SavedTaskError(f"{path}: regeneration needs a list")
-            lines.extend(
-                json.dumps(record, ensure_ascii=False) for record in records
-            )
+    for place, _ in parameters.tasks():
+        path = _report_path(batch, place)
+        report = _json_of(path)
+        records = (
+            report.get("regeneration") if isinstance(report, dict) else None
+        )
+        # Read only to be copied out: the log is read back once whole.
+        if not isinstance(records, list):
+            raise SavedTaskError(f"{path}: regeneration needs a list")
+        lines.extend(
+            json.dumps(record, ensure_ascii=False) for record in records
+        )
 
     # A batch with no retry gives an empty file, not one blank line.
     return "".join(f"{line}\n" for line in lines)

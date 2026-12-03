@@ -38,7 +38,7 @@ from mbench.core.regeneration_log import (
 )
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import load_benchmark
-from mbench.task import TaskParameters
+from mbench.task import BatchParameters, TaskParameters
 from mbench.task_builder import RedrawReason, build_batch
 from tests.benchmark_config import write_config
 
@@ -379,7 +379,9 @@ def test_each_levels_total_matches_the_regeneration_logs_records(
             hops=0,
         ),
     )
-    tasks, regeneration_log = build_batch(benchmark, [cell], 2, seed=0)
+    tasks, regeneration_log = build_batch(
+        benchmark, BatchParameters(0, (cell,), 2)
+    )
 
     report = challenge_report(
         [

@@ -31,6 +31,7 @@ from mbench.startup import (
     BenchmarkLoadError,
     start_benchmark,
 )
+from mbench.task import BatchParameters
 from mbench.task_builder import build_batch
 
 DEFAULT_SEEDS = 10
@@ -105,7 +106,12 @@ def _challenge(benchmark: Benchmark, options: Namespace) -> int:
         return _fail(str(error))
 
     tasks, regeneration_log = build_batch(
-        benchmark, cells, options.tasks, options.seed
+        benchmark,
+        BatchParameters(
+            batch_seed=options.seed,
+            cells=tuple(cells),
+            tasks_per_cell=options.tasks,
+        ),
     )
 
     batch = [
@@ -132,9 +138,11 @@ def _build(benchmark: Benchmark, options: Namespace) -> int:
         cells = _cells(options.cell, benchmark.config.grid)
         complete_already = write_batch(
             benchmark,
-            cells,
-            options.tasks,
-            options.seed,
+            BatchParameters(
+                batch_seed=options.seed,
+                cells=tuple(cells),
+                tasks_per_cell=options.tasks,
+            ),
             out,
             resume=options.resume,
             jobs=options.jobs,

@@ -19,7 +19,7 @@ from mbench.saved_task import (
 )
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import Benchmark
-from mbench.task import TaskParameters, task_on
+from mbench.task import TaskParameters, TaskPlace, task_on
 from mbench.task_builder import UnfilledTask
 from mbench.written_form import Json, written_form
 from tools.graph_viewer.challenge import TaskExport, task_export, unfilled_text
@@ -243,7 +243,7 @@ class Viewer:
         # Read on every request, kept rebuild or not: the file may change
         # under the server.
         try:
-            saved = read_task(self.benchmark, directory, cell, index)
+            saved = read_task(self.benchmark, directory, TaskPlace(cell, index))
         except SavedTaskError as error:
             raise Refused(str(error)) from error
         if not isinstance(saved, SavedTask):
@@ -330,12 +330,12 @@ class Viewer:
             raise Refused(str(error)) from error
 
         answer = {
-            "batch_seed": listing.batch_seed,
+            "batch_seed": listing.parameters.batch_seed,
             "complete": listing.complete,
             "tasks": [
                 {
-                    "cell": written_form(task.cell),
-                    "index": task.index,
+                    "cell": written_form(task.place.cell),
+                    "index": task.place.index,
                     "filled": task.filled,
                 }
                 for task in listing.tasks

@@ -25,7 +25,7 @@ from mbench.packs.spec import LoadedPack
 from mbench.scenario.key import ScenarioKey
 from mbench.scenario.report import GenerationReport
 from mbench.startup import Benchmark
-from mbench.task import TaskParameters, task_parameters
+from mbench.task import BatchParameters, TaskParameters, task_parameters
 from mbench.task_builder import (
     RedrawReason,
     Task,
@@ -296,7 +296,9 @@ def test_a_batch_builds_each_cells_tasks_in_order() -> None:
     generation = ScriptedGeneration([_one_candidate()])
 
     tasks, _ = build_batch(
-        BENCHMARK, [TWO_VERSIONS_CELL, ONE_VERSION_CELL], 2, 7, generation
+        BENCHMARK,
+        BatchParameters(7, (TWO_VERSIONS_CELL, ONE_VERSION_CELL), 2),
+        generation,
     )
 
     assert [task.parameters for task in tasks] == [
@@ -312,7 +314,9 @@ def test_an_unfilled_task_does_not_stop_the_batch() -> None:
         [_no_candidate()] * CAP + [_one_candidate()]
     )
 
-    tasks, log = build_batch(BENCHMARK, [TWO_VERSIONS_CELL], 3, 7, generation)
+    tasks, log = build_batch(
+        BENCHMARK, BatchParameters(7, (TWO_VERSIONS_CELL,), 3), generation
+    )
 
     assert [type(task) for task in tasks] == [UnfilledTask, Task, Task]
     assert len(log.records) == CAP - 1

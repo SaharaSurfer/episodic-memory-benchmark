@@ -4,7 +4,6 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 
@@ -17,7 +16,7 @@ from mbench.challenge.construction import (
     construct_challenge,
 )
 from mbench.challenge.spec import ChallengeSpec, Status
-from mbench.config import BenchmarkConfig, Cell, load_config
+from mbench.config import BenchmarkConfig, load_config
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.packs.spec import LoadedPack
@@ -28,7 +27,7 @@ from mbench.startup import (
     BenchmarkLoadError,
     start_benchmark,
 )
-from mbench.task import TaskParameters
+from mbench.task import BatchParameters, TaskParameters
 from mbench.task_builder import ChallengeConstruction, Task, UnfilledTask
 from tests.benchmark_config import FINANCE_LINE, write_config
 from tests.directory import files
@@ -254,10 +253,8 @@ def test_the_seed_option_is_the_batchs_seed(
 ) -> None:
     seeds: list[int] = []
 
-    def no_tasks(
-        benchmark: Benchmark, cells: Sequence[Cell], tasks: int, batch_seed: int
-    ) -> Batch:
-        seeds.append(batch_seed)
+    def no_tasks(benchmark: Benchmark, batch: BatchParameters) -> Batch:
+        seeds.append(batch.batch_seed)
         return (), RegenerationLog[TaskParameters]()
 
     monkeypatch.setattr(command, "build_batch", no_tasks)
@@ -364,9 +361,9 @@ def test_build_writes_the_batch_the_options_name(
 
     listing = list_batch(start_benchmark(config), out)
     assert listing.complete
-    assert listing.batch_seed == 5
-    assert [cell.spec.versions for cell in listing.cells] == [2, 4]
-    assert listing.tasks_per_cell == 2
+    assert listing.parameters.batch_seed == 5
+    assert [cell.spec.versions for cell in listing.parameters.cells] == [2, 4]
+    assert listing.parameters.tasks_per_cell == 2
     assert len(listing.tasks) == 4
     assert capsys.readouterr().out == f"Wrote 4 tasks, 0 unfilled, to {out}\n"
 
@@ -513,7 +510,7 @@ def test_build_interrupted_keeps_its_tasks_and_names_resume(
     )
     listing = list_batch(start_benchmark(write_config(tmp_path)), out)
     assert not listing.complete
-    assert [task.index for task in listing.tasks] == [0]
+    assert [task.place.index for task in listing.tasks] == [0]
 
 
 def test_build_resume_finishes_a_stopped_batch(
