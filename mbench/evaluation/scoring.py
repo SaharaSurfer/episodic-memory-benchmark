@@ -106,11 +106,12 @@ def _classed(output: str, key: EvaluationKey, pack: LoadedPack) -> Score:
         return _listed(values, key)
 
     value = _value(answer, key, pack)
-    if value == key.gold:
+    if key.status is Status.CONFLICTING:
+        # A conflict's a or b alone is no capture, whoever else holds it.
+        if value in _sides(key):
+            return Score(AnswerClass.SIDE_PICKED)
+    elif value == key.gold:
         return Score(AnswerClass.CORRECT)
-    # A conflict's a or b alone is no capture, whoever else holds it.
-    if isinstance(key.gold, frozenset) and value in key.gold:
-        return Score(AnswerClass.OTHER)
 
     return _captured(value, key)
 
@@ -121,8 +122,28 @@ def _listed(values: tuple[ValueClass, ...], key: EvaluationKey) -> Score:
     # A list where one value, or none, was asked, whatever it holds.
     if key.status is not Status.CONFLICTING:
         return Score(AnswerClass.HEDGE)
-    # Left to be read by hand until a conflicting task's list is classed.
+
+    # Compared as sets, by the class's own equality, which `in` uses: order
+    # and repeats never change the class.
+    sides = _sides(key)
+    held = sum(side in values for side in sides)
+    others = any(value not in sides for value in values)
+    if held == len(sides):
+        return Score(
+            AnswerClass.OVER_INCLUSIVE if others else AnswerClass.CORRECT
+        )
+    if held and not others:
+        return Score(AnswerClass.SIDE_PICKED)
+
+    # One side beside values that are not the other, or neither side.
     return Score(AnswerClass.OTHER)
+
+
+def _sides(key: EvaluationKey) -> frozenset[ValueClass]:
+    """A conflicting key's gold: its two sides, a and b."""
+
+    assert isinstance(key.gold, frozenset), key.gold
+    return key.gold
 
 
 def _answer(output: str) -> _Payload | tuple[_Payload, ...] | None:

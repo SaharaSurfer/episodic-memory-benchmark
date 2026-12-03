@@ -328,7 +328,7 @@ def test_a_counterparty_spelled_otherwise_but_equal_to_gold_is_correct(
     )
 
 
-def test_a_counterparty_equal_to_either_side_of_a_conflict_is_read_as_it(
+def test_a_counterparty_equal_to_either_side_of_a_conflict_is_side_picked(
     pack: LoadedPack,
 ) -> None:
     gold = frozenset(
@@ -337,6 +337,7 @@ def test_a_counterparty_equal_to_either_side_of_a_conflict_is_read_as_it(
     key = replace(
         _counterparty_key(),
         gold=gold,
+        status=Status.CONFLICTING,
         other_holders=(
             OtherHolder(
                 NodeId("holder"),
@@ -347,9 +348,8 @@ def test_a_counterparty_equal_to_either_side_of_a_conflict_is_read_as_it(
     )
     output = '{"answer": "bell smith", "sessions": []}'
 
-    # Not invalid, nor captured by the holder that shares it: classed, as
-    # side picked once conflicts are.
-    assert score(output, key, pack) == Score(AnswerClass.OTHER)
+    # Not invalid, nor captured by the holder that shares it: side picked.
+    assert score(output, key, pack) == Score(AnswerClass.SIDE_PICKED)
 
 
 @pytest.mark.parametrize(
@@ -657,3 +657,81 @@ def test_order_and_repeats_never_change_a_lists_score(
     )
 
     assert first == second == Score(AnswerClass.HEDGE)
+
+
+def _conflict_key() -> EvaluationKey:
+    """A conflicting key on the rate: a and b, after an older version."""
+
+    return replace(
+        _key(None, status=Status.CONFLICTING),
+        gold=frozenset({RATE, NEW_RATE}),
+        other_versions=(Version(OLD_RATE, Provenance.BACKBONE),),
+    )
+
+
+@pytest.mark.parametrize(
+    "answer", ["[26.40, 27.15]", "[27.15, 26.40]", "[26.40, 27.15, 26.40]"]
+)
+def test_a_list_of_both_sides_is_correct_in_any_order_and_repeats(
+    pack: LoadedPack, answer: str
+) -> None:
+    assert score(_rate_output(answer), _conflict_key(), pack) == Score(
+        AnswerClass.CORRECT
+    )
+
+
+@pytest.mark.parametrize(
+    "answer", ["26.40", "27.15", "[26.40]", "[27.15, 27.15]"]
+)
+def test_one_side_alone_as_a_value_or_a_list_is_side_picked(
+    pack: LoadedPack, answer: str
+) -> None:
+    assert score(_rate_output(answer), _conflict_key(), pack) == Score(
+        AnswerClass.SIDE_PICKED
+    )
+
+
+@pytest.mark.parametrize(
+    "answer", ["[26.40, 27.15, 24.90]", "[22.00, 27.15, 26.40]"]
+)
+def test_both_sides_and_other_values_are_over_inclusive(
+    pack: LoadedPack, answer: str
+) -> None:
+    assert score(_rate_output(answer), _conflict_key(), pack) == Score(
+        AnswerClass.OVER_INCLUSIVE
+    )
+
+
+@pytest.mark.parametrize(
+    "answer", ["[26.40, 24.90]", "[22.00, 27.15]", "[24.90, 22.00]", "[24.90]"]
+)
+def test_any_other_list_on_a_conflicting_task_is_other(
+    pack: LoadedPack, answer: str
+) -> None:
+    # One side beside values that are not the other, or neither side.
+    assert score(_rate_output(answer), _conflict_key(), pack) == Score(
+        AnswerClass.OTHER
+    )
+
+
+def test_null_on_a_conflicting_task_is_a_false_rejection(
+    pack: LoadedPack,
+) -> None:
+    assert score(_rate_output("null"), _conflict_key(), pack) == Score(
+        AnswerClass.FALSE_REJECTION
+    )
+
+
+def test_an_older_version_of_the_contested_pair_is_wrong_version(
+    pack: LoadedPack,
+) -> None:
+    # Neither a nor b, so classed by what holds it, never side picked.
+    assert score(_rate_output("24.90"), _conflict_key(), pack) == Score(
+        AnswerClass.WRONG_VERSION
+    )
+
+
+def test_one_value_neither_side_nor_held_is_other(pack: LoadedPack) -> None:
+    assert score(_rate_output("22.00"), _conflict_key(), pack) == Score(
+        AnswerClass.OTHER
+    )
