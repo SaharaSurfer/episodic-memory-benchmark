@@ -1,13 +1,16 @@
 import json
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import StrEnum, auto
+from fractions import Fraction
 
 from mbench.challenge.construction import EvaluationKey
 from mbench.challenge.spec import Status
 from mbench.core.records.ids import NodeId
 from mbench.core.values.protocol import ValueClass, payload_type
+from mbench.core.values.rendering import session_label
 from mbench.packs.spec import LoadedPack
 
 # The keys of the answer form, its only ones.
@@ -16,6 +19,12 @@ _SESSIONS = "sessions"
 
 # One value as the JSON gives it, before its class is built.
 type _Payload = Decimal | str | bool
+# The answer as the JSON gives it: null, one value or a list of them.
+type _Answer = _Payload | tuple[_Payload, ...] | None
+
+# A candidate session label: its index is then written back by the core's
+# own function, which alone says whether the label is in its form.
+_LABEL = re.compile(r"S-([0-9]+)")
 
 
 class AnswerClass(StrEnum):
@@ -53,6 +62,9 @@ class InvalidReason(StrEnum):
     NOT_FINITE = auto()
     NOT_AN_OBJECT = auto()
     NOT_ANSWER_AND_SESSIONS = auto()
+    # The sessions are not a list of strings each a session label exactly
+    # as the core writes it: "S-03", never "S-3", "s-03" or "3".
+    NOT_SESSION_LABELS = auto()
     # The answer is neither null, one value nor a list of values: an
     # object, or a list holding null, a list or an object.
     NOT_A_VALUE = auto()
@@ -80,6 +92,16 @@ class Score:
     # For a list answer, one label per element in the answer's order,
     # repeats included; else empty. They never change the class.
     labels: tuple[ElementLabel, ...] = ()
+    # The sessions cited, as indices, repeats counted once; empty for
+    # invalid.
+    cited: frozenset[int] = frozenset()
+    # 1 where the citations hold the gold node's session and, at hops 1,
+    # the link's, else 0, so a mean over answers is its rate; None under
+    # absent and for invalid.
+    support: int | None = None
+    # The share of the cited sessions that are evidence; None under absent,
+    # for invalid, and where nothing is cited.
+    precision: Fraction | None = None
 
 
 class _Invalid(Exception):
@@ -108,7 +130,23 @@ def score(output: str, key: EvaluationKey, pack: LoadedPack) -> Score:
 def _classed(output: str, key: EvaluationKey, pack: LoadedPack) -> Score:
     """The score of an output with the answer form, else `_Invalid`."""
 
-    answer = _answer(output)
+    answer, cited = _parsed(output)
+    classed = replace(_answer_classed(answer, key, pack), cited=cited)
+    if key.status is Status.ABSENT:
+        return classed
+
+    return replace(
+        classed,
+        support=_support(cited, key),
+        precision=_precision(cited, key),
+    )
+
+
+def _answer_classed(
+    answer: _Answer, key: EvaluationKey, pack: LoadedPack
+) -> Score:
+    """The score of the answer alone: its class, entities and labels."""
+
     if answer is None:
         if key.gold is None:
             return Score(AnswerClass.CORRECT)
@@ -160,8 +198,29 @@ def _sides(key: EvaluationKey) -> frozenset[ValueClass]:
     return key.gold
 
 
-def _answer(output: str) -> _Payload | tuple[_Payload, ...] | None:
-    """The answer the output gives, if it has the answer form."""
+def _support(cited: frozenset[int], key: EvaluationKey) -> int:
+    """1 where the citations hold a gold node's session and any link's."""
+
+    # By the node's sessions, never the value's text: a later node holding
+    # the same value is not cited for this one.
+    gold = not cited.isdisjoint(key.gold_sessions)
+    link = key.link_session is None or key.link_session in cited
+
+    return int(gold and link)
+
+
+def _precision(cited: frozenset[int], key: EvaluationKey) -> Fraction | None:
+    """The share of cited sessions that are evidence; None citing nothing."""
+
+    # Neither 0 nor 1 where nothing is cited, so no mean is skewed by it.
+    if not cited:
+        return None
+
+    return Fraction(len(cited.intersection(key.evidence)), len(cited))
+
+
+def _parsed(output: str) -> tuple[_Answer, frozenset[int]]:
+    """The answer and the cited sessions, if the output has the answer form."""
 
     # Noted, not raised, so a text that is no JSON is refused as that first.
     non_finite: list[str] = []
@@ -197,7 +256,50 @@ def _answer(output: str) -> _Payload | tuple[_Payload, ...] | None:
     if sorted(name for name, _ in document) != [_ANSWER, _SESSIONS]:
         raise _Invalid(InvalidReason.NOT_ANSWER_AND_SESSIONS)
 
-    answer = dict(document)[_ANSWER]
+    # The sessions are read first, so where both break a rule the reason
+    # given is theirs: the answer form's rules are checked in one order.
+    fields = dict(document)
+    cited = _cited(fields[_SESSIONS])
+
+    return _answer(fields[_ANSWER]), cited
+
+
+def _cited(sessions: object) -> frozenset[int]:
+    """The sessions cited as indices, else `_Invalid`."""
+
+    if not isinstance(sessions, list):
+        raise _Invalid(InvalidReason.NOT_SESSION_LABELS)
+
+    return frozenset(_session_index(label) for label in sessions)
+
+
+def _session_index(label: object) -> int:
+    """The index a session label names, else `_Invalid`."""
+
+    # A label of a session the history lacks is still read: the scorer
+    # can't know the history's length, and precision counts it.
+    match = _LABEL.fullmatch(label) if isinstance(label, str) else None
+    if match is None:
+        raise _Invalid(InvalidReason.NOT_SESSION_LABELS)
+
+    # Python refuses to convert an integer of thousands of digits (its
+    # limit is the interpreter's setting), so the core's function writes no
+    # label for it: none is in its form.
+    try:
+        index = int(match[1])
+        written = session_label(index)
+    except ValueError:
+        raise _Invalid(InvalidReason.NOT_SESSION_LABELS) from None
+
+    if written != label:
+        raise _Invalid(InvalidReason.NOT_SESSION_LABELS)
+
+    return index
+
+
+def _answer(answer: object) -> _Answer:
+    """The answer as the JSON gives it, if it is null or values."""
+
     if answer is None:
         return None
     if isinstance(answer, list):

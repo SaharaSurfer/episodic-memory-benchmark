@@ -1,5 +1,6 @@
 from dataclasses import replace
 from decimal import Decimal
+from fractions import Fraction
 
 import pytest
 
@@ -81,9 +82,11 @@ def _key(
 def test_a_rate_equal_to_gold_is_correct_however_its_zeros_are_written(
     pack: LoadedPack, rate: str
 ) -> None:
-    output = f'{{"answer": {rate}, "sessions": ["S-03"]}}'
+    output = f'{{"answer": {rate}, "sessions": []}}'
 
-    assert score(output, _key(RATE), pack) == Score(AnswerClass.CORRECT)
+    assert score(output, _key(RATE), pack) == Score(
+        AnswerClass.CORRECT, support=0
+    )
 
 
 def test_whitespace_around_the_object_is_no_text_around_it(
@@ -91,7 +94,9 @@ def test_whitespace_around_the_object_is_no_text_around_it(
 ) -> None:
     output = '\n  {"answer": 26.40, "sessions": []}\n'
 
-    assert score(output, _key(RATE), pack) == Score(AnswerClass.CORRECT)
+    assert score(output, _key(RATE), pack) == Score(
+        AnswerClass.CORRECT, support=0
+    )
 
 
 @pytest.mark.parametrize(
@@ -114,7 +119,9 @@ def test_a_string_equal_to_gold_is_correct_in_the_class_of_its_type(
 ) -> None:
     # Both types hold `kind`, each of its own class: a value of the other
     # type's class is never equal to gold.
-    assert score(output, _key(gold, asked), pack) == Score(AnswerClass.CORRECT)
+    assert score(output, _key(gold, asked), pack) == Score(
+        AnswerClass.CORRECT, support=0
+    )
 
 
 def test_null_on_an_answerable_task_is_a_false_rejection(
@@ -122,7 +129,9 @@ def test_null_on_an_answerable_task_is_a_false_rejection(
 ) -> None:
     output = '{"answer": null, "sessions": []}'
 
-    assert score(output, _key(RATE), pack) == Score(AnswerClass.FALSE_REJECTION)
+    assert score(output, _key(RATE), pack) == Score(
+        AnswerClass.FALSE_REJECTION, support=0
+    )
 
 
 def test_null_on_an_absent_task_is_correct(pack: LoadedPack) -> None:
@@ -133,9 +142,11 @@ def test_null_on_an_absent_task_is_correct(pack: LoadedPack) -> None:
 
 
 def test_one_value_that_is_not_gold_is_other(pack: LoadedPack) -> None:
-    output = '{"answer": 26.39, "sessions": ["S-03"]}'
+    output = '{"answer": 26.39, "sessions": []}'
 
-    assert score(output, _key(RATE), pack) == Score(AnswerClass.OTHER)
+    assert score(output, _key(RATE), pack) == Score(
+        AnswerClass.OTHER, support=0
+    )
 
 
 def test_a_number_reaches_its_class_as_written_never_through_a_float(
@@ -146,7 +157,7 @@ def test_a_number_reaches_its_class_as_written_never_through_a_float(
     key = _key(amount, AskedRelation("TRANSACTION", "amount"))
     output = '{"answer": 1234567890123456.78, "sessions": []}'
 
-    assert score(output, key, pack) == Score(AnswerClass.CORRECT)
+    assert score(output, key, pack) == Score(AnswerClass.CORRECT, support=0)
 
 
 @pytest.mark.parametrize(
@@ -282,7 +293,7 @@ def test_a_day_of_the_month_is_answered_as_a_number(pack: LoadedPack) -> None:
     output = '{"answer": 15, "sessions": []}'
     key = _key(DayOfMonth(Decimal("15")), DUE_DAY)
 
-    assert score(output, key, pack) == Score(AnswerClass.CORRECT)
+    assert score(output, key, pack) == Score(AnswerClass.CORRECT, support=0)
 
 
 @pytest.mark.parametrize(
@@ -299,7 +310,9 @@ def test_a_valid_value_that_is_not_gold_is_classed_not_invalid(
 ) -> None:
     output = f'{{"answer": {answer}, "sessions": []}}'
 
-    assert score(output, _key(gold, asked), pack) == Score(AnswerClass.OTHER)
+    assert score(output, _key(gold, asked), pack) == Score(
+        AnswerClass.OTHER, support=0
+    )
 
 
 def _counterparty_key() -> EvaluationKey:
@@ -330,7 +343,7 @@ def test_a_counterparty_spelled_otherwise_but_equal_to_gold_is_correct(
     output = f'{{"answer": "{answer}", "sessions": []}}'
 
     assert score(output, _counterparty_key(), pack) == Score(
-        AnswerClass.CORRECT
+        AnswerClass.CORRECT, support=0
     )
 
 
@@ -355,23 +368,27 @@ def test_a_counterparty_equal_to_either_side_of_a_conflict_is_side_picked(
     output = '{"answer": "bell smith", "sessions": []}'
 
     # Not invalid, nor captured by the holder that shares it: side picked.
-    assert score(output, key, pack) == Score(AnswerClass.SIDE_PICKED)
+    assert score(output, key, pack) == Score(AnswerClass.SIDE_PICKED, support=0)
 
 
 @pytest.mark.parametrize(
     ("answer", "expected"),
     [
-        ("smith llc", Score(AnswerClass.WRONG_VERSION)),
+        ("smith llc", Score(AnswerClass.WRONG_VERSION, support=0)),
         (
             "coleman plc",
             Score(
-                AnswerClass.LURE_CAPTURE, entities=frozenset({NodeId("lure")})
+                AnswerClass.LURE_CAPTURE,
+                entities=frozenset({NodeId("lure")}),
+                support=0,
             ),
         ),
         (
             "cruz smith",
             Score(
-                AnswerClass.OTHER_ENTITY, entities=frozenset({NodeId("holder")})
+                AnswerClass.OTHER_ENTITY,
+                entities=frozenset({NodeId("holder")}),
+                support=0,
             ),
         ),
     ],
@@ -459,7 +476,7 @@ def test_another_versions_value_is_wrong_version(
     )
 
     assert score(_rate_output(answer), key, pack) == Score(
-        AnswerClass.WRONG_VERSION
+        AnswerClass.WRONG_VERSION, support=0
     )
 
 
@@ -475,7 +492,9 @@ def test_a_value_on_a_lures_end_pair_is_lure_capture_naming_the_lure(
     )
 
     assert score(_rate_output("24.90"), key, pack) == Score(
-        AnswerClass.LURE_CAPTURE, entities=frozenset({NodeId("lure-1")})
+        AnswerClass.LURE_CAPTURE,
+        entities=frozenset({NodeId("lure-1")}),
+        support=0,
     )
 
 
@@ -494,6 +513,7 @@ def test_a_value_two_lures_hold_is_lure_capture_naming_both(
     assert score(_rate_output("19.99"), key, pack) == Score(
         AnswerClass.LURE_CAPTURE,
         entities=frozenset({NodeId("lure-1"), NodeId("lure-2")}),
+        support=0,
     )
 
 
@@ -527,7 +547,9 @@ def test_another_holders_value_is_other_entity_naming_the_holder(
     )
 
     assert score(_rate_output("19.99"), key, pack) == Score(
-        AnswerClass.OTHER_ENTITY, entities=frozenset({NodeId(holder)})
+        AnswerClass.OTHER_ENTITY,
+        entities=frozenset({NodeId(holder)}),
+        support=0,
     )
 
 
@@ -547,6 +569,7 @@ def test_a_value_an_older_version_and_a_holder_share_is_ambiguous(
             {AnswerClass.WRONG_VERSION, AnswerClass.OTHER_ENTITY}
         ),
         entities=frozenset({NodeId("decoy")}),
+        support=0,
     )
 
 
@@ -565,6 +588,7 @@ def test_a_value_a_lure_and_a_holder_share_is_ambiguous_naming_both(
             {AnswerClass.LURE_CAPTURE, AnswerClass.OTHER_ENTITY}
         ),
         entities=frozenset({NodeId("lure"), NodeId("far-sibling")}),
+        support=0,
     )
 
 
@@ -576,7 +600,9 @@ def test_a_value_equal_to_gold_is_correct_though_a_holder_holds_it(
         other_holders=(_holder("decoy", Provenance.INJECTED, "26.40"),),
     )
 
-    assert score(_rate_output("26.40"), key, pack) == Score(AnswerClass.CORRECT)
+    assert score(_rate_output("26.40"), key, pack) == Score(
+        AnswerClass.CORRECT, support=0
+    )
 
 
 def test_a_valid_value_none_of_the_keys_holders_holds_is_other(
@@ -589,7 +615,9 @@ def test_a_valid_value_none_of_the_keys_holders_holds_is_other(
         other_holders=(_holder("decoy", Provenance.INJECTED, "19.99"),),
     )
 
-    assert score(_rate_output("22.00"), key, pack) == Score(AnswerClass.OTHER)
+    assert score(_rate_output("22.00"), key, pack) == Score(
+        AnswerClass.OTHER, support=0
+    )
 
 
 @pytest.mark.parametrize(
@@ -728,7 +756,7 @@ def test_null_on_a_conflicting_task_is_a_false_rejection(
     pack: LoadedPack,
 ) -> None:
     assert score(_rate_output("null"), _conflict_key(), pack) == Score(
-        AnswerClass.FALSE_REJECTION
+        AnswerClass.FALSE_REJECTION, support=0
     )
 
 
@@ -737,13 +765,13 @@ def test_an_older_version_of_the_contested_pair_is_wrong_version(
 ) -> None:
     # Neither a nor b, so classed by what holds it, never side picked.
     assert score(_rate_output("24.90"), _conflict_key(), pack) == Score(
-        AnswerClass.WRONG_VERSION
+        AnswerClass.WRONG_VERSION, support=0
     )
 
 
 def test_one_value_neither_side_nor_held_is_other(pack: LoadedPack) -> None:
     assert score(_rate_output("22.00"), _conflict_key(), pack) == Score(
-        AnswerClass.OTHER
+        AnswerClass.OTHER, support=0
     )
 
 
@@ -760,6 +788,7 @@ def test_gold_beside_the_latest_version_is_labelled_gold_and_other_version(
     assert score(_rate_output("[26.40, 27.15]"), key, pack) == Score(
         AnswerClass.HEDGE,
         labels=(ElementLabel.GOLD, ElementLabel.OTHER_VERSION),
+        support=0,
     )
 
 
@@ -769,7 +798,9 @@ def test_a_lures_value_is_lure_and_a_value_nothing_holds_is_unknown(
     key = replace(_key(RATE), lure_values={NodeId("lure"): (OLD_RATE,)})
 
     assert score(_rate_output("[24.90, 22.00]"), key, pack) == Score(
-        AnswerClass.HEDGE, labels=(ElementLabel.LURE, ElementLabel.UNKNOWN)
+        AnswerClass.HEDGE,
+        labels=(ElementLabel.LURE, ElementLabel.UNKNOWN),
+        support=0,
     )
 
 
@@ -795,6 +826,7 @@ def test_a_value_held_in_two_places_takes_the_first_label_in_order(
             ElementLabel.OTHER_VERSION,
             ElementLabel.LURE,
         ),
+        support=0,
     )
 
 
@@ -813,6 +845,7 @@ def test_both_sides_and_a_far_siblings_value_are_labelled_in_order(
             ElementLabel.GOLD,
             ElementLabel.OTHER_ENTITY,
         ),
+        support=0,
     )
 
 
@@ -822,4 +855,249 @@ def test_a_lists_repeats_each_take_a_label(pack: LoadedPack) -> None:
     ) == Score(
         AnswerClass.OTHER,
         labels=(ElementLabel.GOLD, ElementLabel.UNKNOWN, ElementLabel.GOLD),
+        support=0,
+    )
+
+
+def _cited_output(*labels: str, answer: str = "26.40") -> str:
+    """An output answering the rate and citing these labels as written."""
+
+    sessions = ", ".join(f'"{label}"' for label in labels)
+    return f'{{"answer": {answer}, "sessions": [{sessions}]}}'
+
+
+def _evidence_key(
+    gold_sessions: tuple[int, ...], link_session: int | None = None
+) -> EvaluationKey:
+    """An answerable rate key with these two parts of its evidence."""
+
+    return replace(
+        _key(RATE),
+        gold_sessions=gold_sessions,
+        link_session=link_session,
+        hops=0 if link_session is None else 1,
+    )
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        '{"answer": 26.40, "sessions": "S-03"}',
+        '{"answer": 26.40, "sessions": null}',
+        '{"answer": 26.40, "sessions": {"S-03": 1}}',
+        '{"answer": 26.40, "sessions": [3]}',
+        '{"answer": 26.40, "sessions": ["S-03", 3]}',
+        '{"answer": 26.40, "sessions": [true]}',
+        '{"answer": 26.40, "sessions": [["S-03"]]}',
+        # The sessions are read before the answer.
+        '{"answer": [], "sessions": [3]}',
+    ],
+)
+def test_sessions_that_are_not_a_list_of_strings_are_invalid(
+    pack: LoadedPack, output: str
+) -> None:
+    assert score(output, _key(RATE), pack) == Score(
+        AnswerClass.INVALID, InvalidReason.NOT_SESSION_LABELS
+    )
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "S-3",
+        "s-03",
+        "3",
+        "S-03 ",
+        " S-03",
+        "S-003",
+        "S03",
+        "S-٠٣",
+        # An index too long for the core to write a label for.
+        "S-1" + "0" * 5000,
+    ],
+)
+def test_a_session_label_written_another_way_is_invalid(
+    pack: LoadedPack, label: str
+) -> None:
+    assert score(_cited_output(label), _key(RATE), pack) == Score(
+        AnswerClass.INVALID, InvalidReason.NOT_SESSION_LABELS
+    )
+
+
+@pytest.mark.parametrize(("label", "index"), [("S-03", 3), ("S-112", 112)])
+def test_a_session_label_is_read_as_its_index(
+    pack: LoadedPack, label: str, index: int
+) -> None:
+    key = _evidence_key((index,))
+
+    assert score(_cited_output(label), key, pack) == Score(
+        AnswerClass.CORRECT,
+        cited=frozenset({index}),
+        support=1,
+        precision=Fraction(1),
+    )
+
+
+@pytest.mark.parametrize(
+    ("labels", "support"),
+    [(("S-07",), 1), (("S-02", "S-04"), 1), (("S-04", "S-09"), 0)],
+)
+def test_at_hops_0_a_cited_session_of_the_gold_node_supports(
+    pack: LoadedPack, labels: tuple[str, ...], support: int
+) -> None:
+    key = _evidence_key((2, 7))
+
+    assert score(_cited_output(*labels), key, pack).support == support
+
+
+@pytest.mark.parametrize(
+    ("labels", "support"),
+    [
+        (("S-07",), 0),
+        (("S-04",), 0),
+        (("S-04", "S-07"), 1),
+        (("S-02", "S-04"), 1),
+    ],
+)
+def test_at_hops_1_support_needs_the_gold_nodes_and_the_links_session(
+    pack: LoadedPack, labels: tuple[str, ...], support: int
+) -> None:
+    key = _evidence_key((2, 7), link_session=4)
+
+    assert score(_cited_output(*labels), key, pack).support == support
+
+
+def test_where_the_gold_node_and_link_share_a_session_citing_it_supports(
+    pack: LoadedPack,
+) -> None:
+    # H created by the INIT that disclosed the link.
+    key = _evidence_key((4,), link_session=4)
+
+    assert score(_cited_output("S-04"), key, pack) == Score(
+        AnswerClass.CORRECT,
+        cited=frozenset({4}),
+        support=1,
+        precision=Fraction(1),
+    )
+
+
+def test_citing_where_another_node_held_the_same_value_does_not_support(
+    pack: LoadedPack,
+) -> None:
+    # 26.40, then 24.90, then 26.40 again: the first is asked, and only its
+    # node's session supports, not the later node's with equal text.
+    key = replace(
+        _evidence_key((2,)),
+        other_versions=(
+            Version(OLD_RATE, Provenance.BACKBONE),
+            Version(RATE, Provenance.BACKBONE),
+        ),
+    )
+
+    assert score(_cited_output("S-08"), key, pack) == Score(
+        AnswerClass.CORRECT,
+        cited=frozenset({8}),
+        support=0,
+        precision=Fraction(0),
+    )
+
+
+@pytest.mark.parametrize(
+    ("link_session", "labels", "support"),
+    [
+        (None, ("S-06",), 1),
+        (None, ("S-03",), 0),
+        (2, ("S-06",), 0),
+        (2, ("S-02",), 0),
+        (2, ("S-02", "S-06"), 1),
+    ],
+)
+def test_on_a_conflicting_task_support_needs_the_conflict_session(
+    pack: LoadedPack,
+    link_session: int | None,
+    labels: tuple[str, ...],
+    support: int,
+) -> None:
+    # The conflict in session 6, after the older version's in session 3.
+    key = replace(
+        _conflict_key(),
+        gold_sessions=(6,),
+        link_session=link_session,
+        hops=0 if link_session is None else 1,
+    )
+    output = _cited_output(*labels, answer="[26.40, 27.15]")
+
+    assert score(output, key, pack).support == support
+
+
+@pytest.mark.parametrize(
+    ("labels", "precision"),
+    [
+        (("S-01", "S-03"), Fraction(0)),
+        (("S-02", "S-03", "S-09"), Fraction(1, 3)),
+        (("S-02", "S-03"), Fraction(1, 2)),
+        (("S-02", "S-02", "S-03"), Fraction(1, 2)),
+        (("S-05", "S-02"), Fraction(1)),
+        (("S-05", "S-05"), Fraction(1)),
+    ],
+)
+def test_precision_is_the_share_of_cited_sessions_in_the_evidence(
+    pack: LoadedPack, labels: tuple[str, ...], precision: Fraction
+) -> None:
+    # Evidence is 2 and 5; a repeated label is one citation.
+    key = _evidence_key((5,), link_session=2)
+
+    assert score(_cited_output(*labels), key, pack).precision == precision
+
+
+def test_a_label_of_a_session_the_history_lacks_lowers_precision(
+    pack: LoadedPack,
+) -> None:
+    # The scorer doesn't know the history's length: S-99 is a citation
+    # outside the evidence, not a malformed one.
+    key = _evidence_key((5,))
+
+    assert score(_cited_output("S-05", "S-99"), key, pack) == Score(
+        AnswerClass.CORRECT,
+        cited=frozenset({5, 99}),
+        support=1,
+        precision=Fraction(1, 2),
+    )
+
+
+def test_a_wrong_version_answer_still_gets_support_and_precision(
+    pack: LoadedPack,
+) -> None:
+    key = replace(
+        _evidence_key((5,)),
+        version_asked=2,
+        other_versions=(Version(OLD_RATE, Provenance.BACKBONE),),
+    )
+    output = _cited_output("S-02", "S-05", answer="24.90")
+
+    assert score(output, key, pack) == Score(
+        AnswerClass.WRONG_VERSION,
+        cited=frozenset({2, 5}),
+        support=1,
+        precision=Fraction(1, 2),
+    )
+
+
+def test_an_absent_tasks_score_keeps_its_citations_but_no_measures(
+    pack: LoadedPack,
+) -> None:
+    key = _key(None, status=Status.ABSENT)
+
+    assert score(_cited_output("S-03", answer="null"), key, pack) == Score(
+        AnswerClass.CORRECT, cited=frozenset({3})
+    )
+
+
+def test_an_invalid_answers_score_carries_no_citations_or_measures(
+    pack: LoadedPack,
+) -> None:
+    output = _cited_output("S-05", answer="100")
+
+    assert score(output, _evidence_key((5,)), pack) == Score(
+        AnswerClass.INVALID, InvalidReason.FAILS_CLASS
     )
