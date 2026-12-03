@@ -57,6 +57,6 @@ def needs_writing_date(cls: type[ValueClass]) -> bool:
 
 
 def _header_date(day: date) -> str:
-    """A date as session headers write it, as in "3 March"."""
+    """A date as session headers write it, as in "3 March 2026"."""
 
-    return f"{day.day} {MONTHS[day.month - 1]}"
+    return f"{day.day} {MONTHS[day.month - 1]} {day.year}"

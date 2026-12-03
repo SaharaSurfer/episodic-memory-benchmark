@@ -546,7 +546,7 @@ def test_a_date_is_said_from_the_date_of_the_session_that_wrote_it() -> None:
     export = viewer_export(dated, PACK, FACTS)
 
     (maturity,) = _values_of(export, "maturity")
-    assert maturity["value"] == "15 March"
+    assert maturity["value"] == "15 March 2025"
 
 
 def test_a_read_marks_said_in_only_on_the_values_it_re_said() -> None:

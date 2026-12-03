@@ -18,8 +18,8 @@ def _offset(days: int) -> DayOffset:
 
 
 def test_distinct_offsets_from_one_writing_date_give_distinct_dates() -> None:
-    # A date says no year, so only offsets within one year stay apart.
-    offsets = [_offset(days) for days in range(-182, 183)]
+    # More than a year each way: a said date carries its year.
+    offsets = [_offset(days) for days in range(-400, 401)]
 
     said = {say(offset, WRITTEN_ON) for offset in offsets}
 
@@ -29,10 +29,10 @@ def test_distinct_offsets_from_one_writing_date_give_distinct_dates() -> None:
 @pytest.mark.parametrize(
     ("days", "expected"),
     [
-        (0, "3 March"),
-        (-3, "28 February"),
-        (29, "1 April"),
-        (-63, "30 December"),
+        (0, "3 March 2026"),
+        (-3, "28 February 2026"),
+        (29, "1 April 2026"),
+        (-63, "30 December 2025"),
     ],
 )
 def test_a_day_offset_is_said_as_the_writing_date_plus_the_offset(
