@@ -16,7 +16,13 @@ from mbench.challenge.draw import DatedPosition, EvidencePosition
 from mbench.challenge.spec import Status
 from mbench.core.records.ids import NodeId
 from mbench.core.values.protocol import ValueClass
-from mbench.evaluation.scoring import AnswerClass, InvalidReason, Score, score
+from mbench.evaluation.scoring import (
+    AnswerClass,
+    ElementLabel,
+    InvalidReason,
+    Score,
+    score,
+)
 from mbench.packs.finance.values import (
     ACTIVE,
     DEPOSIT,
@@ -621,7 +627,9 @@ def test_a_list_on_an_answerable_task_is_a_hedge(
         other_versions=(Version(OLD_RATE, Provenance.BACKBONE),),
     )
 
-    assert score(_rate_output(answer), key, pack) == Score(AnswerClass.HEDGE)
+    assert score(_rate_output(answer), key, pack).answer_class == (
+        AnswerClass.HEDGE
+    )
 
 
 @pytest.mark.parametrize(
@@ -635,7 +643,9 @@ def test_a_list_on_an_absent_task_is_a_hedge(
         lure_values={NodeId("source"): (OLD_RATE, RATE)},
     )
 
-    assert score(_rate_output(answer), key, pack) == Score(AnswerClass.HEDGE)
+    assert score(_rate_output(answer), key, pack).answer_class == (
+        AnswerClass.HEDGE
+    )
 
 
 @pytest.mark.parametrize(
@@ -652,11 +662,11 @@ def test_order_and_repeats_never_change_a_lists_score(
     # Repeats are by the class's equality: two spellings of one name are one.
     key = _counterparty_key()
     first, second = (
-        score(f'{{"answer": {answer}, "sessions": []}}', key, pack)
+        score(f'{{"answer": {answer}, "sessions": []}}', key, pack).answer_class
         for answer in (given, same_set)
     )
 
-    assert first == second == Score(AnswerClass.HEDGE)
+    assert first == second == AnswerClass.HEDGE
 
 
 def _conflict_key() -> EvaluationKey:
@@ -675,7 +685,7 @@ def _conflict_key() -> EvaluationKey:
 def test_a_list_of_both_sides_is_correct_in_any_order_and_repeats(
     pack: LoadedPack, answer: str
 ) -> None:
-    assert score(_rate_output(answer), _conflict_key(), pack) == Score(
+    assert score(_rate_output(answer), _conflict_key(), pack).answer_class == (
         AnswerClass.CORRECT
     )
 
@@ -686,7 +696,7 @@ def test_a_list_of_both_sides_is_correct_in_any_order_and_repeats(
 def test_one_side_alone_as_a_value_or_a_list_is_side_picked(
     pack: LoadedPack, answer: str
 ) -> None:
-    assert score(_rate_output(answer), _conflict_key(), pack) == Score(
+    assert score(_rate_output(answer), _conflict_key(), pack).answer_class == (
         AnswerClass.SIDE_PICKED
     )
 
@@ -697,7 +707,7 @@ def test_one_side_alone_as_a_value_or_a_list_is_side_picked(
 def test_both_sides_and_other_values_are_over_inclusive(
     pack: LoadedPack, answer: str
 ) -> None:
-    assert score(_rate_output(answer), _conflict_key(), pack) == Score(
+    assert score(_rate_output(answer), _conflict_key(), pack).answer_class == (
         AnswerClass.OVER_INCLUSIVE
     )
 
@@ -709,7 +719,7 @@ def test_any_other_list_on_a_conflicting_task_is_other(
     pack: LoadedPack, answer: str
 ) -> None:
     # One side beside values that are not the other, or neither side.
-    assert score(_rate_output(answer), _conflict_key(), pack) == Score(
+    assert score(_rate_output(answer), _conflict_key(), pack).answer_class == (
         AnswerClass.OTHER
     )
 
@@ -734,4 +744,82 @@ def test_an_older_version_of_the_contested_pair_is_wrong_version(
 def test_one_value_neither_side_nor_held_is_other(pack: LoadedPack) -> None:
     assert score(_rate_output("22.00"), _conflict_key(), pack) == Score(
         AnswerClass.OTHER
+    )
+
+
+def test_gold_beside_the_latest_version_is_labelled_gold_and_other_version(
+    pack: LoadedPack,
+) -> None:
+    key = replace(
+        _key(RATE),
+        cue_form=CueForm.EXACT,
+        version_asked=1,
+        other_versions=(Version(NEW_RATE, Provenance.BACKBONE),),
+    )
+
+    assert score(_rate_output("[26.40, 27.15]"), key, pack) == Score(
+        AnswerClass.HEDGE,
+        labels=(ElementLabel.GOLD, ElementLabel.OTHER_VERSION),
+    )
+
+
+def test_a_lures_value_is_lure_and_a_value_nothing_holds_is_unknown(
+    pack: LoadedPack,
+) -> None:
+    key = replace(_key(RATE), lure_values={NodeId("lure"): (OLD_RATE,)})
+
+    assert score(_rate_output("[24.90, 22.00]"), key, pack) == Score(
+        AnswerClass.HEDGE, labels=(ElementLabel.LURE, ElementLabel.UNKNOWN)
+    )
+
+
+def test_a_value_held_in_two_places_takes_the_first_label_in_order(
+    pack: LoadedPack,
+) -> None:
+    # 26.40 is gold and a holder's, 24.90 an older version and a lure's,
+    # 19.99 a lure's and a holder's.
+    key = replace(
+        _key(RATE),
+        version_asked=2,
+        other_versions=(Version(OLD_RATE, Provenance.BACKBONE),),
+        lure_values={NodeId("lure"): (OLD_RATE, SHARED_RATE)},
+        other_holders=(
+            _holder("decoy", Provenance.INJECTED, "26.40", "19.99"),
+        ),
+    )
+
+    assert score(_rate_output("[26.40, 24.90, 19.99]"), key, pack) == Score(
+        AnswerClass.HEDGE,
+        labels=(
+            ElementLabel.GOLD,
+            ElementLabel.OTHER_VERSION,
+            ElementLabel.LURE,
+        ),
+    )
+
+
+def test_both_sides_and_a_far_siblings_value_are_labelled_in_order(
+    pack: LoadedPack,
+) -> None:
+    key = replace(
+        _conflict_key(),
+        other_holders=(_holder("far-sibling", Provenance.BACKBONE, "19.99"),),
+    )
+
+    assert score(_rate_output("[26.40, 27.15, 19.99]"), key, pack) == Score(
+        AnswerClass.OVER_INCLUSIVE,
+        labels=(
+            ElementLabel.GOLD,
+            ElementLabel.GOLD,
+            ElementLabel.OTHER_ENTITY,
+        ),
+    )
+
+
+def test_a_lists_repeats_each_take_a_label(pack: LoadedPack) -> None:
+    assert score(
+        _rate_output("[27.15, 22.00, 27.15]"), _conflict_key(), pack
+    ) == Score(
+        AnswerClass.OTHER,
+        labels=(ElementLabel.GOLD, ElementLabel.UNKNOWN, ElementLabel.GOLD),
     )

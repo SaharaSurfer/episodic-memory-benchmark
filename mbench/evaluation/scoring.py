@@ -1,6 +1,6 @@
 import json
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import StrEnum, auto
 
@@ -32,6 +32,16 @@ class AnswerClass(StrEnum):
     LURE_CAPTURE = auto()
     OTHER_ENTITY = auto()
     OTHER = auto()
+
+
+class ElementLabel(StrEnum):
+    """Where in the key one element of a list answer comes from."""
+
+    GOLD = auto()
+    OTHER_VERSION = auto()
+    LURE = auto()
+    OTHER_ENTITY = auto()
+    UNKNOWN = auto()
 
 
 class InvalidReason(StrEnum):
@@ -67,6 +77,9 @@ class Score:
     # For lure capture, other entity and ambiguous, the lures and other
     # holders whose values matched; else empty.
     entities: frozenset[NodeId] = frozenset()
+    # For a list answer, one label per element in the answer's order,
+    # repeats included; else empty. They never change the class.
+    labels: tuple[ElementLabel, ...] = ()
 
 
 class _Invalid(Exception):
@@ -103,7 +116,8 @@ def _classed(output: str, key: EvaluationKey, pack: LoadedPack) -> Score:
 
     if isinstance(answer, tuple):
         values = tuple(_value(payload, key, pack) for payload in answer)
-        return _listed(values, key)
+        labels = tuple(_label(value, key) for value in values)
+        return replace(_listed(values, key), labels=labels)
 
     value = _value(answer, key, pack)
     if key.status is Status.CONFLICTING:
@@ -240,26 +254,45 @@ def _value(
     return value
 
 
+@dataclass(frozen=True)
+class _Holding:
+    """What in the key, besides gold, holds one value."""
+
+    other_version: bool
+    lures: frozenset[NodeId]
+    holders: frozenset[NodeId]
+
+
+def _holding(value: ValueClass, key: EvaluationKey) -> _Holding:
+    """Which of H's other versions, the lures and other holders hold it."""
+
+    # Membership is by the class's own equality, which `in` uses.
+    return _Holding(
+        other_version=value
+        in (version.value for version in key.other_versions),
+        lures=frozenset(
+            lure for lure, values in key.lure_values.items() if value in values
+        ),
+        holders=frozenset(
+            holder.entity
+            for holder in key.other_holders
+            if value in (version.value for version in holder.versions)
+        ),
+    )
+
+
 def _captured(value: ValueClass, key: EvaluationKey) -> Score:
     """The score of one value that is not gold, by what in the key holds it."""
 
-    # Membership is by the class's own equality, which `in` uses.
-    lures = frozenset(
-        lure for lure, values in key.lure_values.items() if value in values
-    )
-    holders = frozenset(
-        holder.entity
-        for holder in key.other_holders
-        if value in (version.value for version in holder.versions)
-    )
-    other_version = value in (version.value for version in key.other_versions)
+    holding = _holding(value, key)
+    entities = holding.lures | holding.holders
 
     captures = frozenset(
         capture
         for capture, held in (
-            (AnswerClass.WRONG_VERSION, other_version),
-            (AnswerClass.LURE_CAPTURE, bool(lures)),
-            (AnswerClass.OTHER_ENTITY, bool(holders)),
+            (AnswerClass.WRONG_VERSION, holding.other_version),
+            (AnswerClass.LURE_CAPTURE, bool(holding.lures)),
+            (AnswerClass.OTHER_ENTITY, bool(holding.holders)),
         )
         if held
     )
@@ -267,20 +300,32 @@ def _captured(value: ValueClass, key: EvaluationKey) -> Score:
         return Score(AnswerClass.OTHER)
     if len(captures) == 1:
         (capture,) = captures
-        return Score(capture, entities=lures | holders)
+        return Score(capture, entities=entities)
 
-    return Score(
-        AnswerClass.AMBIGUOUS, captures=captures, entities=lures | holders
-    )
+    return Score(AnswerClass.AMBIGUOUS, captures=captures, entities=entities)
+
+
+def _label(value: ValueClass, key: EvaluationKey) -> ElementLabel:
+    """One list element's origin: the first place in the key that holds it."""
+
+    if value in _golds(key):
+        return ElementLabel.GOLD
+
+    holding = _holding(value, key)
+    if holding.other_version:
+        return ElementLabel.OTHER_VERSION
+    if holding.lures:
+        return ElementLabel.LURE
+    if holding.holders:
+        return ElementLabel.OTHER_ENTITY
+
+    return ElementLabel.UNKNOWN
 
 
 def _key_values(key: EvaluationKey) -> Iterator[ValueClass]:
     """Every value the key holds on the asked relation, gold first."""
 
-    if isinstance(key.gold, frozenset):
-        yield from key.gold
-    elif key.gold is not None:
-        yield key.gold
+    yield from _golds(key)
     for version in key.other_versions:
         yield version.value
     for values in key.lure_values.values():
@@ -288,3 +333,14 @@ def _key_values(key: EvaluationKey) -> Iterator[ValueClass]:
     for holder in key.other_holders:
         for version in holder.versions:
             yield version.value
+
+
+def _golds(key: EvaluationKey) -> tuple[ValueClass, ...]:
+    """The key's gold as values: one, a conflict's two sides, or none."""
+
+    if isinstance(key.gold, frozenset):
+        return tuple(key.gold)
+    if key.gold is None:
+        return ()
+
+    return (key.gold,)
