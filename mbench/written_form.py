@@ -294,10 +294,15 @@ class _Reader:
         cls = self._values[tag]
         # A class builds a value of any payload, valid or not, so it is asked.
         value: ValueClass | None = None
-        if _payload_type(cls) is not Decimal:
+        payload_type = _payload_type(cls)
+        if payload_type is Decimal:
+            if (number := _decimal(payload)) is not None:
+                value = cls(number)  # type: ignore[call-arg]
+        elif payload_type is datetime.date:
+            if (day := _iso_date(payload)) is not None:
+                value = cls(day)  # type: ignore[call-arg]
+        else:
             value = cls(payload)  # type: ignore[call-arg]
-        elif (number := _decimal(payload)) is not None:
-            value = cls(number)  # type: ignore[call-arg]
         if value is None or not value.is_valid():
             raise FormError(at, f"is no valid {tag}: {payload!r}")
 
@@ -421,17 +426,23 @@ def _list_of(form: Json, at: str) -> list[Json]:
 def _date(form: Json, at: str) -> datetime.date:
     """The date an ISO string gives."""
 
-    if isinstance(form, str):
-        try:
-            date = datetime.date.fromisoformat(form)
-        except ValueError:
-            pass
-        else:
-            # As written, never another ISO spelling such as 20220501.
-            if date.isoformat() == form:
-                return date
+    date = _iso_date(form) if isinstance(form, str) else None
+    if date is None:
+        raise FormError(at, f"needs an ISO date: {form!r}")
 
-    raise FormError(at, f"needs an ISO date: {form!r}")
+    return date
+
+
+def _iso_date(text: str) -> datetime.date | None:
+    """The real day the string spells as written; None if it spells none."""
+
+    try:
+        date = datetime.date.fromisoformat(text)
+    except ValueError:
+        return None
+
+    # As written, never another ISO spelling such as 20220501.
+    return date if date.isoformat() == text else None
 
 
 def _fits(form: Json, hint: Any) -> bool:

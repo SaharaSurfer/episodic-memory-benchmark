@@ -3,6 +3,7 @@ from typing import ClassVar
 
 import pytest
 
+from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.contested import Contested
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
@@ -19,6 +20,7 @@ from tests.packs.base.pack import (
     TELESCOPE_BLOCK,
 )
 from tests.packs.base.values import (
+    CalendarDateTagged,
     CameraModel,
     Condition,
     ContestedTagged,
@@ -55,6 +57,7 @@ def _with_camera_model_of(cls: type[CameraModel]) -> Pack:
 CLASHES: list[tuple[type[CameraModel], str, type]] = [
     (LensKindTagged, "lens_kind", LensKind),
     (DayOffsetTagged, "day_offset", DayOffset),
+    (CalendarDateTagged, "calendar_date", CalendarDate),
     (ContestedTagged, "contested", Contested),
 ]
 
@@ -72,7 +75,7 @@ def test_a_tag_two_classes_carry_fails_only_its_check_naming_it_and_both(
     assert failure.names == (tag, holder.__qualname__, cls.__qualname__)
 
 
-def test_the_loaded_pack_gives_its_value_classes_and_day_offset_by_tag() -> (
+def test_the_loaded_pack_gives_its_value_classes_and_core_classes_by_tag() -> (
     None
 ):
     # The lens kind is the class of three relations, and one entry.
@@ -84,6 +87,7 @@ def test_the_loaded_pack_gives_its_value_classes_and_day_offset_by_tag() -> (
         Condition,
         CameraModel,
         DayOffset,
+        CalendarDate,
     ]
 
     assert load(BASE_PACK).value_classes == {cls.tag: cls for cls in expected}

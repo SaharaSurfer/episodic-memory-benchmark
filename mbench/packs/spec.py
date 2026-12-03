@@ -6,6 +6,7 @@ from typing import Any
 
 from mbench.core.recipes import RecipeName
 from mbench.core.records.frozen import freeze, freeze_fields, freeze_nested
+from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.contested import Contested
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass, has_zones
@@ -601,6 +602,9 @@ class IdleRange:
 # conflict, which is no value class but takes a tag from the same names.
 type _TaggedClass = type[ValueClass] | type[Contested]
 
+# The core's own value classes, which every loaded pack reads by tag.
+_CORE_VALUE_CLASSES: tuple[type[ValueClass], ...] = (DayOffset, CalendarDate)
+
 
 def shared_class_tags(
     classes: Iterable[type[ValueClass]],
@@ -609,7 +613,11 @@ def shared_class_tags(
 
     # Dicts as ordered sets, so a class many relations use is held once.
     holders: dict[str, dict[_TaggedClass, None]] = {}
-    tagged: tuple[_TaggedClass, ...] = (DayOffset, Contested, *classes)
+    tagged: tuple[_TaggedClass, ...] = (
+        *_CORE_VALUE_CLASSES,
+        Contested,
+        *classes,
+    )
 
     for cls in tagged:
         holders.setdefault(cls.tag, {})[cls] = None
@@ -683,9 +691,10 @@ class LoadedPack:
     # Per entity type, the relations an INIT's derivations read of it.
     derivation_reads: _Reads = field(init=False, repr=False, compare=False)
     # Per class tag, the value class carrying it: the class of every relation
-    # and the core's `DayOffset`. A relation's values are of exactly its
-    # class, never a subclass, so a value saved by its tag is read back
-    # through its class. A conflict is no value class and has no entry.
+    # and the core's `DayOffset` and `CalendarDate`. A relation's values are
+    # of exactly its class, never a subclass, so a value saved by its tag is
+    # read back through its class. A conflict is no value class and has no
+    # entry.
     value_classes: Mapping[str, type[ValueClass]] = field(
         init=False, repr=False, compare=False
     )
@@ -782,7 +791,7 @@ class LoadedPack:
         defaults = _default_sources(self.actors, self.speakers, self.sources)
         value_classes: list[type[ValueClass]] = [
             *self._relation_classes(),
-            DayOffset,
+            *_CORE_VALUE_CLASSES,
         ]
         by_tag = {cls.tag: cls for cls in value_classes}
 

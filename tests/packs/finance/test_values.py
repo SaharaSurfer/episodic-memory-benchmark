@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import UniquenessScope, ValueClass
 from mbench.core.values.samplers import Range
@@ -265,7 +266,7 @@ def test_each_finance_class_honours_the_contract(
     check(case)
 
 
-def test_the_loaded_pack_gives_every_value_class_and_day_offset_by_tag(
+def test_the_loaded_pack_gives_every_value_class_and_core_classes_by_tag(
     loaded: LoadedPack,
 ) -> None:
     expected: list[type[ValueClass]] = [
@@ -282,6 +283,7 @@ def test_the_loaded_pack_gives_every_value_class_and_day_offset_by_tag(
         ReferenceNumber,
         TransactionKind,
         DayOffset,
+        CalendarDate,
     ]
 
     assert loaded.value_classes == {cls.tag: cls for cls in expected}

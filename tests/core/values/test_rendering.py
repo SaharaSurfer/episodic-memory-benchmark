@@ -5,6 +5,7 @@ from typing import ClassVar
 
 import pytest
 
+from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import (
@@ -129,6 +130,11 @@ def test_a_day_offset_or_its_subclass_needs_a_writing_date(
             CaseKind("fraud_report"), "fraud_report", id="a-stored-member"
         ),
         pytest.param(_offset(-3), "-3", id="a-day-offset-is-its-offset"),
+        pytest.param(
+            CalendarDate(date(2022, 8, 4)),
+            "2022-08-04",
+            id="a-calendar-date-is-its-iso-date",
+        ),
     ],
 )
 def test_a_value_is_stored_as_its_payload_string(
@@ -137,7 +143,7 @@ def test_a_value_is_stored_as_its_payload_string(
     assert stored_string(value) == expected
 
 
-def test_a_value_whose_payload_is_no_decimal_or_string_is_refused() -> None:
+def test_a_value_whose_payload_has_no_stored_string_is_refused() -> None:
     with pytest.raises(TypeError, match="no stored string"):
         stored_string(Unrendered(3))
 

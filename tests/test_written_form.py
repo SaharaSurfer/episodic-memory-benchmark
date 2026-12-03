@@ -9,6 +9,7 @@ from typing import cast
 import pytest
 
 from mbench.core.records.ids import NodeId
+from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.contested import Contested
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
@@ -130,8 +131,9 @@ def test_a_payload_its_class_finds_invalid_is_refused(payload: str) -> None:
 
 
 # One valid value of every class each pack's relations use, and of the
-# core's `DayOffset`, the classes its loaded pack gives by tag. Every class
-# goes through the value form here, whether or not a built task reaches it.
+# core's `DayOffset` and `CalendarDate`, the classes its loaded pack gives by
+# tag. Every class goes through the value form here, whether or not a built
+# task reaches it.
 FINANCE_VALUES = (
     finance.CardType("debit"),
     finance.CaseKind("dispute"),
@@ -146,6 +148,7 @@ FINANCE_VALUES = (
     finance.ReferenceNumber("04213"),
     finance.TransactionKind("p2p"),
     DayOffset(Decimal("-3")),
+    CalendarDate(datetime.date(2022, 8, 4)),
 )
 TEST_PACK_VALUES = (
     testpack.CardType("credit"),
@@ -158,8 +161,13 @@ TEST_PACK_VALUES = (
     testpack.ProductName("Everyday Savings"),
     testpack.ReferenceNumber("00213"),
     DayOffset(Decimal("12")),
+    CalendarDate(datetime.date(2024, 2, 29)),
 )
-VALUE_GATE_VALUES = (WickLength("short"), DayOffset(Decimal("0")))
+VALUE_GATE_VALUES = (
+    WickLength("short"),
+    DayOffset(Decimal("0")),
+    CalendarDate(datetime.date(2026, 1, 1)),
+)
 
 
 @pytest.fixture(scope="module")
@@ -212,6 +220,41 @@ def test_every_value_class_reads_back_equal(
     assert type(read) is type(value)
     assert read == value
     assert str(read.payload) == str(value.payload)  # type: ignore[attr-defined]
+
+
+def test_a_calendar_date_is_written_as_its_tag_and_iso_date() -> None:
+    held = _Held(CalendarDate(datetime.date(2022, 8, 4)))
+
+    form = written_form(held)
+
+    assert form == {
+        "value": {"class": "calendar_date", "payload": "2022-08-04"}
+    }
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        # No date at all.
+        "4 August 2022",
+        # An ISO spelling, but not the one written.
+        "20220804",
+        # No real day.
+        "2022-02-30",
+        # A day and a time.
+        "2022-08-04T00:00:00",
+    ],
+)
+def test_a_calendar_date_of_no_real_iso_date_is_refused(payload: str) -> None:
+    form: Json = {"value": {"class": "calendar_date", "payload": payload}}
+
+    with pytest.raises(FormError) as refused:
+        read_form(form, _Held, values={CalendarDate.tag: CalendarDate})
+
+    assert (refused.value.at, refused.value.problem) == (
+        "value",
+        f"is no valid calendar_date: {payload!r}",
+    )
 
 
 def test_a_date_is_written_iso() -> None:

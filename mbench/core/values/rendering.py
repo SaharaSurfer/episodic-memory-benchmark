@@ -53,6 +53,9 @@ def stored_string(value: ValueClass) -> str:
     # not the date it names: the stored string is the payload, not its saying.
     if isinstance(payload, Decimal | str):
         return str(payload)
+    # Not a datetime, which is a date too but no calendar day.
+    if type(payload) is date:
+        return payload.isoformat()
 
     raise TypeError(f"{type(value).__name__} has no stored string")
 

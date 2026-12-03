@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import ClassVar, Self
 
+from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.contested import Contested
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import (
@@ -247,6 +248,13 @@ class DayOffsetTagged(CameraModel):
     """A camera model carrying the tag of the core's day offset."""
 
     tag: ClassVar[str] = DayOffset.tag
+
+
+@dataclass(frozen=True)
+class CalendarDateTagged(CameraModel):
+    """A camera model carrying the tag of the core's calendar date."""
+
+    tag: ClassVar[str] = CalendarDate.tag
 
 
 @dataclass(frozen=True)

@@ -3,6 +3,7 @@ from typing import Any
 
 import pytest
 
+from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import UniquenessScope, ValueClass
 from tests.testpack.pack import LOADED_PACK
@@ -162,7 +163,7 @@ def test_each_class_honours_the_contract(
     check(case)
 
 
-def test_the_loaded_pack_gives_its_value_classes_and_day_offset_by_tag() -> (
+def test_the_loaded_pack_gives_its_value_classes_and_core_classes_by_tag() -> (
     None
 ):
     expected: list[type[ValueClass]] = [
@@ -176,6 +177,7 @@ def test_the_loaded_pack_gives_its_value_classes_and_day_offset_by_tag() -> (
         ProductName,
         ReferenceNumber,
         DayOffset,
+        CalendarDate,
     ]
 
     assert LOADED_PACK.value_classes == {cls.tag: cls for cls in expected}

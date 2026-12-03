@@ -59,8 +59,8 @@ class Check(Enum):
     )
     DISTINCT_CLASS_TAGS = (
         "class tags are distinct across the pack's value classes and none is"
-        " the core's `day_offset` or `contested`, so a tag finds one class"
-        " and a saved value is read back through it"
+        " the core's `day_offset`, `calendar_date` or `contested`, so a tag"
+        " finds one class and a saved value is read back through it"
     )
     VALUE_OF_EXACTLY_ITS_CLASS = (
         "every value the pack writes, in an inline `Choice` list, an INIT's"
