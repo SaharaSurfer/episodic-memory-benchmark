@@ -9,12 +9,11 @@ from mbench.challenge._targets import Candidate, Lookalike
 from mbench.challenge.cue import CueFallback, CueForm
 from mbench.challenge.draw import DatedPosition, EvidencePosition, position_of
 from mbench.challenge.spec import ChallengeSpec, Status
+from mbench.core.folds.dated_values import DatedValues
 from mbench.core.folds.graph import EdgeKind, Graph, Pair, ValueNode
 from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import SessionRow
-from mbench.core.values.calendar_date import CalendarDate
-from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 
 
@@ -291,7 +290,7 @@ class _Read:
         """Index the edges each entity has, and what the backbone made."""
 
         self._graph = g_noisy
-        self._rows = rows
+        self._dated = DatedValues(g_noisy, rows)
         # Node ids are kept from G_base to G_noisy, so a node G_base holds
         # is the backbone's.
         self._base = frozenset(
@@ -315,15 +314,7 @@ class _Read:
     def value(self, node: ValueNode) -> ValueClass:
         """The node's value as the key holds it: an offset as its day."""
 
-        if not isinstance(node.value, DayOffset):
-            return node.value
-
-        # A `DayOffset` relation is a once relation, so its node was written
-        # by its pair's INIT, whose session the offset counts from.
-        date = self._rows[self._graph.occurred_in(node.id)].date
-        assert date is not None, "the log is not dated"
-
-        return CalendarDate(node.value.day(date))
+        return self._dated.value(node.id)
 
     def origin(self, node: NodeId) -> Provenance:
         """Whether the backbone made the node, or an injection did."""

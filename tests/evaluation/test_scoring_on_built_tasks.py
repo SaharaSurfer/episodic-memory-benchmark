@@ -5,13 +5,11 @@ import pytest
 
 from mbench.challenge.construction import EvaluationKey
 from mbench.core.regeneration_log import RegenerationLog
-from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import (
-    said_date,
     session_label,
     stored_as_number,
-    stored_string,
+    twin_form,
 )
 from mbench.evaluation.scoring import AnswerClass, ElementLabel, Score, score
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
@@ -42,15 +40,13 @@ def _key(benchmark: Benchmark, place: str) -> EvaluationKey:
 
 
 def _answer_form(value: ValueClass) -> str:
-    """One value as an answer writes it: a number, else a string."""
+    """One value as the twin writes it: a number, else a JSON string."""
 
-    if isinstance(value, CalendarDate):
-        return json.dumps(said_date(value.payload))
     # A decimal payload is a JSON number, written with its trailing zeros.
     if stored_as_number(type(value)):
-        return stored_string(value)
+        return twin_form(value)
 
-    return json.dumps(stored_string(value))
+    return json.dumps(twin_form(value))
 
 
 def _gold_output(key: EvaluationKey) -> str:

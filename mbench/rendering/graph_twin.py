@@ -4,17 +4,12 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, cast
 
+from mbench.core.folds.dated_values import DatedValues
 from mbench.core.folds.graph import Edge, EdgeKind, Graph
 from mbench.core.records.frozen import freeze
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import SessionRow
-from mbench.core.values.rendering import (
-    needs_writing_date,
-    said_date,
-    say,
-    session_label,
-    stored_string,
-)
+from mbench.core.values.rendering import said_date, session_label, twin_form
 
 type _Json = dict[str, Any]
 
@@ -52,7 +47,7 @@ def graph_twin(graph: Graph, sessions: Mapping[int, SessionRow]) -> GraphTwin:
     """The graph twin of G_noisy, a block for every session of the table."""
 
     entity_types = {node.id: node.type for node in graph.entity_nodes()}
-    values = {node.id: node.value for node in graph.value_nodes()}
+    dated = DatedValues(graph, sessions)
 
     def entity(node: NodeId) -> _Json:
         """An entity node written whole: its type and id."""
@@ -71,16 +66,9 @@ def graph_twin(graph: Graph, sessions: Mapping[int, SessionRow]) -> GraphTwin:
     def value_node(node: NodeId) -> _Json:
         """A value node written whole: its id and value as the twin says it."""
 
-        value = values[node]
-        # Unlike every other value, a day offset is written as its calendar
-        # date, counted from the session that created the node, wherever
-        # it is written.
-        if needs_writing_date(type(value)):
-            written = say(value, session_date(graph.occurred_in(node)))
-        else:
-            written = stored_string(value)
-
-        return {"id": node, "value": written}
+        # A day offset is read as the day it names, so the twin writes the
+        # day the key holds, wherever the node is written.
+        return {"id": node, "value": twin_form(dated.value(node))}
 
     def session_node(index: int) -> _Json:
         """A session node written whole: its label's short name and date."""

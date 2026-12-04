@@ -7,6 +7,7 @@ from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.protocol import UniquenessScope
 from mbench.core.values.rendering import can_say
 from tests.value_class_contract import (
+    RENDER_CHECKS,
     VALUE_CHECKS,
     ClassCase,
     ContractCheck,
@@ -48,9 +49,9 @@ def test_a_calendar_date_honours_the_contract(check: ContractCheck) -> None:
     check(CASE)
 
 
-def test_a_calendar_date_gets_the_value_checks_only() -> None:
-    assert checks_for(CASE) == VALUE_CHECKS
-    assert not can_say(CalendarDate)
+def test_a_calendar_date_gets_the_value_and_render_checks() -> None:
+    assert checks_for(CASE) == VALUE_CHECKS + RENDER_CHECKS
+    assert can_say(CalendarDate)
 
 
 def test_a_calendar_date_has_its_tag_and_no_uniqueness_scope() -> None:

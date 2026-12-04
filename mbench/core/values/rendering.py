@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 from functools import cache
 from typing import cast, get_type_hints
 
+from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import (
     PACK_VALUE_CLASS_METHODS,
@@ -29,22 +30,37 @@ MONTHS = (
 )
 
 
-def say(value: ValueClass, writing_date: date | None = None) -> str:
+def say(value: ValueClass) -> str:
     """The exact string every reader says for a value."""
 
-    cls = type(value)
+    # A day offset names no day until it is read with its node's session
+    # date (`DatedValues`), so it is never said as it is.
+    if isinstance(value, DayOffset):
+        raise TypeError("a day offset is said only as the day it names")
 
-    if needs_writing_date(cls):
-        if writing_date is None:
-            raise ValueError(f"{value} has no writing date to count from")
+    if isinstance(value, CalendarDate):
+        return said_date(value.payload)
 
-        offset = cast(DayOffset, value)
-        return said_date(offset.day(writing_date))
-
-    if not can_say(cls):
-        raise TypeError(f"{cls.__name__} has no render hint")
+    if not can_say(type(value)):
+        raise TypeError(f"{type(value).__name__} has no render hint")
 
     return cast(PackValueClass, value).render()
+
+
+def twin_form(value: ValueClass) -> str:
+    """A value as a twin writes it: its stored string, a date as said."""
+
+    if isinstance(value, CalendarDate):
+        return say(value)
+
+    return stored_string(value)
+
+
+def compared_class(cls: type[ValueClass]) -> type[ValueClass]:
+    """The class a relation's values are compared as: an offset's as days."""
+
+    # `DatedValues` reads every offset as the day it names.
+    return CalendarDate if issubclass(cls, DayOffset) else cls
 
 
 def stored_string(value: ValueClass) -> str:
@@ -121,15 +137,14 @@ def _stored_date(text: str) -> date | None:
 
 
 def can_say(cls: type[ValueClass]) -> bool:
-    """Whether `say` can say the class's values, given a writing date."""
+    """Whether `say` can say the class's values."""
 
-    return needs_writing_date(cls) or provides(cls, PACK_VALUE_CLASS_METHODS)
+    if issubclass(cls, DayOffset):
+        return False
 
-
-def needs_writing_date(cls: type[ValueClass]) -> bool:
-    """Whether the class's values are said counting from a writing date."""
-
-    return issubclass(cls, DayOffset)
+    return issubclass(cls, CalendarDate) or provides(
+        cls, PACK_VALUE_CLASS_METHODS
+    )
 
 
 def said_date(day: date) -> str:

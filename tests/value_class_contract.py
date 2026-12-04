@@ -7,12 +7,11 @@ from typing import ClassVar, Protocol, cast
 
 from mbench.core.values.protocol import (
     DecimalValueClass,
-    PackValueClass,
     ValueClass,
     Zone,
     ZonedValueClass,
 )
-from mbench.core.values.rendering import can_say, needs_writing_date
+from mbench.core.values.rendering import can_say, say
 
 
 @dataclass(frozen=True)
@@ -71,20 +70,18 @@ def equality_is_canonical(case: ClassCase[ValueClass]) -> None:
 
 
 def equal_values_render_alike(case: ClassCase[ValueClass]) -> None:
-    """Equal pairs render to one string."""
+    """Equal pairs are said as one string."""
 
     for a, b in case.equal_pairs:
-        assert _rendered(a).render() == _rendered(b).render(), (
-            f"equal values render differently: {a}, {b}"
-        )
+        assert say(a) == say(b), f"equal values are said differently: {a}, {b}"
 
 
 def distinct_values_render_differently(case: ClassCase[ValueClass]) -> None:
-    """No two distinct valid values render to one string."""
+    """No two distinct valid values are said as one string."""
 
-    for a, b in combinations(map(_rendered, case.valid), 2):
-        assert a.render() != b.render(), (
-            f"distinct values render alike: {a}, {b} as {a.render()!r}"
+    for a, b in combinations(case.valid, 2):
+        assert say(a) != say(b), (
+            f"distinct values are said alike: {a}, {b} as {say(a)!r}"
         )
 
 
@@ -180,7 +177,7 @@ def checks_for(case: ClassCase[ValueClass]) -> list[ContractCheck]:
     decimal = bool(case.valid) and all(map(_holds_decimal, case.valid))
 
     checks = list(VALUE_CHECKS)
-    if can_say(case.cls) and not needs_writing_date(case.cls):
+    if can_say(case.cls):
         checks += RENDER_CHECKS
     if zoned or case.near_pairs or case.far_pairs:
         checks += ZONE_CHECKS
@@ -208,13 +205,6 @@ def _assert_examples_are_of_the_class(case: ClassCase[ValueClass]) -> None:
 
     strays = [v for v in case.examples() if type(v) is not case.cls]
     assert strays == [], f"not a value of {case.cls.__name__}: {strays}"
-
-
-def _rendered(value: ValueClass) -> PackValueClass:
-    """The value as one with a render hint, failing if its class has none."""
-
-    assert isinstance(value, PackValueClass), f"has no render hint: {value}"
-    return value
 
 
 def _zoned(value: ValueClass) -> ZonedValueClass:

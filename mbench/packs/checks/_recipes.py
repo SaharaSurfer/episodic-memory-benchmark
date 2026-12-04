@@ -2,7 +2,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator
 
 from mbench.core.records.log import CONTEST, READ
-from mbench.core.values.rendering import needs_writing_date
+from mbench.core.values.day_offset import DayOffset
 from mbench.packs.checks.rules import Check, Failure
 from mbench.packs.declared import (
     Init,
@@ -133,7 +133,7 @@ def day_offset_writer_failures(resolved: ResolvedPack) -> Iterator[Failure]:
 
     for block in pack.types:
         for relation in sorted(extended_relations(actions[block.name])):
-            if needs_writing_date(block.relations[relation].cls):
+            if issubclass(block.relations[relation].cls, DayOffset):
                 yield Failure(
                     Check.NO_WRITER_ON_DAY_OFFSET, (block.name, relation)
                 )

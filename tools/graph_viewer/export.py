@@ -1,9 +1,9 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
 from enum import StrEnum, auto
 from typing import TypedDict, cast
 
+from mbench.core.folds.dated_values import DatedValues
 from mbench.core.folds.graph import (
     EntityNode,
     Graph,
@@ -14,8 +14,7 @@ from mbench.core.folds.graph import (
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Disclosure, InitEvent, Log
 from mbench.core.values.day_offset import DayOffset
-from mbench.core.values.protocol import ValueClass
-from mbench.core.values.rendering import needs_writing_date, say
+from mbench.core.values.rendering import say
 from mbench.packs.spec import EntityType, LoadedPack
 
 # Tells a page which shape of export it reads, so a mismatch is noticed.
@@ -229,11 +228,8 @@ def viewer_export(log: Log, pack: LoadedPack, facts: ScenarioFacts) -> Export:
         **{e.id: block.session for block in blocks for e in block.entity_nodes},
         **{v.id: block.session for block in blocks for v in block.value_nodes},
     }
-    # A value is said as of the session that wrote it, which dates a DayOffset.
-    said = {
-        node.id: say_as_of(node.value, log.sessions[created_in[node.id]].date)
-        for node in graph.value_nodes()
-    }
+    dated = DatedValues(graph, log.sessions)
+    said = {node.id: _said(node, dated) for node in graph.value_nodes()}
     entities = sorted(graph.entity_nodes(), key=lambda e: e.id)
     init_actions = {
         record.new_id: record.action_type
@@ -438,13 +434,14 @@ def _latest_said(graph: Graph, pair: Pair, said: Mapping[NodeId, str]) -> str:
     return " / ".join(sorted(said[node.id] for node in graph.latest(pair)))
 
 
-def say_as_of(value: ValueClass, writing_date: date | None) -> str:
-    """The value as the dialogue says it, given its session's date."""
+def _said(node: ValueNode, dated: DatedValues) -> str:
+    """The node's value as the dialogue says it, as of its session."""
 
-    # A backbone's sessions are undated until challenges solve the dates, so
-    # a date can only be said as the days from the session that wrote it.
-    if writing_date is None and needs_writing_date(type(value)):
-        days = int(cast(DayOffset, value).payload)
+    try:
+        return say(dated.value(node.id))
+    except ValueError:
+        # A backbone's sessions are undated until challenges solve the
+        # dates, so an offset can only be said as the days from the session
+        # that wrote it.
+        days = int(cast(DayOffset, node.value).payload)
         return f"{days:+d} day" if abs(days) == 1 else f"{days:+d} days"
-
-    return say(value, writing_date)

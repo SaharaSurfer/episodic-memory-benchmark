@@ -11,7 +11,7 @@ from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import (
     can_say,
-    needs_writing_date,
+    compared_class,
     read_said_date,
     read_session_label,
     read_stored,
@@ -20,6 +20,7 @@ from mbench.core.values.rendering import (
     session_label,
     stored_as_number,
     stored_string,
+    twin_form,
 )
 from mbench.packs.finance import values as finance
 from mbench.packs.spec import LoadedPack
@@ -30,46 +31,32 @@ from tests.testpack.values import CaseKind, LastFour, MonetaryAmount
 from tests.valuegate.pack import LOADED_PACK as VALUE_GATE_PACK
 from tests.valuegate.pack import WickLength
 
-WRITTEN_ON = date(2026, 3, 3)
-
 
 def _offset(days: int) -> DayOffset:
     return DayOffset(Decimal(days))
 
 
-def test_distinct_offsets_from_one_writing_date_give_distinct_dates() -> None:
-    # More than a year each way: a said date carries its year.
-    offsets = [_offset(days) for days in range(-400, 401)]
-
-    said = {say(offset, WRITTEN_ON) for offset in offsets}
-
-    assert len(said) == len(offsets)
-
-
 @pytest.mark.parametrize(
-    ("days", "expected"),
+    ("day", "expected"),
     [
-        (0, "3 March 2026"),
-        (-3, "28 February 2026"),
-        (29, "1 April 2026"),
-        (-63, "30 December 2025"),
+        (date(2026, 3, 3), "3 March 2026"),
+        (date(2025, 12, 30), "30 December 2025"),
     ],
 )
-def test_a_day_offset_is_said_as_the_writing_date_plus_the_offset(
-    days: int, expected: str
+def test_a_calendar_date_is_said_in_the_said_date_form(
+    day: date, expected: str
 ) -> None:
-    assert say(_offset(days), WRITTEN_ON) == expected
+    assert say(CalendarDate(day)) == expected
 
 
 def test_a_pack_value_is_said_through_its_render_hint() -> None:
     amount = MonetaryAmount(Decimal("1234.56"))
 
     assert say(amount) == amount.render()
-    assert say(amount, WRITTEN_ON) == amount.render()
 
 
-def test_a_day_offset_with_no_writing_date_is_refused() -> None:
-    with pytest.raises(ValueError, match="no writing date"):
+def test_a_day_offset_is_never_said_as_it_is() -> None:
+    with pytest.raises(TypeError, match="day offset"):
         say(_offset(3))
 
 
@@ -88,7 +75,7 @@ class Unrendered(ValueClass):
 
 def test_a_value_whose_class_has_no_render_hint_is_refused() -> None:
     with pytest.raises(TypeError, match="no render hint"):
-        say(Unrendered(3), WRITTEN_ON)
+        say(Unrendered(3))
 
 
 class RenderIsNotAMethod(Unrendered):
@@ -98,21 +85,22 @@ class RenderIsNotAMethod(Unrendered):
 
 
 class NamedDayOffset(DayOffset):
-    """A day offset under another name, still said from a writing date."""
+    """A day offset under another name, still compared as its day."""
 
 
 @pytest.mark.parametrize(
     ("cls", "expected"),
     [
-        pytest.param(DayOffset, True, id="a-day-offset"),
+        pytest.param(CalendarDate, True, id="a-calendar-date"),
         pytest.param(MonetaryAmount, True, id="a-render-hint"),
+        pytest.param(DayOffset, False, id="a-day-offset"),
         pytest.param(Unrendered, False, id="no-render-hint"),
         pytest.param(
             RenderIsNotAMethod, False, id="a-render-that-is-no-method"
         ),
     ],
 )
-def test_the_core_can_say_a_day_offset_or_a_class_with_a_render_hint(
+def test_the_core_can_say_a_calendar_date_or_a_class_with_a_render_hint(
     cls: type[ValueClass], expected: bool
 ) -> None:
     assert can_say(cls) is expected
@@ -121,15 +109,32 @@ def test_the_core_can_say_a_day_offset_or_a_class_with_a_render_hint(
 @pytest.mark.parametrize(
     ("cls", "expected"),
     [
-        pytest.param(DayOffset, True, id="a-day-offset"),
-        pytest.param(NamedDayOffset, True, id="a-day-offset-subclass"),
-        pytest.param(MonetaryAmount, False, id="a-render-hint"),
+        pytest.param(DayOffset, CalendarDate, id="a-day-offset"),
+        pytest.param(NamedDayOffset, CalendarDate, id="a-day-offset-subclass"),
+        pytest.param(MonetaryAmount, MonetaryAmount, id="any-other-class"),
     ],
 )
-def test_a_day_offset_or_its_subclass_needs_a_writing_date(
-    cls: type[ValueClass], expected: bool
+def test_a_day_offset_relation_is_compared_as_calendar_dates(
+    cls: type[ValueClass], expected: type[ValueClass]
 ) -> None:
-    assert needs_writing_date(cls) is expected
+    assert compared_class(cls) is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(
+            MonetaryAmount(Decimal("26.40")), "26.40", id="a-stored-value"
+        ),
+        pytest.param(
+            CalendarDate(date(2022, 8, 4)), "4 August 2022", id="a-said-date"
+        ),
+    ],
+)
+def test_a_twin_writes_a_value_stored_and_a_date_said(
+    value: ValueClass, expected: str
+) -> None:
+    assert twin_form(value) == expected
 
 
 @pytest.mark.parametrize(

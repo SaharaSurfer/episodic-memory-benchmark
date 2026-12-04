@@ -19,6 +19,7 @@ from mbench.core.folds.graph import Pair
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Disclosure, InitEvent, Link
 from mbench.core.regeneration_log import RegenerationLog
+from mbench.core.values.rendering import say
 from mbench.packs.spec import Direction, LoadedPack
 from mbench.saved_task import Comparands
 from mbench.startup import Benchmark
@@ -32,7 +33,6 @@ from tools.graph_viewer.export import (
     Origin,
     Role,
     ScenarioFacts,
-    say_as_of,
     viewer_export,
 )
 from tools.graph_viewer.timing import Step, Stopwatch
@@ -329,11 +329,9 @@ def selector_text(selector: Selector) -> str:
 def anchor_text(anchor: Anchor) -> str:
     """Each part of the anchor and its value, as the dialogue says it."""
 
-    # An anchor part is never a date counted from its session, but a
-    # DayOffset one would still be said, as days.
+    # No anchor part is a day offset, which `say` refuses.
     return " · ".join(
-        f"{part} {say_as_of(value, None)}"
-        for part, value in anchor.values.items()
+        f"{part} {say(value)}" for part, value in anchor.values.items()
     )
 
 
@@ -350,7 +348,7 @@ def cue_text(cue: DatedCue) -> str:
         elif event.value is None:
             said = f"{event.relation} changed"
         else:
-            said = f"{event.relation} set to {say_as_of(event.value, None)}"
+            said = f"{event.relation} set to {say(event.value)}"
         return f"{cue.form}: {entity} {said}"
 
     if cue.form is CueForm.COARSE:

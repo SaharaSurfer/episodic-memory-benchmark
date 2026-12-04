@@ -10,9 +10,9 @@ class CalendarDate(ValueClass):
     """
     One calendar day, as the day a `DayOffset` names.
 
-    It has no render hint and no zones: nothing says it in a twin and no
-    anchor holds it, and a reader that writes one says it through the
-    core's date form. Equality is equality of days.
+    It has no render hint and no zones, and no anchor holds it: a twin
+    writes it in its said form, through the core, as every reader says it.
+    Equality is equality of days.
     """
 
     tag: ClassVar[str] = "calendar_date"

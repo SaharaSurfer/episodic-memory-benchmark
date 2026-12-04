@@ -256,7 +256,9 @@ def test_a_class_whose_equal_values_render_differently_fails() -> None:
         equal_pairs=[(RendersSpelling(4), RendersSpelling(4, "four"))],
     )
 
-    with pytest.raises(AssertionError, match="equal values render differently"):
+    with pytest.raises(
+        AssertionError, match="equal values are said differently"
+    ):
         equal_values_render_alike(case)
 
 
@@ -268,7 +270,7 @@ def test_a_case_whose_valid_examples_repeat_a_value_fails() -> None:
 
 
 def test_a_class_that_renders_two_values_alike_fails() -> None:
-    with pytest.raises(AssertionError, match="distinct values render alike"):
+    with pytest.raises(AssertionError, match="distinct values are said alike"):
         distinct_values_render_differently(_case(RendersParity))
 
 
@@ -349,7 +351,7 @@ def test_canonical_equality_holds_for_a_class_without_a_render_hint() -> None:
 
 
 def test_a_render_check_on_a_class_without_a_render_hint_fails() -> None:
-    with pytest.raises(AssertionError, match="has no render hint"):
+    with pytest.raises(TypeError, match="has no render hint"):
         distinct_values_render_differently(UNRENDERED_CASE)
 
 

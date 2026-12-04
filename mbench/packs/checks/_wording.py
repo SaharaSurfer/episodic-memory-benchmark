@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 from string import Formatter
 
-from mbench.core.values.rendering import can_say, needs_writing_date, say
+from mbench.core.values.rendering import can_say, compared_class, say
 from mbench.packs.checks._samplers import listed_values
 from mbench.packs.checks.rules import Check, Failure, PersonasBySpeaker
 from mbench.packs.declared import (
@@ -32,7 +32,8 @@ def wording_failures(resolved: ResolvedPack) -> Iterator[Failure]:
                 and (block.name, relation) not in wording.noun_phrases
             ):
                 yield Failure(Check.WORDING_COMPLETE, (block.name, relation))
-            if not can_say(rel.cls):
+            # An offset relation's values are said as the days they name.
+            if not can_say(compared_class(rel.cls)):
                 yield Failure(
                     Check.WORDING_COMPLETE,
                     (block.name, relation, rel.cls.__name__),
@@ -91,10 +92,10 @@ def persona_name_failures(
     rendered = {
         say(value).casefold()
         for value in listed_values(pack.values)
-        # A day offset is said as a date counted from the writing date, so
-        # it has no one string a name could clash with; a value the core
-        # can't say is the wording check's to report.
-        if can_say(type(value)) and not needs_writing_date(type(value))
+        # The core says no day offset as it is, only the day its node's
+        # session names, so it has no one string a name could clash with; a
+        # value the core can't say is the wording check's to report.
+        if can_say(type(value))
     }
 
     for speaker in pack.dialogue.speakers:

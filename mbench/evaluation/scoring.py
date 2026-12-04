@@ -11,7 +11,7 @@ from mbench.core.records.ids import NodeId
 from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import (
-    needs_writing_date,
+    compared_class,
     read_said_date,
     read_session_label,
     read_stored,
@@ -348,9 +348,7 @@ def _value(
     # The key holds a `DayOffset` relation's values as the days they name,
     # so its answer is a day too: no offset is ever compared.
     entity_type = pack.entity_types[key.asked.type]
-    cls = entity_type.relations[key.asked.relation]
-    if needs_writing_date(cls):
-        cls = CalendarDate
+    cls = compared_class(entity_type.relations[key.asked.relation])
 
     # The JSON type is read off the class's stored form, so no pack class is
     # named: a number's is a number, any other a string, in its stored form
