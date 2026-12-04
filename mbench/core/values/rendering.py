@@ -1,7 +1,8 @@
 import re
 from datetime import date
-from decimal import Decimal
-from typing import cast
+from decimal import Decimal, InvalidOperation
+from functools import cache
+from typing import cast, get_type_hints
 
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import (
@@ -61,6 +62,64 @@ def stored_string(value: ValueClass) -> str:
     raise TypeError(f"{type(value).__name__} has no stored string")
 
 
+def read_stored(cls: type[ValueClass], text: str) -> ValueClass | None:
+    """The value whose stored string the text is; None if it is none."""
+
+    wanted = _payload_type(cls)
+    payload: Decimal | date | str | None
+    if wanted is Decimal:
+        payload = _stored_decimal(text)
+    elif wanted is date:
+        payload = _stored_date(text)
+    elif wanted is str:
+        payload = text
+    else:
+        raise TypeError(f"{cls.__name__} has no stored form")
+
+    # A class builds a value of any payload, valid or not: validity is the
+    # caller's to ask.
+    return None if payload is None else cls(payload)  # type: ignore[call-arg]
+
+
+def stored_as_number(cls: type[ValueClass]) -> bool:
+    """Whether the class's stored string is a number's, a decimal payload's."""
+
+    return _payload_type(cls) is Decimal
+
+
+# Kept per class: every value read back or answered asks it.
+@cache
+def _payload_type(cls: type[ValueClass]) -> object:
+    """The type the class's constructor takes its payload as."""
+
+    return get_type_hints(cls.__init__).get("payload", str)
+
+
+def _stored_decimal(text: str) -> Decimal | None:
+    """The decimal the text spells as written; None if it spells none."""
+
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
+        return None
+
+    # As written, never another spelling such as " 1.00" or "100E-2".
+    return number if str(number) == text else None
+
+
+def _stored_date(text: str) -> date | None:
+    """The real day the text spells as written; None if it spells none."""
+
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        return None
+
+    # As written, never another ISO spelling such as 20220804, nor a
+    # datetime, which `fromisoformat` refuses but a date's string never is.
+    return day if day.isoformat() == text else None
+
+
 def can_say(cls: type[ValueClass]) -> bool:
     """Whether `say` can say the class's values, given a writing date."""
 
@@ -106,3 +165,26 @@ def session_label(index: int) -> str:
     """A session's short name, as in "S-03"."""
 
     return f"S-{index:02d}"
+
+
+# A candidate session label: its index is then written back by
+# `session_label`, which alone says whether the label is in its form.
+_SESSION_LABEL = re.compile(r"S-([0-9]+)")
+
+
+def read_session_label(text: str) -> int | None:
+    """The index the text names, if exactly `session_label`'s form of it."""
+
+    match = _SESSION_LABEL.fullmatch(text)
+    if match is None:
+        return None
+
+    # Python refuses to convert an integer of thousands of digits (its
+    # limit is the interpreter's setting), so `session_label` writes no
+    # label for it: none is in its form.
+    try:
+        index = int(match[1])
+    except ValueError:
+        return None
+
+    return index if session_label(index) == text else None

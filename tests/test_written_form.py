@@ -1,6 +1,6 @@
 import datetime
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum, StrEnum, auto
@@ -11,17 +11,9 @@ import pytest
 from mbench.core.records.ids import NodeId
 from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.contested import Contested
-from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.finance import values as finance
 from mbench.packs.finance.values import LastFour, MonetaryAmount
-from mbench.packs.spec import LoadedPack
-from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.written_form import FormError, Json, read_form, written_form
-from tests.testpack import values as testpack
-from tests.testpack.pack import LOADED_PACK as TEST_PACK
-from tests.valuegate.pack import LOADED_PACK as VALUE_GATE_PACK
-from tests.valuegate.pack import WickLength
 
 # The value classes the tests read through, by tag.
 VALUES: Mapping[str, type[ValueClass]] = {
@@ -113,9 +105,6 @@ def test_a_value_of_an_unknown_class_tag_is_refused_by_the_tag() -> None:
         "-1.00",
         # A decimal, but not to two places.
         "1.005",
-        # A valid amount, spelled other than it is written.
-        " 1.00",
-        "100E-2",
     ],
 )
 def test_a_payload_its_class_finds_invalid_is_refused(payload: str) -> None:
@@ -130,98 +119,6 @@ def test_a_payload_its_class_finds_invalid_is_refused(payload: str) -> None:
     )
 
 
-# One valid value of every class each pack's relations use, and of the
-# core's `DayOffset` and `CalendarDate`, the classes its loaded pack gives by
-# tag. Every class goes through the value form here, whether or not a built
-# task reaches it.
-FINANCE_VALUES = (
-    finance.CardType("debit"),
-    finance.CaseKind("dispute"),
-    finance.CounterpartyName("Adams LLC"),
-    finance.DayOfMonth(Decimal("15")),
-    finance.DepositKind("savings"),
-    finance.InterestRate(Decimal("4.20")),
-    finance.LastFour("0042"),
-    finance.LifecycleStatus("active"),
-    finance.MonetaryAmount(Decimal("1200.50")),
-    finance.ProductName("Basic Checking"),
-    finance.ReferenceNumber("04213"),
-    finance.TransactionKind("p2p"),
-    DayOffset(Decimal("-3")),
-    CalendarDate(datetime.date(2022, 8, 4)),
-)
-TEST_PACK_VALUES = (
-    testpack.CardType("credit"),
-    testpack.CaseKind("fraud_report"),
-    testpack.DepositKind("checking"),
-    testpack.InterestRate(Decimal("0.10")),
-    testpack.LastFour("0007"),
-    testpack.LifecycleStatus("cancelled"),
-    testpack.MonetaryAmount(Decimal("30.00")),
-    testpack.ProductName("Everyday Savings"),
-    testpack.ReferenceNumber("00213"),
-    DayOffset(Decimal("12")),
-    CalendarDate(datetime.date(2024, 2, 29)),
-)
-VALUE_GATE_VALUES = (
-    WickLength("short"),
-    DayOffset(Decimal("0")),
-    CalendarDate(datetime.date(2026, 1, 1)),
-)
-
-
-@pytest.fixture(scope="module")
-def benchmark() -> Benchmark:
-    """The committed benchmark, on the finance pack."""
-
-    return load_benchmark(COMMITTED_CONFIG)
-
-
-# Per pack whose classes are covered, how its loaded pack is found and its
-# values; the finance pack is the benchmark's.
-PACKS: dict[
-    str, tuple[Callable[[Benchmark], LoadedPack], tuple[ValueClass, ...]]
-] = {
-    "finance": (lambda benchmark: benchmark.pack, FINANCE_VALUES),
-    "test": (lambda _: TEST_PACK, TEST_PACK_VALUES),
-    "value gate": (lambda _: VALUE_GATE_PACK, VALUE_GATE_VALUES),
-}
-
-
-@pytest.mark.parametrize("pack", PACKS)
-def test_every_class_of_a_pack_has_a_value_to_cover_it(
-    benchmark: Benchmark, pack: str
-) -> None:
-    loaded_pack, values = PACKS[pack]
-    loaded = loaded_pack(benchmark)
-
-    assert sorted(type(value).tag for value in values) == sorted(
-        loaded.value_classes
-    )
-    assert {type(value) for value in values} == set(
-        loaded.value_classes.values()
-    )
-    assert all(value.is_valid() for value in values)
-
-
-@pytest.mark.parametrize(
-    ("pack", "value"),
-    [(pack, value) for pack, (_, values) in PACKS.items() for value in values],
-    ids=lambda each: each if isinstance(each, str) else type(each).__qualname__,
-)
-def test_every_value_class_reads_back_equal(
-    benchmark: Benchmark, pack: str, value: ValueClass
-) -> None:
-    loaded = PACKS[pack][0](benchmark)
-    form = json.loads(json.dumps(written_form(_Held(value))))
-
-    read = read_form(form, _Held, values=loaded.value_classes).value
-
-    assert type(read) is type(value)
-    assert read == value
-    assert str(read.payload) == str(value.payload)  # type: ignore[attr-defined]
-
-
 def test_a_calendar_date_is_written_as_its_tag_and_iso_date() -> None:
     held = _Held(CalendarDate(datetime.date(2022, 8, 4)))
 
@@ -230,31 +127,6 @@ def test_a_calendar_date_is_written_as_its_tag_and_iso_date() -> None:
     assert form == {
         "value": {"class": "calendar_date", "payload": "2022-08-04"}
     }
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        # No date at all.
-        "4 August 2022",
-        # An ISO spelling, but not the one written.
-        "20220804",
-        # No real day.
-        "2022-02-30",
-        # A day and a time.
-        "2022-08-04T00:00:00",
-    ],
-)
-def test_a_calendar_date_of_no_real_iso_date_is_refused(payload: str) -> None:
-    form: Json = {"value": {"class": "calendar_date", "payload": payload}}
-
-    with pytest.raises(FormError) as refused:
-        read_form(form, _Held, values={CalendarDate.tag: CalendarDate})
-
-    assert (refused.value.at, refused.value.problem) == (
-        "value",
-        f"is no valid calendar_date: {payload!r}",
-    )
 
 
 def test_a_date_is_written_iso() -> None:

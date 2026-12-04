@@ -1,5 +1,4 @@
 import json
-from decimal import Decimal
 from fractions import Fraction
 
 import pytest
@@ -7,10 +6,11 @@ import pytest
 from mbench.challenge.construction import EvaluationKey
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.core.values.calendar_date import CalendarDate
-from mbench.core.values.protocol import ValueClass, payload_type
+from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import (
     said_date,
     session_label,
+    stored_as_number,
     stored_string,
 )
 from mbench.evaluation.scoring import AnswerClass, ElementLabel, Score, score
@@ -47,7 +47,7 @@ def _answer_form(value: ValueClass) -> str:
     if isinstance(value, CalendarDate):
         return json.dumps(said_date(value.payload))
     # A decimal payload is a JSON number, written with its trailing zeros.
-    if payload_type(type(value)) is Decimal:
+    if stored_as_number(type(value)):
         return stored_string(value)
 
     return json.dumps(stored_string(value))

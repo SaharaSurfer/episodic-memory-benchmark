@@ -1,5 +1,4 @@
 import json
-import re
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -10,11 +9,13 @@ from mbench.challenge.construction import EvaluationKey
 from mbench.challenge.spec import Status
 from mbench.core.records.ids import NodeId
 from mbench.core.values.calendar_date import CalendarDate
-from mbench.core.values.protocol import ValueClass, payload_type
+from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import (
     needs_writing_date,
     read_said_date,
-    session_label,
+    read_session_label,
+    read_stored,
+    stored_as_number,
 )
 from mbench.packs.spec import LoadedPack
 
@@ -26,10 +27,6 @@ _SESSIONS = "sessions"
 type _Payload = Decimal | str | bool
 # The answer as the JSON gives it: null, one value or a list of them.
 type _Answer = _Payload | tuple[_Payload, ...] | None
-
-# A candidate session label: its index is then written back by the core's
-# own function, which alone says whether the label is in its form.
-_LABEL = re.compile(r"S-([0-9]+)")
 
 
 class AnswerClass(StrEnum):
@@ -311,20 +308,8 @@ def _session_index(label: object) -> int:
 
     # A label of a session the history lacks is still read: the scorer
     # can't know the history's length, and precision counts it.
-    match = _LABEL.fullmatch(label) if isinstance(label, str) else None
-    if match is None:
-        raise _Invalid(InvalidReason.NOT_SESSION_LABELS)
-
-    # Python refuses to convert an integer of thousands of digits (its
-    # limit is the interpreter's setting), so the core's function writes no
-    # label for it: none is in its form.
-    try:
-        index = int(match[1])
-        written = session_label(index)
-    except ValueError:
-        raise _Invalid(InvalidReason.NOT_SESSION_LABELS) from None
-
-    if written != label:
+    index = read_session_label(label) if isinstance(label, str) else None
+    if index is None:
         raise _Invalid(InvalidReason.NOT_SESSION_LABELS)
 
     return index
@@ -367,11 +352,11 @@ def _value(
     if needs_writing_date(cls):
         cls = CalendarDate
 
-    # The JSON type is read off the type the class's constructor takes its
-    # payload as, so no pack class is named: a decimal payload is a number,
-    # any other a string, in its stored form or, for a date, its said form.
-    # A boolean is neither, though Python counts it an int.
-    asked = Decimal if payload_type(cls) is Decimal else str
+    # The JSON type is read off the class's stored form, so no pack class is
+    # named: a number's is a number, any other a string, in its stored form
+    # or, for a date, its said form. A boolean is neither, though Python
+    # counts it an int.
+    asked = Decimal if stored_as_number(cls) else str
     if type(payload) is not asked:
         raise _Invalid(InvalidReason.WRONG_TYPE)
 
@@ -380,7 +365,11 @@ def _value(
     if cls is CalendarDate:
         value = _calendar_date(payload)
     else:
-        value = cls(payload)  # type: ignore[call-arg]
+        # A string is read as given, and a decimal's string is always its
+        # stored form: every payload of the asked JSON type reads back.
+        stored = read_stored(cls, str(payload))
+        assert stored is not None, payload
+        value = stored
 
     # A value equal, by its class's own equality, to one the key holds is
     # read as that one, so every later rule compares valid values: "chang

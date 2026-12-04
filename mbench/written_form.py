@@ -2,7 +2,6 @@ import datetime
 import types
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
-from decimal import Decimal, InvalidOperation
 from enum import Enum
 from functools import cache
 from typing import (
@@ -19,8 +18,8 @@ from typing import (
 
 from mbench.core.records.ids import NodeId
 from mbench.core.values.contested import Contested
-from mbench.core.values.protocol import ValueClass, payload_type
-from mbench.core.values.rendering import stored_string
+from mbench.core.values.protocol import ValueClass
+from mbench.core.values.rendering import read_stored, stored_string
 
 # A JSON document as the standard library reads and writes it.
 type Json = None | bool | int | str | list[Json] | dict[str, Json]
@@ -291,18 +290,8 @@ class _Reader:
         if tag not in self._values:
             raise FormError(at, f"has no value class of tag {tag!r}")
 
-        cls = self._values[tag]
         # A class builds a value of any payload, valid or not, so it is asked.
-        value: ValueClass | None = None
-        wanted = payload_type(cls)
-        if wanted is Decimal:
-            if (number := _decimal(payload)) is not None:
-                value = cls(number)  # type: ignore[call-arg]
-        elif wanted is datetime.date:
-            if (day := _iso_date(payload)) is not None:
-                value = cls(day)  # type: ignore[call-arg]
-        else:
-            value = cls(payload)  # type: ignore[call-arg]
+        value = read_stored(self._values[tag], payload)
         if value is None or not value.is_valid():
             raise FormError(at, f"is no valid {tag}: {payload!r}")
 
@@ -533,15 +522,3 @@ def _written_names(cls: type) -> tuple[str, ...]:
         )
 
     return tuple(names)
-
-
-def _decimal(payload: str) -> Decimal | None:
-    """The decimal the string spells as written; None if it spells none."""
-
-    try:
-        number = Decimal(payload)
-    except InvalidOperation:
-        return None
-
-    # As written, never another spelling such as " 1.00" or "100E-2".
-    return number if str(number) == payload else None

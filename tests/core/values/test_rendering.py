@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -12,12 +13,22 @@ from mbench.core.values.rendering import (
     can_say,
     needs_writing_date,
     read_said_date,
+    read_session_label,
+    read_stored,
     said_date,
     say,
     session_label,
+    stored_as_number,
     stored_string,
 )
+from mbench.packs.finance import values as finance
+from mbench.packs.spec import LoadedPack
+from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
+from tests.testpack import values as testpack
+from tests.testpack.pack import LOADED_PACK as TEST_PACK
 from tests.testpack.values import CaseKind, LastFour, MonetaryAmount
+from tests.valuegate.pack import LOADED_PACK as VALUE_GATE_PACK
+from tests.valuegate.pack import WickLength
 
 WRITTEN_ON = date(2026, 3, 3)
 
@@ -150,6 +161,142 @@ def test_a_value_whose_payload_has_no_stored_string_is_refused() -> None:
         stored_string(Unrendered(3))
 
 
+# One valid value of every class each pack's relations use, and of the
+# core's `DayOffset` and `CalendarDate`, the classes its loaded pack gives by
+# tag. Every class's stored form is read back below, whether or not a built
+# task reaches it.
+FINANCE_VALUES = (
+    finance.CardType("debit"),
+    finance.CaseKind("dispute"),
+    finance.CounterpartyName("Adams LLC"),
+    finance.DayOfMonth(Decimal("15")),
+    finance.DepositKind("savings"),
+    finance.InterestRate(Decimal("4.20")),
+    finance.LastFour("0042"),
+    finance.LifecycleStatus("active"),
+    finance.MonetaryAmount(Decimal("1200.50")),
+    finance.ProductName("Basic Checking"),
+    finance.ReferenceNumber("04213"),
+    finance.TransactionKind("p2p"),
+    DayOffset(Decimal("-3")),
+    CalendarDate(date(2022, 8, 4)),
+)
+TEST_PACK_VALUES = (
+    testpack.CardType("credit"),
+    testpack.CaseKind("fraud_report"),
+    testpack.DepositKind("checking"),
+    testpack.InterestRate(Decimal("0.10")),
+    testpack.LastFour("0007"),
+    testpack.LifecycleStatus("cancelled"),
+    testpack.MonetaryAmount(Decimal("30.00")),
+    testpack.ProductName("Everyday Savings"),
+    testpack.ReferenceNumber("00213"),
+    DayOffset(Decimal("12")),
+    CalendarDate(date(2024, 2, 29)),
+)
+VALUE_GATE_VALUES = (
+    WickLength("short"),
+    DayOffset(Decimal("0")),
+    CalendarDate(date(2026, 1, 1)),
+)
+
+# Per pack whose classes are covered, how its loaded pack is found and its
+# values; the finance pack is the benchmark's.
+PACKS: dict[
+    str, tuple[Callable[[Benchmark], LoadedPack], tuple[ValueClass, ...]]
+] = {
+    "finance": (lambda benchmark: benchmark.pack, FINANCE_VALUES),
+    "test": (lambda _: TEST_PACK, TEST_PACK_VALUES),
+    "value gate": (lambda _: VALUE_GATE_PACK, VALUE_GATE_VALUES),
+}
+
+
+@pytest.fixture(scope="module")
+def benchmark() -> Benchmark:
+    """The committed benchmark, on the finance pack."""
+
+    return load_benchmark(COMMITTED_CONFIG)
+
+
+@pytest.mark.parametrize("pack", PACKS)
+def test_every_class_of_a_pack_has_a_value_to_cover_it(
+    benchmark: Benchmark, pack: str
+) -> None:
+    loaded_pack, values = PACKS[pack]
+    loaded = loaded_pack(benchmark)
+
+    assert sorted(type(value).tag for value in values) == sorted(
+        loaded.value_classes
+    )
+    assert {type(value) for value in values} == set(
+        loaded.value_classes.values()
+    )
+    assert all(value.is_valid() for value in values)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(value, id=f"{pack}-{type(value).__qualname__}")
+        for pack, (_, values) in PACKS.items()
+        for value in values
+    ],
+)
+def test_every_value_class_reads_its_stored_form_back_equal(
+    value: ValueClass,
+) -> None:
+    read = read_stored(type(value), stored_string(value))
+
+    assert read is not None
+    assert type(read) is type(value)
+    assert read == value
+    assert stored_string(read) == stored_string(value)
+
+
+@pytest.mark.parametrize(
+    ("cls", "text"),
+    [
+        # Not a decimal at all.
+        pytest.param(MonetaryAmount, "twelve", id="no-decimal"),
+        # A decimal, spelled other than the core writes it.
+        pytest.param(MonetaryAmount, " 1.00", id="a-decimal-padded"),
+        pytest.param(MonetaryAmount, "100E-2", id="a-decimal-in-exponent"),
+        # No date at all.
+        pytest.param(CalendarDate, "4 August 2022", id="a-said-date"),
+        # An ISO spelling, but not the one written.
+        pytest.param(CalendarDate, "20220804", id="a-basic-iso-date"),
+        # No real day.
+        pytest.param(CalendarDate, "2022-02-30", id="no-real-day"),
+        # A day and a time.
+        pytest.param(CalendarDate, "2022-08-04T00:00:00", id="a-datetime"),
+    ],
+)
+def test_text_other_than_a_stored_form_as_written_is_not_read(
+    cls: type[ValueClass], text: str
+) -> None:
+    assert read_stored(cls, text) is None
+
+
+def test_a_class_whose_payload_has_no_stored_form_is_refused() -> None:
+    with pytest.raises(TypeError, match="no stored form"):
+        read_stored(Unrendered, "3")
+
+
+@pytest.mark.parametrize(
+    ("cls", "expected"),
+    [
+        pytest.param(MonetaryAmount, True, id="a-decimal"),
+        pytest.param(DayOffset, True, id="a-day-offset"),
+        pytest.param(LastFour, False, id="a-string"),
+        pytest.param(CalendarDate, False, id="a-date"),
+    ],
+)
+def test_a_class_of_decimal_payload_is_stored_as_a_number(
+    cls: type[ValueClass], expected: bool
+) -> None:
+    assert stored_as_number(cls) is expected
+
+
 @pytest.mark.parametrize(
     ("index", "expected"), [(3, "S-03"), (10, "S-10"), (100, "S-100")]
 )
@@ -157,6 +304,32 @@ def test_a_session_label_pads_its_index_to_two_digits(
     index: int, expected: str
 ) -> None:
     assert session_label(index) == expected
+
+
+@pytest.mark.parametrize(("label", "index"), [("S-03", 3), ("S-112", 112)])
+def test_a_session_label_is_read_back_as_its_index(
+    label: str, index: int
+) -> None:
+    assert read_session_label(label) == index
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "S-3",
+        "s-03",
+        "3",
+        "S-03 ",
+        " S-03",
+        "S-003",
+        "S03",
+        "S-٠٣",
+        # An index too long for the core to write a label for.
+        "S-1" + "0" * 5000,
+    ],
+)
+def test_a_session_label_written_another_way_is_not_read(label: str) -> None:
+    assert read_session_label(label) is None
 
 
 @pytest.mark.parametrize(
