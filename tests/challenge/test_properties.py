@@ -974,9 +974,7 @@ def the_oracle_set_holds_the_evidence_and_no_lure_holds_hs_values(
     source = () if key.absence is None else (key.absence.source_lure,)
     assert set(key.lure_values) == lures | set(source)
     # Under absent H holds nothing, so there is nothing to keep apart.
-    held = {version.value for version in key.other_versions}
-    if key.gold is not None:
-        held |= key.gold if isinstance(key.gold, frozenset) else {key.gold}
+    held = {version.value for version in key.other_versions} | key.golds
     for lure in lures:
         assert held.isdisjoint(key.lure_values[lure])
 

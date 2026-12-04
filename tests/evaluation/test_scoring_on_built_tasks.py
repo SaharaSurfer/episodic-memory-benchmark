@@ -4,6 +4,7 @@ from fractions import Fraction
 import pytest
 
 from mbench.challenge.construction import EvaluationKey
+from mbench.challenge.spec import Status
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import (
@@ -52,12 +53,13 @@ def _answer_form(value: ValueClass) -> str:
 def _gold_output(key: EvaluationKey) -> str:
     """An output giving the key's gold and citing its evidence."""
 
-    if key.gold is None:
+    if key.status is Status.ABSENT:
         answer = "null"
-    elif isinstance(key.gold, frozenset):
-        answer = f"[{', '.join(_answer_form(side) for side in key.gold)}]"
+    elif key.status is Status.CONFLICTING:
+        answer = f"[{', '.join(_answer_form(side) for side in key.golds)}]"
     else:
-        answer = _answer_form(key.gold)
+        (gold,) = key.golds
+        answer = _answer_form(gold)
     sessions = json.dumps([session_label(index) for index in key.evidence])
 
     return f'{{"answer": {answer}, "sessions": {sessions}}}'

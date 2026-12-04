@@ -143,6 +143,31 @@ class EvaluationKey:
 
         return tuple(sorted({*self.gold_sessions, *link}))
 
+    @property
+    def golds(self) -> frozenset[ValueClass]:
+        """Gold as values: the one, the conflict's two sides, or none."""
+
+        if isinstance(self.gold, frozenset):
+            return self.gold
+        if self.gold is None:
+            return frozenset()
+
+        return frozenset({self.gold})
+
+    @property
+    def lookalike_sessions(self) -> tuple[int, ...]:
+        """Every session a lookalike appears in, the source lure's too."""
+
+        return tuple(
+            sorted(
+                {
+                    session
+                    for sessions in self.appearances.values()
+                    for session in sessions
+                }
+            )
+        )
+
 
 @dataclass(frozen=True)
 class Asked:

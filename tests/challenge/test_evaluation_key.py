@@ -19,7 +19,7 @@ from mbench.challenge.draw import DatedPosition, position_of
 from mbench.challenge.spec import Mode, Status
 from mbench.config import DateRange
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import InitEvent, Log
+from mbench.core.records.log import Disclosure, InitEvent, Log
 from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
@@ -292,6 +292,24 @@ def test_under_absent_the_source_lure_is_scored_as_a_lure() -> None:
         assert key.covariates.coincidences is None
 
 
+def test_lookalike_sessions_join_the_lures_and_the_source_lures() -> None:
+    writer = Writer(WIDE_LOOKALIKE_PACK)
+    first = writer.install(1, WIDE_A1, magnification=LOW)
+    second = writer.install(2, WIDE_B1, magnification=HIGH)
+    writer.refocus(first, 3, EXTREME)
+    absent = replace(ONE_LURE, versions=2, status=Status.ABSENT)
+
+    for seed in FEW_SEEDS:
+        key = built(
+            writer.log, absent, pack=WIDE_LOOKALIKE_PACK, task_seed=seed
+        ).evaluation_key
+
+        # One telescope is the lure, the other the source lure, which
+        # appear in sessions 1 and 3, and 2.
+        assert key.appearances.keys() == {first, second}
+        assert key.lookalike_sessions == (1, 2, 3)
+
+
 def test_a_lookalike_appears_where_a_link_to_it_was_made() -> None:
     writer = Writer(LOOKALIKE_MAGNIFICATION_ASKED)
     first = writer.install(1, A1, magnification=LOW)
@@ -360,6 +378,48 @@ def test_a_conflict_is_asked_as_the_version_after_the_cells() -> None:
         )
 
         assert challenge.evaluation_key.version_asked == 3
+
+
+def test_at_latest_golds_is_the_one_value() -> None:
+    writer = Writer()
+    scope = writer.install(1, magnification=LOW)
+    writer.refocus(scope, 2, HIGH)
+
+    key = built(writer.log, TWO_VERSIONS, pack=CONDITION_UNASKED).evaluation_key
+
+    assert key.golds == frozenset({HIGH})
+
+
+def test_under_conflicting_golds_is_the_two_values_the_conflict_said() -> None:
+    base, scope = serial_left_to_contest()
+    cell = replace(TWO_VERSIONS, status=Status.CONFLICTING)
+
+    for seed in FEW_SEEDS:
+        challenge = built(
+            base, cell, pack=CONTESTABLE_SERIAL_PACK, task_seed=seed
+        )
+
+        # The contest is followed by its two disclosures, a and b.
+        (contest,) = contests(challenge, (scope, SERIAL))
+        first, second = challenge.merged_log.records[contest + 1 : contest + 3]
+        assert isinstance(first, Disclosure)
+        assert isinstance(second, Disclosure)
+        assert first.value != second.value
+        assert challenge.evaluation_key.golds == {first.value, second.value}
+
+
+def test_under_absent_golds_is_empty() -> None:
+    writer = Writer(WIDE_LOOKALIKE_PACK)
+    writer.install(1, WIDE_A1, magnification=LOW)
+    writer.install(2, WIDE_B1, magnification=HIGH)
+    absent = replace(ONE_LURE, status=Status.ABSENT)
+
+    for seed in FEW_SEEDS:
+        key = built(
+            writer.log, absent, pack=WIDE_LOOKALIKE_PACK, task_seed=seed
+        ).evaluation_key
+
+        assert key.golds == frozenset()
 
 
 def test_at_hops_0_the_gold_nodes_sessions_are_its_creating_one() -> None:

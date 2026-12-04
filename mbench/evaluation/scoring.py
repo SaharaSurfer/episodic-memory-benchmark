@@ -164,7 +164,7 @@ def _answer_classed(
     """The score of the answer alone: its class, entities and labels."""
 
     if answer is None:
-        if key.gold is None:
+        if not key.golds:
             return Score(AnswerClass.CORRECT)
         return Score(AnswerClass.FALSE_REJECTION)
 
@@ -174,11 +174,10 @@ def _answer_classed(
         return replace(_listed(values, key), labels=labels)
 
     value = _value(answer, key, pack)
-    if key.status is Status.CONFLICTING:
-        # A conflict's a or b alone is no capture, whoever else holds it.
-        if value in _sides(key):
+    if value in key.golds:
+        if key.status is Status.CONFLICTING:
+            # A conflict's a or b alone is no capture, whoever else holds it.
             return Score(AnswerClass.SIDE_PICKED)
-    elif value == key.gold:
         return Score(AnswerClass.CORRECT)
 
     return _captured(value, key)
@@ -193,7 +192,7 @@ def _listed(values: tuple[ValueClass, ...], key: EvaluationKey) -> Score:
 
     # Compared as sets, by the class's own equality, which `in` uses: order
     # and repeats never change the class.
-    sides = _sides(key)
+    sides = key.golds
     held = sum(side in values for side in sides)
     others = any(value not in sides for value in values)
     if held == len(sides):
@@ -205,13 +204,6 @@ def _listed(values: tuple[ValueClass, ...], key: EvaluationKey) -> Score:
 
     # One side beside values that are not the other, or neither side.
     return Score(AnswerClass.OTHER)
-
-
-def _sides(key: EvaluationKey) -> frozenset[ValueClass]:
-    """A conflicting key's gold: its two sides, a and b."""
-
-    assert isinstance(key.gold, frozenset), key.gold
-    return key.gold
 
 
 def _support(cited: frozenset[int], key: EvaluationKey) -> int:
@@ -232,11 +224,9 @@ def _cites_only_lookalikes(
 
     # A session that is both evidence and a lookalike's counts as the
     # lookalike's here: support 0 already says the evidence fell short.
-    lookalikes = {
-        session for sessions in key.appearances.values() for session in sessions
-    }
-
-    return bool(cited) and not support and cited <= lookalikes
+    return (
+        bool(cited) and not support and cited.issubset(key.lookalike_sessions)
+    )
 
 
 def _precision(cited: frozenset[int], key: EvaluationKey) -> Fraction | None:
@@ -469,7 +459,7 @@ def _latest_given(value: ValueClass, key: EvaluationKey) -> bool:
 def _label(value: ValueClass, key: EvaluationKey) -> ElementLabel:
     """One list element's origin: the first place in the key that holds it."""
 
-    if value in _golds(key):
+    if value in key.golds:
         return ElementLabel.GOLD
 
     holding = _holding(value, key)
@@ -486,7 +476,7 @@ def _label(value: ValueClass, key: EvaluationKey) -> ElementLabel:
 def _key_values(key: EvaluationKey) -> Iterator[ValueClass]:
     """Every value the key holds on the asked relation, gold first."""
 
-    yield from _golds(key)
+    yield from key.golds
     for version in key.other_versions:
         yield version.value
     for values in key.lure_values.values():
@@ -494,14 +484,3 @@ def _key_values(key: EvaluationKey) -> Iterator[ValueClass]:
     for holder in key.other_holders:
         for version in holder.versions:
             yield version.value
-
-
-def _golds(key: EvaluationKey) -> tuple[ValueClass, ...]:
-    """The key's gold as values: one, a conflict's two sides, or none."""
-
-    if isinstance(key.gold, frozenset):
-        return tuple(key.gold)
-    if key.gold is None:
-        return ()
-
-    return (key.gold,)
