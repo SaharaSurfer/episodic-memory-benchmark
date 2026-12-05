@@ -34,6 +34,7 @@ from mbench.core.regeneration_log import (
     RegenerationRecord,
     Stage,
 )
+from mbench.questions.formulation import formulate
 from mbench.rendering.graph_twin import graph_twin
 from mbench.startup import Benchmark, reload_benchmark
 from mbench.task import (
@@ -56,6 +57,8 @@ from mbench.written_form import FormError, Json, read_form, written_form
 _TASK_FILE = "task.json"
 # A filled task's graph twin, one block per line; an unfilled task has none.
 _GRAPH_FILE = "graph.jsonl"
+# A filled task's question and the pair it asks; an unfilled task has none.
+_QUESTION_FILE = "question.json"
 # Written empty once the build pass has written the task's every file, so a
 # task whose directory lacks it is built again.
 _BUILD_DONE = ".build.done"
@@ -476,7 +479,7 @@ def _save_task(
         task = build_task(
             benchmark, parameters, regeneration_log, generation, construction
         )
-        write_task(out, seed, place, task, regeneration_log.records)
+        write_task(benchmark, out, seed, place, task, regeneration_log.records)
     except Exception as error:
         raise TaskFailedError(place, error) from error
     except KeyboardInterrupt as interrupt:
@@ -762,6 +765,13 @@ def _graph_file(names: _TaskNames) -> str:
     return f"tasks/{cell}/{index}/{_GRAPH_FILE}"
 
 
+def _question_file(names: _TaskNames) -> str:
+    """The task's question, under the batch."""
+
+    cell, index = names
+    return f"tasks/{cell}/{index}/{_QUESTION_FILE}"
+
+
 def _build_marker(names: _TaskNames) -> str:
     """The task's mark that the build pass is done for it, under the batch."""
 
@@ -777,7 +787,13 @@ def _report_file(names: _TaskNames) -> str:
 
 
 # Every file the batch writes for a task.
-_TASK_FILES = (_task_file, _graph_file, _build_marker, _report_file)
+_TASK_FILES = (
+    _task_file,
+    _graph_file,
+    _question_file,
+    _build_marker,
+    _report_file,
+)
 
 
 def _names(place: TaskPlace) -> _TaskNames:
@@ -796,6 +812,12 @@ def _graph_path(batch: Path, place: TaskPlace) -> Path:
     """Where the batch saves the graph twin of the task at that place."""
 
     return batch / _graph_file(_names(place))
+
+
+def _question_path(batch: Path, place: TaskPlace) -> Path:
+    """Where the batch saves the question of the task at that place."""
+
+    return batch / _question_file(_names(place))
 
 
 def _build_marker_path(batch: Path, place: TaskPlace) -> Path:
@@ -829,6 +851,7 @@ def _place_name(place: TaskPlace) -> str:
 
 
 def write_task(
+    benchmark: Benchmark,
     batch: Path,
     batch_seed: int,
     place: TaskPlace,
@@ -888,6 +911,13 @@ def write_task(
         challenge = task.challenge
         twin = graph_twin(challenge.g_noisy, challenge.merged_log.sessions)
         _write_whole(_graph_path(batch, place), "".join(twin.lines))
+        # From the target spec alone, as a reader of the saved task can
+        # formulate it again; the asked pair is what a Subject's answer
+        # schema is built from.
+        question = formulate(challenge.target_spec, benchmark.pack)
+        _write_whole(
+            _question_path(batch, place), _json_text(written_form(question))
+        )
     # Last, so a task marked built has every file the build pass writes.
     _write_whole(_build_marker_path(batch, place), "")
 

@@ -21,7 +21,7 @@ from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, Cell, Grid
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import RegenerationLog
-from mbench.packs.finance.values import ProductName
+from mbench.packs.finance.values import LastFour, ProductName
 from mbench.packs.spec import LoadedPack
 from mbench.saved_task import (
     SavedTask,
@@ -1051,7 +1051,14 @@ def _resave(
     assert isinstance(task, Task), task
     altered = replace(task, challenge=alter(task.challenge))
 
-    write_task(directory, LISTED_SEED, TaskPlace(SIMPLEST, index), altered, ())
+    write_task(
+        benchmark,
+        directory,
+        LISTED_SEED,
+        TaskPlace(SIMPLEST, index),
+        altered,
+        (),
+    )
 
 
 def _keyed(
@@ -1138,10 +1145,16 @@ def test_a_task_saved_with_another_gold_differs_in_gold(
 
 
 def _anchored_elsewhere(built: Challenge) -> Challenge:
-    """The challenge with its question's anchor naming no entity it names."""
+    """The challenge with its question's anchor naming another entity."""
 
     selector = built.target_spec.selector
-    anchor = replace(selector.anchor, values={})
+    # Another last four, not no anchor at all, so the question is still
+    # formulated as the task is saved.
+    values = selector.anchor.values
+    assert values["lastFour"] != LastFour("0000"), values
+    anchor = replace(
+        selector.anchor, values={**values, "lastFour": LastFour("0000")}
+    )
     target_spec = replace(
         built.target_spec, selector=replace(selector, anchor=anchor)
     )
