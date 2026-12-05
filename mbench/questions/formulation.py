@@ -26,21 +26,26 @@ def formulate(target_spec: TargetSpec, pack: LoadedPack) -> FormulatedQuestion:
 
     selector = target_spec.selector
     asked = AskedRelation(_holder_type(selector), selector.relation)
+    holder_phrase = _holder_phrase(selector, wording)
     relation_phrase = wording.noun_phrases[asked.type, asked.relation].format(
-        holder=_holder_phrase(selector, wording)
+        holder=holder_phrase
     )
 
     cue = target_spec.cue
     # A latest question is in the present tense under every status: a past
     # one would hint the entity is closed or absent. A dated one asks a
     # version, which is past under every status alike.
-    question = _capitalised(
-        f"what is {relation_phrase}?"
-        if cue is None
-        else f"what was {relation_phrase} {_cue_phrase(cue, wording)}?"
-    )
+    if cue is None:
+        question = f"what is {relation_phrase}?"
+    elif _is_own_update(cue):
+        # "When the credit limit on it was changed" says neither before nor
+        # after, and the key holds the value the change wrote.
+        question = f"what was {relation_phrase} changed to?"
+    else:
+        cue_phrase = _cue_phrase(cue, selector, holder_phrase, wording)
+        question = f"what was {relation_phrase} {cue_phrase}?"
 
-    return FormulatedQuestion(question, asked)
+    return FormulatedQuestion(_capitalised(question), asked)
 
 
 def _holder_type(selector: Selector) -> str:
@@ -76,7 +81,40 @@ def _mention_text(anchor: Anchor, wording: Wording) -> str:
     )
 
 
-def _cue_phrase(cue: DatedCue, wording: Wording) -> str:
+def _is_own_update(cue: DatedCue) -> bool:
+    """Whether the cue is the version's own write, and that a value update."""
+
+    # An own write is an INIT or a value update: a status pair's own write is
+    # never offered, so a relation here is a value update's.
+    return (
+        cue.form is CueForm.EVENT_OWN
+        and cue.event is not None
+        and cue.event.relation is not None
+    )
+
+
+def _own_referent(
+    selector: Selector, holder_phrase: str, wording: Wording
+) -> str:
+    """The words pointing back at the holder, as its own write's referent."""
+
+    if not selector.path:
+        return "it"
+
+    # "That card" could be either card where the holder phrase already names
+    # one of the holder's type, so the holder phrase is said again. Types
+    # are compared, so the rule names no pack word.
+    *earlier, last = selector.path
+    named = {selector.anchor.type, *(hop.end_type for hop in earlier)}
+    if last.end_type in named:
+        return holder_phrase
+
+    return f"that {wording.type_nouns[last.end_type]}"
+
+
+def _cue_phrase(
+    cue: DatedCue, selector: Selector, holder_phrase: str, wording: Wording
+) -> str:
     """The words naming the session the cue gives, after the relation phrase."""
 
     match cue.form:
@@ -91,7 +129,12 @@ def _cue_phrase(cue: DatedCue, wording: Wording) -> str:
             assert cue.event is not None
             return f"when {_event_phrase(cue.event, wording)}"
         case CueForm.EVENT_OWN:
-            raise NotImplementedError("an event_own cue is not formulated yet")
+            # Only its INIT reaches here: a value update is asked what it
+            # was changed to, with no cue phrase.
+            assert cue.event is not None and cue.event.relation is None
+            referent = _own_referent(selector, holder_phrase, wording)
+            init_phrase = wording.init_phrases[_holder_type(selector)]
+            return f"when {init_phrase.format(referent=referent)}"
 
 
 def _event_phrase(event: CueEvent, wording: Wording) -> str:

@@ -1,8 +1,10 @@
+import itertools
+import re
 from dataclasses import replace
 
 import pytest
 
-from mbench.challenge.cue import CueForm
+from mbench.challenge.cue import CueForm, DatedCue
 from mbench.challenge.spec import Mode, Status
 from mbench.config import CueWeights
 from mbench.core.regeneration_log import RegenerationLog
@@ -52,12 +54,13 @@ def _weighted(benchmark: Benchmark, weights: CueWeights) -> Benchmark:
     )
 
 
-def _dated_task(benchmark: Benchmark, batch_seed: int) -> Task:
+def _dated_task(
+    benchmark: Benchmark, batch_seed: int, status: Status = Status.ANSWERABLE
+) -> Task:
     """The first task of the batch seed's dated cell of two versions."""
 
-    cell = replace(
-        SIMPLEST, spec=replace(SIMPLEST.spec, versions=2, mode=Mode.DATED)
-    )
+    spec = replace(SIMPLEST.spec, versions=2, mode=Mode.DATED, status=status)
+    cell = replace(SIMPLEST, spec=spec)
     task = build_task(
         benchmark, task_parameters(batch_seed, cell, 0), RegenerationLog()
     )
@@ -93,25 +96,56 @@ def test_a_date_cued_task_is_asked_in_the_month_and_year_of_its_cue(
     assert forms == {CueForm.COARSE, CueForm.EXACT}
 
 
-def test_a_task_cued_by_another_entitys_event_is_asked_when_it_happened(
+# Each cue's shape, the same under every status: one differing would tell
+# a Subject the status. An own write is an INIT or a value update, which
+# take two shapes; every cell here is at hops 0, so an INIT's referent is
+# "it".
+_DATE = r"\d{1,2} [A-Z][a-z]+ \d{4}"
+_SHAPES = {
+    "coarse": re.compile(
+        r"What was .+ in the conversation in [A-Z][a-z]+ \d{4}\?"
+    ),
+    "exact": re.compile(rf"What was .+ as of {_DATE}\?"),
+    "event_other": re.compile(r"What was .+ when the .+\?"),
+    "own INIT": re.compile(r"What was .+ when it [a-z ]+\?"),
+    "own update": re.compile(r"What was .+ changed to\?"),
+}
+
+
+def _shape(cue: DatedCue) -> str:
+    """The name of the shape a question on the cue takes."""
+
+    if cue.form is not CueForm.EVENT_OWN:
+        return cue.form.value
+
+    assert cue.event is not None
+
+    return "own INIT" if cue.event.relation is None else "own update"
+
+
+def test_a_dated_task_of_every_cue_form_and_status_is_asked_in_its_shape(
     benchmark: Benchmark,
 ) -> None:
-    weights = CueWeights(event=1, coarse=0, exact=0, exact_share=0)
-    evented = _weighted(benchmark, weights)
-    worded = 0
-    for batch_seed in range(1, 7):
-        task = _dated_task(evented, batch_seed)
+    # Events alone, then dates alone, so every form is drawn in a few seeds.
+    weightings = (
+        CueWeights(event=1, coarse=0, exact=0, exact_share=0),
+        CueWeights(event=0, coarse=1, exact=1, exact_share=0),
+    )
+    shapes = set()
+    for weights, status, batch_seed in itertools.product(
+        weightings, Status, range(1, 7)
+    ):
+        weighted = _weighted(benchmark, weights)
+        task = _dated_task(weighted, batch_seed, status)
         cue = task.challenge.target_spec.cue
         assert cue is not None
-        # An event_own cue is not worded yet.
-        if cue.form is not CueForm.EVENT_OTHER:
-            continue
 
-        question = formulate(task.challenge.target_spec, evented.pack)
+        question = formulate(task.challenge.target_spec, weighted.pack)
 
-        assert question.question.startswith("What was ")
-        assert " when the " in question.question
+        assert _SHAPES[_shape(cue)].fullmatch(question.question)
         assert question.asked == task.challenge.evaluation_key.asked
-        worded += 1
+        shapes.add((status, _shape(cue)))
 
-    assert worded > 0
+    # An own write under absent too, where "it" never names the source lure.
+    assert {shape for _, shape in shapes} == set(_SHAPES)
+    assert (Status.ABSENT, "own INIT") in shapes

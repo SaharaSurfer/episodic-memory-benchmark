@@ -179,6 +179,11 @@ _CREDIT_CARD_3307 = Anchor(
 )
 
 
+_CARD_ACCOUNT_6105 = Anchor(
+    "CARD_ACCOUNT", {"lastFour": finance.LastFour("6105")}
+)
+
+
 def _event_other(
     entity: Anchor,
     relation: str | None = None,
@@ -244,12 +249,9 @@ def test_an_event_other_cue_on_a_status_move_names_the_status_reached(
 def test_an_event_other_cue_on_a_value_update_names_the_value_changed(
     finance_pack: LoadedPack,
 ) -> None:
-    card_account_6105 = Anchor(
-        "CARD_ACCOUNT", {"lastFour": finance.LastFour("6105")}
-    )
     target_spec = TargetSpec(
         Selector(_SAVINGS_4471, "hasMonthlyFee"),
-        _event_other(card_account_6105, "hasCreditLimit"),
+        _event_other(_CARD_ACCOUNT_6105, "hasCreditLimit"),
     )
 
     question = formulate(target_spec, finance_pack)
@@ -258,4 +260,99 @@ def test_an_event_other_cue_on_a_value_update_names_the_value_changed(
         "What was the monthly fee on the savings account ending 4471"
         " when the credit limit on the credit card account ending 6105 was"
         " changed?"
+    )
+
+
+def _event_own(relation: str | None = None) -> DatedCue:
+    """An event_own cue on the version's own write: its INIT by default."""
+
+    return DatedCue(CueForm.EVENT_OWN, _4_AUGUST_2022, CueEvent(None, relation))
+
+
+def test_an_event_own_init_at_hops_0_names_the_entity_as_it(
+    finance_pack: LoadedPack,
+) -> None:
+    target_spec = TargetSpec(
+        Selector(_SAVINGS_4471, "hasMonthlyFee"), _event_own()
+    )
+
+    question = formulate(target_spec, finance_pack)
+
+    assert question == FormulatedQuestion(
+        "What was the monthly fee on the savings account ending 4471 when it"
+        " was opened?",
+        AskedRelation("DEPOSIT_ACCOUNT", "hasMonthlyFee"),
+    )
+
+
+def test_an_event_own_init_at_hops_1_names_the_holder_by_its_types_noun(
+    finance_pack: LoadedPack,
+) -> None:
+    target_spec = TargetSpec(
+        Selector(_CREDIT_CARD_3307, "hasInterestRate", (_DRAWS_ON,)),
+        _event_own(),
+    )
+
+    question = formulate(target_spec, finance_pack)
+
+    assert question == FormulatedQuestion(
+        "What was the APR on the account the credit card ending 3307 draws on"
+        " when that card account was opened?",
+        AskedRelation("CARD_ACCOUNT", "hasInterestRate"),
+    )
+
+
+_REPLACES = Hop("replaces", Direction.FORWARD, "PAYMENT_CARD")
+
+
+def test_an_event_own_init_on_a_holder_of_the_anchors_type_repeats_it(
+    finance_pack: LoadedPack,
+) -> None:
+    # Two cards are named, so "that card" could be either.
+    target_spec = TargetSpec(
+        Selector(_CREDIT_CARD_3307, "hasStatus", (_REPLACES,)), _event_own()
+    )
+
+    question = formulate(target_spec, finance_pack)
+
+    assert question.question == (
+        "What was the status of the card the credit card ending 3307 replaced"
+        " when the card the credit card ending 3307 replaced was issued?"
+    )
+
+
+def test_an_event_own_init_on_a_holder_of_an_earlier_hops_type_repeats_it(
+    finance_pack: LoadedPack,
+) -> None:
+    # The anchor is an account; the card drawing on it is the earlier hop's.
+    drawn_on_by = Hop(
+        "hasCorrespondingAccount", Direction.BACKWARD, "PAYMENT_CARD"
+    )
+    selector = Selector(
+        _CARD_ACCOUNT_6105, "hasStatus", (drawn_on_by, _REPLACES)
+    )
+
+    question = formulate(TargetSpec(selector, _event_own()), finance_pack)
+
+    assert question.question == (
+        "What was the status of the card the card linked to the credit card"
+        " account ending 6105 replaced when the card the card linked to the"
+        " credit card account ending 6105 replaced was issued?"
+    )
+
+
+def test_an_event_own_value_update_asks_what_the_value_was_changed_to(
+    finance_pack: LoadedPack,
+) -> None:
+    target_spec = TargetSpec(
+        Selector(_CARD_ACCOUNT_6105, "hasCreditLimit"),
+        _event_own("hasCreditLimit"),
+    )
+
+    question = formulate(target_spec, finance_pack)
+
+    assert question == FormulatedQuestion(
+        "What was the credit limit on the credit card account ending 6105"
+        " changed to?",
+        AskedRelation("CARD_ACCOUNT", "hasCreditLimit"),
     )
