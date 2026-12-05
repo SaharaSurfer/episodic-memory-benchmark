@@ -168,13 +168,16 @@ WORDING = Wording(
         (SERVICE_CASE, DENIED): "{referent} was denied",
         (SERVICE_CASE, CLOSED): "{referent} was closed",
     },
-    # The core's own hop phrase reads badly for these three. A case can be
+    # The core's own hop phrase reads badly for these four. A case can be
     # about three types, so its phrase names the end by that type's noun.
+    # None ends on a preposition: "is about when …" read as the case being
+    # about the time.
     hops={
         (HAS_CORRESPONDING_ACCOUNT, Direction.FORWARD): (
-            "the account {mention} draws on"
+            "the account behind {mention}"
         ),
         (REPLACES, Direction.FORWARD): "the card {mention} replaced",
-        (IS_ABOUT, Direction.FORWARD): "the {noun} {mention} is about",
+        (REPLACES, Direction.BACKWARD): "the card that replaced {mention}",
+        (IS_ABOUT, Direction.FORWARD): "the {noun} in {mention}",
     },
 )

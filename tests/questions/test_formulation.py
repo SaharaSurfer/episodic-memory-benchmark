@@ -68,7 +68,7 @@ def test_a_hop_with_an_override_is_said_by_the_packs_phrase(
     question = formulate(_latest(selector), finance_pack)
 
     assert question == FormulatedQuestion(
-        "What is the APR on the account the credit card ending 4471 draws on?",
+        "What is the APR on the account behind the credit card ending 4471?",
         AskedRelation("CARD_ACCOUNT", "hasInterestRate"),
     )
 
@@ -104,9 +104,46 @@ def test_each_hop_wraps_the_phrase_of_the_hops_before_it(
     question = formulate(_latest(selector), finance_pack)
 
     assert question == FormulatedQuestion(
-        "What is the APR on the account the card the credit card ending 4471"
-        " replaced draws on?",
+        "What is the APR on the account behind the card the credit card ending"
+        " 4471 replaced?",
         AskedRelation("CARD_ACCOUNT", "hasInterestRate"),
+    )
+
+
+def test_a_hop_override_with_a_noun_names_the_end_by_its_types_noun(
+    finance_pack: LoadedPack,
+) -> None:
+    dispute = Anchor(
+        "SERVICE_CASE",
+        {
+            "kind": finance.CaseKind("dispute"),
+            "caseNumber": finance.ReferenceNumber("15967"),
+        },
+    )
+    about = Hop("isAbout", Direction.FORWARD, "TRANSACTION")
+
+    question = formulate(
+        _latest(Selector(dispute, "amount", (about,))), finance_pack
+    )
+
+    assert question.question == (
+        "What is the amount of the transaction in the dispute case 15967?"
+    )
+
+
+def test_a_backward_hop_with_an_override_is_said_by_the_packs_phrase(
+    finance_pack: LoadedPack,
+) -> None:
+    replaced_by = Hop("replaces", Direction.BACKWARD, "PAYMENT_CARD")
+
+    question = formulate(
+        _latest(Selector(_CREDIT_CARD_4471, "hasStatus", (replaced_by,))),
+        finance_pack,
+    )
+
+    assert question.question == (
+        "What is the status of the card that replaced the credit card ending"
+        " 4471?"
     )
 
 
@@ -154,19 +191,30 @@ def test_an_exact_cue_names_the_date_as_of_which_the_value_is_asked(
     )
 
 
-def test_an_exact_cue_after_a_phrase_ending_on_a_preposition_keeps_both(
-    finance_pack: LoadedPack,
-) -> None:
+def test_an_exact_cue_after_a_phrase_ending_on_a_preposition_keeps_both() -> (
+    None
+):
+    # The test pack's hop phrase ends on "on"; finance's no longer does.
+    debit_card = Anchor(
+        "PAYMENT_CARD",
+        {
+            "cardType": testpack.CardType("debit"),
+            "lastFour": testpack.LastFour("4471"),
+        },
+    )
+    draws_on = Hop(
+        "hasCorrespondingAccount", Direction.FORWARD, "DEPOSIT_ACCOUNT"
+    )
     target_spec = TargetSpec(
-        Selector(_CREDIT_CARD_4471, "hasInterestRate", (_DRAWS_ON,)),
+        Selector(debit_card, "hasInterestRate", (draws_on,)),
         DatedCue(CueForm.EXACT, _4_AUGUST_2022),
     )
 
-    question = formulate(target_spec, finance_pack)
+    question = formulate(target_spec, TEST_PACK)
 
     assert question.question == (
-        "What was the APR on the account the credit card ending 4471 draws on"
-        " as of 4 August 2022?"
+        "What was the interest rate on the account the debit card ending 4471"
+        " draws on as of 4 August 2022?"
     )
 
 
@@ -217,7 +265,7 @@ def test_an_event_other_cue_on_an_init_names_the_entity_made(
     question = formulate(target_spec, finance_pack)
 
     assert question == FormulatedQuestion(
-        "What was the APR on the account the credit card ending 3307 draws on"
+        "What was the APR on the account behind the credit card ending 3307"
         " when the fraud report case 30551 was opened?",
         AskedRelation("CARD_ACCOUNT", "hasInterestRate"),
     )
@@ -296,7 +344,7 @@ def test_an_event_own_init_at_hops_1_names_the_holder_by_its_types_noun(
     question = formulate(target_spec, finance_pack)
 
     assert question == FormulatedQuestion(
-        "What was the APR on the account the credit card ending 3307 draws on"
+        "What was the APR on the account behind the credit card ending 3307"
         " when that card account was opened?",
         AskedRelation("CARD_ACCOUNT", "hasInterestRate"),
     )
