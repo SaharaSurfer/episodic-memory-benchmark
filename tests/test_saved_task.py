@@ -735,6 +735,10 @@ def test_an_absent_tasks_target_spec_has_an_answerable_ones_shape(
         ".cue.date",
         ".cue.event",
         ".cue.event.entity",
+        ".cue.event.entity.type",
+        ".cue.event.entity.values",
+        ".cue.event.entity.values[][].class",
+        ".cue.event.entity.values[][].payload",
     }
     assert filled(absent_spec) == shape
     # Only the answerable task's cue event names a status value, which an

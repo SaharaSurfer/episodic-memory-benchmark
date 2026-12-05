@@ -320,10 +320,13 @@ def selector_text(selector: Selector) -> str:
         for hop in selector.path
     )
 
-    return (
-        f"{selector.anchor.type} ({anchor_text(selector.anchor)}){hops}"
-        f" · {selector.relation}"
-    )
+    return f"{entity_text(selector.anchor)}{hops} · {selector.relation}"
+
+
+def entity_text(anchor: Anchor) -> str:
+    """The entity an anchor names: its type, then each part and value."""
+
+    return f"{anchor.type} ({anchor_text(anchor)})"
 
 
 def anchor_text(anchor: Anchor) -> str:
@@ -342,7 +345,7 @@ def cue_text(cue: DatedCue) -> str:
         assert cue.event is not None, cue
         event = cue.event
         # An own event's entity is the one the selector names: "it".
-        entity = "it" if event.entity is None else event.entity
+        entity = "it" if event.entity is None else entity_text(event.entity)
         if event.relation is None:
             said = "created"
         elif event.value is None:

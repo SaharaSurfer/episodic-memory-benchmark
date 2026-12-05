@@ -302,9 +302,6 @@ def test_the_oracle_set_and_the_dates_are_the_challenges(
 def test_the_worked_examples_selector_and_cue_appear_as_text(
     worked_example: Task, worked_example_export: Export
 ) -> None:
-    cue = worked_example.challenge.target_spec.cue
-    assert cue is not None and cue.event is not None
-
     row = worked_example_export["challenge"]
 
     assert row is not None
@@ -312,7 +309,10 @@ def test_the_worked_examples_selector_and_cue_appear_as_text(
         "PAYMENT_CARD (cardType credit · lastFour ending 1892)"
         " → hasCorrespondingAccount · hasInterestRate"
     )
-    assert row["cue"] == f"event_other: {cue.event.entity} created"
+    assert row["cue"] == (
+        "event_other: SERVICE_CASE (kind dispute · caseNumber case 73171)"
+        " created"
+    )
 
 
 def test_an_absent_challenge_scores_its_source_lure_and_names_no_entity(
@@ -480,13 +480,15 @@ def test_a_selector_reads_its_anchor_each_hop_and_the_relation(
             DatedCue(
                 CueForm.EVENT_OTHER,
                 DAY,
-                CueEvent(NodeId("c1"), "status", LifecycleStatus("closed")),
+                CueEvent(CARD, "status", LifecycleStatus("closed")),
             ),
-            "event_other: c1 status set to closed",
+            "event_other: PAYMENT_CARD (cardType debit · lastFour ending 4471)"
+            " status set to closed",
         ),
         (
-            DatedCue(CueForm.EVENT_OTHER, DAY, CueEvent(NodeId("c1"))),
-            "event_other: c1 created",
+            DatedCue(CueForm.EVENT_OTHER, DAY, CueEvent(CARD)),
+            "event_other: PAYMENT_CARD (cardType debit · lastFour ending 4471)"
+            " created",
         ),
     ],
     ids=["exact", "coarse", "own update", "other status move", "other INIT"],

@@ -8,7 +8,7 @@ from random import Random
 import pytest
 
 from mbench.challenge import construction
-from mbench.challenge.construction import Challenge
+from mbench.challenge.construction import Anchor, Challenge
 from mbench.challenge.cue import (
     EVENT_FORMS,
     CueEvent,
@@ -25,6 +25,8 @@ from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Log, SessionRow
 from tests.challenge.building import CONFIG, FOUR_VERSIONS, built
 from tests.challenge.writer import FOCAL_LENGTH_PACK, focal_length_backbone
+from tests.packs.base.pack import MOUNT_CODE, TELESCOPE
+from tests.packs.base.values import MountCode
 
 # Draws a share is read over.
 DRAWS = 3000
@@ -185,7 +187,11 @@ def _event(form: CueForm, entity: str) -> DatedCue:
     if form is CueForm.EVENT_OWN:
         return DatedCue(form, FEB_9, CueEvent())
 
-    return DatedCue(form, FEB_9, CueEvent(NodeId(entity)))
+    return DatedCue(
+        form,
+        FEB_9,
+        CueEvent(Anchor(TELESCOPE, {MOUNT_CODE: MountCode(entity)})),
+    )
 
 
 def test_the_three_kinds_are_drawn_in_their_weights() -> None:

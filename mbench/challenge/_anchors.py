@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from mbench.core.folds.graph import Graph
+from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import InitEvent, Log
 from mbench.core.values.protocol import ValueClass, Zone, ZonedValueClass
@@ -14,6 +15,74 @@ from mbench.packs.spec import LoadedPack
 type AnchorValues = Mapping[str, ValueClass]
 # Each entity's anchor, by creation: dicts keep their insertion order.
 type Anchors = Mapping[NodeId, AnchorValues]
+
+
+@dataclass(frozen=True)
+class Anchor:
+    """How a question names an entity: its type and its anchor's values."""
+
+    type: str
+    values: Mapping[str, ValueClass]
+
+    def __post_init__(self) -> None:
+        """Hold the values read-only."""
+
+        freeze_fields(self)
+
+
+def anchor_of(graph: Graph, pack: LoadedPack, entity: NodeId) -> Anchor | None:
+    """The entity's anchor, read off the graph; None if a part is unsaid."""
+
+    entity_type = next(
+        each.type for each in graph.entity_nodes() if each.id == entity
+    )
+    parts = pack.entity_types[entity_type].anchor
+    values = _anchor_values(graph, entity, parts)
+
+    # A mention is written from every part, so a part short is no anchor.
+    if values.keys() != set(parts):
+        return None
+
+    return Anchor(entity_type, values)
+
+
+def _anchor_values(
+    graph: Graph, entity: NodeId, parts: tuple[str, ...]
+) -> dict[str, ValueClass]:
+    """Each part's value on the entity, of the parts the graph shows."""
+
+    # An anchor part is never extended, so its one value node is its value.
+    return {
+        part: chain[-1].value
+        for part in parts
+        if (chain := graph.update_chain((entity, part)))
+    }
+
+
+def named_by(anchor: Anchor, graph: Graph) -> frozenset[NodeId]:
+    """Every entity of the graph the anchor could name: alike on each part."""
+
+    # A part of a zoned class is alike within its same zone, any other
+    # part by equality; an entity lacking a part is never alike.
+    def alike(entity: NodeId, part: str, value: ValueClass) -> bool:
+        """Whether the entity's value of the part reads as the anchor's."""
+
+        chain = graph.update_chain((entity, part))
+        if not chain:
+            return False
+        theirs = chain[-1].value
+        if isinstance(value, ZonedValueClass):
+            return value.zone(cast(ZonedValueClass, theirs)) is Zone.SAME
+        return value == theirs
+
+    return frozenset(
+        each.id
+        for each in graph.entity_nodes()
+        if each.type == anchor.type
+        and all(
+            alike(each.id, part, value) for part, value in anchor.values.items()
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -38,14 +107,10 @@ def anchors(log: Log, graph: Graph, pack: LoadedPack) -> Mapping[str, Anchors]:
         if not declared.nameable:
             continue
 
-        # An anchor part is never extended, so its one value node is its
-        # value; a part the graph never shows makes the entity like no other.
-        values = {
-            part: chain[-1].value
-            for part in declared.anchor
-            if (chain := graph.update_chain((record.new_id, part)))
-        }
-        found[entity_type][record.new_id] = values
+        # A part the graph never shows makes the entity like no other.
+        found[entity_type][record.new_id] = _anchor_values(
+            graph, record.new_id, declared.anchor
+        )
 
     return found
 

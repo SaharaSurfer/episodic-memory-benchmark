@@ -1,5 +1,4 @@
 import functools
-from collections.abc import Mapping
 from dataclasses import dataclass
 from random import Random
 
@@ -7,8 +6,9 @@ from mbench.challenge._absence import Absence as Absence
 from mbench.challenge._absence import FalseAnchorRelation as FalseAnchorRelation
 from mbench.challenge._absence import LureRelation as LureRelation
 from mbench.challenge._absence import absence
+from mbench.challenge._anchors import Anchor as Anchor
 from mbench.challenge._anchors import Edit as Edit
-from mbench.challenge._anchors import edited
+from mbench.challenge._anchors import anchor_of, edited
 from mbench.challenge._backbone import Backbone
 from mbench.challenge._dates import UndatableLog as UndatableLog
 from mbench.challenge._dates import date_problem, dated
@@ -76,27 +76,12 @@ from mbench.core.records.commands import (
     AgreeingDoubleDisclosureCommand,
     MutateCommand,
 )
-from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import IntentStep, Log
 from mbench.core.records.seeds import fork_stream
 from mbench.core.regeneration_log import Level
-from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import Hop as Hop
 from mbench.packs.spec import LoadedPack
-
-
-@dataclass(frozen=True)
-class Anchor:
-    """How a question names an entity: its type and its anchor's values."""
-
-    type: str
-    values: Mapping[str, ValueClass]
-
-    def __post_init__(self) -> None:
-        """Hold the values read-only."""
-
-        freeze_fields(self)
 
 
 @dataclass(frozen=True)
@@ -408,17 +393,13 @@ def _selector(
 ) -> Selector:
     """The anchor asked, read off the graph, and the relation asked."""
 
-    # An anchor part is never extended, so its one value node is its value.
-    values = {
-        part: graph.update_chain((target.named, part))[-1].value
-        for part in pack.entity_types[target.named_type].anchor
-    }
+    # A named entity's anchor is whole: its type is nameable only so.
+    anchor = anchor_of(graph, pack, target.named)
+    assert anchor is not None, target.named
     if absent is not None:
-        values = dict(edited(values, absent.edit))
+        anchor = Anchor(anchor.type, edited(anchor.values, absent.edit))
 
-    return Selector(
-        Anchor(target.named_type, values), target.holder.relation, target.path
-    )
+    return Selector(anchor, target.holder.relation, target.path)
 
 
 def _barred(

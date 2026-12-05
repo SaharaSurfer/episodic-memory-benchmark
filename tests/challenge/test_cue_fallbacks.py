@@ -9,11 +9,12 @@ from mbench.core.folds.graph import Pair
 from mbench.core.records.ids import NodeId
 from tests.challenge.disclosed import Disclosed
 from tests.challenge.writer import PACK
-from tests.packs.base.pack import CONDITION, MAGNIFICATION
+from tests.packs.base.pack import CONDITION, MAGNIFICATION, MOUNT_CODE
 from tests.packs.base.values import (
     EXTREME,
     HIGH,
     LOW,
+    NORTH,
     OBSERVING,
 )
 
@@ -85,8 +86,9 @@ def test_an_event_drawn_passes_over_nothing() -> None:
 
 def test_a_kind_with_some_form_left_is_no_fallback() -> None:
     disclosed, condition, _ = _alone_in_session_1()
-    # Another telescope installed beside the asked one is an event of its
-    # session, and the event kind has a form.
+    # Another telescope installed beside the asked one, named by its mount
+    # code, is an event of its session, and the event kind has a form.
+    disclosed.say(1, OTHER + "-1", MOUNT_CODE, NORTH)
     disclosed.say(1, OTHER + "-1", CONDITION, OBSERVING)
 
     fallbacks = _fallbacks(

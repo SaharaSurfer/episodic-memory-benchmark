@@ -1,9 +1,10 @@
 import datetime
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import StrEnum, auto
 from random import Random
 
+from mbench.challenge._anchors import Anchor, anchor_of, named_by
 from mbench.config import CueWeights
 from mbench.core.folds.graph import Graph, Pair, ValueNode
 from mbench.core.records.ids import NodeId
@@ -62,10 +63,11 @@ class CueEvent:
     reader of the graph could not tell two events apart by them.
     """
 
-    # None for the version asked's own write, whose entity is the one the
+    # The entity's type and anchor, as the selector names its entity; None
+    # for the version asked's own write, whose entity is the one the
     # selector names ("it"): naming it again would say nothing, and under
     # absent would give away the source lure.
-    entity: NodeId | None = None
+    entity: Anchor | None = None
     # The relation the event wrote; None for the INIT creating the entity.
     relation: str | None = None
     # The status a status move wrote; None for any other event, as a value
@@ -75,15 +77,36 @@ class CueEvent:
     def sessions(self, graph: Graph, it: NodeId) -> frozenset[int]:
         """Every session of the graph holding an event this describes."""
 
-        # An own event is on "it", the entity the selector names.
-        entity = it if self.entity is None else self.entity
+        # An own event is on "it", the entity the selector names; another
+        # is on every entity its anchor could name.
+        entities = {it} if self.entity is None else named_by(self.entity, graph)
+
+        return frozenset(
+            session
+            for entity in entities
+            for session in _GraphEvent(
+                entity, self.relation, self.value
+            ).sessions(graph)
+        )
+
+
+@dataclass(frozen=True)
+class _GraphEvent:
+    """An event as the graph shows it: on its entity's node."""
+
+    entity: NodeId
+    relation: str | None = None
+    value: ValueClass | None = None
+
+    def sessions(self, graph: Graph) -> frozenset[int]:
+        """Every session of the graph holding an event on the entity like it."""
 
         if self.relation is None:
-            return frozenset({graph.occurred_in(entity)})
+            return frozenset({graph.occurred_in(self.entity)})
 
         # The status chain's first value is its INIT's, which a move to the
         # same status would be told apart from by nothing the graph shows.
-        chain = graph.update_chain((entity, self.relation))
+        chain = graph.update_chain((self.entity, self.relation))
         nodes = (
             chain[1:]
             if self.value is None
@@ -177,14 +200,19 @@ def cue_forms(
         own = _written_by(graph, pack, pair, node)
         if own is not None:
             # Its entity is "it", the one the selector names.
-            event = replace(own, entity=None)
+            event = CueEvent(None, own.relation, own.value)
             events.append(DatedCue(CueForm.EVENT_OWN, date, event))
 
-    events.extend(
-        DatedCue(CueForm.EVENT_OTHER, date, event)
-        for event in _events(graph, pack, session)
-        if event.entity not in barred | {entity}
-    )
+    for written in _events(graph, pack, session):
+        if written.entity in barred | {entity}:
+            continue
+        # Named by its anchor, as the selector names its entity, so only an
+        # anchor naming it alone tells the question which entity it means.
+        anchor = anchor_of(graph, pack, written.entity)
+        if anchor is None or named_by(anchor, graph) != {written.entity}:
+            continue
+        event = CueEvent(anchor, written.relation, written.value)
+        events.append(DatedCue(CueForm.EVENT_OTHER, date, event))
 
     # Another session the words fit would make the cue name two.
     return (
@@ -261,13 +289,15 @@ def _date_of(log: Log, session: int) -> datetime.date:
     return date
 
 
-def _events(graph: Graph, pack: LoadedPack, session: int) -> Iterator[CueEvent]:
+def _events(
+    graph: Graph, pack: LoadedPack, session: int
+) -> Iterator[_GraphEvent]:
     """Each event of the session unique by what it wrote, in a stable order."""
 
     block = graph.block(session)
     nodes = {node.id: node for node in block.value_nodes}
 
-    events = {CueEvent(entity.id) for entity in block.entity_nodes}
+    events = {_GraphEvent(entity.id) for entity in block.entity_nodes}
     for edge in block.value_edges:
         assert edge.relation is not None and isinstance(edge.target, str)
         node = nodes[NodeId(edge.target)]
@@ -285,7 +315,7 @@ def _events(graph: Graph, pack: LoadedPack, session: int) -> Iterator[CueEvent]:
 
 def _written_by(
     graph: Graph, pack: LoadedPack, pair: Pair, node: ValueNode
-) -> CueEvent | None:
+) -> _GraphEvent | None:
     """The event that wrote the node, if it is unique by what it wrote."""
 
     entity, relation = pair
@@ -297,7 +327,7 @@ def _written_by(
     # later has no event the graph tells apart.
     if node == chain[0]:
         if graph.occurred_in(entity) == session:
-            return CueEvent(entity)
+            return _GraphEvent(entity)
         return None
 
     # Two writes on one pair in one session are a conflict, whose event
@@ -309,10 +339,10 @@ def _written_by(
     # a value update, if it is the pair's only write after the first.
     if _is_status(graph, pack, pair):
         if [other.value for other in chain].count(node.value) == 1:
-            return CueEvent(entity, relation, node.value)
+            return _GraphEvent(entity, relation, node.value)
         return None
     if len(chain) == 2:
-        return CueEvent(entity, relation)
+        return _GraphEvent(entity, relation)
 
     return None
 

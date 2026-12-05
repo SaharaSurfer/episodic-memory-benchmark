@@ -2,6 +2,7 @@ from dataclasses import fields, replace
 
 import pytest
 
+from mbench.challenge.construction import Anchor
 from mbench.challenge.cue import (
     EVENT_FORMS,
     CueEvent,
@@ -16,7 +17,12 @@ from mbench.core.values.protocol import ValueClass
 from tests.challenge.building import EVENTS_ALONE, ONE_VERSION, built
 from tests.challenge.disclosed import FIRST_DATE, Disclosed
 from tests.challenge.writer import PACK, Writer
-from tests.packs.base.pack import CONDITION, MAGNIFICATION
+from tests.packs.base.pack import (
+    CONDITION,
+    MAGNIFICATION,
+    MOUNT_CODE,
+    TELESCOPE,
+)
 from tests.packs.base.values import (
     EAST,
     EXTREME,
@@ -28,6 +34,7 @@ from tests.packs.base.values import (
     RETIRED,
     SOUTH,
     STORED,
+    MountCode,
 )
 
 ASKED = NodeId("asked")
@@ -35,11 +42,19 @@ OTHER = NodeId("other")
 THIRD = NodeId("third")
 # The asked telescope's magnification, the pair every case here asks about.
 PAIR = (ASKED, MAGNIFICATION)
+# How a cue names the other telescopes: by the mount code each is installed
+# with, its name.
+OTHER_ANCHOR = Anchor(TELESCOPE, {MOUNT_CODE: MountCode("other")})
+THIRD_ANCHOR = Anchor(TELESCOPE, {MOUNT_CODE: MountCode("third")})
 
 
 def _installed(disclosed: Disclosed, entity: str, session: int) -> NodeId:
-    """Install a telescope observing at low magnification; its node's id."""
+    """Install a telescope observing at low magnification; its node's id.
 
+    Its mount code is its name, so no two telescopes share an anchor.
+    """
+
+    disclosed.say(session, entity, MOUNT_CODE, MountCode(entity))
     disclosed.say(session, entity, CONDITION, OBSERVING)
 
     return disclosed.say(session, entity, MAGNIFICATION, LOW)
@@ -150,7 +165,7 @@ def test_another_init_in_the_session_names_the_entity_it_created() -> None:
     cues = _event_cues(disclosed, asked)
 
     # Its two first values are its INIT's, so they name one event.
-    assert _events(cues, CueForm.EVENT_OTHER) == [CueEvent(OTHER)]
+    assert _events(cues, CueForm.EVENT_OTHER) == [CueEvent(OTHER_ANCHOR)]
 
 
 def _status_moves(*statuses: ValueClass) -> Disclosed:
@@ -176,7 +191,7 @@ def test_a_status_move_to_a_status_held_once_is_an_event() -> None:
     cues = _event_cues(disclosed, asked)
 
     assert _events(cues, CueForm.EVENT_OTHER) == [
-        CueEvent(OTHER, CONDITION, RETIRED)
+        CueEvent(OTHER_ANCHOR, CONDITION, RETIRED)
     ]
 
 
@@ -212,7 +227,7 @@ def test_a_pairs_one_update_after_its_first_value_is_an_event() -> None:
         CueEvent(relation=MAGNIFICATION)
     ]
     assert _events(cues, CueForm.EVENT_OTHER) == [
-        CueEvent(OTHER, MAGNIFICATION)
+        CueEvent(OTHER_ANCHOR, MAGNIFICATION)
     ]
 
 
@@ -265,10 +280,25 @@ def test_a_session_of_several_events_offers_each_in_a_stable_order() -> None:
         CueEvent(relation=MAGNIFICATION)
     ]
     assert _events(cues, CueForm.EVENT_OTHER) == [
-        CueEvent(OTHER, CONDITION, RETIRED),
-        CueEvent(OTHER, MAGNIFICATION),
-        CueEvent(THIRD),
+        CueEvent(OTHER_ANCHOR, CONDITION, RETIRED),
+        CueEvent(OTHER_ANCHOR, MAGNIFICATION),
+        CueEvent(THIRD_ANCHOR),
     ]
+
+
+def test_another_event_whose_anchor_names_two_entities_is_never_named() -> None:
+    disclosed = Disclosed()
+    _installed(disclosed, ASKED, 1)
+    _installed(disclosed, OTHER, 1)
+    # A third telescope with the other's mount code, so "the telescope
+    # other" could be either.
+    disclosed.say(2, THIRD, MOUNT_CODE, MountCode("other"))
+    disclosed.say(2, OTHER, CONDITION, RETIRED)
+    asked = disclosed.say(2, ASKED, MAGNIFICATION, HIGH)
+
+    cues = _event_cues(disclosed, asked)
+
+    assert _events(cues, CueForm.EVENT_OTHER) == []
 
 
 def test_another_event_on_a_barred_entity_is_never_named() -> None:
@@ -348,7 +378,7 @@ def test_another_entitys_move_to_the_status_asked_is_named() -> None:
     # Refusing "when the other one was retired" would tell that the answer
     # is not retired; "when it was retired" says it, so is never offered.
     assert [(cue.form, cue.event) for cue in cues] == [
-        (CueForm.EVENT_OTHER, CueEvent(OTHER, CONDITION, RETIRED)),
+        (CueForm.EVENT_OTHER, CueEvent(OTHER_ANCHOR, CONDITION, RETIRED)),
         (CueForm.EXACT, None),
     ]
 
@@ -367,8 +397,8 @@ def test_a_cues_event_holds_entity_relation_and_value_alone() -> None:
     ("form", "event"),
     [
         (CueForm.EVENT_OWN, None),
-        (CueForm.EXACT, CueEvent(ASKED)),
-        (CueForm.EVENT_OWN, CueEvent(ASKED)),
+        (CueForm.EXACT, CueEvent(OTHER_ANCHOR)),
+        (CueForm.EVENT_OWN, CueEvent(OTHER_ANCHOR)),
         (CueForm.EVENT_OTHER, CueEvent()),
     ],
     ids=["own-unset", "exact-set", "own-named", "other-unnamed"],
@@ -393,10 +423,9 @@ def test_an_own_cue_names_the_session_of_the_entity_it_is_read_on() -> None:
 
 def test_a_built_cue_at_one_version_offers_its_own_init_but_on_status() -> None:
     writer = Writer()
-    installed = {
-        session: writer.install(session, mount)
-        for session, mount in enumerate((NORTH, SOUTH, EAST), start=1)
-    }
+    mounts = dict(enumerate((NORTH, SOUTH, EAST), start=1))
+    for session, mount in mounts.items():
+        writer.install(session, mount)
 
     drawn = []
     for seed in range(10):
@@ -421,7 +450,9 @@ def test_a_built_cue_at_one_version_offers_its_own_init_but_on_status() -> None:
             assert cue.event == CueEvent()
         if cue.form is CueForm.EVENT_OTHER:
             assert cue.event is not None
-            assert cue.event.entity != installed[session]
+            assert cue.event.entity != Anchor(
+                TELESCOPE, {MOUNT_CODE: mounts[session]}
+            )
         drawn.append(cue.form)
 
     assert CueForm.EVENT_OWN in drawn

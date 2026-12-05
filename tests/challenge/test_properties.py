@@ -12,6 +12,7 @@ from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from mbench.challenge.construction import (
+    Anchor,
     AskedRelation,
     Challenge,
     FalseAnchorRelation,
@@ -1042,6 +1043,29 @@ def the_cue_picks_out_exactly_the_session_of_the_version_asked(
         assert named in case.challenge.evaluation_key.evidence
 
 
+def _event_entity(case: Case, anchor: Anchor) -> NodeId:
+    """The one entity of G_noisy an event cue's anchor could name."""
+
+    # Alike on every part: within its same zone, or equal if unzoned.
+    def alike(mine: ValueClass, theirs: ValueClass) -> bool:
+        """Whether a Subject could not tell the two values apart."""
+
+        if isinstance(mine, ZonedValueClass):
+            return mine.zone(cast(ZonedValueClass, theirs)) is Zone.SAME
+        return mine == theirs
+
+    (entity,) = (
+        entity
+        for entity, theirs in _anchors_of_type(case, anchor.type).items()
+        if theirs.keys() == anchor.values.keys()
+        and all(
+            alike(value, theirs[part]) for part, value in anchor.values.items()
+        )
+    )
+
+    return entity
+
+
 def an_event_cue_names_no_lure_nor_contested_write(case: Case) -> None:
     cue = case.challenge.target_spec.cue
     if cue is None or cue.event is None:
@@ -1064,8 +1088,8 @@ def an_event_cue_names_no_lure_nor_contested_write(case: Case) -> None:
         assert case.spec.status is not Status.CONFLICTING
         entity = held
     else:
-        assert event.entity not in {_named(case), held, *lures}
-        entity = event.entity
+        entity = _event_entity(case, event.entity)
+        assert entity not in {_named(case), held, *lures}
 
     # A write sharing its session with another on its pair is a conflict.
     if event.relation is not None:
@@ -1074,25 +1098,55 @@ def an_event_cue_names_no_lure_nor_contested_write(case: Case) -> None:
         assert [graph.occurred_in(node.id) for node in chain].count(named) == 1
 
 
-def the_target_spec_names_no_entity_but_another_events(case: Case) -> None:
+def an_event_cues_anchor_names_the_entity_whose_event_it_is(
+    case: Case,
+) -> None:
+    cue = case.challenge.target_spec.cue
+    if cue is None or cue.event is None:
+        return
+
+    # An own event names no entity, under every status, absent included:
+    # the selector names it.
+    event = cue.event
+    if cue.form is CueForm.EVENT_OWN:
+        assert event.entity is None
+        return
+
+    # Another event's anchor names one entity, whole, which made the event
+    # in the session the cue names: created it, or wrote the relation.
+    assert event.entity is not None
+    graph = case.challenge.g_noisy
+    entity = _event_entity(case, event.entity)
+    assert set(event.entity.values) == set(
+        case.pack.entity_types[event.entity.type].anchor
+    )
+    held, _ = _held_pair(case)
+    (session,) = cue.names(case.challenge.merged_log, graph, held)
+    if event.relation is None:
+        assert graph.occurred_in(entity) == session
+    else:
+        assert any(
+            graph.occurred_in(node.id) == session
+            and (event.value is None or node.value == event.value)
+            for node in graph.update_chain((entity, event.relation))
+        )
+
+
+def the_target_spec_holds_no_node_id(case: Case) -> None:
     spec = case.challenge.target_spec
-    entities = {entity.id for entity in case.challenge.g_noisy.entity_nodes()}
-    # An id is a string, so it is found by what it equals.
-    named = {
-        item
-        for item in _reachable(spec)
-        if isinstance(item, str) and item in entities
+    graph = case.challenge.g_noisy
+    ids = {entity.id for entity in graph.entity_nodes()} | {
+        node.id for node in graph.value_nodes()
     }
 
-    # The selector names its entity by anchor, and an own event's cue
-    # target by "it", so under absent neither holds the source lure's id;
-    # another event's entity is never it, as the property above checks.
-    cue = spec.cue
-    if cue is not None and cue.form is CueForm.EVENT_OTHER:
-        assert cue.event is not None
-        assert named == {cue.event.entity}
-    else:
-        assert named == set()
+    # The selector names its entity by anchor, an own event's cue target by
+    # "it", another's by anchor: so under absent none holds the source
+    # lure's id. An id is a string, so it is found by what it equals.
+    assert {
+        item
+        for item in _reachable(spec)
+        if isinstance(item, str) and item in ids
+    } == set()
 
 
 def _zones(mine: AnchorValues, theirs: AnchorValues) -> list[Zone] | None:
@@ -1329,7 +1383,8 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_local_tell_counts_the_cells_versions_and_lures,
     the_cue_picks_out_exactly_the_session_of_the_version_asked,
     an_event_cue_names_no_lure_nor_contested_write,
-    the_target_spec_names_no_entity_but_another_events,
+    an_event_cues_anchor_names_the_entity_whose_event_it_is,
+    the_target_spec_holds_no_node_id,
     no_two_entities_share_a_scoped_identifier_in_its_scope,
     the_key_lists_exactly_the_cells_lures,
     a_lookalike_is_a_lure_just_when_it_holds_none_of_the_pairs_values,
