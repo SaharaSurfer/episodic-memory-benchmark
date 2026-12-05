@@ -13,6 +13,7 @@ from mbench.challenge.spec import Status
 from mbench.config import Cell, load_config
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.packs.finance.world import (
+    CARD_ACCOUNT,
     HAS_CORRESPONDING_ACCOUNT,
     HAS_INTEREST_RATE,
     PAYMENT_CARD,
@@ -78,7 +79,9 @@ def test_the_worked_examples_cell_builds_with_its_shape(
     selector = challenge.target_spec.selector
     # A credit card named, the APR asked of the account it draws on.
     assert selector.anchor.type == PAYMENT_CARD
-    assert selector.path == (Hop(HAS_CORRESPONDING_ACCOUNT, Direction.FORWARD),)
+    assert selector.path == (
+        Hop(HAS_CORRESPONDING_ACCOUNT, Direction.FORWARD, CARD_ACCOUNT),
+    )
     assert selector.relation == HAS_INTEREST_RATE
     # Four versions on the held pair, the asked one a middle version.
     assert len(key.other_versions) + 1 == WORKED_EXAMPLE.versions

@@ -9,7 +9,7 @@ from mbench.packs.loader import load
 from mbench.packs.spec import (
     BindingType,
     Direction,
-    HopType,
+    Hop,
     LoadedPack,
     RecipeBinding,
 )
@@ -20,10 +20,10 @@ TELESCOPE_LURE: RecipeBinding = (RecipeName.LURE, BindingType(TELESCOPE))
 # A telescope's lure with a new camera mounted on it.
 TELESCOPE_WITH_FRESH_CAMERA: RecipeBinding = (
     RecipeName.LURE_FRESH_HOLDER,
-    BindingType(TELESCOPE, HopType(MOUNTED_ON, Direction.BACKWARD, CAMERA)),
+    BindingType(TELESCOPE, Hop(MOUNTED_ON, Direction.BACKWARD, CAMERA)),
 )
 _CAMERA_ON_TELESCOPE = BindingType(
-    CAMERA, HopType(MOUNTED_ON, Direction.FORWARD, TELESCOPE)
+    CAMERA, Hop(MOUNTED_ON, Direction.FORWARD, TELESCOPE)
 )
 # A camera's lure mounted on a telescope the backbone made.
 CAMERA_ON_FAR_TELESCOPE: RecipeBinding = (
@@ -41,7 +41,7 @@ CAMERA_LURE: RecipeBinding = (RecipeName.LURE, BindingType(CAMERA))
 # camera the backbone made, or on a new one, and a camera's lure with a new
 # camera mounted on it.
 _CAMERA_ON_CAMERA = BindingType(
-    CAMERA, HopType(MOUNTED_ON, Direction.FORWARD, CAMERA)
+    CAMERA, Hop(MOUNTED_ON, Direction.FORWARD, CAMERA)
 )
 CAMERA_ON_FAR_CAMERA: RecipeBinding = (
     RecipeName.LURE_FAR_HOLDER,
@@ -53,7 +53,7 @@ CAMERA_ON_FRESH_CAMERA: RecipeBinding = (
 )
 CAMERA_WITH_FRESH_CAMERA: RecipeBinding = (
     RecipeName.LURE_FRESH_HOLDER,
-    BindingType(CAMERA, HopType(MOUNTED_ON, Direction.BACKWARD, CAMERA)),
+    BindingType(CAMERA, Hop(MOUNTED_ON, Direction.BACKWARD, CAMERA)),
 )
 
 

@@ -590,6 +590,23 @@ def test_a_backward_hop_reads_back_backward(
     assert saved.target_spec.selector.path[0].direction is Direction.BACKWARD
 
 
+def test_a_hop_is_written_with_its_end_type_by_name(
+    dated: dict[CueForm, Task], tmp_path: Path
+) -> None:
+    path = _written(dated, CueForm.EVENT_OWN, tmp_path)
+
+    written = json.loads(path.read_text())["target_spec"]["selector"]["path"]
+
+    # The task's own round trip reads the field back equal.
+    assert written == [
+        {
+            "link": "hasCorrespondingAccount",
+            "direction": "forward",
+            "end_type": "CARD_ACCOUNT",
+        }
+    ]
+
+
 # A conflicting task, whose gold is a set of two amounts.
 CONFLICTING = (
     replace(SIMPLEST, spec=replace(SIMPLEST.spec, status=Status.CONFLICTING)),
@@ -712,6 +729,7 @@ def test_an_absent_tasks_target_spec_has_an_answerable_ones_shape(
         ".selector.path",
         ".selector.path[].link",
         ".selector.path[].direction",
+        ".selector.path[].end_type",
         ".cue",
         ".cue.form",
         ".cue.date",
@@ -2133,7 +2151,7 @@ def test_a_task_asking_a_day_offset_reads_back_with_calendar_dates(
     key = task.challenge.evaluation_key
     selector = task.challenge.target_spec.selector
     assert selector.anchor.type == SERVICE_CASE
-    assert selector.path == (Hop(IS_ABOUT, Direction.FORWARD),)
+    assert selector.path == (Hop(IS_ABOUT, Direction.FORWARD, TRANSACTION),)
     assert key.asked == AskedRelation(TRANSACTION, EFFECTIVE_DATE)
     # Gold and every other holder's value are dates, never offsets.
     assert isinstance(key.gold, CalendarDate)

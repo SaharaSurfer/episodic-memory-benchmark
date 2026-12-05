@@ -1,23 +1,9 @@
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
 
 from mbench.core.folds.graph import Graph
 from mbench.core.records.ids import NodeId
-from mbench.packs.spec import Direction
-
-
-@dataclass(frozen=True)
-class Hop:
-    """One structural link a question's path walks, and which way."""
-
-    link: str
-    direction: Direction
-
-    def owner(self, start: NodeId, end: NodeId) -> NodeId:
-        """The entity whose INIT wrote the link: the one it leaves."""
-
-        return start if self.direction is Direction.FORWARD else end
+from mbench.packs.spec import Direction, Hop
 
 
 class Paths:
@@ -44,9 +30,9 @@ class Paths:
         """Every one-link step from the entity, and where it lands."""
 
         for link, target in self._out.get(entity, ()):
-            yield Hop(link, Direction.FORWARD), target
+            yield Hop(link, Direction.FORWARD, self._types[target]), target
         for link, source in self._in.get(entity, ()):
-            yield Hop(link, Direction.BACKWARD), source
+            yield Hop(link, Direction.BACKWARD, self._types[source]), source
 
     def ends(self, entity: NodeId, hop: Hop) -> tuple[NodeId, ...]:
         """Every entity one hop from the entity reaches, in order."""

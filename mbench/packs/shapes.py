@@ -7,7 +7,7 @@ from mbench.packs.spec import (
     BindingType,
     Copy,
     Direction,
-    HopType,
+    Hop,
     InitAction,
     LoadedDisclosureStep,
     LoadedInitStep,
@@ -203,7 +203,7 @@ def tail_groups(intent: LoadedIntent) -> tuple[int, ...]:
     return intent.forced_tail(1)
 
 
-def _hops(pack: LoadedPack, named: str) -> Iterator[HopType]:
+def _hops(pack: LoadedPack, named: str) -> Iterator[Hop]:
     """Every hop from the type to a type with a relation a question asks."""
 
     for declaring in pack.entity_types.values():
@@ -213,9 +213,9 @@ def _hops(pack: LoadedPack, named: str) -> Iterator[HopType]:
             if declaring.name == named:
                 for target in sorted(targets):
                     if pack.entity_types[target].askable:
-                        yield HopType(link, Direction.FORWARD, target)
+                        yield Hop(link, Direction.FORWARD, target)
             if named in targets and declaring.askable:
-                yield HopType(link, Direction.BACKWARD, declaring.name)
+                yield Hop(link, Direction.BACKWARD, declaring.name)
 
 
 def _with_own_end(pack: LoadedPack, binding: BindingType) -> Iterator[Arc]:
@@ -281,7 +281,7 @@ def _on_existing_holder(
             role is None
             or dict(step.links) != {hop.link: role}
             or bound is None
-            or bound.entity_type != hop.holder
+            or bound.entity_type != hop.end_type
             or bound.each
             or not carriable(intent, frozenset({role}))
             # An anchor part the lure copies from its holder would be no
@@ -337,7 +337,7 @@ def _first_type(binding: BindingType) -> str:
     # The entity the hop's link leaves is made on the other, so second.
     hop = binding.hop
     if hop is not None and hop.direction is Direction.FORWARD:
-        return hop.holder
+        return hop.end_type
 
     return binding.named
 
@@ -345,14 +345,14 @@ def _first_type(binding: BindingType) -> str:
 def _other(
     pack: LoadedPack,
     binding: BindingType,
-    hop: HopType,
+    hop: Hop,
     intent: LoadedIntent,
     first: LoadedInitStep,
 ) -> LoadedInitStep | None:
     """The forced tail's INIT making the lure's other entity, on the first."""
 
     other_type = (
-        binding.named if hop.direction is Direction.FORWARD else hop.holder
+        binding.named if hop.direction is Direction.FORWARD else hop.end_type
     )
 
     # Linked to the first by the hop's link alone, so it needs no other

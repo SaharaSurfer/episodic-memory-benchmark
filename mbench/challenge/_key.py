@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from enum import StrEnum, auto
 
 from mbench.challenge._absence import Absence
-from mbench.challenge._paths import Hop
 from mbench.challenge._targets import Candidate, Lookalike
 from mbench.challenge.cue import CueFallback, CueForm
 from mbench.challenge.draw import DatedPosition, EvidencePosition, position_of
@@ -16,6 +15,7 @@ from mbench.core.records.frozen import freeze_fields
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import SessionRow
 from mbench.core.values.protocol import ValueClass
+from mbench.packs.spec import Hop
 
 
 class Provenance(StrEnum):

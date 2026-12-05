@@ -40,6 +40,7 @@ from tests.challenge.writer import (
 )
 from tests.packs.base.behaviour import ATTACH, SCOPE
 from tests.packs.base.pack import (
+    CAMERA,
     CONDITION,
     MAGNIFICATION,
     MIRROR_SIZE,
@@ -47,6 +48,7 @@ from tests.packs.base.pack import (
     MOUNT_CODE,
     MOUNTED_ON,
     OPTICS,
+    TELESCOPE,
 )
 from tests.packs.base.values import (
     A1,
@@ -71,10 +73,11 @@ from tests.packs.base.values import (
 
 ONE_HOP = replace(ONE_VERSION, hops=1)
 TWO_VERSIONS_ONE_HOP = replace(TWO_VERSIONS, hops=1)
-# Back from a telescope to the camera mounted on it.
-TO_ITS_CAMERA = Hop(MOUNTED_ON, Direction.BACKWARD)
+# Back from a telescope to the camera mounted on it: walked back, a hop
+# names the type it reaches, not the one it leaves.
+TO_ITS_CAMERA = Hop(MOUNTED_ON, Direction.BACKWARD, CAMERA)
 # From a camera to the telescope it is mounted on.
-TO_ITS_TELESCOPE = Hop(MOUNTED_ON, Direction.FORWARD)
+TO_ITS_TELESCOPE = Hop(MOUNTED_ON, Direction.FORWARD, TELESCOPE)
 # The filter an attach names for its telescope: in use, with no camera.
 SCOPE_FILTER = f"{ATTACH.name}.{SCOPE}"
 

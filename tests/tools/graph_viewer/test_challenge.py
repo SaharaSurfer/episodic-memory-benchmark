@@ -449,12 +449,12 @@ def test_a_challenges_export_survives_a_json_round_trip(
     [
         ((), "PAYMENT_CARD (cardType debit · lastFour ending 4471) · status"),
         (
-            (Hop("heldIn", Direction.FORWARD),),
+            (Hop("heldIn", Direction.FORWARD, "DEPOSIT_ACCOUNT"),),
             "PAYMENT_CARD (cardType debit · lastFour ending 4471)"
             " → heldIn · status",
         ),
         (
-            (Hop("heldIn", Direction.BACKWARD),),
+            (Hop("heldIn", Direction.BACKWARD, "SERVICE_CASE"),),
             "PAYMENT_CARD (cardType debit · lastFour ending 4471)"
             " ← heldIn · status",
         ),

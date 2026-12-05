@@ -6,6 +6,7 @@ from typing import Any
 
 from mbench.core.recipes import RecipeName
 from mbench.core.records.frozen import freeze, freeze_fields, freeze_nested
+from mbench.core.records.ids import NodeId
 from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.contested import Contested
 from mbench.core.values.day_offset import DayOffset
@@ -537,13 +538,18 @@ class Direction(StrEnum):
 
 
 @dataclass(frozen=True)
-class HopType:
-    """A hop of a question's path by its link and the type it lands on."""
+class Hop:
+    """One structural link a question's path walks, which way, and to what."""
 
     link: str
     direction: Direction
-    # The type of the holder, at the hop's far end.
-    holder: str
+    # The type of the entity the hop reaches; at the path's last hop, H's.
+    end_type: str
+
+    def owner(self, start: NodeId, end: NodeId) -> NodeId:
+        """The entity whose INIT wrote the link: the one it leaves."""
+
+        return start if self.direction is Direction.FORWARD else end
 
 
 @dataclass(frozen=True)
@@ -552,7 +558,7 @@ class BindingType:
 
     named: str
     # None at hops 0, where the named entity holds the pair.
-    hop: HopType | None = None
+    hop: Hop | None = None
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -562,7 +568,7 @@ class BindingType:
         if hop is None:
             return (self.named,)
 
-        return (self.named, hop.link, hop.direction.value, hop.holder)
+        return (self.named, hop.link, hop.direction.value, hop.end_type)
 
 
 # A recipe and the binding type it is filled for.

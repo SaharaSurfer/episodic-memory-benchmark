@@ -13,7 +13,7 @@ from mbench.challenge._anchors import (
 )
 from mbench.challenge._days import DateProblem, written_days
 from mbench.challenge._merge import SlotPoint
-from mbench.challenge._paths import Hop, Paths
+from mbench.challenge._paths import Paths
 from mbench.challenge._recipes import (
     LURE,
     LURE_FAR_HOLDER,
@@ -49,7 +49,7 @@ from mbench.core.values.factory import Factory, FillRefusal
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import (
     BindingType,
-    HopType,
+    Hop,
     LoadedPack,
 )
 
@@ -172,7 +172,7 @@ class Candidate:
     def binding_type(self) -> BindingType:
         """The named entity's type and its hop, which a lure's shape reads."""
 
-        return _binding_type(self.named_type, self.path, self.holder.type)
+        return _binding_type(self.named_type, self.path)
 
     @property
     def lures(self) -> tuple[Lookalike, ...]:
@@ -236,7 +236,7 @@ def candidates(
                             named, path, end, end_type, relation, filters, pack
                         ),
                         lures_injectable=_lures_injectable(
-                            pack, _binding_type(named_type, path, end_type)
+                            pack, _binding_type(named_type, path)
                         ),
                         legal_near_edit=edits.some_legal(
                             named, named_type, lookalikes
@@ -247,18 +247,14 @@ def candidates(
     return tuple(listed)
 
 
-def _binding_type(
-    named_type: str, path: Sequence[Hop], holder_type: str
-) -> BindingType:
-    """The named type and the path's hop to the holder's type, if any."""
+def _binding_type(named_type: str, path: Sequence[Hop]) -> BindingType:
+    """The named type and the path's hop to the holder, if any."""
 
     if not path:
         return BindingType(named_type)
     (hop,) = path
 
-    return BindingType(
-        named_type, HopType(hop.link, hop.direction, holder_type)
-    )
+    return BindingType(named_type, hop)
 
 
 def _lures_injectable(pack: LoadedPack, binding: BindingType) -> bool:

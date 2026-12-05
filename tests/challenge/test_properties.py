@@ -317,6 +317,23 @@ def the_key_asks_the_held_pairs_type_and_the_selectors_relation(
     )
 
 
+def each_hop_names_the_type_it_reaches_and_the_last_hs(case: Case) -> None:
+    graph = case.challenge.g_noisy
+    selector = case.challenge.target_spec.selector
+    entity = _named(case)
+
+    # Under absent, the path walked from the source lure, as the build
+    # targeted it.
+    for hop in selector.path:
+        entity = _path_end(graph, entity, (hop,))
+        assert hop.end_type == _type_of(case, entity), hop
+
+    h_type = (
+        selector.path[-1].end_type if selector.path else selector.anchor.type
+    )
+    assert h_type == case.challenge.evaluation_key.asked.type
+
+
 def the_merged_log_replays_clean(case: Case) -> None:
     assert replay(case.challenge.merged_log, case.pack) is None
 
@@ -1285,6 +1302,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     each_hop_is_single_valued_in_g_noisy,
     the_link_session_is_the_hop_links_and_evidence_the_union,
     the_key_asks_the_held_pairs_type_and_the_selectors_relation,
+    each_hop_names_the_type_it_reaches_and_the_last_hs,
     the_merged_log_replays_clean,
     the_base_graph_is_contained_in_g_noisy,
     the_pair_holds_exactly_the_cells_versions,

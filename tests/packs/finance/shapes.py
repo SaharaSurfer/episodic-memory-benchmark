@@ -18,7 +18,7 @@ from mbench.packs.finance.world import (
 from mbench.packs.spec import (
     BindingType,
     Direction,
-    HopType,
+    Hop,
     LoadedPack,
     RecipeBinding,
 )
@@ -30,10 +30,10 @@ FRESH_HOLDER = RecipeName.LURE_FRESH_HOLDER
 FORWARD, BACKWARD = Direction.FORWARD, Direction.BACKWARD
 
 
-def hop(named: str, link: str, way: Direction, holder: str) -> BindingType:
+def hop(named: str, link: str, way: Direction, end_type: str) -> BindingType:
     """The binding type of a lure of the named type on the hop."""
 
-    return BindingType(named, HopType(link, way, holder))
+    return BindingType(named, Hop(link, way, end_type))
 
 
 # Every pair the finance pack disables, by why no intent makes its shape.

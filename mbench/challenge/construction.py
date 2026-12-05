@@ -25,7 +25,6 @@ from mbench.challenge._merge import Slot as Slot
 from mbench.challenge._merge import SlotKind as SlotKind
 from mbench.challenge._merge import SlotPoint as SlotPoint
 from mbench.challenge._merge import made
-from mbench.challenge._paths import Hop as Hop
 from mbench.challenge._placed import ConflictStep as ConflictStep
 from mbench.challenge._placed import Decoy as Decoy
 from mbench.challenge._placed import Placed
@@ -83,6 +82,7 @@ from mbench.core.records.log import IntentStep, Log
 from mbench.core.records.seeds import fork_stream
 from mbench.core.regeneration_log import Level
 from mbench.core.values.protocol import ValueClass
+from mbench.packs.spec import Hop as Hop
 from mbench.packs.spec import LoadedPack
 
 
