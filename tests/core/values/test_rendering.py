@@ -22,14 +22,16 @@ from mbench.core.values.rendering import (
     stored_string,
     twin_form,
 )
-from mbench.packs.finance import values as finance
 from mbench.packs.spec import LoadedPack
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
-from tests.testpack import values as testpack
+from tests.core.values.examples import (
+    FINANCE_VALUES,
+    TEST_PACK_VALUES,
+    VALUE_GATE_VALUES,
+)
 from tests.testpack.pack import LOADED_PACK as TEST_PACK
 from tests.testpack.values import CaseKind, LastFour, MonetaryAmount
 from tests.valuegate.pack import LOADED_PACK as VALUE_GATE_PACK
-from tests.valuegate.pack import WickLength
 
 
 def _offset(days: int) -> DayOffset:
@@ -165,45 +167,6 @@ def test_a_value_whose_payload_has_no_stored_string_is_refused() -> None:
     with pytest.raises(TypeError, match="no stored string"):
         stored_string(Unrendered(3))
 
-
-# One valid value of every class each pack's relations use, and of the
-# core's `DayOffset` and `CalendarDate`, the classes its loaded pack gives by
-# tag. Every class's stored form is read back below, whether or not a built
-# task reaches it.
-FINANCE_VALUES = (
-    finance.CardType("debit"),
-    finance.CaseKind("dispute"),
-    finance.CounterpartyName("Adams LLC"),
-    finance.DayOfMonth(Decimal("15")),
-    finance.DepositKind("savings"),
-    finance.InterestRate(Decimal("4.20")),
-    finance.LastFour("0042"),
-    finance.LifecycleStatus("active"),
-    finance.MonetaryAmount(Decimal("1200.50")),
-    finance.ProductName("Basic Checking"),
-    finance.ReferenceNumber("04213"),
-    finance.TransactionKind("p2p"),
-    DayOffset(Decimal("-3")),
-    CalendarDate(date(2022, 8, 4)),
-)
-TEST_PACK_VALUES = (
-    testpack.CardType("credit"),
-    testpack.CaseKind("fraud_report"),
-    testpack.DepositKind("checking"),
-    testpack.InterestRate(Decimal("0.10")),
-    testpack.LastFour("0007"),
-    testpack.LifecycleStatus("cancelled"),
-    testpack.MonetaryAmount(Decimal("30.00")),
-    testpack.ProductName("Everyday Savings"),
-    testpack.ReferenceNumber("00213"),
-    DayOffset(Decimal("12")),
-    CalendarDate(date(2024, 2, 29)),
-)
-VALUE_GATE_VALUES = (
-    WickLength("short"),
-    DayOffset(Decimal("0")),
-    CalendarDate(date(2026, 1, 1)),
-)
 
 # Per pack whose classes are covered, how its loaded pack is found and its
 # values; the finance pack is the benchmark's.

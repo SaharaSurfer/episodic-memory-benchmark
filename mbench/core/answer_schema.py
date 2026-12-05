@@ -1,5 +1,6 @@
 import json
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from enum import StrEnum, auto
 
@@ -10,6 +11,8 @@ from mbench.core.values.rendering import (
     read_said_date,
     read_session_label,
     read_stored,
+    said_date,
+    session_label,
     stored_as_number,
 )
 from mbench.packs.spec import LoadedPack
@@ -17,6 +20,11 @@ from mbench.packs.spec import LoadedPack
 # The keys of the answer schema, its only ones.
 _ANSWER = "answer"
 _SESSIONS = "sessions"
+
+# The example a schema's descriptions write in the core's own wording, so a
+# Subject is shown the very form the reader asks.
+_EXAMPLE_DAY = date(2022, 3, 3)
+_EXAMPLE_SESSION = 3
 
 # One value as the JSON gives it, before its class is built.
 type _Payload = Decimal | str | bool
@@ -98,6 +106,61 @@ def answer_class(pack: LoadedPack, asked: AskedRelation) -> type[ValueClass]:
     entity_type = pack.entity_types[asked.type]
 
     return compared_class(entity_type.relations[asked.relation])
+
+
+def answer_schema(cls: type[ValueClass]) -> dict[str, object]:
+    """The JSON Schema an answer in the class must satisfy."""
+
+    # Structure and JSON types only: providers enforce patterns and bounds
+    # unequally, so every other rule is a description and the reader alone
+    # enforces it. Nothing in it names the status, so it is the same under
+    # every one.
+    value = _value_schema(cls)
+    sessions = {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": (
+            "The ids of the conversations the answer comes from, each written"
+            " exactly as the history writes it, as in"
+            f' "{session_label(_EXAMPLE_SESSION)}".'
+        ),
+    }
+
+    return {
+        "type": "object",
+        "properties": {
+            _ANSWER: {
+                # "No answer" is null, so a list holds at least one value.
+                "anyOf": [
+                    value,
+                    {"type": "array", "items": value, "minItems": 1},
+                    {"type": "null"},
+                ]
+            },
+            _SESSIONS: sessions,
+        },
+        "required": [_ANSWER, _SESSIONS],
+        "additionalProperties": False,
+    }
+
+
+def _value_schema(cls: type[ValueClass]) -> dict[str, object]:
+    """The JSON Schema one value of the class must satisfy."""
+
+    # The JSON type is the reader's: a number's stored form is a number,
+    # any other a string.
+    if stored_as_number(cls):
+        return {"type": "number"}
+    if cls is CalendarDate:
+        return {
+            "type": "string",
+            "description": (
+                "A date written exactly as the history writes dates, as in"
+                f' "{said_date(_EXAMPLE_DAY)}".'
+            ),
+        }
+
+    return {"type": "string"}
 
 
 def read_answer(

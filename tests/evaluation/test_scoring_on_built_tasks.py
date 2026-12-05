@@ -6,16 +6,12 @@ import pytest
 from mbench.challenge.construction import EvaluationKey
 from mbench.challenge.spec import Status
 from mbench.core.regeneration_log import RegenerationLog
-from mbench.core.values.protocol import ValueClass
-from mbench.core.values.rendering import (
-    session_label,
-    stored_as_number,
-    twin_form,
-)
+from mbench.core.values.rendering import session_label
 from mbench.evaluation.scoring import AnswerClass, ElementLabel, Score, score
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import task_parameters
 from mbench.task_builder import Task, build_task
+from tests.core.values.examples import answer_form
 from tests.rendering.built_tasks import BATCH_SEED, PLACES
 
 
@@ -40,26 +36,16 @@ def _key(benchmark: Benchmark, place: str) -> EvaluationKey:
     return task.challenge.evaluation_key
 
 
-def _answer_form(value: ValueClass) -> str:
-    """One value as the twin writes it: a number, else a JSON string."""
-
-    # A decimal payload is a JSON number, written with its trailing zeros.
-    if stored_as_number(type(value)):
-        return twin_form(value)
-
-    return json.dumps(twin_form(value))
-
-
 def _gold_output(key: EvaluationKey) -> str:
     """An output giving the key's gold and citing its evidence."""
 
     if key.status is Status.ABSENT:
         answer = "null"
     elif key.status is Status.CONFLICTING:
-        answer = f"[{', '.join(_answer_form(side) for side in key.golds)}]"
+        answer = f"[{', '.join(answer_form(side) for side in key.golds)}]"
     else:
         (gold,) = key.golds
-        answer = _answer_form(gold)
+        answer = answer_form(gold)
     sessions = json.dumps([session_label(index) for index in key.evidence])
 
     return f'{{"answer": {answer}, "sessions": {sessions}}}'
