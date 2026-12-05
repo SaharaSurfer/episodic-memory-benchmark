@@ -9,17 +9,27 @@ from mbench.packs.declared import (
     Wording,
 )
 from mbench.packs.resolved import ResolvedPack
+from mbench.packs.spec import ActionType, InitAction, MutateAction
 
 
 def wording_failures(resolved: ResolvedPack) -> Iterator[Failure]:
-    """Each ActionType, relation, type or actor the wording can't say."""
+    """Each ActionType, relation, type or status the wording can't say."""
 
     pack = resolved.pack
 
     wording = pack.wording
 
     for block in pack.types:
+        actions = resolved.actions[block.name]
+        # The core's update phrase names a relation a MUTATE updates by its
+        # noun phrase; a move's status has a status phrase instead.
+        updated = {
+            action.relation
+            for action in actions
+            if isinstance(action, MutateAction) and action.fixes is None
+        }
         yield from _type_wording_failures(block, wording)
+        yield from _event_phrase_failures(block.name, actions, wording)
         for action_type in block.action_type_names():
             verb = wording.verbs.get(action_type)
             if verb is None:
@@ -27,10 +37,8 @@ def wording_failures(resolved: ResolvedPack) -> Iterator[Failure]:
             elif "referent" not in _slots(verb):
                 yield Failure(Check.WORDING_COMPLETE, (action_type, verb))
         for relation, rel in block.relations.items():
-            if (
-                rel.askable
-                and (block.name, relation) not in wording.noun_phrases
-            ):
+            worded = rel.askable or relation in updated
+            if worded and (block.name, relation) not in wording.noun_phrases:
                 yield Failure(Check.WORDING_COMPLETE, (block.name, relation))
             # An offset relation's values are said as the days they name.
             if not can_say(compared_class(rel.cls)):
@@ -39,9 +47,35 @@ def wording_failures(resolved: ResolvedPack) -> Iterator[Failure]:
                     (block.name, relation, rel.cls.__name__),
                 )
 
-    for actor in pack.dialogue.actors:
-        if actor.name not in wording.actor_nouns:
-            yield Failure(Check.WORDING_COMPLETE, (actor.name,))
+
+def _event_phrase_failures(
+    entity_type: str, actions: tuple[ActionType, ...], wording: Wording
+) -> Iterator[Failure]:
+    """The type's missing or ill-slotted INIT phrase and status phrases."""
+
+    # A move fixes the status it writes. An entry status no move returns to
+    # is no move's event, so needs no phrase.
+    written = dict.fromkeys(
+        action.fixes
+        for action in actions
+        if isinstance(action, MutateAction) and action.fixes is not None
+    )
+
+    if any(isinstance(action, InitAction) for action in actions):
+        phrase = wording.init_phrases.get(entity_type)
+        if phrase is None:
+            yield Failure(Check.WORDING_COMPLETE, (entity_type, "INIT phrase"))
+        elif not _one_referent(phrase):
+            yield Failure(Check.WORDING_COMPLETE, (entity_type, phrase))
+
+    for status in written:
+        phrase = wording.status_phrases.get((entity_type, status))
+        if phrase is None:
+            yield Failure(Check.WORDING_COMPLETE, (entity_type, str(status)))
+        elif not _one_referent(phrase):
+            yield Failure(
+                Check.WORDING_COMPLETE, (entity_type, str(status), phrase)
+            )
 
 
 def _type_wording_failures(
@@ -62,14 +96,26 @@ def _type_wording_failures(
 def _slots(template: str) -> set[str]:
     """The names of a template's `{slot}`s, none if its braces don't parse."""
 
+    return set(_slot_list(template))
+
+
+def _one_referent(template: str) -> bool:
+    """Whether the template's only slot is one `{referent}`."""
+
+    return _slot_list(template) == ["referent"]
+
+
+def _slot_list(template: str) -> list[str]:
+    """A template's `{slot}` names in order, none if its braces don't parse."""
+
     try:
-        return {
+        return [
             name
             for _, name, _, _ in Formatter().parse(template)
             if name is not None
-        }
+        ]
     except ValueError:
-        return set()
+        return []
 
 
 def anchorless_failures(resolved: ResolvedPack) -> Iterator[Failure]:

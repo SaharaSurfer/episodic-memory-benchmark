@@ -1,15 +1,17 @@
 from dataclasses import replace
 
+from mbench.core.values.protocol import ValueClass
 from mbench.packs.declared import Pack, Wording
 from mbench.packs.spec import Direction
 from tests.packs.base.pack import BASE_PACK, WORDING
 
-# Said of an ActionType, relation or actor a fixture adds, so a fixture
-# breaking another rule doesn't break the wording one too.
+# Said of an ActionType, relation, type or status a fixture adds, so a
+# fixture breaking another rule doesn't break the wording one too.
 VERB = "acted on {referent}"
 NOUN_PHRASE = "a value of {holder}"
-ACTOR_NOUN = "someone"
 TYPE_NOUN = "thing"
+INIT_PHRASE = "{referent} was made"
+STATUS_PHRASE = "{referent} changed state"
 
 # The anchors the base pack's mention templates were written for.
 _BASE_ANCHORS = {block.name: block.anchor for block in BASE_PACK.types}
@@ -24,20 +26,27 @@ def worded(pack: Pack) -> Pack:
     action_types = [
         name for block in pack.types for name in block.action_type_names()
     ]
-    askable = [
+    worded_relations = [
         (block.name, relation)
         for block in pack.types
         for relation, rel in block.relations.items()
-        if rel.askable
+        if rel.askable or rel.extended_by is not None
     ]
     types = {block.name: block.anchor for block in pack.types}
-    actors = [actor.name for actor in pack.dialogue.actors]
+    created = [block.name for block in pack.types if block.inits]
+    written = {
+        (block.name, move.to)
+        for block in pack.types
+        if block.status is not None
+        for move in block.status_moves
+    }
     links = {link for block in pack.types for link in block.links}
 
     fitted = Wording(
         verbs={name: wording.verbs.get(name, VERB) for name in action_types},
         noun_phrases={
-            key: wording.noun_phrases.get(key, NOUN_PHRASE) for key in askable
+            key: wording.noun_phrases.get(key, NOUN_PHRASE)
+            for key in worded_relations
         },
         mentions={
             name: _fitted_mention(wording, name, anchor)
@@ -46,8 +55,13 @@ def worded(pack: Pack) -> Pack:
         type_nouns={
             name: wording.type_nouns.get(name, TYPE_NOUN) for name in types
         },
-        actor_nouns={
-            name: wording.actor_nouns.get(name, ACTOR_NOUN) for name in actors
+        init_phrases={
+            name: wording.init_phrases.get(name, INIT_PHRASE)
+            for name in created
+        },
+        status_phrases={
+            key: wording.status_phrases.get(key, STATUS_PHRASE)
+            for key in written
         },
         hops={
             key: phrase
@@ -112,12 +126,22 @@ def with_hops(*hops: tuple[str, Direction, str]) -> Pack:
     return with_wording(replace(WORDING, hops=worded_hops))
 
 
-def with_actor_noun(actor: str, noun: str) -> Pack:
-    """The base pack whose wording words this actor by this noun."""
+def with_init_phrase(entity_type: str, phrase: str) -> Pack:
+    """The base pack whose wording says this type's creation by this phrase."""
 
-    actor_nouns = {**WORDING.actor_nouns, actor: noun}
+    init_phrases = {**WORDING.init_phrases, entity_type: phrase}
 
-    return with_wording(replace(WORDING, actor_nouns=actor_nouns))
+    return with_wording(replace(WORDING, init_phrases=init_phrases))
+
+
+def with_status_phrase(
+    entity_type: str, status: ValueClass, phrase: str
+) -> Pack:
+    """The base pack whose wording says reaching this status by this phrase."""
+
+    status_phrases = {**WORDING.status_phrases, (entity_type, status): phrase}
+
+    return with_wording(replace(WORDING, status_phrases=status_phrases))
 
 
 def without_verbs(*action_types: str) -> Pack:
@@ -144,16 +168,28 @@ def without_noun_phrase(entity_type: str, relation: str) -> Pack:
     return with_wording(replace(WORDING, noun_phrases=noun_phrases))
 
 
-def without_actor_noun(actor: str) -> Pack:
-    """The base pack whose wording has no noun for this actor."""
+def without_init_phrase(entity_type: str) -> Pack:
+    """The base pack whose wording has no INIT phrase for this type."""
 
-    actor_nouns = {
-        name: noun
-        for name, noun in WORDING.actor_nouns.items()
-        if name != actor
+    init_phrases = {
+        name: phrase
+        for name, phrase in WORDING.init_phrases.items()
+        if name != entity_type
     }
 
-    return with_wording(replace(WORDING, actor_nouns=actor_nouns))
+    return with_wording(replace(WORDING, init_phrases=init_phrases))
+
+
+def without_status_phrase(entity_type: str, status: ValueClass) -> Pack:
+    """The base pack whose wording has no phrase for reaching this status."""
+
+    status_phrases = {
+        key: phrase
+        for key, phrase in WORDING.status_phrases.items()
+        if key != (entity_type, status)
+    }
+
+    return with_wording(replace(WORDING, status_phrases=status_phrases))
 
 
 def with_mention(entity_type: str, template: str) -> Pack:

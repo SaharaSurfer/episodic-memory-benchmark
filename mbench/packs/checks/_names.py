@@ -405,12 +405,11 @@ def _dialogue_failures(dialogue: Dialogue) -> Iterator[Failure]:
 def _wording_key_failures(
     pack: Pack, blocks: Mapping[str, TypeBlock]
 ) -> Iterator[Failure]:
-    """Each ActionType, type, relation, link or actor wording keys dangle on."""
+    """Each ActionType, type, relation or link wording keys dangle on."""
 
     wording = pack.wording
     action_types = _declared_action_types(pack)
     links = {link for block in pack.types for link in block.links}
-    actors = {actor.name for actor in pack.dialogue.actors}
 
     for action_type in sorted(wording.verbs.keys() - action_types):
         yield _undeclared(action_type)
@@ -418,16 +417,18 @@ def _wording_key_failures(
         block = blocks.get(entity_type)
         if block is None or relation not in block.relations:
             yield _undeclared(entity_type, relation)
-    # A type both mentioned and nouned dangles once.
-    for entity_type in sorted(
-        (wording.mentions.keys() | wording.type_nouns.keys()) - blocks.keys()
-    ):
+    # A type worded by several tables dangles once.
+    worded_types = (
+        wording.mentions.keys()
+        | wording.type_nouns.keys()
+        | wording.init_phrases.keys()
+        | {entity_type for entity_type, _ in wording.status_phrases}
+    )
+    for entity_type in sorted(worded_types - blocks.keys()):
         yield _undeclared(entity_type)
     # A link worded both ways dangles once.
     for link in sorted({link for link, _ in wording.hops} - links):
         yield _undeclared(link)
-    for actor in sorted(wording.actor_nouns.keys() - actors):
-        yield _undeclared(actor)
 
 
 def speaker_personas(

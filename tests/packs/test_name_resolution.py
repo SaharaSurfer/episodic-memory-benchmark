@@ -36,10 +36,11 @@ from tests.packs.base.pack import (
 from tests.packs.base.samplers import with_init_sampler
 from tests.packs.base.values import OBSERVING, REFRACTOR, Condition, LensKind
 from tests.packs.base.wording import (
-    with_actor_noun,
     with_hops,
+    with_init_phrase,
     with_mention,
     with_noun_phrases,
+    with_status_phrase,
     with_type_noun,
     with_verb,
     with_wording,
@@ -342,9 +343,14 @@ DANGLING = [
         id="hop-override-for-an-undeclared-link",
     ),
     pytest.param(
-        with_actor_noun(COMET, "the comet"),
-        (COMET,),
-        id="noun-for-an-undeclared-actor",
+        with_init_phrase(TRIPOD, "{referent} was set up"),
+        (TRIPOD,),
+        id="init-phrase-for-an-undeclared-type",
+    ),
+    pytest.param(
+        with_status_phrase(TRIPOD, OBSERVING, "{referent} was in use"),
+        (TRIPOD,),
+        id="status-phrase-for-an-undeclared-type",
     ),
     pytest.param(
         with_mention(TRIPOD, "the tripod"),

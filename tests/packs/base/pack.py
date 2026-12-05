@@ -177,9 +177,15 @@ WORDING = Wording(
         CAMERA: "the {model} camera",
     },
     type_nouns={TELESCOPE: "telescope", CAMERA: "camera"},
-    actor_nouns={
-        ASTRONOMER.name: "the astronomer",
-        OBSERVATORY.name: "the observatory",
+    init_phrases={
+        TELESCOPE: "{referent} was installed",
+        CAMERA: "{referent} was attached",
+    },
+    # Observing is an entry status a move returns to, so it is worded too.
+    status_phrases={
+        (TELESCOPE, REPAIRING): "{referent} was sent for repair",
+        (TELESCOPE, OBSERVING): "{referent} was back in use",
+        (TELESCOPE, RETIRED): "{referent} was retired",
     },
     hops={(MOUNTED_ON, Direction.FORWARD): "the telescope {mention} sits on"},
 )

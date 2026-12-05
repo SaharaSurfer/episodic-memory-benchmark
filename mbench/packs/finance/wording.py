@@ -1,5 +1,17 @@
 from mbench.packs.declared import Wording
-from mbench.packs.finance.dialogue import BANK, CLIENT
+from mbench.packs.finance.values import (
+    ACTIVE,
+    APPROVED,
+    CANCELLED,
+    CLOSED,
+    DENIED,
+    FROZEN,
+    LOCKED,
+    PENDING,
+    POSTED,
+    REVERSED,
+    UNDER_REVIEW,
+)
 from mbench.packs.finance.world import (
     ACTIVATE_CARD,
     AMOUNT,
@@ -104,7 +116,7 @@ WORDING = Wording(
         (CARD_ACCOUNT, ANNUAL_FEE): "the annual fee on {holder}",
         (CARD_ACCOUNT, PAYMENT_DUE_DAY): "the payment due day of {holder}",
         (PAYMENT_CARD, HAS_STATUS): "the status of {holder}",
-        (TRANSACTION, COUNTERPARTY): "who {holder} was with",
+        (TRANSACTION, COUNTERPARTY): "the counterparty of {holder}",
         (TRANSACTION, AMOUNT): "the amount of {holder}",
         (TRANSACTION, EFFECTIVE_DATE): "the date of {holder}",
         (TRANSACTION, HAS_STATUS): "the status of {holder}",
@@ -126,7 +138,37 @@ WORDING = Wording(
         TRANSACTION: "transaction",
         SERVICE_CASE: "case",
     },
-    actor_nouns={CLIENT.name: "the customer", BANK.name: "the bank"},
+    # Each is true of every INIT creating the type: a replacement card is
+    # issued too.
+    init_phrases={
+        DEPOSIT_ACCOUNT: "{referent} was opened",
+        CARD_ACCOUNT: "{referent} was opened",
+        PAYMENT_CARD: "{referent} was issued",
+        TRANSACTION: "{referent} was made",
+        SERVICE_CASE: "{referent} was opened",
+    },
+    # Each is true of every move reaching the status: a card becomes active
+    # by activating or by unlocking. A card's inactive and a scheduled
+    # payment are entry statuses no move returns to, so have none.
+    status_phrases={
+        (DEPOSIT_ACCOUNT, ACTIVE): "{referent} was unfrozen",
+        (DEPOSIT_ACCOUNT, FROZEN): "{referent} was frozen",
+        (DEPOSIT_ACCOUNT, CLOSED): "{referent} was closed",
+        (CARD_ACCOUNT, ACTIVE): "{referent} was unfrozen",
+        (CARD_ACCOUNT, FROZEN): "{referent} was frozen",
+        (CARD_ACCOUNT, CLOSED): "{referent} was closed",
+        (PAYMENT_CARD, ACTIVE): "{referent} became active",
+        (PAYMENT_CARD, LOCKED): "{referent} was locked",
+        (PAYMENT_CARD, CLOSED): "{referent} was closed",
+        (TRANSACTION, PENDING): "{referent} was processed",
+        (TRANSACTION, POSTED): "{referent} was settled",
+        (TRANSACTION, CANCELLED): "{referent} was cancelled",
+        (TRANSACTION, REVERSED): "{referent} was reversed",
+        (SERVICE_CASE, UNDER_REVIEW): "{referent} went under review",
+        (SERVICE_CASE, APPROVED): "{referent} was approved",
+        (SERVICE_CASE, DENIED): "{referent} was denied",
+        (SERVICE_CASE, CLOSED): "{referent} was closed",
+    },
     # The core's own hop phrase reads badly for these three. A case can be
     # about three types, so its phrase names the end by that type's noun.
     hops={

@@ -10,27 +10,35 @@ from mbench.packs.declared import Pack, Rel
 from mbench.packs.loader import load
 from tests.packs.base.errors import load_error
 from tests.packs.base.pack import (
+    BASE_PACK,
     CAMERA,
     CAMERA_BLOCK,
     INSTALL_TELESCOPE,
     MAGNIFICATION,
-    OBSERVATORY,
+    MIRROR_SIZE,
     REFOCUS_TELESCOPE,
     RETIRE_TELESCOPE,
+    RETURN_TELESCOPE,
     TELESCOPE,
     TELESCOPE_BLOCK,
+    WORDING,
 )
 from tests.packs.base.samplers import (
     INSTALL_DAYS,
     drawing_a_telescope_relation,
     drawing_the_install_day,
 )
+from tests.packs.base.values import OBSERVING, REPAIRING, RETIRED
 from tests.packs.base.wording import (
+    with_init_phrase,
     with_mention,
+    with_status_phrase,
     with_verb,
-    without_actor_noun,
+    with_wording,
+    without_init_phrase,
     without_mention,
     without_noun_phrase,
+    without_status_phrase,
     without_type_noun,
     without_verbs,
 )
@@ -55,6 +63,27 @@ class Eyepiece(ValueClass):
 # and must leave it to this check.
 WITH_A_SILENT_EYEPIECE = drawing_a_telescope_relation(
     EYEPIECE, Rel(Eyepiece), Choice((Eyepiece("wide"),))
+)
+
+
+def _with_telescope_relation(relation: str, rel: Rel) -> Pack:
+    """The base pack whose telescope declares this relation so."""
+
+    telescope = replace(
+        TELESCOPE_BLOCK,
+        relations={**TELESCOPE_BLOCK.relations, relation: rel},
+    )
+
+    return replace(BASE_PACK, types=(telescope, CAMERA_BLOCK))
+
+
+# The magnification is still refocused, but no longer asked about.
+UPDATED_NOT_ASKABLE = replace(
+    _with_telescope_relation(
+        MAGNIFICATION,
+        replace(TELESCOPE_BLOCK.relations[MAGNIFICATION], askable=False),
+    ),
+    wording=without_noun_phrase(TELESCOPE, MAGNIFICATION).wording,
 )
 
 
@@ -93,9 +122,51 @@ WITH_A_SILENT_EYEPIECE = drawing_a_telescope_relation(
             id="an-askable-relation-with-no-noun-phrase",
         ),
         pytest.param(
-            without_actor_noun(OBSERVATORY.name),
-            (OBSERVATORY.name,),
-            id="an-actor-with-no-noun",
+            UPDATED_NOT_ASKABLE,
+            (TELESCOPE, MAGNIFICATION),
+            id="an-updated-relation-not-askable-with-no-noun-phrase",
+        ),
+        pytest.param(
+            without_init_phrase(CAMERA),
+            (CAMERA, "INIT phrase"),
+            id="a-type-with-an-init-and-no-init-phrase",
+        ),
+        pytest.param(
+            with_init_phrase(TELESCOPE, "the telescope was installed"),
+            (TELESCOPE, "the telescope was installed"),
+            id="an-init-phrase-with-no-referent-slot",
+        ),
+        pytest.param(
+            with_init_phrase(TELESCOPE, "{referent} was installed on {mount}"),
+            (TELESCOPE, "{referent} was installed on {mount}"),
+            id="an-init-phrase-with-another-slot",
+        ),
+        pytest.param(
+            without_status_phrase(TELESCOPE, REPAIRING),
+            (TELESCOPE, str(REPAIRING)),
+            id="a-status-a-move-writes-with-no-status-phrase",
+        ),
+        pytest.param(
+            # The entry status is worded too, as a move returns to it.
+            without_status_phrase(TELESCOPE, OBSERVING),
+            (TELESCOPE, str(OBSERVING)),
+            id="an-entry-status-a-move-returns-to-with-no-status-phrase",
+        ),
+        pytest.param(
+            with_status_phrase(TELESCOPE, RETIRED, "it was retired"),
+            (TELESCOPE, str(RETIRED), "it was retired"),
+            id="a-status-phrase-with-no-referent-slot",
+        ),
+        pytest.param(
+            with_status_phrase(
+                TELESCOPE, RETIRED, "{referent} was retired, {referent} gone"
+            ),
+            (
+                TELESCOPE,
+                str(RETIRED),
+                "{referent} was retired, {referent} gone",
+            ),
+            id="a-status-phrase-with-two-referent-slots",
         ),
         pytest.param(
             without_mention(CAMERA),
@@ -142,17 +213,38 @@ def test_one_load_reports_every_missing_verb() -> None:
     assert named == {(RETIRE_TELESCOPE,), (REFOCUS_TELESCOPE,)}
 
 
-def test_a_relation_that_is_not_askable_needs_no_noun_phrase() -> None:
-    # The magnification is no longer asked about, so its phrase can go.
-    magnification = replace(
-        TELESCOPE_BLOCK.relations[MAGNIFICATION], askable=False
+def test_a_relation_neither_askable_nor_updated_needs_no_noun_phrase() -> None:
+    # The mirror size is no longer asked about, and no MUTATE updates it,
+    # so its phrase can go.
+    pack = replace(
+        _with_telescope_relation(
+            MIRROR_SIZE,
+            replace(TELESCOPE_BLOCK.relations[MIRROR_SIZE], askable=False),
+        ),
+        wording=without_noun_phrase(TELESCOPE, MIRROR_SIZE).wording,
     )
+
+    load(pack)
+
+
+def test_an_entry_status_no_move_returns_to_needs_no_phrase() -> None:
+    # With no return from repair, only the install reaches observing.
     telescope = replace(
         TELESCOPE_BLOCK,
-        relations={**TELESCOPE_BLOCK.relations, MAGNIFICATION: magnification},
+        status_moves=tuple(
+            move
+            for move in TELESCOPE_BLOCK.status_moves
+            if move.name != RETURN_TELESCOPE
+        ),
     )
+    verbs = {
+        name: verb
+        for name, verb in WORDING.verbs.items()
+        if name != RETURN_TELESCOPE
+    }
+    wording = without_status_phrase(TELESCOPE, OBSERVING).wording
     pack = replace(
-        without_noun_phrase(TELESCOPE, MAGNIFICATION),
+        with_wording(replace(wording, verbs=verbs)),
         types=(telescope, CAMERA_BLOCK),
     )
 

@@ -54,6 +54,7 @@ from tests.packs.base.values import (
     Magnification,
     MirrorSize,
 )
+from tests.packs.base.wording import worded
 
 
 @dataclass(frozen=True)
@@ -144,7 +145,8 @@ def _returned_to(to: Condition) -> Pack:
         for move in TELESCOPE_BLOCK.status_moves
     )
 
-    return _with_telescope(replace(TELESCOPE_BLOCK, status_moves=moves))
+    # The status it reaches is worded, so only the class rule breaks.
+    return worded(_with_telescope(replace(TELESCOPE_BLOCK, status_moves=moves)))
 
 
 def _mirror_pool_with(member: MirrorSize) -> Pack:
