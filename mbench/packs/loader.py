@@ -75,6 +75,7 @@ def load(pack: Pack) -> LoadedPack:
         pools=pack.values.pools,
         init_samplers=pack.values.init_samplers,
         step_samplers=pack.values.step_samplers,
+        wording=pack.wording,
     )
 
     # The recipes, and the decoy weights with them, are judged against the

@@ -31,6 +31,7 @@ from tests.testpack.values import (
     ProductName,
     ReferenceNumber,
 )
+from tests.testpack.wording import WORDING
 
 DEPOSIT_ACCOUNT = EntityType(
     "DEPOSIT_ACCOUNT",
@@ -285,4 +286,5 @@ LOADED_PACK = LoadedPack(
     pools=POOLS,
     init_samplers=INIT_SAMPLERS,
     step_samplers=STEP_SAMPLERS,
+    wording=WORDING,
 )

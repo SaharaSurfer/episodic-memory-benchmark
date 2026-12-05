@@ -13,9 +13,16 @@ from mbench.packs.declared import (
     SpeakerBlock,
     TypeBlock,
     Values,
+)
+from mbench.packs.spec import (
+    Actor,
+    Copy,
+    Direction,
+    Pool,
+    Source,
+    SourceKind,
     Wording,
 )
-from mbench.packs.spec import Actor, Copy, Direction, Pool, Source, SourceKind
 from tests.packs.base.values import (
     EAST,
     EXTREME,

@@ -1,6 +1,6 @@
 import pytest
 
-from mbench.packs.declared import Wording
+from mbench.packs.spec import Wording
 
 
 def _wording(verbs: dict[str, str]) -> Wording:

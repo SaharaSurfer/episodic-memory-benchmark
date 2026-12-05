@@ -553,6 +553,36 @@ class Hop:
 
 
 @dataclass(frozen=True)
+class Wording:
+    """The phrases that put the pack's facts into words."""
+
+    # Per ActionType, a verb phrase around the `{referent}` it acted on;
+    # the broker's hint only, never a question's.
+    verbs: Mapping[str, str]
+    # Per (entity type, relation askable or a MUTATE updates), a noun
+    # phrase naming the value of `{holder}`.
+    noun_phrases: Mapping[tuple[str, str], str]
+    # Per entity type, a template naming an entity by its `{anchor part}`s.
+    mentions: Mapping[str, str]
+    # Per entity type, how a question's hop names it.
+    type_nouns: Mapping[str, str]
+    # Per entity type, a passive phrase saying its `{referent}` was created,
+    # true of every INIT of the type.
+    init_phrases: Mapping[str, str]
+    # Per (entity type, status value) a move writes, a passive phrase
+    # saying its `{referent}` reached the status, true of every such move.
+    status_phrases: Mapping[tuple[str, ValueClass], str]
+    # Per (link, direction), a phrase for where the core's own hop phrase
+    # reads badly.
+    hops: Mapping[tuple[str, Direction], str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Hold every phrase table read-only."""
+
+        freeze_fields(self)
+
+
+@dataclass(frozen=True)
 class BindingType:
     """What an injection's shape depends on: the named type, and its hop."""
 
@@ -682,6 +712,9 @@ class LoadedPack:
     # Per entry a decoy slot may draw, its weight, derived from the intents
     # and the enabled recipes. Empty for a pack that weights no decoys.
     decoy_mix: Mapping[DecoyEntry, float] = field(default_factory=dict)
+    # The phrases questions are written in; None for a pack built by hand
+    # that no question is asked of.
+    wording: Wording | None = None
 
     # The tables below are derived from the declarations on construction, so
     # a pack made by `replace` holds its own, never those of its original.

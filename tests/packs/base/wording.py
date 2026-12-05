@@ -1,8 +1,8 @@
 from dataclasses import replace
 
 from mbench.core.values.protocol import ValueClass
-from mbench.packs.declared import Pack, Wording
-from mbench.packs.spec import Direction
+from mbench.packs.declared import Pack
+from mbench.packs.spec import Direction, Wording
 from tests.packs.base.pack import BASE_PACK, WORDING
 
 # Said of an ActionType, relation, type or status a fixture adds, so a

@@ -1,0 +1,114 @@
+from typing import get_type_hints
+
+import pytest
+
+from mbench.challenge.construction import Anchor, Selector, TargetSpec
+from mbench.core.answer_schema import AskedRelation
+from mbench.packs.finance import values as finance
+from mbench.packs.spec import Direction, Hop, LoadedPack
+from mbench.questions.formulation import FormulatedQuestion, formulate
+from tests.packs.finance.shapes import load_finance
+from tests.testpack import values as testpack
+from tests.testpack.pack import LOADED_PACK as TEST_PACK
+
+
+@pytest.fixture(scope="module")
+def finance_pack() -> LoadedPack:
+    """The finance pack loaded once, so a load failure fails tests only."""
+
+    return load_finance()
+
+
+def _latest(selector: Selector) -> TargetSpec:
+    """A latest-mode target spec on the selector."""
+
+    return TargetSpec(selector, cue=None)
+
+
+def test_a_latest_question_at_hops_0_names_the_entity_by_its_mention_text(
+    finance_pack: LoadedPack,
+) -> None:
+    savings_4471 = Anchor(
+        "DEPOSIT_ACCOUNT",
+        {
+            "kind": finance.DepositKind("savings"),
+            "lastFour": finance.LastFour("4471"),
+        },
+    )
+
+    question = formulate(
+        _latest(Selector(savings_4471, "hasMonthlyFee")), finance_pack
+    )
+
+    assert question == FormulatedQuestion(
+        "What is the monthly fee on the savings account ending 4471?",
+        AskedRelation("DEPOSIT_ACCOUNT", "hasMonthlyFee"),
+    )
+
+
+_CREDIT_CARD_4471 = Anchor(
+    "PAYMENT_CARD",
+    {
+        "cardType": finance.CardType("credit"),
+        "lastFour": finance.LastFour("4471"),
+    },
+)
+_DRAWS_ON = Hop("hasCorrespondingAccount", Direction.FORWARD, "CARD_ACCOUNT")
+
+
+def test_a_hop_with_an_override_is_said_by_the_packs_phrase(
+    finance_pack: LoadedPack,
+) -> None:
+    selector = Selector(_CREDIT_CARD_4471, "hasInterestRate", (_DRAWS_ON,))
+
+    question = formulate(_latest(selector), finance_pack)
+
+    assert question == FormulatedQuestion(
+        "What is the APR on the account the credit card ending 4471 draws on?",
+        AskedRelation("CARD_ACCOUNT", "hasInterestRate"),
+    )
+
+
+def test_a_hop_with_no_override_is_said_by_the_cores_phrase() -> None:
+    fraud_report = Anchor(
+        "SERVICE_CASE",
+        {
+            "kind": testpack.CaseKind("fraud_report"),
+            "caseNumber": testpack.ReferenceNumber("30551"),
+        },
+    )
+    about = Hop("isAbout", Direction.FORWARD, "DEPOSIT_ACCOUNT")
+    selector = Selector(fraud_report, "hasInterestRate", (about,))
+
+    question = formulate(_latest(selector), TEST_PACK)
+
+    assert question == FormulatedQuestion(
+        "What is the interest rate on the account linked to the fraud report"
+        " case 30551?",
+        AskedRelation("DEPOSIT_ACCOUNT", "hasInterestRate"),
+    )
+
+
+def test_each_hop_wraps_the_phrase_of_the_hops_before_it(
+    finance_pack: LoadedPack,
+) -> None:
+    replaced = Hop("replaces", Direction.FORWARD, "PAYMENT_CARD")
+    selector = Selector(
+        _CREDIT_CARD_4471, "hasInterestRate", (replaced, _DRAWS_ON)
+    )
+
+    question = formulate(_latest(selector), finance_pack)
+
+    assert question == FormulatedQuestion(
+        "What is the APR on the account the card the credit card ending 4471"
+        " replaced draws on?",
+        AskedRelation("CARD_ACCOUNT", "hasInterestRate"),
+    )
+
+
+def test_formulation_takes_the_target_spec_and_the_loaded_pack_only() -> None:
+    assert get_type_hints(formulate) == {
+        "target_spec": TargetSpec,
+        "pack": LoadedPack,
+        "return": FormulatedQuestion,
+    }

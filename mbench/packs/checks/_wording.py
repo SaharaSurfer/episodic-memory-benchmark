@@ -4,12 +4,9 @@ from string import Formatter
 from mbench.core.values.rendering import can_say, compared_class, say
 from mbench.packs.checks._samplers import listed_values
 from mbench.packs.checks.rules import Check, Failure, PersonasBySpeaker
-from mbench.packs.declared import (
-    TypeBlock,
-    Wording,
-)
+from mbench.packs.declared import TypeBlock
 from mbench.packs.resolved import ResolvedPack
-from mbench.packs.spec import ActionType, InitAction, MutateAction
+from mbench.packs.spec import ActionType, InitAction, MutateAction, Wording
 
 
 def wording_failures(resolved: ResolvedPack) -> Iterator[Failure]:

@@ -13,13 +13,13 @@ from mbench.packs.spec import (
     ByType,
     Copy,
     CopyLink,
-    Direction,
     FromValue,
     Gate,
     Linker,
     Pool,
     Source,
     Then,
+    Wording,
 )
 
 
@@ -179,36 +179,6 @@ class Dialogue:
     # In declaration order, which decides the document a default falls to.
     sources: tuple[Source, ...]
     owner: str
-
-
-@dataclass(frozen=True)
-class Wording:
-    """The phrases that put the pack's facts into words."""
-
-    # Per ActionType, a verb phrase around the `{referent}` it acted on;
-    # the broker's hint only, never a question's.
-    verbs: Mapping[str, str]
-    # Per (entity type, relation askable or a MUTATE updates), a noun
-    # phrase naming the value of `{holder}`.
-    noun_phrases: Mapping[tuple[str, str], str]
-    # Per entity type, a template naming an entity by its `{anchor part}`s.
-    mentions: Mapping[str, str]
-    # Per entity type, how a question's hop names it.
-    type_nouns: Mapping[str, str]
-    # Per entity type, a passive phrase saying its `{referent}` was created,
-    # true of every INIT of the type.
-    init_phrases: Mapping[str, str]
-    # Per (entity type, status value) a move writes, a passive phrase
-    # saying its `{referent}` reached the status, true of every such move.
-    status_phrases: Mapping[tuple[str, ValueClass], str]
-    # Per (link, direction), a phrase for where the core's own hop phrase
-    # reads badly.
-    hops: Mapping[tuple[str, Direction], str] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        """Hold every phrase table read-only."""
-
-        freeze_fields(self)
 
 
 @dataclass(frozen=True)
