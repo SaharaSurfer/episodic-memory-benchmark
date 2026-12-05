@@ -1,8 +1,9 @@
 from dataclasses import dataclass
 
 from mbench.challenge.construction import Anchor, Selector, TargetSpec
+from mbench.challenge.cue import CueForm, DatedCue
 from mbench.core.answer_schema import AskedRelation
-from mbench.core.values.rendering import say
+from mbench.core.values.rendering import MONTHS, said_date, say
 from mbench.packs.spec import LoadedPack, Wording
 
 
@@ -22,8 +23,6 @@ def formulate(target_spec: TargetSpec, pack: LoadedPack) -> FormulatedQuestion:
     wording = pack.wording
     if wording is None:
         raise ValueError("a pack with no wording can't be asked a question")
-    if target_spec.cue is not None:
-        raise NotImplementedError("a dated question is not formulated yet")
 
     selector = target_spec.selector
     asked = AskedRelation(_holder_type(selector), selector.relation)
@@ -31,9 +30,15 @@ def formulate(target_spec: TargetSpec, pack: LoadedPack) -> FormulatedQuestion:
         holder=_holder_phrase(selector, wording)
     )
 
-    # Present tense under every status: a past one would hint the entity is
-    # closed or absent.
-    question = _capitalised(f"what is {relation_phrase}?")
+    cue = target_spec.cue
+    # A latest question is in the present tense under every status: a past
+    # one would hint the entity is closed or absent. A dated one asks a
+    # version, which is past under every status alike.
+    question = _capitalised(
+        f"what is {relation_phrase}?"
+        if cue is None
+        else f"what was {relation_phrase} {_cue_phrase(cue)}?"
+    )
 
     return FormulatedQuestion(question, asked)
 
@@ -69,6 +74,21 @@ def _mention_text(anchor: Anchor, wording: Wording) -> str:
     return wording.mentions[anchor.type].format(
         **{part: say(value) for part, value in anchor.values.items()}
     )
+
+
+def _cue_phrase(cue: DatedCue) -> str:
+    """The words naming the session the cue gives, after the relation phrase."""
+
+    match cue.form:
+        case CueForm.COARSE:
+            month = MONTHS[cue.date.month - 1]
+            return f"in the conversation in {month} {cue.date.year}"
+        case CueForm.EXACT:
+            # One wording whatever the relation phrase ends in: "draws on as
+            # of 4 August 2022" never reads "on on".
+            return f"as of {said_date(cue.date)}"
+        case CueForm.EVENT_OWN | CueForm.EVENT_OTHER:
+            raise NotImplementedError("an event cue is not formulated yet")
 
 
 def _capitalised(text: str) -> str:

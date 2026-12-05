@@ -24,7 +24,7 @@ class CueForm(StrEnum):
     EVENT_OTHER = auto()
     # The session's month and year: "in the conversation in August 2022".
     COARSE = auto()
-    # The session's date: "on 4 August 2022".
+    # The session's date: "as of 4 August 2022".
     EXACT = auto()
 
 

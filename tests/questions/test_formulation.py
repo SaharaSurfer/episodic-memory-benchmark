@@ -1,8 +1,10 @@
+import datetime
 from typing import get_type_hints
 
 import pytest
 
 from mbench.challenge.construction import Anchor, Selector, TargetSpec
+from mbench.challenge.cue import CueForm, DatedCue
 from mbench.core.answer_schema import AskedRelation
 from mbench.packs.finance import values as finance
 from mbench.packs.spec import Direction, Hop, LoadedPack
@@ -25,19 +27,20 @@ def _latest(selector: Selector) -> TargetSpec:
     return TargetSpec(selector, cue=None)
 
 
+_SAVINGS_4471 = Anchor(
+    "DEPOSIT_ACCOUNT",
+    {
+        "kind": finance.DepositKind("savings"),
+        "lastFour": finance.LastFour("4471"),
+    },
+)
+
+
 def test_a_latest_question_at_hops_0_names_the_entity_by_its_mention_text(
     finance_pack: LoadedPack,
 ) -> None:
-    savings_4471 = Anchor(
-        "DEPOSIT_ACCOUNT",
-        {
-            "kind": finance.DepositKind("savings"),
-            "lastFour": finance.LastFour("4471"),
-        },
-    )
-
     question = formulate(
-        _latest(Selector(savings_4471, "hasMonthlyFee")), finance_pack
+        _latest(Selector(_SAVINGS_4471, "hasMonthlyFee")), finance_pack
     )
 
     assert question == FormulatedQuestion(
@@ -112,3 +115,55 @@ def test_formulation_takes_the_target_spec_and_the_loaded_pack_only() -> None:
         "pack": LoadedPack,
         "return": FormulatedQuestion,
     }
+
+
+_4_AUGUST_2022 = datetime.date(2022, 8, 4)
+
+
+def test_a_coarse_cue_names_the_conversation_by_its_month_and_year(
+    finance_pack: LoadedPack,
+) -> None:
+    target_spec = TargetSpec(
+        Selector(_SAVINGS_4471, "hasMonthlyFee"),
+        DatedCue(CueForm.COARSE, _4_AUGUST_2022),
+    )
+
+    question = formulate(target_spec, finance_pack)
+
+    assert question == FormulatedQuestion(
+        "What was the monthly fee on the savings account ending 4471 in the"
+        " conversation in August 2022?",
+        AskedRelation("DEPOSIT_ACCOUNT", "hasMonthlyFee"),
+    )
+
+
+def test_an_exact_cue_names_the_date_as_of_which_the_value_is_asked(
+    finance_pack: LoadedPack,
+) -> None:
+    target_spec = TargetSpec(
+        Selector(_SAVINGS_4471, "hasMonthlyFee"),
+        DatedCue(CueForm.EXACT, _4_AUGUST_2022),
+    )
+
+    question = formulate(target_spec, finance_pack)
+
+    assert question.question == (
+        "What was the monthly fee on the savings account ending 4471 as of"
+        " 4 August 2022?"
+    )
+
+
+def test_an_exact_cue_after_a_phrase_ending_on_a_preposition_keeps_both(
+    finance_pack: LoadedPack,
+) -> None:
+    target_spec = TargetSpec(
+        Selector(_CREDIT_CARD_4471, "hasInterestRate", (_DRAWS_ON,)),
+        DatedCue(CueForm.EXACT, _4_AUGUST_2022),
+    )
+
+    question = formulate(target_spec, finance_pack)
+
+    assert question.question == (
+        "What was the APR on the account the credit card ending 4471 draws on"
+        " as of 4 August 2022?"
+    )
