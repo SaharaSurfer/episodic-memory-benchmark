@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 from mbench.challenge.construction import Anchor, Selector, TargetSpec
-from mbench.challenge.cue import CueForm, DatedCue
+from mbench.challenge.cue import CueEvent, CueForm, DatedCue
 from mbench.core.answer_schema import AskedRelation
 from mbench.core.values.rendering import MONTHS, said_date, say
 from mbench.packs.spec import LoadedPack, Wording
@@ -37,7 +37,7 @@ def formulate(target_spec: TargetSpec, pack: LoadedPack) -> FormulatedQuestion:
     question = _capitalised(
         f"what is {relation_phrase}?"
         if cue is None
-        else f"what was {relation_phrase} {_cue_phrase(cue)}?"
+        else f"what was {relation_phrase} {_cue_phrase(cue, wording)}?"
     )
 
     return FormulatedQuestion(question, asked)
@@ -76,7 +76,7 @@ def _mention_text(anchor: Anchor, wording: Wording) -> str:
     )
 
 
-def _cue_phrase(cue: DatedCue) -> str:
+def _cue_phrase(cue: DatedCue, wording: Wording) -> str:
     """The words naming the session the cue gives, after the relation phrase."""
 
     match cue.form:
@@ -87,8 +87,31 @@ def _cue_phrase(cue: DatedCue) -> str:
             # One wording whatever the relation phrase ends in: "draws on as
             # of 4 August 2022" never reads "on on".
             return f"as of {said_date(cue.date)}"
-        case CueForm.EVENT_OWN | CueForm.EVENT_OTHER:
-            raise NotImplementedError("an event cue is not formulated yet")
+        case CueForm.EVENT_OTHER:
+            assert cue.event is not None
+            return f"when {_event_phrase(cue.event, wording)}"
+        case CueForm.EVENT_OWN:
+            raise NotImplementedError("an event_own cue is not formulated yet")
+
+
+def _event_phrase(event: CueEvent, wording: Wording) -> str:
+    """The passive words, with no actor, saying another entity's event."""
+
+    # Keyed by what the event wrote, which the graph shows, never by its
+    # ActionType, which it doesn't: words a reader of the graph can check.
+    entity = event.entity
+    assert entity is not None
+    referent = _mention_text(entity, wording)
+
+    if event.relation is None:
+        return wording.init_phrases[entity.type].format(referent=referent)
+    if event.value is not None:
+        return wording.status_phrases[entity.type, event.value].format(
+            referent=referent
+        )
+
+    noun_phrase = wording.noun_phrases[entity.type, event.relation]
+    return f"{noun_phrase.format(holder=referent)} was changed"
 
 
 def _capitalised(text: str) -> str:

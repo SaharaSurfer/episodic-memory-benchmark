@@ -40,28 +40,42 @@ def test_a_latest_task_is_asked_about_the_pair_its_key_names(
     assert question.asked == task.challenge.evaluation_key.asked
 
 
+def _weighted(benchmark: Benchmark, weights: CueWeights) -> Benchmark:
+    """The benchmark with its cue forms drawn by the weights."""
+
+    config = benchmark.config
+    return replace(
+        benchmark,
+        config=replace(
+            config, challenge=replace(config.challenge, cue_weights=weights)
+        ),
+    )
+
+
+def _dated_task(benchmark: Benchmark, batch_seed: int) -> Task:
+    """The first task of the batch seed's dated cell of two versions."""
+
+    cell = replace(
+        SIMPLEST, spec=replace(SIMPLEST.spec, versions=2, mode=Mode.DATED)
+    )
+    task = build_task(
+        benchmark, task_parameters(batch_seed, cell, 0), RegenerationLog()
+    )
+    assert isinstance(task, Task)
+
+    return task
+
+
 def test_a_date_cued_task_is_asked_in_the_month_and_year_of_its_cue(
     benchmark: Benchmark,
 ) -> None:
     # No event weighs, so a cue is an event only where no date names its
     # session: where another session shares its date.
     weights = CueWeights(event=0, coarse=1, exact=1, exact_share=0)
-    config = benchmark.config
-    dated = replace(
-        benchmark,
-        config=replace(
-            config, challenge=replace(config.challenge, cue_weights=weights)
-        ),
-    )
-    cell = replace(
-        SIMPLEST, spec=replace(SIMPLEST.spec, versions=2, mode=Mode.DATED)
-    )
+    dated = _weighted(benchmark, weights)
     forms = set()
     for batch_seed in range(1, 7):
-        task = build_task(
-            dated, task_parameters(batch_seed, cell, 0), RegenerationLog()
-        )
-        assert isinstance(task, Task)
+        task = _dated_task(dated, batch_seed)
         cue = task.challenge.target_spec.cue
         assert cue is not None
         if cue.form not in {CueForm.COARSE, CueForm.EXACT}:
@@ -77,3 +91,27 @@ def test_a_date_cued_task_is_asked_in_the_month_and_year_of_its_cue(
         assert question.asked == task.challenge.evaluation_key.asked
 
     assert forms == {CueForm.COARSE, CueForm.EXACT}
+
+
+def test_a_task_cued_by_another_entitys_event_is_asked_when_it_happened(
+    benchmark: Benchmark,
+) -> None:
+    weights = CueWeights(event=1, coarse=0, exact=0, exact_share=0)
+    evented = _weighted(benchmark, weights)
+    worded = 0
+    for batch_seed in range(1, 7):
+        task = _dated_task(evented, batch_seed)
+        cue = task.challenge.target_spec.cue
+        assert cue is not None
+        # An event_own cue is not worded yet.
+        if cue.form is not CueForm.EVENT_OTHER:
+            continue
+
+        question = formulate(task.challenge.target_spec, evented.pack)
+
+        assert question.question.startswith("What was ")
+        assert " when the " in question.question
+        assert question.asked == task.challenge.evaluation_key.asked
+        worded += 1
+
+    assert worded > 0
