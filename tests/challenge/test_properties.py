@@ -1132,6 +1132,21 @@ def an_event_cues_anchor_names_the_entity_whose_event_it_is(
         )
 
 
+def no_own_event_is_offered_on_a_status_or_a_once_relation(
+    case: Case,
+) -> None:
+    # Every status event says the value it writes, and a once relation's
+    # value is set when its entity is made: the cue would give the answer,
+    # or read oddly. Checked on every form offered, not just the one drawn.
+    if CueForm.EVENT_OWN not in case.challenge.report.cue_forms:
+        return
+
+    held, relation = _held_pair(case)
+    entity_type = _type_of(case, held)
+    assert case.pack.entity_types[entity_type].status != relation
+    assert case.pack.writers(entity_type, relation)
+
+
 def the_target_spec_holds_no_node_id(case: Case) -> None:
     spec = case.challenge.target_spec
     graph = case.challenge.g_noisy
@@ -1384,6 +1399,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     the_cue_picks_out_exactly_the_session_of_the_version_asked,
     an_event_cue_names_no_lure_nor_contested_write,
     an_event_cues_anchor_names_the_entity_whose_event_it_is,
+    no_own_event_is_offered_on_a_status_or_a_once_relation,
     the_target_spec_holds_no_node_id,
     no_two_entities_share_a_scoped_identifier_in_its_scope,
     the_key_lists_exactly_the_cells_lures,

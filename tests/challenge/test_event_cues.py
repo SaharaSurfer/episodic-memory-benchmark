@@ -20,6 +20,7 @@ from tests.challenge.writer import PACK, Writer
 from tests.packs.base.pack import (
     CONDITION,
     MAGNIFICATION,
+    MIRROR_SIZE,
     MOUNT_CODE,
     TELESCOPE,
 )
@@ -32,6 +33,7 @@ from tests.packs.base.values import (
     OBSERVING,
     REPAIRING,
     RETIRED,
+    SMALL,
     SOUTH,
     STORED,
     MountCode,
@@ -154,6 +156,32 @@ def test_a_status_pair_never_offers_its_own_event(
     # status, so "the condition when it was installed" says the answer.
     assert _events(cues, CueForm.EVENT_OWN) == []
     assert _events(cues, CueForm.EVENT_OTHER)
+
+
+def test_a_once_relation_never_offers_its_own_event() -> None:
+    # The asked telescope's mirror size, which no MUTATE writes, is set by
+    # its INIT, in the session of another telescope's.
+    disclosed = Disclosed()
+    _installed(disclosed, ASKED, 1)
+    asked = disclosed.say(1, ASKED, MIRROR_SIZE, SMALL)
+    _installed(disclosed, OTHER, 1)
+
+    cues = cue_forms(
+        disclosed.log,
+        disclosed.graph,
+        PACK,
+        (ASKED, MIRROR_SIZE),
+        frozenset({disclosed.node(asked)}),
+        frozenset(),
+    )
+
+    # Set when the telescope is installed, "its mirror size when it was
+    # installed" reads oddly; the other INIT and the dates still name it.
+    assert [cue.form for cue in cues] == [
+        CueForm.EVENT_OTHER,
+        CueForm.COARSE,
+        CueForm.EXACT,
+    ]
 
 
 def test_another_init_in_the_session_names_the_entity_it_created() -> None:
@@ -421,7 +449,7 @@ def test_an_own_cue_names_the_session_of_the_entity_it_is_read_on() -> None:
     assert cue.names(disclosed.log, disclosed.graph, OTHER) == {2}
 
 
-def test_a_built_cue_at_one_version_offers_its_own_init_but_on_status() -> None:
+def test_only_a_value_pair_offers_its_own_init_in_a_built_cue() -> None:
     writer = Writer()
     mounts = dict(enumerate((NORTH, SOUTH, EAST), start=1))
     for session, mount in mounts.items():
@@ -440,10 +468,11 @@ def test_a_built_cue_at_one_version_offers_its_own_init_but_on_status() -> None:
         (session,) = challenge.evaluation_key.evidence
 
         # Every relation of a telescope at one version was written by its
-        # INIT alone, which on its status says the entry status.
-        on_status = challenge.target_spec.selector.relation == CONDITION
+        # INIT alone, which on its status says the entry status, and on a
+        # once relation, its mirror size, reads oddly.
+        relation = challenge.target_spec.selector.relation
         assert (CueForm.EVENT_OWN in challenge.report.cue_forms) == (
-            not on_status
+            relation == MAGNIFICATION
         )
         # An own event names no entity, and another never the one asked.
         if cue.form is CueForm.EVENT_OWN:

@@ -33,6 +33,8 @@ class FallbackReason(StrEnum):
 
     # The version asked is a status, which its own write would say.
     STATUS_PAIR = auto()
+    # The version asked is a once relation's, set when its entity is made.
+    ONCE_RELATION = auto()
     # The version asked is a conflict's two values, with no one write.
     CONTESTED = auto()
     # The version asked's write is one the graph can't tell from another.
@@ -184,7 +186,8 @@ def cue_forms(
     """Every cue naming the session of the asked nodes on the pair alone."""
 
     # An event on a barred entity, or the pair's, is named only as the
-    # version's own write, and on a status pair not at all.
+    # version's own write, and on a status pair or a once relation not at
+    # all.
 
     (session,) = {graph.occurred_in(node.id) for node in asked}
     date = _date_of(log, session)
@@ -193,9 +196,14 @@ def cue_forms(
     # Every status event fixes the value it writes, an INIT its type's entry
     # status, so a status's own write would say the answer. Another
     # entity's move to the status asked is named: refusing it would say
-    # which status the answer is not.
+    # which status the answer is not. A once relation's value is set when
+    # its entity is made, so naming that making reads oddly.
     events = []
-    if len(asked) == 1 and not _is_status(graph, pack, pair):
+    if (
+        len(asked) == 1
+        and not _is_status(graph, pack, pair)
+        and not _is_once(graph, pack, pair)
+    ):
         (node,) = asked
         own = _written_by(graph, pack, pair, node)
         if own is not None:
@@ -259,6 +267,8 @@ def _why_none(
             return FallbackReason.CONTESTED
         case CueForm.EVENT_OWN if _is_status(graph, pack, pair):
             return FallbackReason.STATUS_PAIR
+        case CueForm.EVENT_OWN if _is_once(graph, pack, pair):
+            return FallbackReason.ONCE_RELATION
         case CueForm.EVENT_OWN:
             return FallbackReason.OWN_WRITE_NOT_UNIQUE
         case CueForm.EVENT_OTHER:
@@ -351,11 +361,22 @@ def _is_status(graph: Graph, pack: LoadedPack, pair: Pair) -> bool:
     """Whether the pair's relation is its entity type's status."""
 
     entity, relation = pair
-    entity_type = next(
-        each.type for each in graph.entity_nodes() if each.id == entity
-    )
 
-    return pack.entity_types[entity_type].status == relation
+    return pack.entity_types[_type_of(graph, entity)].status == relation
+
+
+def _is_once(graph: Graph, pack: LoadedPack, pair: Pair) -> bool:
+    """Whether the pair's relation is a once relation: no MUTATE writes it."""
+
+    entity, relation = pair
+
+    return not pack.writers(_type_of(graph, entity), relation)
+
+
+def _type_of(graph: Graph, entity: NodeId) -> str:
+    """The entity's type."""
+
+    return next(each.type for each in graph.entity_nodes() if each.id == entity)
 
 
 def drawn_cue(

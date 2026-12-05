@@ -9,13 +9,19 @@ from mbench.core.folds.graph import Pair
 from mbench.core.records.ids import NodeId
 from tests.challenge.disclosed import Disclosed
 from tests.challenge.writer import PACK
-from tests.packs.base.pack import CONDITION, MAGNIFICATION, MOUNT_CODE
+from tests.packs.base.pack import (
+    CONDITION,
+    MAGNIFICATION,
+    MIRROR_SIZE,
+    MOUNT_CODE,
+)
 from tests.packs.base.values import (
     EXTREME,
     HIGH,
     LOW,
     NORTH,
     OBSERVING,
+    SMALL,
 )
 
 ASKED = "asked"
@@ -69,6 +75,22 @@ def test_an_exact_cue_on_a_status_logs_each_form_above_it_with_its_reason() -> (
         CueFallback(CueForm.EVENT_OTHER, FallbackReason.NO_OTHER_EVENT),
         CueFallback(CueForm.COARSE, FallbackReason.MONTH_SHARED),
     )
+
+
+def test_an_exact_cue_on_a_once_relation_logs_its_own_event_as_once() -> None:
+    disclosed, _, _ = _alone_in_session_1()
+    mirror = disclosed.say(1, ASKED, MIRROR_SIZE, SMALL)
+
+    (own, *_) = _fallbacks(
+        disclosed,
+        frozenset({mirror}),
+        (NodeId(ASKED), MIRROR_SIZE),
+        CueForm.EXACT,
+    )
+
+    # Its INIT is unique, but a mirror size is set only when the telescope
+    # is installed, so "its mirror size when it was installed" reads oddly.
+    assert own == CueFallback(CueForm.EVENT_OWN, FallbackReason.ONCE_RELATION)
 
 
 def test_an_event_drawn_passes_over_nothing() -> None:
