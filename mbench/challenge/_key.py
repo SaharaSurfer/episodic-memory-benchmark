@@ -9,6 +9,7 @@ from mbench.challenge._targets import Candidate, Lookalike
 from mbench.challenge.cue import CueFallback, CueForm
 from mbench.challenge.draw import DatedPosition, EvidencePosition, position_of
 from mbench.challenge.spec import ChallengeSpec, Status
+from mbench.core.answer_schema import AskedRelation
 from mbench.core.folds.dated_values import DatedValues
 from mbench.core.folds.graph import EdgeKind, Graph, Pair, ValueNode
 from mbench.core.records.frozen import freeze_fields
@@ -62,17 +63,6 @@ class Covariates:
     # some version, a day offset counted by the day it names; None under
     # absent, which has no gold.
     coincidences: int | None
-
-
-@dataclass(frozen=True)
-class AskedRelation:
-    """The relation asked and the type holding it: the answer's class's key."""
-
-    # Two types may share a relation's name, so the pack finds a class by
-    # both.
-
-    type: str
-    relation: str
 
 
 @dataclass(frozen=True)

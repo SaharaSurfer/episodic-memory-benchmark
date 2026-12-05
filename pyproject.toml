@@ -85,7 +85,9 @@ only_mutate = [
     "mbench/challenge/spec.py",
     "mbench/challenge/_targets.py",
     "mbench/challenge/_key.py",
-    # Scoring: the class every answer is counted under.
+    # Scoring: the class every answer is counted under, and the answer
+    # schema an output is read against.
+    "mbench/core/answer_schema.py",
     "mbench/evaluation/scoring.py",
 ]
 pytest_add_cli_args = [

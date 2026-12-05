@@ -1,32 +1,20 @@
-import json
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from decimal import Decimal
 from enum import StrEnum, auto
 from fractions import Fraction
 
 from mbench.challenge.construction import EvaluationKey
 from mbench.challenge.spec import Status
-from mbench.core.records.ids import NodeId
-from mbench.core.values.calendar_date import CalendarDate
-from mbench.core.values.protocol import ValueClass
-from mbench.core.values.rendering import (
-    compared_class,
-    read_said_date,
-    read_session_label,
-    read_stored,
-    stored_as_number,
+from mbench.core.answer_schema import (
+    Answer,
+    InvalidReason,
+    ReadAnswer,
+    answer_class,
+    read_answer,
 )
+from mbench.core.records.ids import NodeId
+from mbench.core.values.protocol import ValueClass
 from mbench.packs.spec import LoadedPack
-
-# The keys of the answer form, its only ones.
-_ANSWER = "answer"
-_SESSIONS = "sessions"
-
-# One value as the JSON gives it, before its class is built.
-type _Payload = Decimal | str | bool
-# The answer as the JSON gives it: null, one value or a list of them.
-type _Answer = _Payload | tuple[_Payload, ...] | None
 
 
 class AnswerClass(StrEnum):
@@ -53,32 +41,6 @@ class ElementLabel(StrEnum):
     LURE = auto()
     OTHER_ENTITY = auto()
     UNKNOWN = auto()
-
-
-class InvalidReason(StrEnum):
-    """Which rule of the answer form an invalid output breaks."""
-
-    # Not one JSON document, the whole text: nothing is extracted from it.
-    NOT_JSON = auto()
-    # NaN or an infinity, anywhere in the document: no number at all.
-    NOT_FINITE = auto()
-    NOT_AN_OBJECT = auto()
-    NOT_ANSWER_AND_SESSIONS = auto()
-    # The sessions are not a list of strings each a session label exactly
-    # as the core writes it: "S-03", never "S-3", "s-03" or "3".
-    NOT_SESSION_LABELS = auto()
-    # The answer is neither null, one value nor a list of values: an
-    # object, or a list holding null, a list or an object.
-    NOT_A_VALUE = auto()
-    # A list of no values: "no answer" is null, its one form.
-    EMPTY_LIST = auto()
-    # A value of another JSON type than its class asks: a string for a
-    # decimal class, a number for any other, a boolean for either.
-    WRONG_TYPE = auto()
-    # A value its class's validity check refuses. A date is built only from
-    # its said form of a real day, "3 March 2022", so any other writing, or
-    # "31 February 2022", fails its class.
-    FAILS_CLASS = auto()
 
 
 @dataclass(frozen=True)
@@ -117,34 +79,28 @@ class Score:
     precision: Fraction | None = None
 
 
-class _Invalid(Exception):
-    """An output breaking a rule of the answer form."""
-
-    def __init__(self, reason: InvalidReason) -> None:
-        """Carry the rule broken."""
-
-        super().__init__(reason.value)
-        self.reason = reason
-
-
-class _Object(tuple[tuple[str, object], ...]):
-    """A JSON object as its pairs, so a key given twice stays visible."""
+class _FailsClass(Exception):
+    """A read value equal to none the key holds, which its class refuses."""
 
 
 def score(output: str, key: EvaluationKey, pack: LoadedPack) -> Score:
     """The output's score: the class of its answer against the key."""
 
+    read = read_answer(answer_class(pack, key.asked), output)
+    if isinstance(read, InvalidReason):
+        return Score(AnswerClass.INVALID, read)
+
     try:
-        return _classed(output, key, pack)
-    except _Invalid as invalid:
-        return Score(AnswerClass.INVALID, invalid.reason)
+        return _classed(read, key)
+    except _FailsClass:
+        return Score(AnswerClass.INVALID, InvalidReason.FAILS_CLASS)
 
 
-def _classed(output: str, key: EvaluationKey, pack: LoadedPack) -> Score:
-    """The score of an output with the answer form, else `_Invalid`."""
+def _classed(read: ReadAnswer, key: EvaluationKey) -> Score:
+    """The score of a read answer, else `_FailsClass`."""
 
-    answer, cited = _parsed(output)
-    classed = replace(_answer_classed(answer, key, pack), cited=cited)
+    cited = read.cited
+    classed = replace(_answer_classed(read.answer, key), cited=cited)
     if key.status is Status.ABSENT:
         return classed
 
@@ -158,9 +114,7 @@ def _classed(output: str, key: EvaluationKey, pack: LoadedPack) -> Score:
     )
 
 
-def _answer_classed(
-    answer: _Answer, key: EvaluationKey, pack: LoadedPack
-) -> Score:
+def _answer_classed(answer: Answer, key: EvaluationKey) -> Score:
     """The score of the answer alone: its class, entities and labels."""
 
     if answer is None:
@@ -169,11 +123,11 @@ def _answer_classed(
         return Score(AnswerClass.FALSE_REJECTION)
 
     if isinstance(answer, tuple):
-        values = tuple(_value(payload, key, pack) for payload in answer)
+        values = tuple(_known(element, key) for element in answer)
         labels = tuple(_label(value, key) for value in values)
         return replace(_listed(values, key), labels=labels)
 
-    value = _value(answer, key, pack)
+    value = _known(answer, key)
     if value in key.golds:
         if key.status is Status.CONFLICTING:
             # A conflict's a or b alone is no capture, whoever else holds it.
@@ -239,125 +193,8 @@ def _precision(cited: frozenset[int], key: EvaluationKey) -> Fraction | None:
     return Fraction(len(cited.intersection(key.evidence)), len(cited))
 
 
-def _parsed(output: str) -> tuple[_Answer, frozenset[int]]:
-    """The answer and the cited sessions, if the output has the answer form."""
-
-    # Noted, not raised, so a text that is no JSON is refused as that first.
-    non_finite: list[str] = []
-
-    def held(constant: str) -> Decimal:
-        """`NaN` or an infinity, noted to be refused once the parse is done."""
-
-        non_finite.append(constant)
-        return Decimal(constant)
-
-    # Numbers are read straight to decimals, so `26.40` never is a float.
-    try:
-        document = json.loads(
-            output,
-            parse_float=Decimal,
-            parse_int=Decimal,
-            parse_constant=held,
-            object_pairs_hook=_Object,
-        )
-    # Nesting deeper than the parser's recursion is no answer form either.
-    except (json.JSONDecodeError, RecursionError):
-        raise _Invalid(InvalidReason.NOT_JSON) from None
-
-    if non_finite:
-        raise _Invalid(InvalidReason.NOT_FINITE)
-
-    # Whitespace around the document is no text around it: the parse skips
-    # it.
-    if not isinstance(document, _Object):
-        raise _Invalid(InvalidReason.NOT_AN_OBJECT)
-    # Sorted, not a set, so a key given twice is refused: the parser would
-    # keep its last value, which no rule chooses.
-    if sorted(name for name, _ in document) != [_ANSWER, _SESSIONS]:
-        raise _Invalid(InvalidReason.NOT_ANSWER_AND_SESSIONS)
-
-    # The sessions are read first, so where both break a rule the reason
-    # given is theirs: the answer form's rules are checked in one order.
-    fields = dict(document)
-    cited = _cited(fields[_SESSIONS])
-
-    return _answer(fields[_ANSWER]), cited
-
-
-def _cited(sessions: object) -> frozenset[int]:
-    """The sessions cited as indices, else `_Invalid`."""
-
-    if not isinstance(sessions, list):
-        raise _Invalid(InvalidReason.NOT_SESSION_LABELS)
-
-    return frozenset(_session_index(label) for label in sessions)
-
-
-def _session_index(label: object) -> int:
-    """The index a session label names, else `_Invalid`."""
-
-    # A label of a session the history lacks is still read: the scorer
-    # can't know the history's length, and precision counts it.
-    index = read_session_label(label) if isinstance(label, str) else None
-    if index is None:
-        raise _Invalid(InvalidReason.NOT_SESSION_LABELS)
-
-    return index
-
-
-def _answer(answer: object) -> _Answer:
-    """The answer as the JSON gives it, if it is null or values."""
-
-    if answer is None:
-        return None
-    if isinstance(answer, list):
-        if not answer:
-            raise _Invalid(InvalidReason.EMPTY_LIST)
-        return tuple(_one_value(element) for element in answer)
-
-    return _one_value(answer)
-
-
-def _one_value(element: object) -> _Payload:
-    """One value as the JSON gives it, else `_Invalid`."""
-
-    # A boolean is one value, of a type no class asks: its type refuses it.
-    # Null, a list and an object are no value.
-    if not isinstance(element, Decimal | str | bool):
-        raise _Invalid(InvalidReason.NOT_A_VALUE)
-
-    return element
-
-
-def _value(
-    payload: _Payload, key: EvaluationKey, pack: LoadedPack
-) -> ValueClass:
-    """The answer as a value of the class the key's asked pair holds."""
-
-    # Two types may share a relation's name, so the class is found by both.
-    # The key holds a `DayOffset` relation's values as the days they name,
-    # so its answer is a day too: no offset is ever compared.
-    entity_type = pack.entity_types[key.asked.type]
-    cls = compared_class(entity_type.relations[key.asked.relation])
-
-    # The JSON type is read off the class's stored form, so no pack class is
-    # named: a number's is a number, any other a string, in its stored form
-    # or, for a date, its said form. A boolean is neither, though Python
-    # counts it an int.
-    asked = Decimal if stored_as_number(cls) else str
-    if type(payload) is not asked:
-        raise _Invalid(InvalidReason.WRONG_TYPE)
-
-    # The class may store the payload in canonical form: 26.4 is 26.40.
-    value: ValueClass
-    if cls is CalendarDate:
-        value = _calendar_date(payload)
-    else:
-        # A string is read as given, and a decimal's string is always its
-        # stored form: every payload of the asked JSON type reads back.
-        stored = read_stored(cls, str(payload))
-        assert stored is not None, payload
-        value = stored
+def _known(value: ValueClass, key: EvaluationKey) -> ValueClass:
+    """A read value as the key holds it, if equal to one; else if valid."""
 
     # A value equal, by its class's own equality, to one the key holds is
     # read as that one, so every later rule compares valid values: "chang
@@ -368,24 +205,9 @@ def _value(
             return known
 
     if not value.is_valid():
-        raise _Invalid(InvalidReason.FAILS_CLASS)
+        raise _FailsClass
 
     return value
-
-
-def _calendar_date(said: _Payload) -> CalendarDate:
-    """The date an answer says in the core's date form, else `_Invalid`."""
-
-    # The JSON type is checked first, so the payload is a string.
-    assert isinstance(said, str), said
-
-    # The core's date form is the one reference: a day written any other
-    # way is no `CalendarDate`, as a day that doesn't exist is none.
-    day = read_said_date(said)
-    if day is None:
-        raise _Invalid(InvalidReason.FAILS_CLASS)
-
-    return CalendarDate(day)
 
 
 @dataclass(frozen=True)

@@ -13,7 +13,6 @@ from mbench.challenge._backbone import Backbone
 from mbench.challenge._dates import UndatableLog as UndatableLog
 from mbench.challenge._dates import date_problem, dated
 from mbench.challenge._key import Asked, evaluation_key
-from mbench.challenge._key import AskedRelation as AskedRelation
 from mbench.challenge._key import Covariates as Covariates
 from mbench.challenge._key import EvaluationKey as EvaluationKey
 from mbench.challenge._key import OtherHolder as OtherHolder
@@ -71,6 +70,7 @@ from mbench.challenge.draw import (
 )
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig
+from mbench.core.answer_schema import AskedRelation as AskedRelation
 from mbench.core.folds.graph import Graph, ValueNode, fold_trace
 from mbench.core.recipes import RecipeName as RecipeName
 from mbench.core.records.commands import (

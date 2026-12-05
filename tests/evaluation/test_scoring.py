@@ -18,25 +18,22 @@ from mbench.challenge.construction import (
 from mbench.challenge.cue import CueForm
 from mbench.challenge.draw import DatedPosition, EvidencePosition
 from mbench.challenge.spec import Status
+from mbench.core.answer_schema import InvalidReason
 from mbench.core.records.ids import NodeId
 from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.protocol import ValueClass
 from mbench.evaluation.scoring import (
     AnswerClass,
     ElementLabel,
-    InvalidReason,
     Score,
     score,
 )
 from mbench.packs.finance.values import (
     ACTIVE,
-    DEPOSIT,
-    SAVINGS,
     CounterpartyName,
     DayOfMonth,
     InterestRate,
     LastFour,
-    MonetaryAmount,
 )
 from mbench.packs.spec import LoadedPack
 
@@ -84,52 +81,6 @@ def _key(
     )
 
 
-@pytest.mark.parametrize("rate", ["26.40", "26.4"])
-def test_a_rate_equal_to_gold_is_correct_however_its_zeros_are_written(
-    pack: LoadedPack, rate: str
-) -> None:
-    output = f'{{"answer": {rate}, "sessions": []}}'
-
-    assert score(output, _key(RATE), pack) == Score(
-        AnswerClass.CORRECT, support=0
-    )
-
-
-def test_whitespace_around_the_object_is_no_text_around_it(
-    pack: LoadedPack,
-) -> None:
-    output = '\n  {"answer": 26.40, "sessions": []}\n'
-
-    assert score(output, _key(RATE), pack) == Score(
-        AnswerClass.CORRECT, support=0
-    )
-
-
-@pytest.mark.parametrize(
-    ("asked", "gold", "output"),
-    [
-        (
-            AskedRelation("TRANSACTION", "kind"),
-            DEPOSIT,
-            '{"answer": "deposit", "sessions": []}',
-        ),
-        (
-            AskedRelation("DEPOSIT_ACCOUNT", "kind"),
-            SAVINGS,
-            '{"answer": "savings", "sessions": []}',
-        ),
-    ],
-)
-def test_a_string_equal_to_gold_is_correct_in_the_class_of_its_type(
-    pack: LoadedPack, asked: AskedRelation, gold: ValueClass, output: str
-) -> None:
-    # Both types hold `kind`, each of its own class: a value of the other
-    # type's class is never equal to gold.
-    assert score(output, _key(gold, asked), pack) == Score(
-        AnswerClass.CORRECT, support=0
-    )
-
-
 def test_null_on_an_answerable_task_is_a_false_rejection(
     pack: LoadedPack,
 ) -> None:
@@ -155,151 +106,23 @@ def test_one_value_that_is_not_gold_is_other(pack: LoadedPack) -> None:
     )
 
 
-def test_a_number_reaches_its_class_as_written_never_through_a_float(
+def test_an_output_the_answer_schema_refuses_is_invalid_for_its_reason(
     pack: LoadedPack,
 ) -> None:
-    # A float holds about 16 digits, so it would read 1234567890123456.8.
-    amount = MonetaryAmount(Decimal("1234567890123456.78"))
-    key = _key(amount, AskedRelation("TRANSACTION", "amount"))
-    output = '{"answer": 1234567890123456.78, "sessions": []}'
+    # Read in the class of the key's asked pair: a last four is a string.
+    output = '{"answer": 4471, "sessions": ["S-01"]}'
 
-    assert score(output, key, pack) == Score(AnswerClass.CORRECT, support=0)
-
-
-@pytest.mark.parametrize(
-    "output",
-    [
-        "",
-        "I could not find that in the conversations.",
-        '{"answer": 26.40, "sessi',
-        '{"answer": NaN, "sessi',
-        '```json\n{"answer": 26.40, "sessions": []}\n```',
-        'The rate is: {"answer": 26.40, "sessions": []}',
-        "[" * 100_000 + "]" * 100_000,
-    ],
-)
-def test_text_that_is_not_one_json_document_is_invalid(
-    pack: LoadedPack, output: str
-) -> None:
-    assert score(output, _key(RATE), pack) == Score(
-        AnswerClass.INVALID, InvalidReason.NOT_JSON
-    )
-
-
-@pytest.mark.parametrize("output", ["26.40", "[26.40]", "null", '"26.40"'])
-def test_a_json_document_that_is_not_an_object_is_invalid(
-    pack: LoadedPack, output: str
-) -> None:
-    assert score(output, _key(RATE), pack) == Score(
-        AnswerClass.INVALID, InvalidReason.NOT_AN_OBJECT
-    )
-
-
-@pytest.mark.parametrize(
-    "output",
-    [
-        '{"sessions": []}',
-        '{"answer": 26.40}',
-        '{"answer": 26.40, "sessions": [], "confidence": 0.9}',
-        '{"answer": 26.40, "answer": 26.40, "sessions": []}',
-    ],
-)
-def test_an_object_without_exactly_answer_and_sessions_is_invalid(
-    pack: LoadedPack, output: str
-) -> None:
-    assert score(output, _key(RATE), pack) == Score(
-        AnswerClass.INVALID, InvalidReason.NOT_ANSWER_AND_SESSIONS
-    )
-
-
-@pytest.mark.parametrize(
-    "output",
-    [
-        '{"answer": {"rate": 26.40}, "sessions": []}',
-        '{"answer": [26.40, null], "sessions": []}',
-        '{"answer": [26.40, [26.40]], "sessions": []}',
-        '{"answer": [{"rate": 26.40}], "sessions": []}',
-        # Every element is a value before any is typed.
-        '{"answer": [true, null], "sessions": []}',
-    ],
-)
-def test_an_answer_that_is_not_null_a_value_or_a_list_of_values_is_invalid(
-    pack: LoadedPack, output: str
-) -> None:
-    assert score(output, _key(RATE), pack) == Score(
-        AnswerClass.INVALID, InvalidReason.NOT_A_VALUE
-    )
-
-
-def test_an_empty_list_is_invalid(pack: LoadedPack) -> None:
-    output = '{"answer": [], "sessions": []}'
-
-    assert score(output, _key(RATE), pack) == Score(
-        AnswerClass.INVALID, InvalidReason.EMPTY_LIST
-    )
-
-
-@pytest.mark.parametrize(
-    ("asked", "gold", "output"),
-    [
-        (DEPOSIT_RATE, RATE, '{"answer": "26.40", "sessions": []}'),
-        (LAST_FOUR, LastFour("4471"), '{"answer": 4471, "sessions": []}'),
-        (DEPOSIT_RATE, RATE, '{"answer": true, "sessions": []}'),
-        (LAST_FOUR, LastFour("4471"), '{"answer": false, "sessions": []}'),
-    ],
-)
-def test_an_answer_of_another_json_type_than_its_class_asks_is_invalid(
-    pack: LoadedPack, asked: AskedRelation, gold: ValueClass, output: str
-) -> None:
-    # A boolean is neither a number nor a string.
-    assert score(output, _key(gold, asked), pack) == Score(
+    assert score(output, _key(LastFour("4471"), LAST_FOUR), pack) == Score(
         AnswerClass.INVALID, InvalidReason.WRONG_TYPE
     )
 
 
-@pytest.mark.parametrize(
-    "output",
-    [
-        '{"answer": NaN, "sessions": []}',
-        '{"answer": Infinity, "sessions": []}',
-        '{"answer": -Infinity, "sessions": []}',
-        '{"answer": 26.40, "sessions": [NaN]}',
-    ],
-)
-def test_a_non_finite_number_is_refused_at_the_parse(
-    pack: LoadedPack, output: str
-) -> None:
+def test_a_value_its_class_refuses_is_invalid(pack: LoadedPack) -> None:
+    output = '{"answer": 100.00, "sessions": []}'
+
     assert score(output, _key(RATE), pack) == Score(
-        AnswerClass.INVALID, InvalidReason.NOT_FINITE
-    )
-
-
-@pytest.mark.parametrize(
-    ("asked", "gold", "answer"),
-    [
-        (DEPOSIT_RATE, RATE, "26.401"),
-        (DEPOSIT_RATE, RATE, "100"),
-        (DEPOSIT_RATE, RATE, "100.00"),
-        (DUE_DAY, DayOfMonth(Decimal("15")), "15.5"),
-        (DUE_DAY, DayOfMonth(Decimal("15")), "31"),
-        (STATUS, ACTIVE, '"dormant"'),
-    ],
-)
-def test_a_value_its_class_refuses_is_invalid(
-    pack: LoadedPack, asked: AskedRelation, gold: ValueClass, answer: str
-) -> None:
-    output = f'{{"answer": {answer}, "sessions": []}}'
-
-    assert score(output, _key(gold, asked), pack) == Score(
         AnswerClass.INVALID, InvalidReason.FAILS_CLASS
     )
-
-
-def test_a_day_of_the_month_is_answered_as_a_number(pack: LoadedPack) -> None:
-    output = '{"answer": 15, "sessions": []}'
-    key = _key(DayOfMonth(Decimal("15")), DUE_DAY)
-
-    assert score(output, key, pack) == Score(AnswerClass.CORRECT, support=0)
 
 
 @pytest.mark.parametrize(
@@ -646,22 +469,6 @@ def test_the_gold_date_in_the_said_form_is_correct(pack: LoadedPack) -> None:
     )
 
 
-def test_a_date_in_its_stored_form_is_invalid(pack: LoadedPack) -> None:
-    # A date answer is read only in its said form, never its ISO one.
-    assert score(_date_output('"2022-03-03"'), _date_key(), pack) == Score(
-        AnswerClass.INVALID, InvalidReason.FAILS_CLASS
-    )
-
-
-@pytest.mark.parametrize("answer", ["20220303", "3"])
-def test_a_date_answered_as_a_number_is_invalid(
-    pack: LoadedPack, answer: str
-) -> None:
-    assert score(_date_output(answer), _date_key(), pack) == Score(
-        AnswerClass.INVALID, InvalidReason.WRONG_TYPE
-    )
-
-
 def test_a_lures_date_in_the_said_form_is_lure_capture(
     pack: LoadedPack,
 ) -> None:
@@ -789,8 +596,8 @@ def test_a_correct_answer_where_an_earlier_was_asked_is_no_flag(
     ("answer", "reason"),
     [
         ("[26.40, 100]", InvalidReason.FAILS_CLASS),
-        ('[26.40, "24.90"]', InvalidReason.WRONG_TYPE),
-        ("[26.40, true]", InvalidReason.WRONG_TYPE),
+        # Every element is typed before any is checked by its class.
+        ('[100, "24.90"]', InvalidReason.WRONG_TYPE),
     ],
 )
 def test_a_list_with_one_invalid_element_is_invalid_for_its_reason(
@@ -1036,36 +843,6 @@ def _evidence_key(
         gold_sessions=gold_sessions,
         link_session=link_session,
         hops=0 if link_session is None else 1,
-    )
-
-
-@pytest.mark.parametrize(
-    "output",
-    [
-        '{"answer": 26.40, "sessions": "S-03"}',
-        '{"answer": 26.40, "sessions": null}',
-        '{"answer": 26.40, "sessions": {"S-03": 1}}',
-        '{"answer": 26.40, "sessions": [3]}',
-        '{"answer": 26.40, "sessions": ["S-03", 3]}',
-        '{"answer": 26.40, "sessions": [true]}',
-        '{"answer": 26.40, "sessions": [["S-03"]]}',
-        # The sessions are read before the answer.
-        '{"answer": [], "sessions": [3]}',
-    ],
-)
-def test_sessions_that_are_not_a_list_of_strings_are_invalid(
-    pack: LoadedPack, output: str
-) -> None:
-    assert score(output, _key(RATE), pack) == Score(
-        AnswerClass.INVALID, InvalidReason.NOT_SESSION_LABELS
-    )
-
-
-def test_a_session_label_written_another_way_is_invalid(
-    pack: LoadedPack,
-) -> None:
-    assert score(_cited_output("S-3"), _key(RATE), pack) == Score(
-        AnswerClass.INVALID, InvalidReason.NOT_SESSION_LABELS
     )
 
 
