@@ -10,12 +10,18 @@ class Stage(StrEnum):
     CHALLENGE_CONSTRUCTION = auto()
     # The loop that draws a new backbone when no candidate is left.
     TASK_BUILDER = auto()
+    # The rendering ladder: a turn regenerated, a session re-rendered, a
+    # task render-failed.
+    RENDERING = auto()
 
 
 class Level(StrEnum):
-    """How much a retry throws away, from a session up to a backbone."""
+    """How much a retry redoes: a turn up to a backbone, or a whole task."""
 
-    # Another session, or position in one, for the same step.
+    # Another wording of one turn of a session's dialogue.
+    TURN = auto()
+    # Another session, or position in one, for the same step; or another
+    # rendering of a session's whole dialogue.
     SESSION = auto()
     # Another binding for the same recipe, where the recipe leaves it free.
     BINDING = auto()
@@ -23,6 +29,9 @@ class Level(StrEnum):
     TARGET = auto()
     # A new base log for the same task.
     BACKBONE = auto()
+    # The task given up by rendering: it keeps its build and leaves the
+    # dataset.
+    TASK = auto()
 
 
 class Outcome(StrEnum):
@@ -45,8 +54,8 @@ class Retry:
     reason: Enum
     outcome: Outcome
     # True when the retry changes what the dataset contains (a new target or
-    # backbone), false when it changes only wording: only the true ones can
-    # bias which tasks the dataset keeps.
+    # backbone, or a task render-failed), false when it changes only
+    # wording: only the true ones can bias which tasks the dataset keeps.
     changes_content: bool
 
 

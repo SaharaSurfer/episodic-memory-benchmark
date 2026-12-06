@@ -4,7 +4,7 @@ import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields, replace
 from decimal import Decimal
-from enum import StrEnum, auto
+from enum import Enum, StrEnum, auto
 from pathlib import Path
 from typing import Any, cast
 
@@ -42,6 +42,7 @@ from mbench.packs.finance.world import (
 )
 from mbench.packs.spec import Direction, LoadedPack
 from mbench.questions.formulation import formulate
+from mbench.rendering.broker import RenderingFailure
 from mbench.saved_task import (
     Agreement,
     BatchRefusedError,
@@ -1705,15 +1706,16 @@ def _retrying(*retries: Retry) -> ChallengeConstruction:
     return construction
 
 
-def _retry(reason: PlacementRefusal | DecoyFailure, level: Level) -> Retry:
-    """A failed construction retry for the reason, at the level."""
+def _retry(
+    reason: Enum,
+    level: Level,
+    stage: Stage = Stage.CHALLENGE_CONSTRUCTION,
+    changes_content: bool = True,
+) -> Retry:
+    """A failed retry of the stage for the reason, at the level."""
 
     return Retry(
-        Stage.CHALLENGE_CONSTRUCTION,
-        level,
-        reason,
-        Outcome.FAILED,
-        changes_content=True,
+        stage, level, reason, Outcome.FAILED, changes_content=changes_content
     )
 
 
@@ -1780,6 +1782,44 @@ def test_a_reason_of_no_known_enumeration_is_refused_when_written(
             task,
             [record],
         )
+
+
+def test_a_rendering_record_of_every_level_and_reason_reads_back_equal(
+    benchmark: Benchmark, tmp_path: Path
+) -> None:
+    # Logged by construction only to reach the written form: nothing logs
+    # a rendering record yet. Only a render-failed task leaves the dataset;
+    # the rest change wording.
+    retries = tuple(
+        _retry(
+            reason,
+            level,
+            Stage.RENDERING,
+            changes_content=level is Level.TASK,
+        )
+        for level in (Level.TURN, Level.SESSION, Level.TASK)
+        for reason in RenderingFailure
+    )
+    write_batch(
+        benchmark,
+        BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
+        tmp_path,
+        construction=_retrying(*retries),
+    )
+
+    read = read_regeneration_log(tmp_path).records
+
+    assert _reason_forms(read) == [
+        (
+            "rendering",
+            retry.level.value,
+            "RenderingFailure",
+            retry.reason.value,
+            "failed",
+            retry.level is Level.TASK,
+        )
+        for retry in retries
+    ]
 
 
 # A cell that builds after SIMPLEST, so a batch of the two has a third task.

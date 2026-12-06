@@ -32,6 +32,10 @@ type TaskReports = tuple[TaskParameters, Sequence[ConstructionReport]]
 # A relation as a stratum names it: its entity type's, then its own name.
 type Relation = tuple[str, str]
 
+# The levels the build pass retries at, in ladder order: rendering's turn
+# and task levels come after the build, so this report never lists them.
+_BUILD_LADDER = (Level.SESSION, Level.BINDING, Level.TARGET, Level.BACKBONE)
+
 
 @dataclass(frozen=True)
 class Share:
@@ -59,7 +63,7 @@ class CellBlock:
     # None for a conflicting cell: the backbone never writes a conflict, so
     # its every candidate needs one injected.
     no_injection: int | None
-    # Per ladder level, every level listed, the retries at it by reason in
+    # Per build ladder level, every one listed, the retries at it by reason in
     # the order each reason first came; the backbone's from the redraws.
     ladder: Mapping[Level, Mapping[Enum, int]]
     # Every refused placement of an injected step, by reason, including a
@@ -236,9 +240,11 @@ def _ladder(
     draws: Sequence[ConstructionReport],
     redraws: Sequence[RegenerationRecord[TaskParameters]],
 ) -> dict[Level, Mapping[Enum, int]]:
-    """Per ladder level, every level listed, its retries by reason."""
+    """Per build ladder level, every one listed, its retries by reason."""
 
-    ladder: dict[Level, Counter[Enum]] = {level: Counter() for level in Level}
+    ladder: dict[Level, Counter[Enum]] = {
+        level: Counter() for level in _BUILD_LADDER
+    }
 
     # Challenge construction's retries never reach the backbone level, which
     # only the task builder's redraws do.

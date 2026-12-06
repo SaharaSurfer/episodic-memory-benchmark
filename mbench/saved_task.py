@@ -35,6 +35,7 @@ from mbench.core.regeneration_log import (
     Stage,
 )
 from mbench.questions.formulation import formulate
+from mbench.rendering.broker import RenderingFailure
 from mbench.rendering.graph_twin import graph_twin
 from mbench.startup import Benchmark, reload_benchmark
 from mbench.task import (
@@ -86,6 +87,7 @@ _REASONS: Mapping[str, type[Enum]] = {
         DecoyFailure,
         TargetFailure,
         RedrawReason,
+        RenderingFailure,
     )
 }
 

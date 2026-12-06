@@ -211,6 +211,9 @@ OTHER_BUILT = replace(
     _built(7, 3), cue_form=CueForm.EXACT, restarts=(0,), disclosures=12
 )
 
+# The levels the build pass retries at, the report's ladder in its order.
+BUILD_LADDER = (Level.SESSION, Level.BINDING, Level.TARGET, Level.BACKBONE)
+
 BATCH: list[TaskReports] = [
     (FIRST, (FIRST_BUILT,)),
     (SECOND, (SECOND_FAILED, SECOND_BUILT)),
@@ -344,7 +347,7 @@ def test_construction_records_in_the_log_are_ignored() -> None:
 
     block = report.cells[Cell(8, TWO_VERSIONS)]
     assert sum(block.redraws.values()) == 0
-    assert block.ladder == {level: {} for level in Level}
+    assert block.ladder == {level: {} for level in BUILD_LADDER}
 
 
 def test_a_redraw_of_a_task_outside_the_batch_is_refused() -> None:
@@ -393,7 +396,7 @@ def test_each_levels_total_matches_the_regeneration_logs_records(
 
     logged = {
         level: sum(record.level == level for record in regeneration_log.records)
-        for level in Level
+        for level in BUILD_LADDER
     }
     reported = {
         level: sum(reasons.values())
