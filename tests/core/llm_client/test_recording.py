@@ -1,0 +1,188 @@
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from mbench.core.llm_client.client import (
+    LlmRequest,
+    LlmResponse,
+    Message,
+    ResponseSchema,
+    Role,
+    Usage,
+)
+from mbench.core.llm_client.recording import RecordingClient
+from tests.core.llm_client.fake_client import FakeClient, echo, no_call
+
+LABEL = "1234/render/0"
+
+GREETING = LlmRequest(
+    model="vendor/model",
+    provider="host/fp8",
+    messages=(
+        Message(Role.SYSTEM, "Be brief."),
+        Message(Role.USER, "Café?"),
+    ),
+    sampling={"temperature": 1.3, "top_k": 40},
+    response_schema=None,
+)
+
+SCHEMA = ResponseSchema(
+    name="turn",
+    schema={"type": "object", "properties": {"text": {"type": "string"}}},
+)
+
+TURN = LlmRequest(
+    model="vendor/model",
+    provider="host/fp8",
+    messages=(Message(Role.USER, "Next turn."),),
+    sampling={},
+    response_schema=SCHEMA,
+)
+
+GREETING_FORM = {
+    "model": "vendor/model",
+    "provider": "host/fp8",
+    "messages": [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "Café?"},
+    ],
+    "sampling": {"temperature": 1.3, "top_k": 40},
+    "response_schema": None,
+}
+
+TURN_FORM = {
+    "model": "vendor/model",
+    "provider": "host/fp8",
+    "messages": [{"role": "user", "content": "Next turn."}],
+    "sampling": {},
+    "response_schema": {
+        "name": "turn",
+        "schema": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+        },
+    },
+}
+
+# The canonical JSON of the label and each request: sorted keys, no
+# whitespace, UTF-8.
+GREETING_KEYED = (
+    '{"label":"1234/render/0","request":{"messages":['
+    '{"content":"Be brief.","role":"system"},'
+    '{"content":"Café?","role":"user"}],'
+    '"model":"vendor/model","provider":"host/fp8","response_schema":null,'
+    '"sampling":{"temperature":1.3,"top_k":40}}}'
+)
+TURN_KEYED = (
+    '{"label":"1234/render/0","request":{"messages":['
+    '{"content":"Next turn.","role":"user"}],'
+    '"model":"vendor/model","provider":"host/fp8","response_schema":'
+    '{"name":"turn","schema":{"properties":{"text":{"type":"string"}},'
+    '"type":"object"}},"sampling":{}}}'
+)
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _cassette_lines(store: Path) -> list[object]:
+    path = store / f"{_sha256(LABEL)}.jsonl"
+    return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+
+
+def _echo_form(request: LlmRequest) -> dict[str, object]:
+    return {
+        "text": echo(request).text,
+        "model": "fake/echo-model",
+        "provider": "fake-provider",
+        "usage": {"input_tokens": 12, "output_tokens": 7, "cost": 0.00042},
+    }
+
+
+def test_a_request_on_an_empty_store_is_called_and_on_disk_when_it_returns(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "store"
+    fake = FakeClient(echo)
+
+    with RecordingClient(fake, store).cassette(LABEL) as client:
+        response = client.complete(GREETING)
+        lines = _cassette_lines(store)
+
+    assert fake.calls == [GREETING]
+    assert response == echo(GREETING)
+    assert lines == [
+        {
+            "key": _sha256(GREETING_KEYED),
+            "attempt": 0,
+            "request": GREETING_FORM,
+            "response": _echo_form(GREETING),
+        }
+    ]
+
+
+def test_a_recorded_request_is_answered_on_a_later_opening_with_no_call(
+    tmp_path: Path,
+) -> None:
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        recorded = client.complete(GREETING)
+    fake = FakeClient(no_call)
+
+    with RecordingClient(fake, tmp_path).cassette(LABEL) as client:
+        response = client.complete(GREETING)
+
+    assert response == recorded
+    assert fake.calls == []
+
+
+def test_a_different_request_on_the_cassette_is_a_call_and_a_second_line(
+    tmp_path: Path,
+) -> None:
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        client.complete(GREETING)
+    fake = FakeClient(echo)
+
+    with RecordingClient(fake, tmp_path).cassette(LABEL) as client:
+        client.complete(TURN)
+
+    assert fake.calls == [TURN]
+    assert _cassette_lines(tmp_path) == [
+        {
+            "key": _sha256(GREETING_KEYED),
+            "attempt": 0,
+            "request": GREETING_FORM,
+            "response": _echo_form(GREETING),
+        },
+        {
+            "key": _sha256(TURN_KEYED),
+            "attempt": 0,
+            "request": TURN_FORM,
+            "response": _echo_form(TURN),
+        },
+    ]
+
+
+@pytest.mark.parametrize("cost", [0.000125, None])
+def test_a_response_reads_back_equal_to_the_one_recorded(
+    tmp_path: Path, cost: float | None
+) -> None:
+    given = LlmResponse(
+        text='{"text": "Sure — 3 €."}\n',
+        model="vendor/model-2025-01",
+        provider="host/fp8",
+        usage=Usage(input_tokens=1500, output_tokens=42, cost=cost),
+    )
+    with RecordingClient(FakeClient(lambda _: given), tmp_path).cassette(
+        LABEL
+    ) as client:
+        client.complete(GREETING)
+
+    with RecordingClient(FakeClient(no_call), tmp_path).cassette(
+        LABEL
+    ) as client:
+        read = client.complete(GREETING)
+
+    assert read == given
