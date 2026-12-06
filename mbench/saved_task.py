@@ -284,6 +284,44 @@ class UnfilledSavedTask:
         return Comparison(Agreement.NOW_BUILDS)
 
 
+def document(
+    batch_seed: int, place: TaskPlace, task: Task | UnfilledTask
+) -> SavedTask | UnfilledSavedTask:
+    """The batch's task at that place as it is saved: filled or unfilled."""
+
+    parameters = task.parameters
+    if parameters.cell != place.cell:
+        raise ValueError(
+            f"a task of another cell than its place's: {parameters.cell}"
+        )
+
+    metadata = Metadata(
+        cell=place.cell,
+        index=place.index,
+        batch_seed=batch_seed,
+        task_seed=parameters.task_seed,
+        first_scenario_seed=parameters.key.seed,
+        # As a rebuild is compared on, so a full rebuild of it matches.
+        ended_on_scenario_seed=(
+            Comparands.of(task).ended_on_scenario_seed
+            if isinstance(task, Task)
+            else None
+        ),
+        backbone_draws=len(task.draws),
+    )
+
+    # An unfilled task has its metadata only: the absence of the other two
+    # is what marks it.
+    if isinstance(task, Task):
+        return SavedTask(
+            metadata,
+            task.challenge.target_spec,
+            task.challenge.evaluation_key,
+        )
+
+    return UnfilledSavedTask(metadata)
+
+
 def _differing[T: TargetSpec | EvaluationKey](
     saved: T, rebuilt: T
 ) -> tuple[str, ...]:
@@ -862,51 +900,22 @@ def write_task(
 ) -> Path:
     """Save the batch's task at that place, with its records; its path."""
 
-    parameters = task.parameters
-    if parameters.cell != place.cell:
-        raise ValueError(
-            f"a task of another cell than its place's: {parameters.cell}"
-        )
+    # Built first, so a task it refuses writes nothing.
+    saved = document(batch_seed, place, task)
     # Before the task, so a task whose file exists has its reports: what
     # generation and construction logged on every backbone it drew, and
     # the task's regeneration records in the order they were logged.
     report: dict[str, Json] = {
         "draws": [written_form(draw) for draw in task.draws],
         "regeneration": [
-            _record_form(place, parameters, record) for record in records
+            _record_form(place, task.parameters, record) for record in records
         ],
     }
     _write_whole(_report_path(batch, place), _json_text(report))
 
-    metadata = Metadata(
-        cell=place.cell,
-        index=place.index,
-        batch_seed=batch_seed,
-        task_seed=parameters.task_seed,
-        first_scenario_seed=parameters.key.seed,
-        # As a rebuild is compared on, so a full rebuild of it matches.
-        ended_on_scenario_seed=(
-            Comparands.of(task).ended_on_scenario_seed
-            if isinstance(task, Task)
-            else None
-        ),
-        backbone_draws=len(task.draws),
-    )
-
-    # An unfilled task has its metadata only: the absence of the other two
-    # is what marks it.
-    document = (
-        SavedTask(
-            metadata,
-            task.challenge.target_spec,
-            task.challenge.evaluation_key,
-        )
-        if isinstance(task, Task)
-        else UnfilledSavedTask(metadata)
-    )
     path = _task_path(batch, place)
 
-    _write_whole(path, _json_text(written_form(document)))
+    _write_whole(path, _json_text(written_form(saved)))
     if isinstance(task, Task):
         # Saved so a reader can hand a model the twin without the generator;
         # never read back, since a rebuild gives G_noisy itself.

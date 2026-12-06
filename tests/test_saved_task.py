@@ -54,6 +54,7 @@ from mbench.saved_task import (
     SavedTaskError,
     TaskFailedError,
     UnfilledSavedTask,
+    document,
     list_batch,
     read_regeneration_log,
     read_task,
@@ -75,6 +76,7 @@ from mbench.task_builder import (
     build_batch,
     build_task,
 )
+from mbench.written_form import written_form
 from tests.batches import (
     REFUSED,
     SIMPLEST,
@@ -135,16 +137,17 @@ def test_a_task_is_saved_under_its_cells_levels_and_its_index(
     ).is_file()
 
 
-def test_a_saved_task_holds_its_metadata_target_spec_and_key(
-    benchmark: Benchmark, task: Task, tmp_path: Path
+def test_a_tasks_document_holds_its_metadata_target_spec_and_key(
+    task: Task,
 ) -> None:
-    path = write_task(
-        benchmark, tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ()
-    )
-    saved = json.loads(path.read_text())
+    saved = _filled(document(BATCH_SEED, TaskPlace(SIMPLEST, 1), task))
+    written = cast(dict[str, Any], written_form(saved))
 
-    assert list(saved) == ["metadata", "target_spec", "evaluation_key"]
-    assert saved["metadata"] == {
+    assert saved.target_spec == task.challenge.target_spec
+    assert saved.evaluation_key == task.challenge.evaluation_key
+
+    assert list(written) == ["metadata", "target_spec", "evaluation_key"]
+    assert written["metadata"] == {
         "cell": {
             "num_sessions": 8,
             "versions": 1,
@@ -218,10 +221,8 @@ def _refusing_the_first() -> ChallengeConstruction:
 
 
 @pytest.fixture(scope="module")
-def redrawn(
-    benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
-) -> SavedTask:
-    """The simplest cell's task of index 0, saved after one redraw."""
+def redrawn(benchmark: Benchmark) -> SavedTask:
+    """The simplest cell's task of index 0, its document after one redraw."""
 
     built = _built(
         build_task(
@@ -231,10 +232,8 @@ def redrawn(
             construction=_refusing_the_first(),
         )
     )
-    out = tmp_path_factory.mktemp("redrawn")
-    write_task(benchmark, out, BATCH_SEED, TaskPlace(SIMPLEST, 0), built, ())
 
-    return _filled(read_task(benchmark, out, TaskPlace(SIMPLEST, 0)))
+    return _filled(document(BATCH_SEED, TaskPlace(SIMPLEST, 0), built))
 
 
 def _rebuilt(
@@ -314,12 +313,9 @@ def test_a_full_rebuild_ending_on_another_backbone_names_the_metadata(
 
 
 def test_a_rebuild_differing_in_a_key_field_names_it(
-    benchmark: Benchmark, task: Task, tmp_path: Path
+    task: Task,
 ) -> None:
-    write_task(
-        benchmark, tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ()
-    )
-    saved = _filled(read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 1)))
+    saved = _filled(document(BATCH_SEED, TaskPlace(SIMPLEST, 1), task))
     built = task.challenge
     rekeyed = replace(
         task,
@@ -334,12 +330,9 @@ def test_a_rebuild_differing_in_a_key_field_names_it(
 
 
 def test_a_saved_task_whose_rebuild_is_unfilled_no_longer_builds(
-    benchmark: Benchmark, task: Task, tmp_path: Path
+    task: Task,
 ) -> None:
-    write_task(
-        benchmark, tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ()
-    )
-    saved = _filled(read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 1)))
+    saved = _filled(document(BATCH_SEED, TaskPlace(SIMPLEST, 1), task))
     rebuild = saved.metadata.quick_rebuild
 
     unfilled = UnfilledTask(rebuild.parameters, ())
@@ -349,24 +342,19 @@ def test_a_saved_task_whose_rebuild_is_unfilled_no_longer_builds(
     )
 
 
-def _unfilled_saved(
-    benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
-) -> UnfilledSavedTask:
-    """The unfilled task, saved and read back."""
+def _unfilled_saved(unfilled: UnfilledTask) -> UnfilledSavedTask:
+    """The unfilled task's document."""
 
-    write_task(
-        benchmark, tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), unfilled, ()
-    )
-    saved = read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 1))
+    saved = document(BATCH_SEED, TaskPlace(SIMPLEST, 1), unfilled)
     assert isinstance(saved, UnfilledSavedTask), saved
 
     return saved
 
 
 def test_a_saved_unfilled_task_whose_full_rebuild_builds_now_builds(
-    benchmark: Benchmark, unfilled: UnfilledTask, task: Task, tmp_path: Path
+    unfilled: UnfilledTask, task: Task
 ) -> None:
-    saved = _unfilled_saved(benchmark, unfilled, tmp_path)
+    saved = _unfilled_saved(unfilled)
 
     assert saved.compare(saved.metadata.full_rebuild, task) == Comparison(
         Agreement.NOW_BUILDS
@@ -374,9 +362,9 @@ def test_a_saved_unfilled_task_whose_full_rebuild_builds_now_builds(
 
 
 def test_a_saved_unfilled_task_still_unfilled_matches(
-    benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
+    unfilled: UnfilledTask,
 ) -> None:
-    saved = _unfilled_saved(benchmark, unfilled, tmp_path)
+    saved = _unfilled_saved(unfilled)
     rebuild = saved.metadata.full_rebuild
 
     assert rebuild.draws == 5
@@ -384,9 +372,9 @@ def test_a_saved_unfilled_task_still_unfilled_matches(
 
 
 def test_an_unfilled_task_has_no_quick_rebuild(
-    benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
+    unfilled: UnfilledTask,
 ) -> None:
-    saved = _unfilled_saved(benchmark, unfilled, tmp_path)
+    saved = _unfilled_saved(unfilled)
 
     with pytest.raises(ValueError, match="no backbone took the task"):
         _ = saved.metadata.quick_rebuild
@@ -930,23 +918,20 @@ def unfilled(benchmark: Benchmark) -> UnfilledTask:
     return outcome
 
 
-def test_an_unfilled_task_is_saved_with_its_metadata_only(
-    benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
+def test_an_unfilled_tasks_document_holds_its_metadata_only(
+    unfilled: UnfilledTask,
 ) -> None:
-    path = write_task(
-        benchmark, tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), unfilled, ()
-    )
+    saved = _unfilled_saved(unfilled)
 
-    assert list(json.loads(path.read_text())) == ["metadata"]
+    assert list(cast(dict[str, Any], written_form(saved))) == ["metadata"]
 
 
 def test_an_unfilled_task_ended_on_no_seed_and_drew_the_cap(
-    benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
+    unfilled: UnfilledTask,
 ) -> None:
-    path = write_task(
-        benchmark, tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), unfilled, ()
+    metadata = cast(
+        dict[str, Any], written_form(_unfilled_saved(unfilled).metadata)
     )
-    metadata = json.loads(path.read_text())["metadata"]
 
     # The committed config's cap is 5 draws.
     assert {
@@ -1511,7 +1496,14 @@ class _Colour(StrEnum):
     RED = auto()
 
 
-def test_a_task_written_at_another_cells_place_is_refused(
+def test_a_document_of_a_task_at_another_cells_place_is_refused(
+    task: Task,
+) -> None:
+    with pytest.raises(ValueError, match="another cell"):
+        document(BATCH_SEED, TaskPlace(REFUSED, 1), task)
+
+
+def test_a_task_written_at_another_cells_place_writes_nothing(
     benchmark: Benchmark, task: Task, tmp_path: Path
 ) -> None:
     with pytest.raises(ValueError, match="another cell"):
