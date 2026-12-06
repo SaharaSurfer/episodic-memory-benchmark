@@ -137,6 +137,7 @@ def test_a_benchmark_that_fails_to_load_ends_with_its_whole_message(
     assert captured.err == "error: what went wrong\n- a detail\n"
 
 
+@pytest.mark.allow_hosts(["127.0.0.1"])
 def test_the_server_sends_a_responses_own_headers() -> None:
     answer = Response(
         HTTPStatus.OK,

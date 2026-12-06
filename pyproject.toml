@@ -22,6 +22,7 @@ dev = [
     "faker (==40.63.0)",
     "pytest-xdist (>=3.8.0,<4.0.0)",
     "pytest-timeout (>=2.4.0,<3.0.0)",
+    "pytest-socket (>=0.7.0,<0.8.0)",
 ]
 
 [tool.poetry]
@@ -51,6 +52,12 @@ python_version = "3.12"
 files = ["mbench", "tests", "tools"]
 strict = true
 
+# pytest-socket ships no type marker, and tests/test_no_network.py imports
+# its SocketBlockedError.
+[[tool.mypy.overrides]]
+module = "pytest_socket"
+follow_untyped_imports = true
+
 [tool.pytest]
 testpaths = ["tests"]
 strict = true
@@ -60,10 +67,14 @@ pythonpath = ["."]
 # A test whose build alone takes most of a minute. The gate leaves these
 # out with `-m "not slow"`, and `-m slow` runs them alone.
 markers = ["slow: builds too long for the gate"]
-# Only read under `-n`. The default hands each worker a run of neighbouring
-# tests, and the finance cells of test_properties.py, minutes of work, are
-# all neighbours.
-addopts = ["--dist=worksteal"]
+# `--dist` is only read under `-n`. The default hands each worker a run of
+# neighbouring tests, and the finance cells of test_properties.py, minutes
+# of work, are all neighbours.
+# `--disable-socket` fails any test that creates a socket, so no test can
+# call an LLM or reach the network. A test that needs loopback says so with
+# `@pytest.mark.allow_hosts(["127.0.0.1"])`, which lets it create sockets
+# but connect only to that host.
+addopts = ["--dist=worksteal", "--disable-socket"]
 # A load warning fails a test that doesn't expect it. Tests loading the
 # finance pack through `load_benchmark` see a warning per injection it
 # disables, which tests/packs/finance/shapes.py pins; the commands fold them
