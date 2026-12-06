@@ -1,11 +1,23 @@
+import os
 from collections.abc import Mapping
 from typing import Any
 
+import httpx
+from openrouter import OpenRouter
 from openrouter.components import ChatResult
+from openrouter.errors import NoResponseError, OpenRouterError
 from openrouter.types.basemodel import Unset
 from openrouter.utils import BackoffStrategy, RetryConfig
+from openrouter.utils.logger import NoOpLogger
 
-from mbench.core.llm_client.client import LlmRequest, LlmResponse, Usage
+from mbench.core.llm_client.client import (
+    LlmClientError,
+    LlmRequest,
+    LlmResponse,
+    Usage,
+)
+
+API_KEY_VARIABLE = "OPENROUTER_API_KEY"
 
 # Retries change nothing that was said, so they are the client's, not the
 # config's. Past ten minutes a call fails: every finished call is recorded,
@@ -22,10 +34,86 @@ RETRIES = RetryConfig(
 )
 TIMEOUT_MS = 300_000
 
-# Sharing one SDK client across the threads of a pass is safe: its httpx
-# client is documented as shareable between threads, and the SDK keeps no
-# state per call. Its lazily made sub-clients, such as `chat`, may be made
-# twice by two threads, but both wrap the same configuration.
+# Every error the SDK or httpx raises on a call: a status, or no usable
+# response at all.
+type _SdkError = OpenRouterError | NoResponseError | httpx.RequestError
+
+
+class MissingApiKeyError(Exception):
+    """A real client built with no API key in the environment."""
+
+
+class RealClient:
+    """The client that calls OpenRouter, through its SDK."""
+
+    # Sharing one across the threads of a pass is safe: its httpx client is
+    # documented as shareable between threads, and the SDK keeps no state per
+    # call.
+    def __init__(
+        self,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        retrying: bool = True,
+    ) -> None:
+        """Read the key from the environment; send through the transport."""
+
+        # Read here alone, so strict replay, which builds no real client,
+        # needs no key.
+        key = os.environ.get(API_KEY_VARIABLE, "")
+        if not key:
+            raise MissingApiKeyError(
+                f"{API_KEY_VARIABLE} is unset or empty:"
+                " a real client needs OpenRouter's API key"
+            )
+
+        # Kept, not just its `chat`: the SDK drops its HTTP client once it is
+        # garbage. Without retries, a test's failed call fails at once.
+        self._sdk = OpenRouter(
+            api_key=key,
+            retry_config=RETRIES if retrying else None,
+            timeout_ms=TIMEOUT_MS,
+            # The SDK's default logger writes every request's headers, the
+            # key among them, when `OPENROUTER_DEBUG` is set.
+            debug_logger=NoOpLogger(),
+            # Set up as the SDK's own would be. A test gives a transport
+            # that answers in memory, since no test may open a socket;
+            # without one, httpx's own reaches the network.
+            client=httpx.Client(transport=transport, follow_redirects=True),
+            # Never used: the client is sync. One the SDK made would be closed
+            # on a new event loop once garbage, which a test can't open.
+            async_client=httpx.AsyncClient(),
+        )
+        # Made here, once, rather than lazily by two threads at once.
+        self._chat = self._sdk.chat
+
+    def complete(self, request: LlmRequest) -> LlmResponse:
+        """The response OpenRouter gives the request, or the client error."""
+
+        try:
+            result = self._chat.send(**call_arguments(request))
+        except (
+            OpenRouterError,
+            NoResponseError,
+            httpx.RequestError,
+        ) as error:
+            failure = client_error_of(error)
+        else:
+            return response_of(request, result)
+
+        # Raised outside the handler, so no SDK error is chained to it: one
+        # holds the request, the key's header among it, and a transport
+        # error's message may quote a header.
+        raise failure
+
+
+def client_error_of(error: _SdkError) -> LlmClientError:
+    """The client error a failed call's SDK or transport error becomes."""
+
+    if isinstance(error, OpenRouterError):
+        return LlmClientError(error.status_code, error.body)
+
+    # Only its kind: a transport error's message may quote the request.
+    return LlmClientError("connection", type(error).__name__)
 
 
 def call_arguments(request: LlmRequest) -> dict[str, Any]:

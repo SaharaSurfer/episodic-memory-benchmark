@@ -10,6 +10,7 @@ from typing import Any
 
 from mbench.core.llm_client.client import (
     LlmClient,
+    LlmClientError,
     LlmRequest,
     LlmResponse,
     Usage,
@@ -111,7 +112,11 @@ class _CassetteClient:
                 f" holds no recording of this request at attempt {attempt}"
             )
 
-        response = self._inner.complete(request)
+        # A failed call records nothing: the error leaves before the write.
+        try:
+            response = self._inner.complete(request)
+        except LlmClientError as error:
+            raise error.on_cassette(self._label) from error
 
         line = {
             "key": key,

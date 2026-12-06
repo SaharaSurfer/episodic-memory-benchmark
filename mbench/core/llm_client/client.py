@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum, auto
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from mbench.core.records.frozen import freeze_fields
 
@@ -75,6 +75,35 @@ class LlmResponse:
     model: str
     provider: str
     usage: Usage
+
+
+class LlmClientError(Exception):
+    """A failed call: its HTTP status or a lost connection, and the body."""
+
+    # It holds no header and no part of the request, so nothing it says can
+    # carry the key.
+    def __init__(
+        self,
+        status: int | Literal["connection"],
+        body: str,
+        cassette: str | None = None,
+    ) -> None:
+        """Keep what failed and, once known, the label of its cassette."""
+
+        # For a lost connection there is no body: it names the kind of
+        # failure instead, such as a refusal or a timeout.
+        self.status: int | Literal["connection"] = status
+        self.body = body
+        self.cassette = cassette
+
+        failed = "connection" if status == "connection" else f"status {status}"
+        where = "" if cassette is None else f" on cassette {cassette!r}"
+        super().__init__(f"LLM call failed with {failed}{where}: {body}")
+
+    def on_cassette(self, label: str) -> "LlmClientError":
+        """The same failure, naming the cassette it happened on."""
+
+        return LlmClientError(self.status, self.body, label)
 
 
 class LlmClient(Protocol):

@@ -1,10 +1,13 @@
 import json
 from typing import Any
 
+import httpx
 import pytest
 from openrouter.components import ChatResult
+from openrouter.errors import NoResponseError
 
 from mbench.core.llm_client.client import (
+    LlmClientError,
     LlmRequest,
     LlmResponse,
     Message,
@@ -15,9 +18,15 @@ from mbench.core.llm_client.client import (
 from mbench.core.llm_client.real_client import (
     RETRIES,
     TIMEOUT_MS,
+    MissingApiKeyError,
+    RealClient,
     call_arguments,
+    client_error_of,
     response_of,
 )
+
+# Shaped like a real key, so a leak of it can't pass for anything else.
+SENTINEL_KEY = "sk-or-v1-sentinel-5f0c2a9e"
 
 GREETING = LlmRequest(
     model="vendor/model",
@@ -172,3 +181,106 @@ def test_a_call_backs_off_for_ten_minutes_and_a_request_waits_five() -> None:
         backoff.max_elapsed_time,
     ) == (500, 60_000, 1.5, 600_000)
     assert TIMEOUT_MS == 300_000
+
+
+@pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
+def test_a_real_client_built_without_a_key_is_refused_naming_the_variable(
+    monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    if value is None:
+        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("OPENROUTER_API_KEY", value)
+
+    with pytest.raises(MissingApiKeyError, match="OPENROUTER_API_KEY"):
+        RealClient()
+
+
+def _texts_along_the_chain(error: BaseException) -> list[str]:
+    texts: list[str] = []
+    link: BaseException | None = error
+    while link is not None:
+        texts += [str(link), repr(link)]
+        link = link.__cause__ or link.__context__
+
+    return texts
+
+
+# The transport's error quotes the key as a header dump would, so the test
+# fails if any part of that message reaches the client error.
+def test_a_dropped_call_raises_the_client_error_and_never_shows_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", SENTINEL_KEY)
+    sent: list[str] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["Authorization"])
+        raise httpx.ConnectError(f"refused, sent {dict(request.headers)}")
+
+    client = RealClient(transport=httpx.MockTransport(refuse), retrying=False)
+    with pytest.raises(LlmClientError) as raised:
+        client.complete(GREETING)
+
+    # The key did go out, so its absence below is not for want of one.
+    assert sent == [f"Bearer {SENTINEL_KEY}"]
+    assert (raised.value.status, raised.value.body) == (
+        "connection",
+        "ConnectError",
+    )
+    assert [
+        text
+        for text in _texts_along_the_chain(raised.value)
+        if SENTINEL_KEY in text
+    ] == []
+
+
+def test_a_refused_call_raises_its_status_and_body_and_never_shows_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", SENTINEL_KEY)
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            402,
+            headers={"x-request-id": "req-77"},
+            json={"error": {"code": 402, "message": "Insufficient credits"}},
+        )
+
+    client = RealClient(transport=httpx.MockTransport(refuse), retrying=False)
+    with pytest.raises(LlmClientError) as raised:
+        client.complete(GREETING)
+
+    error = raised.value
+    assert (error.status, error.body, error.cassette) == (
+        402,
+        '{"error":{"code":402,"message":"Insufficient credits"}}',
+        None,
+    )
+    assert str(error) == (
+        "LLM call failed with status 402:"
+        ' {"error":{"code":402,"message":"Insufficient credits"}}'
+    )
+    # Its fields too: a header kept on the error would show in neither text.
+    assert [
+        text
+        for text in [*_texts_along_the_chain(error), repr(vars(error))]
+        if SENTINEL_KEY in text or "req-77" in text
+    ] == []
+
+
+@pytest.mark.parametrize(
+    ("sdk_error", "body"),
+    [
+        (NoResponseError(), "NoResponseError"),
+        (httpx.ReadTimeout("timed out"), "ReadTimeout"),
+    ],
+    ids=["no_response", "timeout"],
+)
+def test_an_error_without_a_response_is_a_connection_failure_named_by_its_kind(
+    sdk_error: NoResponseError | httpx.RequestError, body: str
+) -> None:
+    error = client_error_of(sdk_error)
+
+    assert (error.status, error.body) == ("connection", body)
+    assert str(error) == f"LLM call failed with connection: {body}"

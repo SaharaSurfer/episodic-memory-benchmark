@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from mbench.core.llm_client.client import (
+    LlmClientError,
     LlmRequest,
     LlmResponse,
     Message,
@@ -271,10 +272,36 @@ def test_a_failed_call_takes_no_attempt_index(tmp_path: Path) -> None:
     assert [line["attempt"] for line in _cassette_lines(tmp_path)] == [0]
 
 
-def test_strict_replay_answers_what_was_recorded(tmp_path: Path) -> None:
+def test_a_client_error_on_a_cassette_names_its_label_and_records_nothing(
+    tmp_path: Path,
+) -> None:
+    outcomes: list[LlmResponse | Exception] = [
+        echo(GREETING),
+        LlmClientError(503, "upstream overloaded"),
+    ]
+    fake = FakeClient(lambda _: outcomes.pop(0))
+
+    with RecordingClient(fake, tmp_path).cassette(LABEL) as client:
+        client.complete(GREETING)
+        before = _cassette_path(tmp_path).read_bytes()
+        with pytest.raises(LlmClientError) as raised:
+            client.complete(TURN)
+
+    assert (raised.value.status, raised.value.cassette) == (503, LABEL)
+    assert str(raised.value) == (
+        "LLM call failed with status 503 on cassette '1234/render/0':"
+        " upstream overloaded"
+    )
+    assert _cassette_path(tmp_path).read_bytes() == before
+
+
+def test_strict_replay_answers_what_was_recorded_with_no_key_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
         client.complete(GREETING)
         client.complete(TURN)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
 
     with RecordingClient(None, tmp_path).cassette(LABEL) as client:
         read = [client.complete(GREETING), client.complete(TURN)]
