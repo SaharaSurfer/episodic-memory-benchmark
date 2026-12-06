@@ -19,7 +19,6 @@ from mbench.batch_directory import (
     close_batch,
     is_done,
     open_batch,
-    place_name,
     read_regeneration_log,
     remove_temporary_files,
     write_regeneration_log,
@@ -28,6 +27,7 @@ from mbench.batch_directory import (
 from mbench.challenge.construction import construct_challenge
 from mbench.config import BenchmarkConfig, Cell
 from mbench.core.regeneration_log import RegenerationLog
+from mbench.pass_run import TaskFailedError, TaskInterruptedError
 from mbench.startup import Benchmark, reload_benchmark
 from mbench.task import BatchParameters, TaskParameters, TaskPlace
 from mbench.task_builder import (
@@ -40,41 +40,6 @@ from mbench.task_builder import (
 
 class BatchRefusedError(ValueError):
     """A batch that can't be written to its directory; names the directory."""
-
-
-# Both errors hand their parts to the base class, so each pickles whole.
-class TaskFailedError(Exception):
-    """A task that raised as it was built or saved; names it and the cause."""
-
-    def __init__(self, place: TaskPlace, cause: Exception) -> None:
-        """Hold the task's place and the error it raised."""
-
-        super().__init__(place, cause)
-        self.place = place
-        self.cause = cause
-
-    def __str__(self) -> str:
-        """The task's name, then the error's type and message."""
-
-        return (
-            f"{place_name(self.place)}: {type(self.cause).__name__}:"
-            f" {self.cause}"
-        )
-
-
-class TaskInterruptedError(KeyboardInterrupt):
-    """An interrupt that came while a task was built or saved; names it."""
-
-    def __init__(self, place: TaskPlace) -> None:
-        """Hold the place of the task the interrupt stopped."""
-
-        super().__init__(place)
-        self.place = place
-
-    def __str__(self) -> str:
-        """The task's name, and that it was interrupted."""
-
-        return f"{place_name(self.place)}: interrupted"
 
 
 def write_batch(

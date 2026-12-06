@@ -12,7 +12,7 @@ from mbench.batch_directory import (
     read_regeneration_log,
     read_task,
 )
-from mbench.build_pass import BatchRefusedError, TaskFailedError, write_batch
+from mbench.build_pass import BatchRefusedError, write_batch
 from mbench.challenge.construction import (
     Challenge,
     NoCandidateLeft,
@@ -22,6 +22,7 @@ from mbench.challenge.spec import ChallengeSpec
 from mbench.config import BenchmarkConfig, Cell
 from mbench.core.records.log import Log
 from mbench.packs.spec import LoadedPack
+from mbench.pass_run import TaskFailedError
 from mbench.questions.formulation import formulate
 from mbench.saved_task import (
     SavedTask,

@@ -5,12 +5,7 @@ from pathlib import Path
 
 from mbench import challenge_report
 from mbench.batch_directory import SavedTaskError, list_batch
-from mbench.build_pass import (
-    BatchRefusedError,
-    TaskFailedError,
-    TaskInterruptedError,
-    write_batch,
-)
+from mbench.build_pass import BatchRefusedError, write_batch
 from mbench.config import (
     CELL_AXES,
     BenchmarkConfig,
@@ -20,6 +15,7 @@ from mbench.config import (
     UnknownLevel,
 )
 from mbench.packs.spec import LoadedPack
+from mbench.pass_run import TaskFailedError, TaskInterruptedError
 from mbench.scenario.catalogue import Scenario, catalogue, render
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
