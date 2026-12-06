@@ -1,4 +1,5 @@
 import datetime
+import pickle
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from mbench.config import (
     BadConfig,
     Band,
     BenchmarkConfig,
+    BrokerSettings,
     Cell,
     ChallengeNumbers,
     ContextTexts,
@@ -68,6 +70,9 @@ def _document(
     exact_cue_weight: str | None = "1",
     exact_cue_share: str | None = "0.2",
     format_note: str | None = '"Read the blocks."',
+    model: str | None = '"lab/model-1"',
+    provider: str | None = '"host/fp8"',
+    sampling: str | None = '{ temperature = 1.3, stop = "END" }',
     **axes: str | None,
 ) -> str:
     # A field given as None is left out of the text.
@@ -95,10 +100,20 @@ def _document(
         if value is not None
     )
     texts = "" if format_note is None else f"format_note = {format_note}\n"
+    broker = "".join(
+        f"{field} = {value}\n"
+        for field, value in (
+            ("model", model),
+            ("provider", provider),
+            ("sampling", sampling),
+        )
+        if value is not None
+    )
     return (
         f"pack = {pack}\n"
         f"[tiers]\nedges = {edges}\nmix = {mix}\n"
         f"[texts]\n{texts}"
+        f"[broker]\n{broker}"
         f"[challenge]\n{challenge}"
         "[grid]\n"
         + "".join(
@@ -144,6 +159,11 @@ GOOD_CHALLENGE = ChallengeNumbers(
     cue_weights=CueWeights(event=3, coarse=2, exact=1, exact_share=0.2),
 )
 GOOD_TEXTS = ContextTexts(format_note="Read the blocks.")
+GOOD_BROKER = BrokerSettings(
+    model="lab/model-1",
+    provider="host/fp8",
+    sampling={"temperature": 1.3, "stop": "END"},
+)
 
 # Three levels of num_sessions, and the levels the grid is designed with.
 FULL = _document(
@@ -179,6 +199,14 @@ def test_the_committed_format_note_is_written_out_word_for_word() -> None:
     assert load_config(COMMITTED).texts.format_note == FORMAT_NOTE
 
 
+def test_the_committed_broker_names_its_model_provider_and_sampling() -> None:
+    assert load_config(COMMITTED).broker == BrokerSettings(
+        model="deepseek/deepseek-v4-flash",
+        provider="deepinfra/fp8",
+        sampling={"temperature": 1.3},
+    )
+
+
 def test_a_text_gives_its_config() -> None:
     assert parse_config(GOOD) == BenchmarkConfig(
         pack="finance",
@@ -186,6 +214,7 @@ def test_a_text_gives_its_config() -> None:
         grid=GOOD_GRID,
         challenge=GOOD_CHALLENGE,
         texts=GOOD_TEXTS,
+        broker=GOOD_BROKER,
     )
 
 
@@ -240,6 +269,7 @@ def test_a_config_built_directly_is_checked_too() -> None:
             grid=replace(GOOD_GRID, num_sessions=(6,)),
             challenge=GOOD_CHALLENGE,
             texts=GOOD_TEXTS,
+            broker=GOOD_BROKER,
         )
 
     assert refused.value.field == "grid.num_sessions"
@@ -432,6 +462,15 @@ def test_one_task_per_cell_is_enough() -> None:
             _document(format_note=None).replace("[texts]\n", ""),
             "texts",
         ),
+        (_document(model=None), "broker.model"),
+        (_document(provider=None), "broker.provider"),
+        (_document(sampling=None), "broker.sampling"),
+        (
+            _document(model=None, provider=None, sampling=None).replace(
+                "[broker]\n", ""
+            ),
+            "broker",
+        ),
         (
             _document(
                 first_date=None,
@@ -493,6 +532,10 @@ def test_one_task_per_cell_is_enough() -> None:
         "exact_cue_share",
         "format_note",
         "texts",
+        "model",
+        "provider",
+        "sampling",
+        "broker",
         "challenge",
         "grid",
         "tiers",
@@ -539,6 +582,18 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         (_document(coarse_cue_weight='"2"'), "challenge.coarse_cue_weight"),
         (_document(exact_cue_share="true"), "challenge.exact_cue_share"),
         (_document(format_note="3"), "texts.format_note"),
+        (_document(model="3"), "broker.model"),
+        (_document(provider='["host"]'), "broker.provider"),
+        (_document(sampling="1.3"), "broker.sampling"),
+        (
+            _document(sampling='{ stop = ["END"] }'),
+            "broker.sampling.stop",
+        ),
+        (
+            _document(sampling="{ reasoning = { effort = 1 } }"),
+            "broker.sampling.reasoning",
+        ),
+        (_document(sampling="{ stream = true }"), "broker.sampling.stream"),
         (
             'texts = "Read the blocks."\n'
             + _document(format_note=None).replace("[texts]\n", ""),
@@ -577,6 +632,12 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         "coarse_cue_weight_text",
         "exact_cue_share_a_bool",
         "format_note_a_number",
+        "model_a_number",
+        "provider_a_list",
+        "sampling_not_a_table",
+        "sampling_value_a_list",
+        "sampling_value_a_table",
+        "sampling_value_a_bool",
         "texts_not_a_table",
         "tiers_not_a_table",
         "grid_not_a_table",
@@ -600,8 +661,19 @@ def test_a_mistyped_field_is_refused(text: str, field: str) -> None:
             GOOD.replace("[texts]\n", '[texts]\nintro = "Read on."\n'),
             "texts.intro",
         ),
+        (
+            GOOD.replace("[broker]\n", "[broker]\nretries = 3\n"),
+            "broker.retries",
+        ),
     ],
-    ids=["top_level", "in_tiers", "in_grid", "in_challenge", "in_texts"],
+    ids=[
+        "top_level",
+        "in_tiers",
+        "in_grid",
+        "in_challenge",
+        "in_texts",
+        "in_broker",
+    ],
 )
 def test_an_unknown_field_is_refused(text: str, field: str) -> None:
     assert _refusal(text) == f"{field}: unknown field"
@@ -623,6 +695,76 @@ def test_a_format_note_built_directly_is_checked_too() -> None:
         ContextTexts(format_note=" ")
 
     assert refused.value.field == "texts.format_note"
+
+
+@pytest.mark.parametrize(
+    ("text", "field"),
+    [
+        (_document(model='""'), "broker.model"),
+        (_document(model='" "'), "broker.model"),
+        (_document(provider='""'), "broker.provider"),
+    ],
+    ids=["model_empty", "model_a_space", "provider_empty"],
+)
+def test_a_broker_name_with_no_text_is_refused(text: str, field: str) -> None:
+    assert _refusal(text) == f"{field}: needs some text"
+
+
+# A request can't carry them: JSON has no infinity and no NaN.
+@pytest.mark.parametrize("number", ["inf", "-inf", "nan"])
+def test_a_sampling_value_not_finite_is_refused(number: str) -> None:
+    assert _refusal(_document(sampling=f"{{ temperature = {number} }}")) == (
+        "broker.sampling.temperature: needs a finite number"
+    )
+
+
+def test_an_empty_sampling_table_loads() -> None:
+    assert parse_config(_document(sampling="{}")).broker.sampling == {}
+
+
+# Which keys a provider takes is its own knowledge, so none is refused.
+def test_any_sampling_key_loads_with_its_value() -> None:
+    sampling = '{ min_p = 0.05, seed = 7, verbosity = "low" }'
+
+    assert parse_config(_document(sampling=sampling)).broker.sampling == {
+        "min_p": 0.05,
+        "seed": 7,
+        "verbosity": "low",
+    }
+
+
+def test_a_broker_built_directly_is_checked_too() -> None:
+    with pytest.raises(BadConfig) as refused:
+        replace(
+            GOOD_BROKER,
+            sampling={"stop": ["END"]},  # type: ignore[dict-item]
+        )
+
+    assert refused.value.field == "broker.sampling.stop"
+
+
+def test_the_sampling_values_cannot_be_changed_after_building() -> None:
+    sampling = {"temperature": 1.3}
+    broker = replace(GOOD_BROKER, sampling=sampling)
+    sampling["temperature"] = 0.2
+
+    with pytest.raises(TypeError):
+        broker.sampling["temperature"] = 0.2  # type: ignore[index]
+
+    assert broker.sampling == {"temperature": 1.3}
+
+
+# A worker process is handed the config, so it crosses a pickle.
+def test_a_broker_comes_back_whole_from_a_pickle() -> None:
+    copy = pickle.loads(pickle.dumps(GOOD_BROKER))
+
+    assert copy == GOOD_BROKER
+    with pytest.raises(TypeError):
+        copy.sampling["temperature"] = 0.2
+
+
+def test_equal_configs_hash_alike() -> None:
+    assert hash(parse_config(GOOD)) == hash(parse_config(GOOD))
 
 
 # The pack lookup's own tests pin its message; here only that it is the cause.

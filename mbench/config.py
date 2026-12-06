@@ -18,6 +18,7 @@ from mbench.challenge.spec import (
     Status,
     slots_needed,
 )
+from mbench.core.records.frozen import freeze
 from mbench.packs.lookup import UnknownPack, check_pack_name
 
 
@@ -362,15 +363,70 @@ class ContextTexts:
             raise BadConfig("texts.format_note", "needs some text")
 
 
+# A value a request's sampling can send: TOML's numbers and strings.
+type SamplingValue = int | float | str
+
+
+@dataclass(frozen=True)
+class BrokerSettings:
+    """What generates the dialogue: one model, its pinned provider, sampling."""
+
+    # One model for every speaker, so no speaker of a pack is named here.
+    model: str
+    # The one provider every call is served by, never a fallback.
+    provider: str
+    # The values sent with each call, by the provider's names for them; none
+    # leaves every one at the endpoint's default. Read-only once built.
+    sampling: Mapping[str, SamplingValue]
+
+    def __post_init__(self) -> None:
+        """Refuse a name that says nothing and a value a request can't send."""
+
+        for field, name in (
+            ("broker.model", self.model),
+            ("broker.provider", self.provider),
+        ):
+            if not name.strip():
+                raise BadConfig(field, "needs some text")
+
+        # Keys aren't checked: which ones a provider takes is its knowledge.
+        for key, value in self.sampling.items():
+            field = f"broker.sampling.{key}"
+            if not _is_sampling_value(value):
+                raise BadConfig(field, "must be a number or a string")
+            if isinstance(value, float) and not math.isfinite(value):
+                raise BadConfig(field, "needs a finite number")
+
+        # A copy, so the caller's dict can't change what the config says.
+        object.__setattr__(self, "sampling", freeze(self.sampling))
+
+    def __hash__(self) -> int:
+        """A hash over the values, as a read-only view of a dict has none."""
+
+        # The config held every field hashable before the broker came in.
+        sampling = frozenset(self.sampling.items())
+        return hash((self.model, self.provider, sampling))
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """Rebuild from a plain dict, as a read-only view can't be pickled."""
+
+        # Worker processes are handed the config, so it crosses a pickle.
+        return (
+            BrokerSettings,
+            (self.model, self.provider, dict(self.sampling)),
+        )
+
+
 @dataclass(frozen=True)
 class BenchmarkConfig:
-    """The pack, tiers, grid, numbers and texts a batch is built from."""
+    """The pack, tiers, grid, numbers, texts and broker of a batch."""
 
     pack: str
     tiers: Tiers
     grid: Grid
     challenge: ChallengeNumbers
     texts: ContextTexts
+    broker: BrokerSettings
 
     def __post_init__(self) -> None:
         """Refuse numbers no scenario could be generated from."""
@@ -402,7 +458,9 @@ def parse_config(text: str) -> BenchmarkConfig:
     """The benchmark config a TOML text states, checked."""
 
     document = tomllib.loads(text)
-    _only_known(document, "", {"pack", "tiers", "grid", "challenge", "texts"})
+    _only_known(
+        document, "", {"pack", "tiers", "grid", "challenge", "texts", "broker"}
+    )
 
     tiers = _table(document, "tiers", {"edges", "mix"})
     grid = _table(
@@ -433,6 +491,7 @@ def parse_config(text: str) -> BenchmarkConfig:
         },
     )
     texts = _table(document, "texts", {"format_note"})
+    broker = _table(document, "broker", {"model", "provider", "sampling"})
 
     pack = _pack_name(document, "pack")
     edges = _integers(tiers, "tiers.edges")
@@ -465,6 +524,9 @@ def parse_config(text: str) -> BenchmarkConfig:
     exact_cue_weight = _number(challenge, "challenge.exact_cue_weight")
     exact_cue_share = _number(challenge, "challenge.exact_cue_share")
     format_note = _text(texts, "texts.format_note")
+    model = _text(broker, "broker.model")
+    provider = _text(broker, "broker.provider")
+    sampling = _inline_table(broker, "broker.sampling")
 
     # Every field is read and typed before Tiers and Grid check their rules.
     return BenchmarkConfig(
@@ -500,6 +562,9 @@ def parse_config(text: str) -> BenchmarkConfig:
             ),
         ),
         texts=ContextTexts(format_note=format_note),
+        broker=BrokerSettings(
+            model=model, provider=provider, sampling=sampling
+        ),
     )
 
 
@@ -526,11 +591,18 @@ def _table(
 ) -> Mapping[str, Any]:
     """A top-level table holding only known fields."""
 
-    value = _value(document, field)
+    value = _inline_table(document, field)
+    _only_known(value, f"{field}.", known)
+
+    return value
+
+
+def _inline_table(table: Mapping[str, Any], field: str) -> Mapping[str, Any]:
+    """A field holding a table, its values checked by whoever reads it."""
+
+    value = _value(table, field)
     if not isinstance(value, dict):
         raise BadConfig(field, "must be a table")
-
-    _only_known(value, f"{field}.", known)
 
     return value
 
@@ -616,6 +688,12 @@ def _is_date(value: object) -> bool:
     return isinstance(value, datetime.date) and not isinstance(
         value, datetime.datetime
     )
+
+
+def _is_sampling_value(value: object) -> bool:
+    """Whether a TOML value is a number or a string, one a request can send."""
+
+    return _is_integer(value) or isinstance(value, (float, str))
 
 
 def _is_integer(value: object) -> bool:

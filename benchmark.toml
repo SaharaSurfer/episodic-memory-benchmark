@@ -16,6 +16,15 @@ mix = [1, 2, 1]
 # answer. Its wording is the design doc's, word for word, on one line.
 format_note = '''The memory below is a graph, written as one block per conversation, oldest first. Each block is a JSON object: the conversation's `id` and `date`, and the `edges` that conversation added. Each edge is `{"source": …, "relation": …, "target": …}`. A node is written in full wherever it appears: an entity as `{"type", "id"}`, a value as `{"id", "value"}`, a conversation as `{"id", "date"}`. A value node is one value as stated in the conversation that added it; a value stated later for the same entity and relation is a new node. The relation `saidIn` means a value was stated again, unchanged, in that conversation. Entity and value ids are internal labels: conversations and questions name an entity by its values. Two values added for the same entity and relation in one conversation were both stated there, and neither replaces the other.'''
 
+[broker]
+# What generates the dialogue: one model for every speaker, the one provider
+# pinned to serve it, and the sampling values sent with each call (an empty
+# table sends none, leaving the endpoint's defaults). Placeholders until the
+# pilot picks the model.
+model = "deepseek/deepseek-v4-flash"
+provider = "deepinfra/fp8"
+sampling = { temperature = 1.3 }
+
 [grid]
 # Every level must be a positive multiple of the mix's sum, so each tier gets
 # a whole number of sessions.

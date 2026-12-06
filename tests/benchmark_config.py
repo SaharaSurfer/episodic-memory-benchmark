@@ -14,6 +14,11 @@ mix = [1, 2, 1]
 [texts]
 format_note = "Read the blocks."
 
+[broker]
+model = "lab/model-1"
+provider = "host/fp8"
+sampling = {}
+
 [grid]
 num_sessions = [8]
 versions = [1, 2, 4]
