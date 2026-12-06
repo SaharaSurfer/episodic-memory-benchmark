@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import IO, Any
+from typing import Any
 
 from mbench.core.llm_client.client import (
     LlmClient,
@@ -17,44 +17,46 @@ from mbench.core.llm_client.client import (
 type _Slot = tuple[str, int]
 
 
+class MissingRecordingError(Exception):
+    """A request in strict replay that its cassette holds no recording of."""
+
+
 class RecordingClient:
     """A client that answers from a store of recordings, calling on a miss."""
 
-    def __init__(self, inner: LlmClient, store: Path) -> None:
-        """Call the inner client on a miss; keep recordings in the store."""
+    def __init__(self, inner: LlmClient | None, store: Path) -> None:
+        """Call the inner client on a miss, or raise if none; keep the store."""
 
+        # None is strict replay: a release is rebuilt from the store alone, so
+        # no real client, and no key, need exist.
         self._inner = inner
         self._store = store
-        store.mkdir(parents=True, exist_ok=True)
 
     @contextmanager
     def cassette(self, label: str) -> Iterator[LlmClient]:
         """A client bound to the cassette the label names, while open."""
 
         path = self._store / f"{_sha256(label)}.jsonl"
-        recorded = _read_cassette(path)
 
-        # Appending only, so nothing already in the store is overwritten.
-        with path.open("a", encoding="utf-8") as file:
-            yield _CassetteClient(self._inner, label, recorded, file)
+        yield _CassetteClient(self._inner, label, path, _read_cassette(path))
 
 
 class _CassetteClient:
-    """A client answering from one open cassette and appending to it."""
+    """A client answering from one open cassette, recording what it calls."""
 
     def __init__(
         self,
-        inner: LlmClient,
+        inner: LlmClient | None,
         label: str,
+        path: Path,
         recorded: dict[_Slot, LlmResponse],
-        file: IO[str],
     ) -> None:
-        """Answer from the recordings read; append new ones to the file."""
+        """Answer from the recordings read; append any new one to the file."""
 
         self._inner = inner
         self._label = label
+        self._path = path
         self._recorded = recorded
-        self._file = file
         # Requests answered on this opening, by key: the next one's attempt
         # index.
         self._answered: Counter[str] = Counter()
@@ -75,7 +77,13 @@ class _CassetteClient:
         return response
 
     def _call(self, key: str, attempt: int, request: LlmRequest) -> LlmResponse:
-        """The inner client's response, appended to the cassette first."""
+        """The inner client's response, appended first; with none, an error."""
+
+        if self._inner is None:
+            raise MissingRecordingError(
+                f"strict replay: cassette {self._label!r} ({self._path.name})"
+                f" holds no recording of this request at attempt {attempt}"
+            )
 
         response = self._inner.complete(request)
 
@@ -85,10 +93,13 @@ class _CassetteClient:
             "request": _request_form(request),
             "response": _response_form(response),
         }
-        # On disk before the response is returned, so a run that stops after
-        # it has lost no paid call.
-        self._file.write(_dumps(line) + "\n")
-        self._file.flush()
+        # Made on the first call, so strict replay writes nothing, even a
+        # directory. Appending only, so nothing in the store is overwritten.
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        # Closed, so on disk, before the response is returned: a run that
+        # stops after it has lost no paid call.
+        with self._path.open("a", encoding="utf-8") as file:
+            file.write(_dumps(line) + "\n")
         self._recorded[key, attempt] = response
 
         return response

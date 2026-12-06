@@ -14,7 +14,10 @@ from mbench.core.llm_client.client import (
     Role,
     Usage,
 )
-from mbench.core.llm_client.recording import RecordingClient
+from mbench.core.llm_client.recording import (
+    MissingRecordingError,
+    RecordingClient,
+)
 from tests.core.llm_client.fake_client import FakeClient, echo, no_call
 
 LABEL = "1234/render/0"
@@ -90,9 +93,13 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _cassette_path(store: Path) -> Path:
+    return store / f"{_sha256(LABEL)}.jsonl"
+
+
 def _cassette_lines(store: Path) -> list[dict[str, object]]:
-    path = store / f"{_sha256(LABEL)}.jsonl"
-    return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+    text = _cassette_path(store).read_text("utf-8")
+    return [json.loads(line) for line in text.splitlines()]
 
 
 def _numbered(prefix: str) -> Callable[[LlmRequest], LlmResponse]:
@@ -260,3 +267,43 @@ def test_a_failed_call_takes_no_attempt_index(tmp_path: Path) -> None:
         client.complete(GREETING)
 
     assert [line["attempt"] for line in _cassette_lines(tmp_path)] == [0]
+
+
+def test_strict_replay_answers_what_was_recorded(tmp_path: Path) -> None:
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        client.complete(GREETING)
+        client.complete(TURN)
+
+    with RecordingClient(None, tmp_path).cassette(LABEL) as client:
+        read = [client.complete(GREETING), client.complete(TURN)]
+
+    assert read == [echo(GREETING), echo(TURN)]
+
+
+def test_a_miss_in_strict_replay_raises_naming_the_cassette(
+    tmp_path: Path,
+) -> None:
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        client.complete(GREETING)
+    path = _cassette_path(tmp_path)
+    before = path.read_bytes()
+
+    with RecordingClient(None, tmp_path).cassette(LABEL) as client:
+        with pytest.raises(MissingRecordingError, match="1234/render/0"):
+            client.complete(TURN)
+
+    assert path.read_bytes() == before
+
+
+def test_a_cassette_absent_from_the_store_misses_and_creates_no_file(
+    tmp_path: Path,
+) -> None:
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        client.complete(GREETING)
+    before = sorted(tmp_path.iterdir())
+
+    with RecordingClient(None, tmp_path).cassette("5678/render/0") as client:
+        with pytest.raises(MissingRecordingError, match="5678/render/0"):
+            client.complete(GREETING)
+
+    assert sorted(tmp_path.iterdir()) == before
