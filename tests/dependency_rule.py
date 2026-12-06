@@ -94,24 +94,24 @@ def concrete_pack_imports(package_root: Path) -> list[ForbiddenImport]:
     return forbidden
 
 
-def viewer_imports(package_root: Path) -> list[ForbiddenImport]:
-    """Imports of the graph viewer from any module of the package."""
+def imports_of(package_root: Path, module: str) -> list[ForbiddenImport]:
+    """Imports of the module or its submodules from anywhere in the package."""
 
     package = package_root.name
-    forbidden: list[ForbiddenImport] = []
+    found: list[ForbiddenImport] = []
 
     for path in sorted(package_root.rglob("*.py")):
         relative = path.relative_to(package_root)
         importer, importer_package = _module_and_package(package, relative)
         tree = ast.parse(path.read_text())
 
-        forbidden.extend(
+        found.extend(
             ForbiddenImport(importer, imported)
             for imported in _imported_modules(tree, importer_package)
-            if imported == VIEWER or imported.startswith(f"{VIEWER}.")
+            if imported == module or imported.startswith(f"{module}.")
         )
 
-    return forbidden
+    return found
 
 
 def subpackage_imports(

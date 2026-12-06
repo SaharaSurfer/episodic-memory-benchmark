@@ -16,16 +16,17 @@ from mbench.packs.spec import (
     Speaker,
 )
 from tests.dependency_rule import (
+    VIEWER,
     ForbiddenImport,
     Parameter,
     WrittenName,
     concrete_pack_imports,
     declared_names,
     declared_only_names,
+    imports_of,
     pack_names_written,
     parameters_of_type,
     subpackage_imports,
-    viewer_imports,
 )
 from tests.packs.base.pack import BASE_PACK, MIRROR_SIZES
 from tests.packs.base.samplers import INSTALL_DAYS, drawing_the_install_day
@@ -199,7 +200,7 @@ def test_a_concrete_pack_importing_another_is_reported(
 
 
 def test_nothing_in_mbench_imports_the_viewer() -> None:
-    assert viewer_imports(PACKAGE_ROOT) == []
+    assert imports_of(PACKAGE_ROOT, VIEWER) == []
 
 
 @pytest.mark.parametrize(
@@ -215,7 +216,7 @@ def test_an_import_of_the_viewer_from_mbench_is_reported(
 ) -> None:
     root = _package(tmp_path, source)
 
-    assert viewer_imports(root) == [
+    assert imports_of(root, VIEWER) == [
         ForbiddenImport("mbench.core.legality", imported)
     ]
 
@@ -225,7 +226,17 @@ def test_a_module_merely_named_like_the_viewer_is_not_reported(
 ) -> None:
     root = _package(tmp_path, "import tools.graph_viewers\n")
 
-    assert viewer_imports(root) == []
+    assert imports_of(root, VIEWER) == []
+
+
+# The SDK's types stay in the real client, so the rest of the package is
+# written against the client's own and never changes with the SDK.
+def test_only_the_real_client_imports_the_openrouter_sdk() -> None:
+    importers = {
+        found.importer for found in imports_of(PACKAGE_ROOT, "openrouter")
+    }
+
+    assert importers == {"mbench.core.llm_client.real_client"}
 
 
 def test_no_function_of_challenge_construction_takes_a_scenario_key() -> None:
