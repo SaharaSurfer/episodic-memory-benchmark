@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -54,16 +55,27 @@ class _CassetteClient:
         self._label = label
         self._recorded = recorded
         self._file = file
+        # Requests answered on this opening, by key: the next one's attempt
+        # index.
+        self._answered: Counter[str] = Counter()
 
     def complete(self, request: LlmRequest) -> LlmResponse:
         """The recorded response, or the inner client's, recorded first."""
 
         key = _recording_key(self._label, request)
-        # Every request is the first of its kind until attempts are counted.
-        attempt = 0
-        found = self._recorded.get((key, attempt))
-        if found is not None:
-            return found
+        # Counted here, never passed in, so a regenerated request reads its
+        # own recording without its caller numbering attempts.
+        attempt = self._answered[key]
+        response = self._recorded.get((key, attempt))
+        if response is None:
+            response = self._call(key, attempt, request)
+        # Only once answered, so a failed call leaves no hole in the indices.
+        self._answered[key] += 1
+
+        return response
+
+    def _call(self, key: str, attempt: int, request: LlmRequest) -> LlmResponse:
+        """The inner client's response, appended to the cassette first."""
 
         response = self._inner.complete(request)
 

@@ -1,5 +1,7 @@
 import hashlib
 import json
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -88,9 +90,27 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _cassette_lines(store: Path) -> list[object]:
+def _cassette_lines(store: Path) -> list[dict[str, object]]:
     path = store / f"{_sha256(LABEL)}.jsonl"
     return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+
+
+def _numbered(prefix: str) -> Callable[[LlmRequest], LlmResponse]:
+    """A responder whose nth answer is the prefix and n, whatever is asked."""
+
+    answered = 0
+
+    def respond(_: LlmRequest) -> LlmResponse:
+        nonlocal answered
+        answered += 1
+        return LlmResponse(
+            text=f"{prefix} {answered}",
+            model="vendor/model",
+            provider="host/fp8",
+            usage=Usage(input_tokens=10, output_tokens=2, cost=None),
+        )
+
+    return respond
 
 
 def _echo_form(request: LlmRequest) -> dict[str, object]:
@@ -186,3 +206,57 @@ def test_a_response_reads_back_equal_to_the_one_recorded(
         read = client.complete(GREETING)
 
     assert read == given
+
+
+def test_repeated_requests_are_attempts_read_back_in_order_then_a_call(
+    tmp_path: Path,
+) -> None:
+    first = FakeClient(_numbered("first"))
+    with RecordingClient(first, tmp_path).cassette(LABEL) as client:
+        for _ in range(3):
+            client.complete(GREETING)
+
+    assert first.calls == [GREETING, GREETING, GREETING]
+    assert [line["attempt"] for line in _cassette_lines(tmp_path)] == [0, 1, 2]
+
+    later = FakeClient(_numbered("later"))
+    with RecordingClient(later, tmp_path).cassette(LABEL) as client:
+        read = [client.complete(GREETING).text for _ in range(3)]
+
+        assert later.calls == []
+
+        fourth = client.complete(GREETING)
+
+    assert read == ["first 1", "first 2", "first 3"]
+    assert later.calls == [GREETING]
+    assert fourth.text == "later 1"
+
+
+def test_the_key_is_equal_whatever_the_sampling_order(
+    tmp_path: Path,
+) -> None:
+    reordered = replace(GREETING, sampling={"top_k": 40, "temperature": 1.3})
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        recorded = client.complete(GREETING)
+    fake = FakeClient(no_call)
+
+    with RecordingClient(fake, tmp_path).cassette(LABEL) as client:
+        read = client.complete(reordered)
+
+    assert read == recorded
+    assert fake.calls == []
+
+
+def test_a_failed_call_takes_no_attempt_index(tmp_path: Path) -> None:
+    outcomes: list[LlmResponse | Exception] = [
+        ConnectionError("dropped"),
+        echo(GREETING),
+    ]
+    fake = FakeClient(lambda _: outcomes.pop(0))
+
+    with RecordingClient(fake, tmp_path).cassette(LABEL) as client:
+        with pytest.raises(ConnectionError):
+            client.complete(GREETING)
+        client.complete(GREETING)
+
+    assert [line["attempt"] for line in _cassette_lines(tmp_path)] == [0]
