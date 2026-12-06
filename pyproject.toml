@@ -119,6 +119,8 @@ pytest_add_cli_args = [
     # killed as before.
     "--deselect=tests/tools/graph_viewer/test_routes.py",
     "--deselect=tests/test_saved_task.py",
+    "--deselect=tests/test_batch_directory.py",
+    "--deselect=tests/test_build_pass.py",
     # A mutant that loops forever fails its first test here, where mutmut's
     # own limit scales with every test it reaches: most of an hour. The
     # slowest test kept takes under 30 seconds.

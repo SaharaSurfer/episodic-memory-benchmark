@@ -1,6 +1,7 @@
 from dataclasses import replace
 from pathlib import Path
 
+from mbench.build_pass import write_batch
 from mbench.challenge.construction import (
     Challenge,
     NoCandidateLeft,
@@ -10,7 +11,6 @@ from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, Cell
 from mbench.core.records.log import Log
 from mbench.packs.spec import LoadedPack
-from mbench.saved_task import write_batch
 from mbench.startup import Benchmark
 from mbench.task import BatchParameters
 
@@ -27,6 +27,32 @@ SIMPLEST = Cell(
 )
 # A cell whose tasks no backbone takes in the batch tests.
 REFUSED = Cell(num_sessions=8, spec=replace(SIMPLEST.spec, versions=2))
+
+# A dated cell of four versions asked through a hop, with two lures: its
+# tasks fill the path, the lookalikes and the versions.
+DATED_HOP_LURES = Cell(
+    num_sessions=8,
+    spec=ChallengeSpec(
+        versions=4,
+        mode=Mode.DATED,
+        lures=2,
+        status=Status.ANSWERABLE,
+        hops=1,
+    ),
+)
+# A conflicting task, whose gold is a set of two amounts.
+CONFLICTING = (
+    replace(SIMPLEST, spec=replace(SIMPLEST.spec, status=Status.CONFLICTING)),
+    1,
+)
+# An absent task with counted lures, so its absence has lure relations.
+ABSENT = (
+    replace(
+        DATED_HOP_LURES,
+        spec=replace(DATED_HOP_LURES.spec, status=Status.ABSENT),
+    ),
+    0,
+)
 
 
 def refusing_one_cell(

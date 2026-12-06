@@ -8,16 +8,14 @@ from pathlib import Path
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
+from mbench.batch_directory import SavedTaskError, list_batch, read_task
 from mbench.config import CELL_AXES, Cell, Grid, UnknownLevel
 from mbench.saved_task import (
     Agreement,
     Comparands,
     Comparison,
     SavedTask,
-    SavedTaskError,
     UnfilledSavedTask,
-    list_batch,
-    read_task,
 )
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import Benchmark

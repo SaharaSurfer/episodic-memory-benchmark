@@ -1,0 +1,552 @@
+import json
+import os
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from enum import Enum, StrEnum, auto
+from pathlib import Path
+from typing import cast
+
+from mbench.challenge.construction import (
+    DecoyFailure,
+    FarHolderFailure,
+    LureUpdateFailure,
+    NearEditFailure,
+    PlacementRefusal,
+    TargetFailure,
+)
+from mbench.config import CELL_AXES, Cell
+from mbench.core.regeneration_log import (
+    Level,
+    Outcome,
+    RegenerationLog,
+    RegenerationRecord,
+    Stage,
+)
+from mbench.questions.formulation import formulate
+from mbench.rendering.broker import RenderingFailure
+from mbench.rendering.graph_twin import graph_twin
+from mbench.saved_task import SavedTask, UnfilledSavedTask, document
+from mbench.startup import Benchmark
+from mbench.task import BatchParameters, TaskParameters, TaskPlace
+from mbench.task_builder import RedrawReason, Task, UnfilledTask
+from mbench.written_form import FormError, Json, read_form, written_form
+
+_TASK_FILE = "task.json"
+# A filled task's graph twin, one block per line; an unfilled task has none.
+_GRAPH_FILE = "graph.jsonl"
+# A filled task's question and the pair it asks; an unfilled task has none.
+_QUESTION_FILE = "question.json"
+# A batch is opened by its partial file, renamed to the whole one when its
+# last task is written, so a batch without the whole one is incomplete.
+_BATCH_FILE = "batch.json"
+_PARTIAL_BATCH_FILE = "batch.partial.json"
+# A file is written under its name with this suffix and then renamed, so a
+# file under its own name is whole.
+_TEMPORARY = ".tmp"
+_REGENERATION_LOG = "reports/regeneration_log.jsonl"
+# The field of a task's file a filled task and an unfilled one hold apart.
+_ENDED_ON = "metadata.ended_on_scenario_seed"
+
+# Every enumeration a stage logs its reasons in, by the name a record on
+# disk gives it: two may share a value, such as a placement's and a decoy's
+# `anchor_too_close`, so a reason is read by both, never its value alone.
+_REASONS: Mapping[str, type[Enum]] = {
+    reasons.__name__: reasons
+    for reasons in (
+        PlacementRefusal,
+        NearEditFailure,
+        FarHolderFailure,
+        LureUpdateFailure,
+        DecoyFailure,
+        TargetFailure,
+        RedrawReason,
+        RenderingFailure,
+    )
+}
+
+
+class Pass(StrEnum):
+    """A pass over a batch's tasks, which marks each task done once it is."""
+
+    # Its marker is written empty once the pass has written the task's every
+    # file, so a task whose directory lacks it is taken again by that pass.
+    BUILD = auto()
+    RENDER = auto()
+
+
+class SavedTaskError(ValueError):
+    """A saved task that can't be read as one; names the file and field."""
+
+
+@dataclass(frozen=True)
+class _RecordLine:
+    """A regeneration record as written, its task by its place."""
+
+    # Written at the record's level, so a line names its cell and index.
+    place: TaskPlace = field(metadata={"inline": True})
+    stage: Stage
+    level: Level
+    # Of any enumeration, so it is written with its enumeration's name and
+    # read through `_REASONS`.
+    reason: Enum = field(metadata={"named": True})
+    outcome: Outcome
+    changes_content: bool
+
+    @classmethod
+    def of(
+        cls, place: TaskPlace, record: RegenerationRecord[TaskParameters]
+    ) -> "_RecordLine":
+        """The line of a task's record, the task at that place."""
+
+        return cls(
+            place=place,
+            stage=record.stage,
+            level=record.level,
+            reason=record.reason,
+            outcome=record.outcome,
+            changes_content=record.changes_content,
+        )
+
+    @property
+    def record(self) -> RegenerationRecord[TaskPlace]:
+        """The record the line gives, its task by place."""
+
+        return RegenerationRecord(
+            task=self.place,
+            stage=self.stage,
+            level=self.level,
+            reason=self.reason,
+            outcome=self.outcome,
+            changes_content=self.changes_content,
+        )
+
+
+@dataclass(frozen=True)
+class ListedTask:
+    """One task of a batch as its listing gives it."""
+
+    place: TaskPlace
+    # Whether a backbone took the task: unfilled tasks are saved too.
+    filled: bool
+
+
+@dataclass(frozen=True)
+class BatchListing:
+    """What a batch directory says of itself, and the tasks it holds."""
+
+    parameters: BatchParameters
+    # Whether every task is built; if not, the tasks are those built.
+    complete: bool
+    # In the batch's order.
+    tasks: tuple[ListedTask, ...]
+
+
+def read_regeneration_log(batch: Path) -> RegenerationLog[TaskPlace]:
+    """The batch's regeneration log, each record naming its task's place."""
+
+    path = _regeneration_log_path(batch)
+
+    regeneration_log = RegenerationLog[TaskPlace]()
+    for number, line in enumerate(_text_of(path).splitlines(), start=1):
+        at = f"line {number}"
+        try:
+            form = cast(Json, json.loads(line))
+        except json.JSONDecodeError as error:
+            raise SavedTaskError(
+                f"{path}: {at} is not JSON: {error}"
+            ) from error
+        try:
+            read = read_form(form, _RecordLine, enumerations=_REASONS)
+        except FormError as error:
+            raise _refusal(path, error, at) from error
+        try:
+            regeneration_log.add(read.record)
+        except ValueError as error:
+            raise SavedTaskError(f"{path}: {at} {error}") from error
+
+    return regeneration_log
+
+
+def list_batch(benchmark: Benchmark, batch: Path) -> BatchListing:
+    """The batch's tasks, each read, and whether the batch is complete."""
+
+    found = batch_file(batch)
+    if found is None:
+        raise SavedTaskError(f"{batch}: no batch here")
+
+    # A complete batch holds every task, so a missing one is the reader's
+    # error; an incomplete one holds those built so far.
+    tasks = tuple(
+        ListedTask(
+            place,
+            filled=isinstance(read_task(benchmark, batch, place), SavedTask),
+        )
+        for place, _ in found.parameters.tasks()
+        if found.complete or is_done(batch, place, Pass.BUILD)
+    )
+
+    return BatchListing(
+        parameters=found.parameters, complete=found.complete, tasks=tasks
+    )
+
+
+@dataclass(frozen=True)
+class BatchFile:
+    """What a batch's file says of it."""
+
+    parameters: BatchParameters
+    # Whether the file is the whole batch's rather than the partial one.
+    complete: bool
+
+
+def batch_file(batch: Path) -> BatchFile | None:
+    """What the batch's file, whole or partial, says; None if it has none."""
+
+    complete = (batch / _BATCH_FILE).is_file()
+    path = batch / (_BATCH_FILE if complete else _PARTIAL_BATCH_FILE)
+    if not path.is_file():
+        return None
+
+    # The batch file holds no value, so it is read through no value classes.
+    try:
+        parameters = read_form(_json_of(path), BatchParameters)
+    except FormError as error:
+        raise _refusal(path, error) from error
+
+    return BatchFile(parameters, complete)
+
+
+def remove_temporary_files(batch: Path) -> None:
+    """Remove what a stopped run left under the batch's temporary names."""
+
+    # Only the names the batch writes, so a file of the user's that happens
+    # to share the suffix stays.
+    patterns = (
+        _PARTIAL_BATCH_FILE,
+        _REGENERATION_LOG,
+        *(task_file(_ANY_TASK) for task_file in _TASK_FILES),
+        *(_marker(_ANY_TASK, each) for each in Pass),
+    )
+    leftovers = [
+        path
+        for pattern in patterns
+        for path in batch.glob(pattern + _TEMPORARY)
+        if path.is_file()
+    ]
+    for path in leftovers:
+        path.unlink()
+
+
+# A task's cell and index as its files' paths name them.
+type _TaskNames = tuple[str, str]
+# Any task's, so a glob of a task's file finds every task's.
+_ANY_TASK: _TaskNames = ("*", "*")
+
+
+def _task_file(names: _TaskNames) -> str:
+    """The task's saved file, under the batch."""
+
+    cell, index = names
+    return f"tasks/{cell}/{index}/{_TASK_FILE}"
+
+
+def _graph_file(names: _TaskNames) -> str:
+    """The task's graph twin, under the batch."""
+
+    cell, index = names
+    return f"tasks/{cell}/{index}/{_GRAPH_FILE}"
+
+
+def _question_file(names: _TaskNames) -> str:
+    """The task's question, under the batch."""
+
+    cell, index = names
+    return f"tasks/{cell}/{index}/{_QUESTION_FILE}"
+
+
+def _marker(names: _TaskNames, pass_: Pass) -> str:
+    """The task's mark that the pass is done for it, under the batch."""
+
+    cell, index = names
+    return f"tasks/{cell}/{index}/.{pass_}.done"
+
+
+def _report_file(names: _TaskNames) -> str:
+    """The task's reports, under the batch."""
+
+    cell, index = names
+    return f"reports/{cell}/{index}.json"
+
+
+# Every file the batch writes for a task but its markers.
+_TASK_FILES = (
+    _task_file,
+    _graph_file,
+    _question_file,
+    _report_file,
+)
+
+
+def _names(place: TaskPlace) -> _TaskNames:
+    """The place's cell and index as the batch's paths name them."""
+
+    return cell_name(place.cell), str(place.index)
+
+
+def _task_path(batch: Path, place: TaskPlace) -> Path:
+    """Where the batch saves the task at that place."""
+
+    return batch / _task_file(_names(place))
+
+
+def _graph_path(batch: Path, place: TaskPlace) -> Path:
+    """Where the batch saves the graph twin of the task at that place."""
+
+    return batch / _graph_file(_names(place))
+
+
+def _question_path(batch: Path, place: TaskPlace) -> Path:
+    """Where the batch saves the question of the task at that place."""
+
+    return batch / _question_file(_names(place))
+
+
+def _marker_path(batch: Path, place: TaskPlace, pass_: Pass) -> Path:
+    """Where the batch marks the pass done for the task at that place."""
+
+    return batch / _marker(_names(place), pass_)
+
+
+def _report_path(batch: Path, place: TaskPlace) -> Path:
+    """Where the batch saves the reports of the task at that place."""
+
+    return batch / _report_file(_names(place))
+
+
+def _regeneration_log_path(batch: Path) -> Path:
+    """Where the batch saves its regeneration log."""
+
+    return batch / _REGENERATION_LOG
+
+
+def cell_name(cell: Cell) -> str:
+    """The cell's directory: its levels joined in the order of the axes."""
+
+    return "-".join(str(cell.level(axis)) for axis in CELL_AXES)
+
+
+def place_name(place: TaskPlace) -> str:
+    """The task as a message names it: its cell's directory and index."""
+
+    return f"task {cell_name(place.cell)} index {place.index}"
+
+
+def is_done(batch: Path, place: TaskPlace, pass_: Pass) -> bool:
+    """Whether the pass is done for the batch's task at that place."""
+
+    return _marker_path(batch, place, pass_).is_file()
+
+
+def mark_done(batch: Path, place: TaskPlace, pass_: Pass) -> None:
+    """Mark the pass done for the batch's task at that place."""
+
+    _write_whole(_marker_path(batch, place, pass_), "")
+
+
+def open_batch(batch: Path, parameters: BatchParameters) -> None:
+    """Write the batch's partial file, which marks it open and incomplete."""
+
+    _write_whole(
+        batch / _PARTIAL_BATCH_FILE, _json_text(written_form(parameters))
+    )
+
+
+def close_batch(batch: Path) -> None:
+    """Rename the batch's partial file to the whole one: it is complete."""
+
+    os.replace(batch / _PARTIAL_BATCH_FILE, batch / _BATCH_FILE)
+
+
+def write_regeneration_log(batch: Path, parameters: BatchParameters) -> None:
+    """Write the batch's regeneration log whole from its tasks' reports."""
+
+    _write_whole(
+        _regeneration_log_path(batch),
+        _regeneration_text(batch, parameters),
+    )
+
+
+def write_task(
+    benchmark: Benchmark,
+    batch: Path,
+    batch_seed: int,
+    place: TaskPlace,
+    task: Task | UnfilledTask,
+    records: Iterable[RegenerationRecord[TaskParameters]],
+) -> Path:
+    """Save the batch's task at that place, with its records; its path."""
+
+    # Built first, so a task it refuses writes nothing.
+    saved = document(batch_seed, place, task)
+    # Before the task, so a task whose file exists has its reports: what
+    # generation and construction logged on every backbone it drew, and
+    # the task's regeneration records in the order they were logged.
+    report: dict[str, Json] = {
+        "draws": [written_form(draw) for draw in task.draws],
+        "regeneration": [
+            _record_form(place, task.parameters, record) for record in records
+        ],
+    }
+    _write_whole(_report_path(batch, place), _json_text(report))
+
+    path = _task_path(batch, place)
+
+    _write_whole(path, _json_text(written_form(saved)))
+    if isinstance(task, Task):
+        # Saved so a reader can hand a model the twin without the generator;
+        # never read back, since a rebuild gives G_noisy itself.
+        challenge = task.challenge
+        twin = graph_twin(challenge.g_noisy, challenge.merged_log.sessions)
+        _write_whole(_graph_path(batch, place), "".join(twin.lines))
+        # From the target spec alone, as a reader of the saved task can
+        # formulate it again; the asked pair is what a Subject's answer
+        # schema is built from.
+        question = formulate(challenge.target_spec, benchmark.pack)
+        _write_whole(
+            _question_path(batch, place), _json_text(written_form(question))
+        )
+    # Last, so a task marked built has every file the build pass writes.
+    mark_done(batch, place, Pass.BUILD)
+
+    return path
+
+
+def read_task(
+    benchmark: Benchmark, batch: Path, place: TaskPlace
+) -> SavedTask | UnfilledSavedTask:
+    """The batch's saved task at that place, as typed objects."""
+
+    path = _task_path(batch, place)
+    document = _json_of(path)
+
+    values = benchmark.pack.value_classes
+    # Only the metadata alone marks an unfilled task; a file holding one of
+    # the target spec and the key is refused for lacking the other.
+    filled = not (
+        isinstance(document, dict) and document.keys() == {"metadata"}
+    )
+    saved: SavedTask | UnfilledSavedTask
+    try:
+        if filled:
+            saved = read_form(document, SavedTask, values=values)
+        else:
+            saved = read_form(document, UnfilledSavedTask, values=values)
+    except FormError as error:
+        # Its declared type takes either, so it is refused as the task needs.
+        if error.at == _ENDED_ON:
+            # The error is at the field, so the file holds it.
+            metadata = cast(dict[str, Json], document)["metadata"]
+            found = cast(dict[str, Json], metadata)["ended_on_scenario_seed"]
+            raise _ended_on_refusal(path, filled, found) from error
+        raise _refusal(path, error) from error
+
+    # The ended-on seed is a whole number only in a filled task, and null in
+    # an unfilled one, which its declared type can't say.
+    ended_on = saved.metadata.ended_on_scenario_seed
+    if (ended_on is None) == filled:
+        raise _ended_on_refusal(path, filled, ended_on)
+
+    return saved
+
+
+def _ended_on_refusal(
+    path: Path, filled: bool, found: object
+) -> SavedTaskError:
+    """The file's refusal of an ended-on seed its task can't have."""
+
+    needs = "an int" if filled else "null"
+
+    return SavedTaskError(f"{path}: {_ENDED_ON} needs {needs}: {found!r}")
+
+
+def _refusal(path: Path, error: FormError, within: str = "") -> SavedTaskError:
+    """The file's refusal of a form, its field inside the one named."""
+
+    at = ".".join(part for part in (within, error.at) if part)
+    where = f"{path}: {at}" if at else f"{path}:"
+
+    return SavedTaskError(f"{where} {error.problem}")
+
+
+def _json_of(path: Path) -> Json:
+    """The JSON document the file holds."""
+
+    text = _text_of(path)
+    try:
+        return cast(Json, json.loads(text))
+    except json.JSONDecodeError as error:
+        raise SavedTaskError(f"{path}: not JSON: {error}") from error
+
+
+def _text_of(path: Path) -> str:
+    """The text the file holds."""
+
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise SavedTaskError(f"{path}: {error.strerror or error}") from error
+    except UnicodeDecodeError as error:
+        raise SavedTaskError(f"{path}: not JSON: {error}") from error
+
+
+def _json_text(document: Json) -> str:
+    """The document as written: keys in order, indented, the same each run."""
+
+    return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+
+
+def _write_whole(path: Path, text: str) -> None:
+    """Write the text to the path, which never holds only part of it."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + _TEMPORARY)
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _regeneration_text(batch: Path, parameters: BatchParameters) -> str:
+    """Every task's records copied out, in the batch's order, per line."""
+
+    lines: list[str] = []
+    for place, _ in parameters.tasks():
+        path = _report_path(batch, place)
+        report = _json_of(path)
+        records = (
+            report.get("regeneration") if isinstance(report, dict) else None
+        )
+        # Read only to be copied out: the log is read back once whole.
+        if not isinstance(records, list):
+            raise SavedTaskError(f"{path}: regeneration needs a list")
+        lines.extend(
+            json.dumps(record, ensure_ascii=False) for record in records
+        )
+
+    # A batch with no retry gives an empty file, not one blank line.
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _record_form(
+    place: TaskPlace,
+    parameters: TaskParameters,
+    record: RegenerationRecord[TaskParameters],
+) -> dict[str, Json]:
+    """The record as written: its task by place, its reason by enumeration."""
+
+    if record.task != parameters:
+        raise ValueError(f"a record of another task: {record.task}")
+    reasons = type(record.reason)
+    # Refused when written, so a batch never holds a line it can't read.
+    if _REASONS.get(reasons.__name__) is not reasons:
+        raise TypeError(f"no written form for reason {reasons.__name__}")
+
+    return cast(dict[str, Json], written_form(_RecordLine.of(place, record)))

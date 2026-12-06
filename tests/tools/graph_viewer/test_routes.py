@@ -11,6 +11,8 @@ from urllib.parse import quote, urlencode
 
 import pytest
 
+from mbench.batch_directory import SavedTaskError, read_task, write_task
+from mbench.build_pass import write_batch
 from mbench.challenge.construction import (
     Challenge,
     EvaluationKey,
@@ -23,14 +25,7 @@ from mbench.core.records.log import Log
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.packs.finance.values import LastFour, ProductName
 from mbench.packs.spec import LoadedPack
-from mbench.saved_task import (
-    SavedTask,
-    SavedTaskError,
-    UnfilledSavedTask,
-    read_task,
-    write_batch,
-    write_task,
-)
+from mbench.saved_task import SavedTask, UnfilledSavedTask
 from mbench.scenario.key import ScenarioKey
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskParameters, TaskPlace, task_on

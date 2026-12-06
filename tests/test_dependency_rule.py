@@ -239,6 +239,17 @@ def test_only_the_real_client_imports_the_openrouter_sdk() -> None:
     assert importers == {"mbench.core.llm_client.real_client"}
 
 
+# The saved task is a document: where a batch keeps it on disk is the batch
+# directory's alone.
+@pytest.mark.parametrize("module", ["pathlib", "os"])
+def test_the_saved_task_imports_nothing_of_paths(module: str) -> None:
+    importers = {found.importer for found in imports_of(PACKAGE_ROOT, module)}
+
+    assert "mbench.saved_task" not in importers
+    # Imported elsewhere, so the check finds an import of it.
+    assert importers
+
+
 def test_no_function_of_challenge_construction_takes_a_scenario_key() -> None:
     assert parameters_of_type(PACKAGE_ROOT, "challenge", "ScenarioKey") == []
 

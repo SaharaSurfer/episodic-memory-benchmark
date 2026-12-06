@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 
 from mbench import __main__ as command
+from mbench.batch_directory import list_batch
+from mbench.build_pass import write_batch
 from mbench.challenge.construction import (
     Challenge,
     NoCandidateLeft,
@@ -20,7 +22,6 @@ from mbench.config import BenchmarkConfig, load_config
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.packs.spec import LoadedPack
-from mbench.saved_task import list_batch, write_batch
 from mbench.startup import (
     COMMITTED_CONFIG,
     Benchmark,
