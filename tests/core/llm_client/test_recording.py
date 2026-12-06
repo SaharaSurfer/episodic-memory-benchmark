@@ -15,6 +15,8 @@ from mbench.core.llm_client.client import (
     Usage,
 )
 from mbench.core.llm_client.recording import (
+    BrokenCassetteError,
+    CassetteOpenError,
     MissingRecordingError,
     RecordingClient,
 )
@@ -307,3 +309,96 @@ def test_a_cassette_absent_from_the_store_misses_and_creates_no_file(
             client.complete(GREETING)
 
     assert sorted(tmp_path.iterdir()) == before
+
+
+@pytest.mark.parametrize("ending", [b"", b"\n"], ids=["cut", "cut-newline"])
+def test_a_torn_last_line_is_dropped_called_again_and_the_file_made_whole(
+    tmp_path: Path, ending: bytes
+) -> None:
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        client.complete(GREETING)
+        client.complete(TURN)
+    path = _cassette_path(tmp_path)
+    whole = path.read_bytes()
+    first_end = whole.index(b"\n") + 1
+    torn_end = first_end + (len(whole) - first_end) // 2
+    path.write_bytes(whole[:torn_end] + ending)
+    fake = FakeClient(echo)
+
+    with RecordingClient(fake, tmp_path).cassette(LABEL) as client:
+        read = [client.complete(GREETING), client.complete(TURN)]
+
+    assert read == [echo(GREETING), echo(TURN)]
+    assert fake.calls == [TURN]
+    assert path.read_bytes() == whole
+
+
+def test_strict_replay_reads_around_a_torn_last_line_and_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        client.complete(GREETING)
+        client.complete(TURN)
+    path = _cassette_path(tmp_path)
+    whole = path.read_bytes()
+    path.write_bytes(whole[:-5])
+    torn = path.read_bytes()
+
+    with RecordingClient(None, tmp_path).cassette(LABEL) as client:
+        read = client.complete(GREETING)
+        with pytest.raises(MissingRecordingError, match="1234/render/0"):
+            client.complete(TURN)
+
+    assert read == echo(GREETING)
+    assert path.read_bytes() == torn
+
+
+def test_a_broken_line_before_the_last_is_refused_naming_the_file(
+    tmp_path: Path,
+) -> None:
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        client.complete(GREETING)
+        client.complete(TURN)
+    path = _cassette_path(tmp_path)
+    first, second = path.read_text("utf-8").splitlines(keepends=True)
+    path.write_text(first[: len(first) // 2] + "\n" + second, "utf-8")
+    broken = path.read_bytes()
+    recording = RecordingClient(FakeClient(no_call), tmp_path)
+
+    with pytest.raises(BrokenCassetteError, match=rf"{path.name}.* line 1\b"):
+        with recording.cassette(LABEL):
+            pass
+
+    assert path.read_bytes() == broken
+
+
+def test_a_label_open_is_refused_until_its_cassette_is_closed(
+    tmp_path: Path,
+) -> None:
+    recording = RecordingClient(FakeClient(echo), tmp_path)
+
+    with recording.cassette(LABEL):
+        with pytest.raises(CassetteOpenError, match="1234/render/0"):
+            with recording.cassette(LABEL):
+                pass
+
+    with recording.cassette(LABEL) as client:
+        client.complete(GREETING)
+
+
+def test_two_different_labels_are_open_at_once(tmp_path: Path) -> None:
+    recording = RecordingClient(FakeClient(echo), tmp_path)
+
+    with (
+        recording.cassette(LABEL) as first,
+        recording.cassette("5678/render/0") as second,
+    ):
+        first.complete(GREETING)
+        second.complete(GREETING)
+
+    assert sorted(tmp_path.iterdir()) == sorted(
+        [
+            _cassette_path(tmp_path),
+            tmp_path / f"{_sha256('5678/render/0')}.jsonl",
+        ]
+    )

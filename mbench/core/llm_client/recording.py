@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+import threading
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -21,6 +23,14 @@ class MissingRecordingError(Exception):
     """A request in strict replay that its cassette holds no recording of."""
 
 
+class CassetteOpenError(Exception):
+    """A cassette opened while it is already open."""
+
+
+class BrokenCassetteError(Exception):
+    """A cassette's file with a line before its last that isn't whole JSON."""
+
+
 class RecordingClient:
     """A client that answers from a store of recordings, calling on a miss."""
 
@@ -31,14 +41,30 @@ class RecordingClient:
         # no real client, and no key, need exist.
         self._inner = inner
         self._store = store
+        # Shared by every thread of a pass, so a file never has two writers.
+        self._open_labels: set[str] = set()
+        self._open_lock = threading.Lock()
 
     @contextmanager
     def cassette(self, label: str) -> Iterator[LlmClient]:
         """A client bound to the cassette the label names, while open."""
 
         path = self._store / f"{_sha256(label)}.jsonl"
+        with self._open_lock:
+            if label in self._open_labels:
+                raise CassetteOpenError(
+                    f"cassette {label!r} ({path.name}) is already open"
+                )
+            self._open_labels.add(label)
 
-        yield _CassetteClient(self._inner, label, path, _read_cassette(path))
+        try:
+            # Strict replay appends nothing, so it leaves a torn line be.
+            recorded = _read_cassette(path, cut_torn=self._inner is not None)
+
+            yield _CassetteClient(self._inner, label, path, recorded)
+        finally:
+            with self._open_lock:
+                self._open_labels.remove(label)
 
 
 class _CassetteClient:
@@ -113,19 +139,49 @@ def _recording_key(label: str, request: LlmRequest) -> str:
     return _sha256(_dumps(form, sort_keys=True))
 
 
-def _read_cassette(path: Path) -> dict[_Slot, LlmResponse]:
-    """The responses a cassette's file holds, by key and attempt index."""
+def _read_cassette(path: Path, *, cut_torn: bool) -> dict[_Slot, LlmResponse]:
+    """The responses a cassette's whole lines hold, by key and attempt index."""
 
     if not path.exists():
         return {}
 
+    data = path.read_bytes()
+    # Split on the newline alone: the text written may hold other line breaks.
+    *ended, unterminated = data.split(b"\n")
+    # A crash mid-write tears only the last line, which is dropped, so the
+    # crash costs that one call. Every line is written with its newline, so
+    # one without it is torn, and so is a last one that isn't JSON.
+    torn_length = len(unterminated)
+    if not unterminated and ended and _parse_line(ended[-1]) is None:
+        torn_length = len(ended.pop()) + 1
+
     recorded: dict[_Slot, LlmResponse] = {}
-    for line in path.read_text("utf-8").splitlines():
-        recording = json.loads(line)
+    for number, line in enumerate(ended, start=1):
+        recording = _parse_line(line)
+        if recording is None:
+            raise BrokenCassetteError(
+                f"cassette {path}: line {number} is not whole JSON"
+            )
         slot = (recording["key"], recording["attempt"])
         recorded[slot] = _read_response(recording["response"])
 
+    # Cut before anything is appended, so no line follows a torn one.
+    if torn_length and cut_torn:
+        os.truncate(path, len(data) - torn_length)
+
     return recorded
+
+
+def _parse_line(line: bytes) -> dict[str, Any] | None:
+    """The recording a cassette's line holds, or None if it isn't JSON."""
+
+    try:
+        recording: dict[str, Any] = json.loads(line.decode("utf-8"))
+    # A cut can fall inside a character as well as inside the JSON.
+    except ValueError:
+        return None
+
+    return recording
 
 
 def _request_form(request: LlmRequest) -> dict[str, Any]:
