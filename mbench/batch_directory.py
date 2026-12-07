@@ -1,6 +1,6 @@
 import json
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum, auto
 from pathlib import Path
@@ -81,8 +81,19 @@ class Pass(StrEnum):
 
     # Its marker is written empty once the pass has written the task's every
     # file, so a task whose directory lacks it is taken again by that pass.
+    # Declared in the order the passes run, each over what the one before
+    # it wrote.
     BUILD = auto()
     RENDER = auto()
+
+    @property
+    def before(self) -> "Pass | None":
+        """The pass this one follows; None for the first."""
+
+        passes = list(Pass)
+        index = passes.index(self)
+
+        return passes[index - 1] if index else None
 
 
 class BatchRefusedError(ValueError):
@@ -319,14 +330,17 @@ def _render_report_file(names: _TaskNames) -> str:
     return f"reports/{cell}/{index}.render.json"
 
 
+# Each pass's files for a task, in the order the pass writes them; the run
+# writes its marker after the last. A task whose later file exists has its
+# earlier ones, which a removal keeps by going in the reverse order.
+_PASS_FILES: Mapping[Pass, tuple[Callable[[_TaskNames], str], ...]] = {
+    Pass.BUILD: (_report_file, _task_file, _graph_file, _question_file),
+    Pass.RENDER: (_render_report_file, _dialogue_file),
+}
+
 # Every file the batch writes for a task but its markers.
-_TASK_FILES = (
-    _task_file,
-    _graph_file,
-    _question_file,
-    _dialogue_file,
-    _report_file,
-    _render_report_file,
+_TASK_FILES = tuple(
+    task_file for written in _PASS_FILES.values() for task_file in written
 )
 
 
@@ -402,13 +416,15 @@ def is_done(batch: Path, place: TaskPlace, pass_: Pass) -> bool:
     return _marker_path(batch, place, pass_).is_file()
 
 
-def unbuilt(batch: Path, parameters: BatchParameters) -> list[TaskPlace]:
-    """The batch's places without a build marker, in batch order."""
+def not_done(
+    batch: Path, parameters: BatchParameters, pass_: Pass
+) -> list[TaskPlace]:
+    """The batch's places the pass isn't done for, in batch order."""
 
     return [
         place
         for place, _ in parameters.tasks()
-        if not is_done(batch, place, Pass.BUILD)
+        if not is_done(batch, place, pass_)
     ]
 
 
@@ -499,20 +515,21 @@ def write_task(
     return path
 
 
-def write_render_report(
+def write_render(
     batch: Path,
     place: TaskPlace,
     parameters: TaskParameters,
     models: Iterable[str],
     records: Iterable[RegenerationRecord[TaskParameters]],
-    *,
-    render_failed: bool,
+    lines: Iterable[str] | None,
 ) -> None:
-    """Save the render report of the batch's task at that place."""
+    """Save the task's render report, and its dialogue unless lines is None."""
 
-    # Before the dialogue, so a task whose dialogue exists has its report.
+    # In `_PASS_FILES`' order: the report before the dialogue, so a task
+    # whose dialogue exists has its report. No lines is a failed render,
+    # which the report says.
     report = _RenderReport(
-        render_failed=render_failed,
+        render_failed=lines is None,
         models=tuple(sorted(set(models))),
         regeneration=tuple(
             _record_line(place, parameters, record) for record in records
@@ -521,26 +538,23 @@ def write_render_report(
     _write_whole(
         _render_report_path(batch, place), _json_text(written_form(report))
     )
+    if lines is not None:
+        _write_whole(_dialogue_path(batch, place), "".join(lines))
 
 
-def write_dialogue(batch: Path, place: TaskPlace, lines: Iterable[str]) -> None:
-    """Save the dialogue twin of the batch's task at that place, by line."""
+def remove_later(batch: Path, place: TaskPlace, pass_: Pass) -> None:
+    """Remove what each pass after this one wrote for the task at that place."""
 
-    _write_whole(_dialogue_path(batch, place), "".join(lines))
-
-
-def remove_render(batch: Path, place: TaskPlace) -> None:
-    """Remove what the render pass wrote for the batch's task at that place."""
-
-    # Its marker first and its report last, the reverse of their writing,
-    # so a removal stopped part-way leaves a task the render pass takes
-    # again, never a marked one missing its dialogue.
-    for path in (
-        _marker_path(batch, place, Pass.RENDER),
-        _dialogue_path(batch, place),
-        _render_report_path(batch, place),
-    ):
-        path.unlink(missing_ok=True)
+    names = _names(place)
+    for later in list(Pass)[list(Pass).index(pass_) + 1 :]:
+        # Its marker first, then its files in the reverse of their writing,
+        # so a removal stopped part-way leaves a task that pass takes again,
+        # never a marked one missing a file.
+        for name in (
+            _marker(names, later),
+            *(task_file(names) for task_file in reversed(_PASS_FILES[later])),
+        ):
+            (batch / name).unlink(missing_ok=True)
 
 
 def metadata(batch: Path, place: TaskPlace) -> Metadata:

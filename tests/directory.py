@@ -11,6 +11,14 @@ def files(directory: Path) -> dict[str, bytes]:
     }
 
 
+def write_files(directory: Path, held: dict[str, bytes]) -> None:
+    """Write each named file under the directory with its bytes."""
+
+    for name, data in held.items():
+        (directory / name).parent.mkdir(parents=True, exist_ok=True)
+        (directory / name).write_bytes(data)
+
+
 def holding(directory: Path, name: str) -> None:
     """Put the named file, or the directory a trailing slash names, there."""
 

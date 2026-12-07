@@ -3,7 +3,13 @@ from concurrent.futures import FIRST_COMPLETED, Executor, Future, wait
 from dataclasses import dataclass
 from pathlib import Path
 
-from mbench.batch_directory import Pass, is_done, mark_done, place_name
+from mbench.batch_directory import (
+    Pass,
+    is_done,
+    mark_done,
+    place_name,
+    remove_later,
+)
 from mbench.task import TaskPlace
 
 
@@ -67,6 +73,12 @@ def run_pass(
 
     # No job has started yet, so an interrupt here needs to name no place.
     to_do = [place for place in places if not is_done(batch, place, pass_)]
+    # A place done again asks for every later pass again, so what those
+    # wrote goes before any job, which may raise, starts. A place this run
+    # never reaches had its later passes' files stale already: the pass
+    # before them isn't done for it.
+    for place in to_do:
+        remove_later(batch, place, pass_)
     # One job at a time goes through the same loop, so it keeps the same
     # rules wherever an interrupt lands.
     if workers is None:

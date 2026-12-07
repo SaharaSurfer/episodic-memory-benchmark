@@ -14,12 +14,11 @@ from mbench.batch_directory import (
     batch_file,
     cell_name,
     close_batch,
+    not_done,
     open_batch,
     rebuild_regeneration_log,
-    remove_render,
     remove_temporary_files,
     reopen_batch,
-    unbuilt,
     write_task,
 )
 from mbench.challenge.construction import construct_challenge
@@ -59,7 +58,7 @@ def write_batch(
     if resume:
         found = _batch_to_resume(out, batch)
         if found.complete:
-            if not unbuilt(out, found.parameters):
+            if not not_done(out, found.parameters, Pass.BUILD):
                 return True
             # A deleted marker asks for its task's build again. Renamed
             # before any other write, so a resume stopped part-way leaves
@@ -134,10 +133,6 @@ def _build(out: Path, seed: int, place: TaskPlace) -> None:
 
     assert _builder is not None, "a job in a process with no builder"
     builder = _builder
-
-    # A task built again asks for everything after its build too, so what
-    # the render pass wrote for it goes first, before a build that may raise.
-    remove_render(out, place)
 
     # A log of its own, so the task's file holds the records it logged,
     # whatever process built the tasks before it.

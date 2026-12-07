@@ -24,6 +24,7 @@ from mbench.challenge.construction import (
 from mbench.challenge.spec import ChallengeSpec
 from mbench.config import BenchmarkConfig, Cell
 from mbench.core.records.log import Log
+from mbench.core.regeneration_log import RegenerationRecord, Stage
 from mbench.packs.spec import LoadedPack
 from mbench.pass_run import TaskFailedError
 from mbench.questions.formulation import formulate
@@ -51,6 +52,14 @@ from tests.batches import (
     write_mixed_batch,
 )
 from tests.directory import files, holding
+from tests.redone import (
+    REDONE,
+    REDONE_TASK,
+    REGENERATION_LOG,
+    Redone,
+    redo_build,
+    render_files,
+)
 
 BATCH_SEED = 7
 
@@ -708,6 +717,54 @@ def test_a_resume_of_another_batch_leaves_a_complete_one_unopened(
     )
     # The batch file still whole, under its own name.
     assert files(unmarked) == before
+
+
+@pytest.fixture
+def redone(benchmark: Benchmark, batch: Path, tmp_path: Path) -> Redone:
+    """The batch rendered with retries, then its first task's build redone."""
+
+    copy = Path(shutil.copytree(batch, tmp_path / "batch"))
+
+    return redo_build(benchmark, copy, BATCH_SEED, tmp_path / "store")
+
+
+def test_a_redone_build_removes_its_tasks_render_and_no_other_file(
+    redone: Redone,
+) -> None:
+    removed = render_files(REDONE_TASK)
+    # Each was there before the build was redone.
+    assert removed <= set(redone.rendered)
+
+    after = files(redone.batch)
+
+    assert not removed & set(after)
+    # The other tasks' renders and every build file, the redone task's too,
+    # as the first build and render left them; the log is rebuilt.
+    assert {
+        name: data for name, data in after.items() if name != REGENERATION_LOG
+    } == {
+        name: data
+        for name, data in redone.rendered.items()
+        if name not in removed and name != REGENERATION_LOG
+    }
+
+
+def test_the_log_after_a_redone_build_holds_no_render_record_of_its_task(
+    redone: Redone,
+) -> None:
+    def rendering_of_the_redone(record: RegenerationRecord[TaskPlace]) -> bool:
+        """Whether the record is one the redone task's render logged."""
+
+        return record.task == REDONE and record.stage == Stage.RENDERING
+
+    # The retrying stub logged one for it, so there was one to remove.
+    assert any(map(rendering_of_the_redone, redone.rendered_log))
+
+    assert read_regeneration_log(redone.batch).records == tuple(
+        record
+        for record in redone.rendered_log
+        if not rendering_of_the_redone(record)
+    )
 
 
 # Cells of every status, one dated through a hop with lures, so the tasks

@@ -1,5 +1,6 @@
 import datetime
 import json
+import os
 import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import fields, replace
@@ -19,10 +20,12 @@ from mbench.batch_directory import (
     list_batch,
     mark_done,
     metadata,
+    not_done,
     read_regeneration_log,
     read_task,
-    remove_render,
+    remove_later,
     remove_temporary_files,
+    write_render,
     write_task,
 )
 from mbench.build_pass import write_batch
@@ -88,7 +91,7 @@ from tests.batches import (
     refusing_one_cell,
     write_mixed_batch,
 )
-from tests.directory import files, holding
+from tests.directory import files, holding, write_files
 from tests.rendering.graph_twin_parser import assert_round_trips
 
 BATCH_SEED = 7
@@ -1035,6 +1038,25 @@ def test_the_render_passs_temporary_files_are_removed_with_the_others(
     assert files(tmp_path) == {}
 
 
+def test_the_places_not_done_for_a_pass_are_those_unmarked_in_batch_order(
+    tmp_path: Path,
+) -> None:
+    parameters = BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2)
+    order = [place for place, _ in parameters.tasks()]
+    first, second, third, fourth = order
+    for place in (first, third):
+        mark_done(tmp_path, place, Pass.BUILD)
+    # Done for another pass is not done for this one.
+    mark_done(tmp_path, second, Pass.RENDER)
+
+    assert not_done(tmp_path, parameters, Pass.BUILD) == [second, fourth]
+    assert not_done(tmp_path, parameters, Pass.RENDER) == [
+        first,
+        third,
+        fourth,
+    ]
+
+
 def test_a_tasks_render_is_removed_and_nothing_else(tmp_path: Path) -> None:
     kept = {
         # The task's build files and its build marker.
@@ -1053,11 +1075,9 @@ def test_a_tasks_render_is_removed_and_nothing_else(tmp_path: Path) -> None:
         "tasks/8-1-latest-0-answerable-0/1/.render.done": b"",
         "reports/8-1-latest-0-answerable-0/1.render.json": b"render",
     }
-    for name, data in {**kept, **removed}.items():
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_bytes(data)
+    write_files(tmp_path, {**kept, **removed})
 
-    remove_render(tmp_path, TaskPlace(SIMPLEST, 1))
+    remove_later(tmp_path, TaskPlace(SIMPLEST, 1), Pass.BUILD)
 
     assert files(tmp_path) == kept
 
@@ -1076,7 +1096,7 @@ def test_a_tasks_render_is_removed_whichever_of_its_files_are_present(
     (tmp_path / present).parent.mkdir(parents=True)
     (tmp_path / present).write_text("")
 
-    remove_render(tmp_path, TaskPlace(SIMPLEST, 1))
+    remove_later(tmp_path, TaskPlace(SIMPLEST, 1), Pass.BUILD)
 
     assert files(tmp_path) == {}
 
@@ -1084,9 +1104,81 @@ def test_a_tasks_render_is_removed_whichever_of_its_files_are_present(
 def test_removing_the_render_of_a_task_never_rendered_changes_nothing(
     tmp_path: Path,
 ) -> None:
-    remove_render(tmp_path, TaskPlace(SIMPLEST, 1))
+    remove_later(tmp_path, TaskPlace(SIMPLEST, 1), Pass.BUILD)
 
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_last_pass_has_nothing_after_it_to_remove(tmp_path: Path) -> None:
+    rendered = {
+        "tasks/8-1-latest-0-answerable-0/1/task.json": b"task",
+        "tasks/8-1-latest-0-answerable-0/1/.build.done": b"",
+        "tasks/8-1-latest-0-answerable-0/1/dialogue.jsonl": b"dialogue",
+        "tasks/8-1-latest-0-answerable-0/1/.render.done": b"",
+        "reports/8-1-latest-0-answerable-0/1.render.json": b"render",
+    }
+    write_files(tmp_path, rendered)
+
+    remove_later(tmp_path, TaskPlace(SIMPLEST, 1), Pass.RENDER)
+
+    assert files(tmp_path) == rendered
+
+
+def test_the_passes_follow_their_declaration_each_after_the_one_before() -> (
+    None
+):
+    assert [each.before for each in Pass] == [None, Pass.BUILD]
+
+
+def test_a_render_is_removed_marker_first_then_in_the_reverse_of_its_writing(
+    task: Task, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place = TaskPlace(SIMPLEST, 1)
+    written: list[str] = []
+    removed: list[str] = []
+    replace_file, unlink = os.replace, Path.unlink
+
+    def replacing(source: Path, target: Path) -> None:
+        """Replace as the module does, keeping the file written."""
+
+        written.append(str(Path(target).relative_to(tmp_path)))
+        replace_file(source, target)
+
+    def unlinking(path: Path, missing_ok: bool = False) -> None:
+        """Unlink as the path does, keeping the file removed."""
+
+        removed.append(str(path.relative_to(tmp_path)))
+        unlink(path, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "replace", replacing)
+        write_render(tmp_path, place, task.parameters, ["m"], (), ["line\n"])
+        mark_done(tmp_path, place, Pass.RENDER)
+        patched.setattr(Path, "unlink", unlinking)
+        remove_later(tmp_path, place, Pass.BUILD)
+
+    assert written == [
+        "reports/8-1-latest-0-answerable-0/1.render.json",
+        "tasks/8-1-latest-0-answerable-0/1/dialogue.jsonl",
+        "tasks/8-1-latest-0-answerable-0/1/.render.done",
+    ]
+    assert removed == written[::-1]
+    assert files(tmp_path) == {}
+
+
+def test_a_render_failed_task_is_written_its_report_alone(
+    task: Task, tmp_path: Path
+) -> None:
+    place = TaskPlace(SIMPLEST, 1)
+
+    write_render(tmp_path, place, task.parameters, ["b", "a", "b"], (), None)
+
+    assert files(tmp_path) == {
+        "reports/8-1-latest-0-answerable-0/1.render.json": (
+            b'{\n  "render_failed": true,\n  "models": [\n    "a",\n'
+            b'    "b"\n  ],\n  "regeneration": []\n}\n'
+        )
+    }
 
 
 def test_a_tasks_metadata_is_read_alone_whatever_else_its_file_holds(

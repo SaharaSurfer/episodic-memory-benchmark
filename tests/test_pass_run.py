@@ -18,7 +18,7 @@ from mbench.pass_run import (
 )
 from mbench.task import TaskPlace
 from tests.batches import SIMPLEST
-from tests.directory import files
+from tests.directory import files, write_files
 
 FIRST = TaskPlace(SIMPLEST, 0)
 SECOND = TaskPlace(SIMPLEST, 1)
@@ -81,6 +81,70 @@ def test_a_place_done_for_the_pass_is_skipped(
     run_pass(tmp_path, Pass.RENDER, PLACES, _recording(ran), workers)
 
     assert ran == [FIRST, THIRD]
+
+
+# The first place's render and its build file, as a build stopped after its
+# files but before its marker would leave them beside an earlier render.
+UNMARKED_RENDER = {
+    "tasks/8-1-latest-0-answerable-0/0/.render.done": b"",
+    "tasks/8-1-latest-0-answerable-0/0/dialogue.jsonl": b"dialogue",
+    "reports/8-1-latest-0-answerable-0/0.render.json": b"render",
+}
+UNMARKED_BUILD = {"tasks/8-1-latest-0-answerable-0/0/task.json": b"task"}
+# The second place's render and its build marker.
+MARKED = {
+    "tasks/8-1-latest-0-answerable-0/1/.build.done": b"",
+    "tasks/8-1-latest-0-answerable-0/1/.render.done": b"",
+    "tasks/8-1-latest-0-answerable-0/1/dialogue.jsonl": b"dialogue",
+    "reports/8-1-latest-0-answerable-0/1.render.json": b"render",
+}
+
+
+def test_a_build_run_removes_the_render_of_each_place_to_do_first(
+    tmp_path: Path, workers: Workers | None
+) -> None:
+    write_files(tmp_path, {**UNMARKED_RENDER, **UNMARKED_BUILD, **MARKED})
+    seen: list[dict[str, bytes]] = []
+
+    run_pass(
+        tmp_path,
+        Pass.BUILD,
+        (FIRST, SECOND),
+        lambda place: seen.append(files(tmp_path)),
+        workers,
+    )
+
+    # Gone before the job ran; the marked place's render kept.
+    assert seen == [{**UNMARKED_BUILD, **MARKED}]
+    assert files(tmp_path) == {
+        **UNMARKED_BUILD,
+        "tasks/8-1-latest-0-answerable-0/0/.build.done": b"",
+        **MARKED,
+    }
+
+
+def test_a_render_run_removes_nothing(
+    tmp_path: Path, workers: Workers | None
+) -> None:
+    # A built place, and an unrendered one beside a render's leftover files.
+    write_files(tmp_path, {**UNMARKED_RENDER, **UNMARKED_BUILD, **MARKED})
+    (tmp_path / "tasks/8-1-latest-0-answerable-0/0/.render.done").unlink()
+    before = files(tmp_path)
+    seen: list[dict[str, bytes]] = []
+
+    run_pass(
+        tmp_path,
+        Pass.RENDER,
+        (FIRST, SECOND),
+        lambda place: seen.append(files(tmp_path)),
+        workers,
+    )
+
+    assert seen == [before]
+    assert files(tmp_path) == {
+        **before,
+        "tasks/8-1-latest-0-answerable-0/0/.render.done": b"",
+    }
 
 
 def test_a_place_is_marked_only_once_its_job_has_returned(

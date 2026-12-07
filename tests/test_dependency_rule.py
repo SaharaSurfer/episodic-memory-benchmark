@@ -250,6 +250,25 @@ def test_the_saved_task_imports_nothing_of_paths(module: str) -> None:
     assert importers
 
 
+# A pass knows its own files: what comes after it is cleared by the run, and
+# what comes before it is asked of through `Pass.before`.
+@pytest.mark.parametrize(
+    ("module", "named"),
+    [
+        # Any case, so a render file, writer or removal is found.
+        ("build_pass.py", ("render", "dialogue", "remove_later")),
+        ("render_pass.py", ("pass.build", ".build.done", "unbuilt")),
+    ],
+    ids=["the_build_names_no_render", "the_render_names_no_build"],
+)
+def test_a_pass_names_no_other_passs_files_or_marker(
+    module: str, named: tuple[str, ...]
+) -> None:
+    text = (PACKAGE_ROOT / module).read_text().lower()
+
+    assert [name for name in named if name in text] == []
+
+
 def test_no_function_of_challenge_construction_takes_a_scenario_key() -> None:
     assert parameters_of_type(PACKAGE_ROOT, "challenge", "ScenarioKey") == []
 
