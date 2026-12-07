@@ -25,7 +25,12 @@ from mbench.core.regeneration_log import (
 from mbench.questions.formulation import formulate
 from mbench.rendering.broker import RenderingFailure
 from mbench.rendering.graph_twin import graph_twin
-from mbench.saved_task import SavedTask, UnfilledSavedTask, document
+from mbench.saved_task import (
+    Metadata,
+    SavedTask,
+    UnfilledSavedTask,
+    document,
+)
 from mbench.startup import Benchmark
 from mbench.task import BatchParameters, TaskParameters, TaskPlace
 from mbench.task_builder import RedrawReason, Task, UnfilledTask
@@ -36,6 +41,9 @@ _TASK_FILE = "task.json"
 _GRAPH_FILE = "graph.jsonl"
 # A filled task's question and the pair it asks; an unfilled task has none.
 _QUESTION_FILE = "question.json"
+# A rendered task's dialogue twin, one session per line; a task the render
+# pass hasn't rendered has none.
+_DIALOGUE_FILE = "dialogue.jsonl"
 # A batch is opened by its partial file, renamed to the whole one when its
 # last task is written, so a batch without the whole one is incomplete.
 _BATCH_FILE = "batch.json"
@@ -119,6 +127,17 @@ class _RecordLine:
             outcome=self.outcome,
             changes_content=self.changes_content,
         )
+
+
+@dataclass(frozen=True)
+class _RenderReport:
+    """A task's render report as written."""
+
+    render_failed: bool
+    # The distinct model ids that served the task's calls, sorted.
+    models: tuple[str, ...]
+    # In the form of a build report's records.
+    regeneration: tuple[_RecordLine, ...]
 
 
 @dataclass(frozen=True)
@@ -227,12 +246,13 @@ def remove_temporary_files(batch: Path) -> None:
         *(task_file(_ANY_TASK) for task_file in _TASK_FILES),
         *(_marker(_ANY_TASK, each) for each in Pass),
     )
-    leftovers = [
+    # Once each: a report's pattern also matches its render report's name.
+    leftovers = {
         path
         for pattern in patterns
         for path in batch.glob(pattern + _TEMPORARY)
         if path.is_file()
-    ]
+    }
     for path in leftovers:
         path.unlink()
 
@@ -264,6 +284,13 @@ def _question_file(names: _TaskNames) -> str:
     return f"tasks/{cell}/{index}/{_QUESTION_FILE}"
 
 
+def _dialogue_file(names: _TaskNames) -> str:
+    """The task's dialogue twin, under the batch."""
+
+    cell, index = names
+    return f"tasks/{cell}/{index}/{_DIALOGUE_FILE}"
+
+
 def _marker(names: _TaskNames, pass_: Pass) -> str:
     """The task's mark that the pass is done for it, under the batch."""
 
@@ -278,12 +305,21 @@ def _report_file(names: _TaskNames) -> str:
     return f"reports/{cell}/{index}.json"
 
 
+def _render_report_file(names: _TaskNames) -> str:
+    """The task's render report, under the batch."""
+
+    cell, index = names
+    return f"reports/{cell}/{index}.render.json"
+
+
 # Every file the batch writes for a task but its markers.
 _TASK_FILES = (
     _task_file,
     _graph_file,
     _question_file,
+    _dialogue_file,
     _report_file,
+    _render_report_file,
 )
 
 
@@ -311,6 +347,12 @@ def _question_path(batch: Path, place: TaskPlace) -> Path:
     return batch / _question_file(_names(place))
 
 
+def _dialogue_path(batch: Path, place: TaskPlace) -> Path:
+    """Where the batch saves the dialogue twin of the task at that place."""
+
+    return batch / _dialogue_file(_names(place))
+
+
 def _marker_path(batch: Path, place: TaskPlace, pass_: Pass) -> Path:
     """Where the batch marks the pass done for the task at that place."""
 
@@ -321,6 +363,12 @@ def _report_path(batch: Path, place: TaskPlace) -> Path:
     """Where the batch saves the reports of the task at that place."""
 
     return batch / _report_file(_names(place))
+
+
+def _render_report_path(batch: Path, place: TaskPlace) -> Path:
+    """Where the batch saves the render report of the task at that place."""
+
+    return batch / _render_report_file(_names(place))
 
 
 def _regeneration_log_path(batch: Path) -> Path:
@@ -419,6 +467,42 @@ def write_task(
     # a task marked built has every file the build pass writes.
 
     return path
+
+
+def write_render_report(
+    batch: Path, place: TaskPlace, models: Iterable[str]
+) -> None:
+    """Save the render report of the batch's rendered task at that place."""
+
+    # Before the dialogue, so a task whose dialogue exists has its report.
+    report = _RenderReport(
+        render_failed=False, models=tuple(sorted(set(models))), regeneration=()
+    )
+    _write_whole(
+        _render_report_path(batch, place), _json_text(written_form(report))
+    )
+
+
+def write_dialogue(batch: Path, place: TaskPlace, lines: Iterable[str]) -> None:
+    """Save the dialogue twin of the batch's task at that place, by line."""
+
+    _write_whole(_dialogue_path(batch, place), "".join(lines))
+
+
+def metadata(batch: Path, place: TaskPlace) -> Metadata:
+    """The metadata of the batch's saved task at that place, read alone."""
+
+    path = _task_path(batch, place)
+    document = _json_of(path)
+
+    # Only the metadata is read, so a reader of it never holds the target
+    # spec or the key.
+    if not isinstance(document, dict) or "metadata" not in document:
+        raise SavedTaskError(f"{path}: metadata is missing")
+    try:
+        return read_form(document["metadata"], Metadata)
+    except FormError as error:
+        raise _refusal(path, error, "metadata") from error
 
 
 def read_task(

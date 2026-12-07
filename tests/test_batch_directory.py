@@ -17,6 +17,7 @@ from mbench.batch_directory import (
     is_done,
     list_batch,
     mark_done,
+    metadata,
     read_regeneration_log,
     read_task,
     remove_temporary_files,
@@ -1014,16 +1015,64 @@ def test_a_place_is_done_for_a_pass_once_marked_and_for_no_other(
     }
 
 
-def test_a_temporary_render_marker_is_removed_with_the_others(
+def test_the_render_passs_temporary_files_are_removed_with_the_others(
     tmp_path: Path,
 ) -> None:
     task = tmp_path / "tasks" / "8-1-latest-0-answerable-0" / "1"
     task.mkdir(parents=True)
     (task / ".render.done.tmp").write_text("")
+    (task / "dialogue.jsonl.tmp").write_text("")
+    reports = tmp_path / "reports" / "8-1-latest-0-answerable-0"
+    reports.mkdir(parents=True)
+    (reports / "1.render.json.tmp").write_text("")
 
     remove_temporary_files(tmp_path)
 
     assert files(tmp_path) == {}
+
+
+def test_a_tasks_metadata_is_read_alone_whatever_else_its_file_holds(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    place = TaskPlace(SIMPLEST, 1)
+    path = write_task(benchmark, tmp_path, BATCH_SEED, place, task, ())
+    saved = _filled(read_task(benchmark, tmp_path, place))
+
+    def unreadable_spec_and_key(document: dict[str, Any]) -> None:
+        """Leave the metadata, and nothing a task reader could read."""
+
+        document["target_spec"] = "unreadable"
+        document["evaluation_key"] = None
+
+    _rewritten(path, unreadable_spec_and_key)
+
+    assert metadata(tmp_path, place) == saved.metadata
+
+
+def test_a_task_file_without_metadata_is_refused_by_name(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    place = TaskPlace(SIMPLEST, 1)
+    path = write_task(benchmark, tmp_path, BATCH_SEED, place, task, ())
+    _rewritten(path, lambda document: document.pop("metadata"))
+
+    with pytest.raises(SavedTaskError) as refusal:
+        metadata(tmp_path, place)
+
+    assert str(refusal.value) == f"{path}: metadata is missing"
+
+
+def test_a_bad_metadata_field_is_refused_by_file_and_field(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    place = TaskPlace(SIMPLEST, 1)
+    path = write_task(benchmark, tmp_path, BATCH_SEED, place, task, ())
+    _rewritten(path, lambda document: document["metadata"].pop("task_seed"))
+
+    with pytest.raises(SavedTaskError) as refusal:
+        metadata(tmp_path, place)
+
+    assert str(refusal.value).startswith(f"{path}: metadata.task_seed ")
 
 
 def test_a_written_task_is_left_for_the_run_to_mark(
