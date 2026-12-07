@@ -1,14 +1,10 @@
 import multiprocessing
 import signal
-from collections.abc import Iterable, Iterator, Sequence
-from concurrent.futures import (
-    FIRST_COMPLETED,
-    Future,
-    ProcessPoolExecutor,
-    wait,
-)
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Future, ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from mbench.batch_directory import (
@@ -17,7 +13,6 @@ from mbench.batch_directory import (
     batch_file,
     cell_name,
     close_batch,
-    is_done,
     open_batch,
     read_regeneration_log,
     remove_temporary_files,
@@ -27,9 +22,14 @@ from mbench.batch_directory import (
 from mbench.challenge.construction import construct_challenge
 from mbench.config import BenchmarkConfig, Cell
 from mbench.core.regeneration_log import RegenerationLog
-from mbench.pass_run import TaskFailedError, TaskInterruptedError
+from mbench.pass_run import Workers, run_pass
 from mbench.startup import Benchmark, reload_benchmark
-from mbench.task import BatchParameters, TaskParameters, TaskPlace
+from mbench.task import (
+    BatchParameters,
+    TaskParameters,
+    TaskPlace,
+    task_parameters,
+)
 from mbench.task_builder import (
     ChallengeConstruction,
     ScenarioGeneration,
@@ -66,35 +66,22 @@ def write_batch(
             raise BatchRefusedError(f"{out}: holds files already")
         open_batch(out, batch)
 
-    # A task is built once its marker exists, so a resume skips it.
-    to_build = [
-        (place, parameters)
-        for place, parameters in batch.tasks()
-        if not is_done(out, place, Pass.BUILD)
-    ]
-    if jobs == 1:
-        # The first task to raise stops the batch, so none after it is
-        # built, and the ones before it stay whole.
-        for place, parameters in to_build:
-            _save_task(
-                benchmark,
-                out,
-                batch.batch_seed,
-                place,
-                parameters,
-                generation,
-                construction,
-            )
+    # The run skips a task once its marker exists, so a resume builds only
+    # the rest, and stops at the first task to raise, so the ones before it
+    # stay whole.
+    places = [place for place, _ in batch.tasks()]
+    job = partial(_build, out, batch.batch_seed)
+    builder = _Builder(benchmark, generation, construction)
+    # A batch of no task has no worker to give a slot, so it runs as one job.
+    if jobs == 1 or not places:
+        with _building(builder):
+            run_pass(out, Pass.BUILD, places, job, None)
     # More jobs build in worker processes, each handed the callables, which
     # must then pickle: the real ones do, a test's closure doesn't.
-    elif to_build:
-        _save_in_workers(
-            _WorkerStart(benchmark.config, generation, construction),
-            out,
-            batch.batch_seed,
-            to_build,
-            jobs,
-        )
+    else:
+        size = min(jobs, len(places))
+        with _spawning_pool(size, builder.worker_start()) as pool:
+            run_pass(out, Pass.BUILD, places, job, Workers(pool, size))
 
     # Put together from the report files, never from the records in memory,
     # so its bytes don't depend on which run or process built which task.
@@ -108,29 +95,58 @@ def write_batch(
     return False
 
 
-def _save_task(
-    benchmark: Benchmark,
-    out: Path,
-    seed: int,
-    place: TaskPlace,
-    parameters: TaskParameters,
-    generation: ScenarioGeneration,
-    construction: ChallengeConstruction,
-) -> None:
-    """Build the batch's task at that place and save it, or name it raising."""
+@dataclass(frozen=True)
+class _Builder:
+    """What a task is built with, but its place: one per process."""
 
-    try:
-        # A log of its own, so the task's file holds the records it logged,
-        # whatever process built the tasks before it.
-        regeneration_log = RegenerationLog[TaskParameters]()
-        task = build_task(
-            benchmark, parameters, regeneration_log, generation, construction
+    benchmark: Benchmark
+    generation: ScenarioGeneration
+    construction: ChallengeConstruction
+
+    def worker_start(self) -> "_WorkerStart":
+        """What a worker starts from to build as this builder does."""
+
+        return _WorkerStart(
+            self.benchmark.config, self.generation, self.construction
         )
-        write_task(benchmark, out, seed, place, task, regeneration_log.records)
-    except Exception as error:
-        raise TaskFailedError(place, error) from error
-    except KeyboardInterrupt as interrupt:
-        raise TaskInterruptedError(place) from interrupt
+
+
+# The builder of the process the job runs in: set for one job's run, or as a
+# worker process starts.
+_builder: _Builder | None = None
+
+
+@contextmanager
+def _building(builder: _Builder) -> Iterator[None]:
+    """Build with the builder in this process while inside."""
+
+    global _builder
+    previous, _builder = _builder, builder
+    try:
+        yield
+    finally:
+        _builder = previous
+
+
+def _build(out: Path, seed: int, place: TaskPlace) -> None:
+    """Build the batch's task at that place and write its files."""
+
+    assert _builder is not None, "a job in a process with no builder"
+    builder = _builder
+
+    # A log of its own, so the task's file holds the records it logged,
+    # whatever process built the tasks before it.
+    regeneration_log = RegenerationLog[TaskParameters]()
+    task = build_task(
+        builder.benchmark,
+        task_parameters(seed, place.cell, place.index),
+        regeneration_log,
+        builder.generation,
+        builder.construction,
+    )
+    write_task(
+        builder.benchmark, out, seed, place, task, regeneration_log.records
+    )
 
 
 @dataclass(frozen=True)
@@ -142,35 +158,43 @@ class _WorkerStart:
     construction: ChallengeConstruction
 
 
-# A worker process's benchmark and callables, set once as it starts.
-_worker: tuple[Benchmark, _WorkerStart] | None = None
-
-
 def _start_worker(start: _WorkerStart) -> None:
     """Load the benchmark of a worker process once, as it starts."""
 
-    global _worker
-    # Ignored from its spawn on (see `_save_in_workers`); set again here, so
-    # a worker ignores an interrupt however it was spawned.
+    global _builder
+    # Ignored from its spawn on (see `_SpawningPool`); set again here, so a
+    # worker ignores an interrupt however it was spawned.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    _worker = (reload_benchmark(start.config), start)
+    _builder = _Builder(
+        reload_benchmark(start.config), start.generation, start.construction
+    )
 
 
-def _save_in_worker(
-    out: Path, seed: int, place: TaskPlace, parameters: TaskParameters
-) -> None:
-    """Build and save the task, in a worker process that has started."""
+class _SpawningPool(ProcessPoolExecutor):
+    """A process pool whose workers can't die of an interrupt as they spawn."""
 
-    assert _worker is not None, "a worker that has not started"
-    benchmark, start = _worker
-    _save_task(
-        benchmark,
-        out,
-        seed,
-        place,
-        parameters,
-        start.generation,
-        start.construction,
+    def submit[**P, T](
+        self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs
+    ) -> Future[T]:
+        """Hand the job on, ignoring an interrupt while a worker spawns."""
+
+        # A worker is spawned as a job is handed to it; one that inherits the
+        # ignored interrupt can't die of the terminal's Ctrl-C while it
+        # starts, which would break the pool.
+        with _interrupts_ignored():
+            return super().submit(fn, *args, **kwargs)
+
+
+def _spawning_pool(size: int, start: _WorkerStart) -> _SpawningPool:
+    """A pool of that many worker processes, each started from the start."""
+
+    # Spawned, never forked, so a worker holds nothing of the parent's state
+    # but what it is given.
+    return _SpawningPool(
+        size,
+        multiprocessing.get_context("spawn"),
+        initializer=_start_worker,
+        initargs=(start,),
     )
 
 
@@ -183,77 +207,6 @@ def _interrupts_ignored() -> Iterator[None]:
         yield
     finally:
         signal.signal(signal.SIGINT, previous)
-
-
-def _save_in_workers(
-    start: _WorkerStart,
-    out: Path,
-    seed: int,
-    to_build: Sequence[tuple[TaskPlace, TaskParameters]],
-    jobs: int,
-) -> None:
-    """Build and save the tasks in that many worker processes at most."""
-
-    # Each running task's position in the batch's order.
-    running: dict[Future[None], int] = {}
-    failures: dict[int, TaskFailedError] = {}
-    interrupted = False
-    started = 0
-
-    # Spawned, never forked, so a worker holds nothing of the parent's
-    # state but what it is given.
-    with ProcessPoolExecutor(
-        min(jobs, len(to_build)),
-        multiprocessing.get_context("spawn"),
-        initializer=_start_worker,
-        initargs=(start,),
-    ) as pool:
-        while True:
-            # A task starts only when a job is free, and none after an error
-            # or an interrupt: the ones running finish, and stay whole.
-            while (
-                len(running) < jobs
-                and started < len(to_build)
-                and not (failures or interrupted)
-            ):
-                place, parameters = to_build[started]
-                # A worker is spawned as a task is handed to it; one that
-                # inherits the ignored interrupt can't die of the terminal's
-                # Ctrl-C while it starts, which would break the pool.
-                with _interrupts_ignored():
-                    future = pool.submit(
-                        _save_in_worker, out, seed, place, parameters
-                    )
-                running[future] = started
-                started += 1
-            if not running:
-                break
-
-            # An interrupt only stops new tasks starting. A future leaves
-            # `running` once its outcome is kept, so one that came between
-            # the two is kept again on the next pass.
-            try:
-                done, _ = wait(running, return_when=FIRST_COMPLETED)
-                for future in done:
-                    error = future.exception()
-                    if isinstance(error, TaskFailedError):
-                        failures[running[future]] = error
-                    elif error is not None:
-                        raise error
-                    del running[future]
-            except KeyboardInterrupt:
-                interrupted = True
-
-    # The first failure in the batch's order, whichever finished first, so
-    # the message is the one job's would be.
-    if failures:
-        raise failures[min(failures)]
-    # Every task before the first not started is written, as with one job.
-    # An interrupt that came once every task had started stopped nothing:
-    # those finished, and the batch is closed as if it never came.
-    if interrupted and started < len(to_build):
-        place, _ = to_build[started]
-        raise TaskInterruptedError(place)
 
 
 def _batch_to_resume(out: Path, batch: BatchParameters) -> BatchFile:

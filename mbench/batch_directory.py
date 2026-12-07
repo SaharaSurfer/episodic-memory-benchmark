@@ -415,8 +415,8 @@ def write_task(
         _write_whole(
             _question_path(batch, place), _json_text(written_form(question))
         )
-    # Last, so a task marked built has every file the build pass writes.
-    mark_done(batch, place, Pass.BUILD)
+    # Unmarked: the run marks the task built once its job has returned, so
+    # a task marked built has every file the build pass writes.
 
     return path
 

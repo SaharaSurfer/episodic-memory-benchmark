@@ -1026,30 +1026,20 @@ def test_a_temporary_render_marker_is_removed_with_the_others(
     assert files(tmp_path) == {}
 
 
-def test_a_writer_failing_on_the_question_leaves_the_task_unmarked(
-    benchmark: Benchmark,
-    task: Task,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_written_task_is_left_for_the_run_to_mark(
+    benchmark: Benchmark, task: Task, tmp_path: Path
 ) -> None:
-    write_text = Path.write_text
+    write_task(
+        benchmark, tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ()
+    )
 
-    def failing_on_the_question(path: Path, data: str, **kwargs: Any) -> int:
-        """Write every file as usual but the question."""
-
-        if path.name.startswith("question.json"):
-            raise OSError("disk full")
-        return write_text(path, data, **kwargs)
-
-    monkeypatch.setattr(Path, "write_text", failing_on_the_question)
-
-    with pytest.raises(OSError, match="disk full"):
-        write_task(
-            benchmark, tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ()
-        )
-
-    # Unmarked, so a resume builds it again.
-    assert ".build.done" not in {path.name for path in tmp_path.rglob("*")}
+    # Every file of a filled task is written, and no marker.
+    assert sorted(files(tmp_path)) == [
+        "reports/8-1-latest-0-answerable-0/1.json",
+        "tasks/8-1-latest-0-answerable-0/1/graph.jsonl",
+        "tasks/8-1-latest-0-answerable-0/1/question.json",
+        "tasks/8-1-latest-0-answerable-0/1/task.json",
+    ]
 
 
 def _report(batch: Path, cell: str, index: int) -> dict[str, Any]:

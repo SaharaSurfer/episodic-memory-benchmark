@@ -2,6 +2,7 @@ import json
 import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -216,6 +217,39 @@ def test_a_failing_graph_serialization_stops_the_batch_naming_its_task(
     assert (task / "task.json").is_file()
     assert not (task / "graph.jsonl").exists()
     assert not (task / ".build.done").exists()
+
+
+def test_a_task_whose_writer_failed_part_way_is_built_by_a_resume(
+    benchmark: Benchmark, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    batch = BatchParameters(BATCH_SEED, (SIMPLEST,), 2)
+    out, whole = tmp_path / "out", tmp_path / "whole"
+    write_text = Path.write_text
+
+    def failing_on_the_second_question(
+        path: Path, data: str, **kwargs: Any
+    ) -> int:
+        """Write every file as usual but the second task's question."""
+
+        if path.name.startswith("question.json") and path.parent.name == "1":
+            raise OSError("disk full")
+        return write_text(path, data, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "write_text", failing_on_the_second_question)
+        with pytest.raises(TaskFailedError, match="OSError: disk full"):
+            write_batch(benchmark, batch, out)
+    # Its task file and graph twin are written, its marker isn't.
+    second = out / "tasks" / "8-1-latest-0-answerable-0" / "1"
+    assert (second / "task.json").is_file()
+    assert (second / "graph.jsonl").is_file()
+    assert not (second / ".build.done").exists()
+
+    complete_already = write_batch(benchmark, batch, out, resume=True)
+    write_batch(benchmark, batch, whole)
+
+    assert not complete_already
+    assert files(out) == files(whole)
 
 
 # A cell that builds after SIMPLEST, so a batch of the two has a third task.
