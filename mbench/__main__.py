@@ -4,8 +4,12 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from mbench import challenge_report
-from mbench.batch_directory import SavedTaskError, list_batch
-from mbench.build_pass import BatchRefusedError, write_batch
+from mbench.batch_directory import (
+    BatchRefusedError,
+    SavedTaskError,
+    list_batch,
+)
+from mbench.build_pass import write_batch
 from mbench.config import (
     CELL_AXES,
     BenchmarkConfig,

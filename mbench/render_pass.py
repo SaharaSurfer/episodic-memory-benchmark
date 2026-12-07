@@ -3,8 +3,8 @@ from functools import partial
 from pathlib import Path
 
 from mbench.batch_directory import (
+    BatchRefusedError,
     Pass,
-    SavedTaskError,
     batch_file,
     compare,
     is_done,
@@ -70,29 +70,64 @@ def render_batch(
 ) -> None:
     """Render each place's task to its dialogue twin, marking each rendered."""
 
+    # Refused before anything is written or called, so no work is paid for a
+    # run that would stop.
+    places = _places_to_render(batch, places)
     remove_temporary_files(batch)
-    # By default every filled task the build has marked, in batch order.
-    if places is None:
-        places = _filled_and_built(batch)
 
     job = partial(_render, benchmark, batch, renderer, client)
     run_pass(batch, Pass.RENDER, places, job, workers)
 
 
-def _filled_and_built(batch: Path) -> list[TaskPlace]:
-    """The batch's filled tasks marked built, in batch order."""
+def _places_to_render(
+    batch: Path, given: Sequence[TaskPlace] | None
+) -> list[TaskPlace]:
+    """The places to render in batch order: those given, else every one fit."""
 
+    # The regeneration log is rebuilt from every build report, so a batch
+    # whose build stopped part-way is never rendered.
     found = batch_file(batch)
     if found is None:
-        raise SavedTaskError(f"{batch}: no batch here")
+        raise BatchRefusedError(f"{batch}: holds no batch")
+    if not found.complete:
+        raise BatchRefusedError(
+            f"{batch}: holds a batch whose build is not complete;"
+            " resume the build first"
+        )
+    order = [place for place, _ in found.parameters.tasks()]
 
+    # Unfilled tasks are never taken, so a rebuild never meets one that now
+    # builds.
+    if given is None:
+        return [place for place in order if _unfit(batch, place) is None]
+
+    # Every place refused is named at once, the batch's in batch order.
+    wanted = set(given)
+    refused = []
+    for place in order:
+        why = _unfit(batch, place) if place in wanted else None
+        if why is not None:
+            refused.append(f"{place_name(place)}, which is {why}")
+    held = set(order)
+    for place in dict.fromkeys(given):
+        if place not in held:
+            refused.append(f"{place_name(place)}, which is not of the batch")
+    if refused:
+        raise BatchRefusedError(f"{batch}: can't render {'; '.join(refused)}")
+
+    return [place for place in order if place in wanted]
+
+
+def _unfit(batch: Path, place: TaskPlace) -> str | None:
+    """Why the batch's task at that place can't be rendered; None if it can."""
+
+    if not is_done(batch, place, Pass.BUILD):
+        return "unbuilt"
     # Read through the metadata alone: a task ended on a backbone is filled.
-    return [
-        place
-        for place, _ in found.parameters.tasks()
-        if is_done(batch, place, Pass.BUILD)
-        and metadata(batch, place).ended_on_scenario_seed is not None
-    ]
+    if metadata(batch, place).ended_on_scenario_seed is None:
+        return "unfilled"
+
+    return None
 
 
 def _render(

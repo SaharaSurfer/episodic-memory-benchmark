@@ -85,6 +85,10 @@ class Pass(StrEnum):
     RENDER = auto()
 
 
+class BatchRefusedError(ValueError):
+    """A batch directory a pass can't work on as asked; names the directory."""
+
+
 class SavedTaskError(ValueError):
     """A saved task that can't be read as one; names the file and field."""
 

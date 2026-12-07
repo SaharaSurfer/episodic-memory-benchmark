@@ -9,6 +9,7 @@ from pathlib import Path
 
 from mbench.batch_directory import (
     BatchFile,
+    BatchRefusedError,
     Pass,
     batch_file,
     cell_name,
@@ -36,10 +37,6 @@ from mbench.task_builder import (
     build_task,
     generate_backbone,
 )
-
-
-class BatchRefusedError(ValueError):
-    """A batch that can't be written to its directory; names the directory."""
 
 
 def write_batch(

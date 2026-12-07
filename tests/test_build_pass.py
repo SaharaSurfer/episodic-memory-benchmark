@@ -7,13 +7,14 @@ from typing import Any
 import pytest
 
 from mbench.batch_directory import (
+    BatchRefusedError,
     ListedTask,
     SavedTaskError,
     list_batch,
     read_regeneration_log,
     read_task,
 )
-from mbench.build_pass import BatchRefusedError, write_batch
+from mbench.build_pass import write_batch
 from mbench.challenge.construction import (
     Challenge,
     NoCandidateLeft,

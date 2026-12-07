@@ -12,6 +12,7 @@ from typing import Any, get_args, get_type_hints
 import pytest
 
 from mbench import batch_directory, render_pass
+from mbench.batch_directory import BatchRefusedError
 from mbench.challenge.construction import (
     Challenge,
     NoCandidateLeft,
@@ -27,8 +28,14 @@ from mbench.pass_run import TaskFailedError
 from mbench.render_pass import render_batch
 from mbench.rendering.renderer import Rendered, RenderInput
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
+from mbench.task import TaskPlace
 from mbench.task_builder import build_task
-from tests.batches import write_mixed_batch
+from tests.batches import (
+    DATED_HOP_LURES,
+    REFUSED,
+    SIMPLEST,
+    write_mixed_batch,
+)
 from tests.core.llm_client.fake_client import ECHO_MODEL, FakeClient, echo
 from tests.directory import files
 from tests.renderers import StubRenderer, stub_request
@@ -462,6 +469,167 @@ def test_a_saved_task_that_no_longer_builds_stops_the_pass_naming_it(
     _left_unrendered(batch, FILLED[1])
     assert len(counting.inputs) == 1
     assert (batch / FILLED[0] / ".render.done").is_file()
+
+
+def test_a_batch_whose_build_stopped_part_way_is_refused(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    (batch / "batch.json").rename(batch / "batch.partial.json")
+    before = files(batch)
+    counting = Counting(benchmark)
+    fake = FakeClient(echo)
+
+    with pytest.raises(BatchRefusedError) as raised:
+        render_batch(
+            benchmark, batch, None, counting, RecordingClient(fake, store)
+        )
+
+    assert str(raised.value) == (
+        f"{batch}: holds a batch whose build is not complete;"
+        " resume the build first"
+    )
+    assert counting.inputs == []
+    assert fake.calls == []
+    assert files(batch) == before
+    assert not store.exists()
+
+
+def test_a_directory_holding_no_batch_is_refused(
+    benchmark: Benchmark, tmp_path: Path, store: Path
+) -> None:
+    counting = Counting(benchmark)
+
+    with pytest.raises(BatchRefusedError) as raised:
+        render_batch(
+            benchmark,
+            tmp_path,
+            None,
+            counting,
+            RecordingClient(FakeClient(echo), store),
+        )
+
+    assert str(raised.value) == f"{tmp_path}: holds no batch"
+    assert counting.inputs == []
+
+
+def test_given_places_unfilled_and_unbuilt_are_refused_naming_each(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    (batch / FILLED[1] / ".build.done").unlink()
+    before = files(batch)
+    counting = Counting(benchmark)
+    fake = FakeClient(echo)
+
+    with pytest.raises(BatchRefusedError) as raised:
+        render_batch(
+            benchmark,
+            batch,
+            # Given out of batch order, beside a good place.
+            [
+                TaskPlace(REFUSED, 0),
+                TaskPlace(SIMPLEST, 1),
+                TaskPlace(SIMPLEST, 0),
+            ],
+            counting,
+            RecordingClient(fake, store),
+        )
+
+    assert str(raised.value) == (
+        f"{batch}: can't render"
+        " task 8-1-latest-0-answerable-0 index 1, which is unbuilt;"
+        " task 8-2-latest-0-answerable-0 index 0, which is unfilled"
+    )
+    # Not even the good place was rendered.
+    assert counting.inputs == []
+    assert fake.calls == []
+    assert files(batch) == before
+    assert not store.exists()
+
+
+@pytest.mark.parametrize(
+    ("place", "name"),
+    [
+        (
+            TaskPlace(DATED_HOP_LURES, 0),
+            "task 8-4-dated-2-answerable-1 index 0",
+        ),
+        (TaskPlace(SIMPLEST, 2), "task 8-1-latest-0-answerable-0 index 2"),
+    ],
+    ids=["another-cell", "past-the-cell"],
+)
+def test_a_given_place_the_batch_does_not_hold_is_refused(
+    benchmark: Benchmark,
+    batch: Path,
+    store: Path,
+    place: TaskPlace,
+    name: str,
+) -> None:
+    before = files(batch)
+    counting = Counting(benchmark)
+
+    with pytest.raises(BatchRefusedError) as raised:
+        render_batch(
+            benchmark,
+            batch,
+            [TaskPlace(SIMPLEST, 0), place],
+            counting,
+            RecordingClient(FakeClient(echo), store),
+        )
+
+    assert str(raised.value) == (
+        f"{batch}: can't render {name}, which is not of the batch"
+    )
+    assert counting.inputs == []
+    assert files(batch) == before
+    assert not store.exists()
+
+
+def test_a_given_place_alone_is_rendered_and_an_unbuilt_one_skipped(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    (batch / FILLED[0] / ".build.done").unlink()
+    before = files(batch)
+    counting = Counting(benchmark)
+
+    render_batch(
+        benchmark,
+        batch,
+        [TaskPlace(SIMPLEST, 1)],
+        counting,
+        RecordingClient(FakeClient(echo), store),
+    )
+
+    written = sorted(set(files(batch)) - set(before))
+    assert written == sorted(
+        [
+            f"{FILLED[1]}/dialogue.jsonl",
+            f"{FILLED[1]}/.render.done",
+            _render_report(FILLED[1]),
+        ]
+    )
+    assert len(counting.inputs) == 1
+
+
+def test_two_given_places_are_rendered_in_batch_order_and_marked(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    counting = Counting(benchmark)
+
+    render_batch(
+        benchmark,
+        batch,
+        [TaskPlace(SIMPLEST, 1), TaskPlace(SIMPLEST, 0)],
+        counting,
+        RecordingClient(FakeClient(echo), store),
+    )
+
+    assert [each.scenario_seed for each in counting.inputs] == [
+        _metadata(batch, task, "ended_on_scenario_seed") for task in FILLED
+    ]
+    for task in FILLED:
+        assert (batch / task / ".render.done").is_file()
+    for task in UNFILLED:
+        _left_unrendered(batch, task)
 
 
 # What a reader the render pass imports may never return: each holds the
