@@ -6,7 +6,7 @@ import shutil
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from functools import partial
 from pathlib import Path
 from typing import Any, get_args, get_type_hints
@@ -1110,6 +1110,113 @@ def test_a_render_recovered_from_a_client_error_equals_one_never_failed(
     _render_with_stub(benchmark, batch, store, FakeClient(echo))
 
     assert files(batch) == files(never_failed)
+
+
+@dataclass(frozen=True)
+class Redone:
+    """A rendered batch whose first filled task's build was done again."""
+
+    batch: Path
+    store: Path
+    # Every file of the rendered batch, and its log's records, before.
+    rendered: dict[str, bytes]
+    rendered_log: tuple[RegenerationRecord[TaskPlace], ...]
+
+
+# The task whose build is done again, by place and by directory.
+REDONE = TaskPlace(SIMPLEST, 0)
+REDONE_TASK = FILLED[0]
+# Rebuilt by every build, so compared apart from the batch's other files.
+REGENERATION_LOG = "reports/regeneration_log.jsonl"
+
+
+@pytest.fixture
+def redone(benchmark: Benchmark, batch: Path, store: Path) -> Redone:
+    """The batch rendered with retries, then its first task's build redone."""
+
+    _render_retrying(benchmark, batch, store, FakeClient(echo))
+    rendered = files(batch)
+    rendered_log = read_regeneration_log(batch).records
+    (batch / REDONE_TASK / ".build.done").unlink()
+    # Reopened by hand, as a resume of a complete batch changes nothing.
+    (batch / "batch.json").rename(batch / "batch.partial.json")
+
+    write_mixed_batch(benchmark, batch, BATCH_SEED, resume=True)
+
+    return Redone(batch, store, rendered, rendered_log)
+
+
+def test_a_redone_build_removes_its_tasks_render_and_no_other_file(
+    redone: Redone,
+) -> None:
+    batch = redone.batch
+    removed = {
+        str(path.relative_to(batch))
+        for path in _render_files(batch, REDONE_TASK)
+    }
+    # Each was there before the build was redone.
+    assert removed <= set(redone.rendered)
+
+    after = files(batch)
+
+    assert not removed & set(after)
+    # The other tasks' renders and every build file, the redone task's too,
+    # as the first build and render left them; the log is rebuilt.
+    assert {
+        name: data for name, data in after.items() if name != REGENERATION_LOG
+    } == {
+        name: data
+        for name, data in redone.rendered.items()
+        if name not in removed and name != REGENERATION_LOG
+    }
+
+
+def test_the_log_after_a_redone_build_holds_no_render_record_of_its_task(
+    redone: Redone,
+) -> None:
+    def rendering_of_the_redone(record: RegenerationRecord[TaskPlace]) -> bool:
+        """Whether the record is one the redone task's render logged."""
+
+        return record.task == REDONE and record.stage == Stage.RENDERING
+
+    # The retrying stub logged one for it, so there was one to remove.
+    assert any(map(rendering_of_the_redone, redone.rendered_log))
+
+    assert read_regeneration_log(redone.batch).records == tuple(
+        record
+        for record in redone.rendered_log
+        if not rendering_of_the_redone(record)
+    )
+
+
+def test_a_render_after_a_redone_build_renders_it_alone_from_the_store(
+    benchmark: Benchmark, redone: Redone
+) -> None:
+    recorded = files(redone.store)
+    retrying = RetryingStubRenderer(benchmark.config.broker)
+    inputs: list[RenderInput] = []
+
+    def keeping(input: RenderInput, client: LlmClient) -> Rendered:
+        """The retrying stub's rendering, the input kept first."""
+
+        inputs.append(input)
+        return retrying(input, client)
+
+    # A call fails the test, the fake raising inside the renderer.
+    render_batch(
+        benchmark,
+        redone.batch,
+        None,
+        keeping,
+        RecordingClient(FakeClient(no_call), redone.store),
+    )
+
+    assert [input.scenario_seed for input in inputs] == [
+        _metadata(redone.batch, REDONE_TASK, "ended_on_scenario_seed")
+    ]
+    assert files(redone.batch) == redone.rendered
+    # The redone build left the store alone, so the render read it as is.
+    assert files(redone.store) == recorded
 
 
 @pytest.fixture(scope="module")

@@ -71,7 +71,9 @@ def refusing_one_cell(
     return outcome
 
 
-def write_mixed_batch(benchmark: Benchmark, out: Path, seed: int) -> None:
+def write_mixed_batch(
+    benchmark: Benchmark, out: Path, seed: int, resume: bool = False
+) -> None:
     """Write a batch of a filled cell and an unfilled one, two tasks each."""
 
     write_batch(
@@ -79,4 +81,5 @@ def write_mixed_batch(benchmark: Benchmark, out: Path, seed: int) -> None:
         BatchParameters(seed, (SIMPLEST, REFUSED), 2),
         out,
         construction=refusing_one_cell,
+        resume=resume,
     )

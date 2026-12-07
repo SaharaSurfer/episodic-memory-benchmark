@@ -16,6 +16,7 @@ from mbench.batch_directory import (
     close_batch,
     open_batch,
     rebuild_regeneration_log,
+    remove_render,
     remove_temporary_files,
     write_task,
 )
@@ -125,6 +126,10 @@ def _build(out: Path, seed: int, place: TaskPlace) -> None:
 
     assert _builder is not None, "a job in a process with no builder"
     builder = _builder
+
+    # A task built again asks for everything after its build too, so what
+    # the render pass wrote for it goes first, before a build that may raise.
+    remove_render(out, place)
 
     # A log of its own, so the task's file holds the records it logged,
     # whatever process built the tasks before it.

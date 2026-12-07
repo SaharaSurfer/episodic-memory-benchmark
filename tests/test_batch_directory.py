@@ -21,6 +21,7 @@ from mbench.batch_directory import (
     metadata,
     read_regeneration_log,
     read_task,
+    remove_render,
     remove_temporary_files,
     write_task,
 )
@@ -1032,6 +1033,60 @@ def test_the_render_passs_temporary_files_are_removed_with_the_others(
     remove_temporary_files(tmp_path)
 
     assert files(tmp_path) == {}
+
+
+def test_a_tasks_render_is_removed_and_nothing_else(tmp_path: Path) -> None:
+    kept = {
+        # The task's build files and its build marker.
+        "tasks/8-1-latest-0-answerable-0/1/task.json": b"task",
+        "tasks/8-1-latest-0-answerable-0/1/graph.jsonl": b"graph",
+        "tasks/8-1-latest-0-answerable-0/1/question.json": b"question",
+        "tasks/8-1-latest-0-answerable-0/1/.build.done": b"",
+        "reports/8-1-latest-0-answerable-0/1.json": b"report",
+        # Another task's render.
+        "tasks/8-1-latest-0-answerable-0/0/dialogue.jsonl": b"dialogue",
+        "tasks/8-1-latest-0-answerable-0/0/.render.done": b"",
+        "reports/8-1-latest-0-answerable-0/0.render.json": b"render",
+    }
+    removed = {
+        "tasks/8-1-latest-0-answerable-0/1/dialogue.jsonl": b"dialogue",
+        "tasks/8-1-latest-0-answerable-0/1/.render.done": b"",
+        "reports/8-1-latest-0-answerable-0/1.render.json": b"render",
+    }
+    for name, data in {**kept, **removed}.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(data)
+
+    remove_render(tmp_path, TaskPlace(SIMPLEST, 1))
+
+    assert files(tmp_path) == kept
+
+
+@pytest.mark.parametrize(
+    "present",
+    [
+        "tasks/8-1-latest-0-answerable-0/1/dialogue.jsonl",
+        "tasks/8-1-latest-0-answerable-0/1/.render.done",
+        "reports/8-1-latest-0-answerable-0/1.render.json",
+    ],
+)
+def test_a_tasks_render_is_removed_whichever_of_its_files_are_present(
+    tmp_path: Path, present: str
+) -> None:
+    (tmp_path / present).parent.mkdir(parents=True)
+    (tmp_path / present).write_text("")
+
+    remove_render(tmp_path, TaskPlace(SIMPLEST, 1))
+
+    assert files(tmp_path) == {}
+
+
+def test_removing_the_render_of_a_task_never_rendered_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    remove_render(tmp_path, TaskPlace(SIMPLEST, 1))
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_tasks_metadata_is_read_alone_whatever_else_its_file_holds(

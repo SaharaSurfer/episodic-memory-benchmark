@@ -513,6 +513,20 @@ def write_dialogue(batch: Path, place: TaskPlace, lines: Iterable[str]) -> None:
     _write_whole(_dialogue_path(batch, place), "".join(lines))
 
 
+def remove_render(batch: Path, place: TaskPlace) -> None:
+    """Remove what the render pass wrote for the batch's task at that place."""
+
+    # Its marker first and its report last, the reverse of their writing,
+    # so a removal stopped part-way leaves a task the render pass takes
+    # again, never a marked one missing its dialogue.
+    for path in (
+        _marker_path(batch, place, Pass.RENDER),
+        _dialogue_path(batch, place),
+        _render_report_path(batch, place),
+    ):
+        path.unlink(missing_ok=True)
+
+
 def metadata(batch: Path, place: TaskPlace) -> Metadata:
     """The metadata of the batch's saved task at that place, read alone."""
 
