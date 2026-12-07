@@ -1,7 +1,7 @@
 from dataclasses import replace
 from pathlib import Path
 
-from mbench.build_pass import write_batch
+from mbench.build_pass import BuildSummary, CompleteAlready, write_batch
 from mbench.challenge.construction import (
     Challenge,
     NoCandidateLeft,
@@ -73,10 +73,10 @@ def refusing_one_cell(
 
 def write_mixed_batch(
     benchmark: Benchmark, out: Path, seed: int, resume: bool = False
-) -> None:
+) -> BuildSummary | CompleteAlready:
     """Write a batch of a filled cell and an unfilled one, two tasks each."""
 
-    write_batch(
+    return write_batch(
         benchmark,
         BatchParameters(seed, (SIMPLEST, REFUSED), 2),
         out,

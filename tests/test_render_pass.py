@@ -14,11 +14,7 @@ from typing import Any, get_args, get_type_hints
 import pytest
 
 from mbench import batch_directory, checked_rebuild, render_pass
-from mbench.batch_directory import (
-    BatchRefusedError,
-    SavedTaskError,
-    read_regeneration_log,
-)
+from mbench.batch_directory import read_regeneration_log
 from mbench.build_pass import write_batch
 from mbench.challenge.construction import (
     Challenge,
@@ -40,8 +36,13 @@ from mbench.core.regeneration_log import (
     Stage,
 )
 from mbench.packs.spec import LoadedPack
-from mbench.pass_run import TaskFailedError, Workers
-from mbench.render_pass import render_batch
+from mbench.pass_run import (
+    BatchRefusedError,
+    PassStoppedError,
+    TaskFailedError,
+    Workers,
+)
+from mbench.render_pass import RenderSummary, render_batch
 from mbench.rendering.broker import RenderingFailure
 from mbench.rendering.renderer import Rendered, RenderInput
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
@@ -334,9 +335,15 @@ def test_a_second_run_renders_no_task(
     )
     counting = Counting(benchmark)
 
-    render_batch(benchmark, batch, None, counting, client)
+    summary = render_batch(benchmark, batch, None, counting, client)
 
     assert counting.inputs == []
+    assert summary == RenderSummary(
+        rendered=(),
+        render_failed=(),
+        skipped=(TaskPlace(SIMPLEST, 0), TaskPlace(SIMPLEST, 1)),
+        unfilled=(TaskPlace(REFUSED, 0), TaskPlace(REFUSED, 1)),
+    )
 
 
 def test_each_task_records_its_calls_on_its_own_cassette(
@@ -530,9 +537,11 @@ def test_a_missing_build_report_fails_the_logs_rebuild_after_a_render(
     missing = batch / "reports" / "8-2-latest-0-answerable-0" / "0.json"
     missing.unlink()
 
-    with pytest.raises(SavedTaskError) as raised:
+    with pytest.raises(PassStoppedError) as raised:
         _render_retrying(benchmark, batch, store, FakeClient(echo))
 
+    # Not a refusal: every task is rendered by then.
+    assert type(raised.value) is PassStoppedError
     assert str(raised.value) == f"{missing}: No such file or directory"
 
 
@@ -570,12 +579,12 @@ def test_a_render_that_raises_leaves_the_built_log_as_it_was(
 
 def _render_failing_second(
     benchmark: Benchmark, batch: Path, store: Path
-) -> None:
+) -> RenderSummary:
     """Render the batch with the failing stub, giving up on the second task."""
 
     failing = _metadata(batch, FILLED[1], "ended_on_scenario_seed")
 
-    render_batch(
+    return render_batch(
         benchmark,
         batch,
         None,
@@ -589,8 +598,14 @@ def test_a_render_failed_task_has_a_failed_report_and_a_marker_only(
 ) -> None:
     before = files(batch)
 
-    _render_failing_second(benchmark, batch, store)
+    summary = _render_failing_second(benchmark, batch, store)
 
+    assert summary == RenderSummary(
+        rendered=(TaskPlace(SIMPLEST, 0),),
+        render_failed=(TaskPlace(SIMPLEST, 1),),
+        skipped=(),
+        unfilled=(TaskPlace(REFUSED, 0), TaskPlace(REFUSED, 1)),
+    )
     rendered, failed = FILLED
     written = sorted(set(files(batch)) - set(before))
     assert written == sorted(
@@ -837,12 +852,20 @@ def test_a_given_place_alone_is_rendered(
     before = files(batch)
     counting = Counting(benchmark)
 
-    render_batch(
+    summary = render_batch(
         benchmark,
         batch,
         [TaskPlace(SIMPLEST, 1)],
         counting,
         RecordingClient(FakeClient(echo), store),
+    )
+
+    # The batch's unfilled tasks are not counted as left out: none was given.
+    assert summary == RenderSummary(
+        rendered=(TaskPlace(SIMPLEST, 1),),
+        render_failed=(),
+        skipped=(),
+        unfilled=(),
     )
 
     written = sorted(set(files(batch)) - set(before))

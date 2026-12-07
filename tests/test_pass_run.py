@@ -11,6 +11,7 @@ import pytest
 
 from mbench.batch_directory import Pass, is_done, mark_done
 from mbench.pass_run import (
+    RunResult,
     TaskFailedError,
     TaskInterruptedError,
     Workers,
@@ -145,6 +146,20 @@ def test_a_render_run_removes_nothing(
         **before,
         "tasks/8-1-latest-0-answerable-0/0/.render.done": b"",
     }
+
+
+def test_a_run_returns_each_place_done_with_its_value_and_each_skipped(
+    tmp_path: Path, workers: Workers | None
+) -> None:
+    mark_done(tmp_path, SECOND, Pass.RENDER)
+
+    result = run_pass(
+        tmp_path, Pass.RENDER, PLACES, lambda place: place.index * 10, workers
+    )
+
+    assert result == RunResult(
+        done=((FIRST, 0), (THIRD, 20)), skipped=(SECOND,)
+    )
 
 
 def test_a_place_is_marked_only_once_its_job_has_returned(
@@ -326,6 +341,24 @@ def test_after_a_failure_none_starts_and_the_running_finish_marked(
         run_pass(whole, Pass.RENDER, PLACES, _recording([]), resumed)
 
     assert files(failed) == files(whole)
+
+
+def test_a_run_on_an_executor_returns_the_places_in_batch_order(
+    tmp_path: Path,
+) -> None:
+    with _SecondJobWatched(2) as pool:
+        # The first place returns only once the second has.
+        def job(place: TaskPlace) -> str:
+            if place == FIRST:
+                assert pool.second_done.wait(GATE_TIMEOUT)
+            return f"value {place.index}"
+
+        result = run_pass(tmp_path, Pass.RENDER, PLACES, job, Workers(pool, 2))
+
+    assert result == RunResult(
+        done=((FIRST, "value 0"), (SECOND, "value 1"), (THIRD, "value 2")),
+        skipped=(),
+    )
 
 
 def test_no_more_jobs_run_at_once_than_there_are_slots(tmp_path: Path) -> None:

@@ -8,14 +8,13 @@ from typing import Any
 import pytest
 
 from mbench.batch_directory import (
-    BatchRefusedError,
     ListedTask,
     SavedTaskError,
     list_batch,
     read_regeneration_log,
     read_task,
 )
-from mbench.build_pass import write_batch
+from mbench.build_pass import BuildSummary, CompleteAlready, write_batch
 from mbench.challenge.construction import (
     Challenge,
     NoCandidateLeft,
@@ -26,7 +25,11 @@ from mbench.config import BenchmarkConfig, Cell
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import RegenerationRecord, Stage
 from mbench.packs.spec import LoadedPack
-from mbench.pass_run import TaskFailedError
+from mbench.pass_run import (
+    BatchRefusedError,
+    PassStoppedError,
+    TaskFailedError,
+)
 from mbench.questions.formulation import formulate
 from mbench.saved_task import (
     SavedTask,
@@ -87,16 +90,51 @@ def _filled(saved: SavedTask | UnfilledSavedTask) -> SavedTask:
     return saved
 
 
+@dataclass(frozen=True)
+class Written:
+    """A batch written in one go, and what its build said it did."""
+
+    out: Path
+    summary: BuildSummary | CompleteAlready
+
+
 @pytest.fixture(scope="module")
-def batch(
+def written(
     benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
-) -> Path:
+) -> Written:
     """A written batch of a filled cell and an unfilled one, two tasks each."""
 
     out = tmp_path_factory.mktemp("batch") / "out"
-    write_mixed_batch(benchmark, out, BATCH_SEED)
+    summary = write_mixed_batch(benchmark, out, BATCH_SEED)
 
-    return out
+    return Written(out, summary)
+
+
+@pytest.fixture(scope="module")
+def batch(written: Written) -> Path:
+    """The written batch's directory."""
+
+    return written.out
+
+
+def test_a_builds_summary_gives_the_tasks_built_and_the_unfilled_ones(
+    benchmark: Benchmark, written: Written
+) -> None:
+    listing = list_batch(benchmark, written.out)
+
+    assert written.summary == BuildSummary(
+        built=(
+            TaskPlace(SIMPLEST, 0),
+            TaskPlace(SIMPLEST, 1),
+            TaskPlace(REFUSED, 0),
+            TaskPlace(REFUSED, 1),
+        ),
+        skipped=(),
+        unfilled=(TaskPlace(REFUSED, 0), TaskPlace(REFUSED, 1)),
+    )
+    # The counts the build command prints, as the directory lists them.
+    assert len(listing.tasks) == 4
+    assert sum(not task.filled for task in listing.tasks) == 2
 
 
 def test_a_batch_is_marked_partial_until_its_last_task_is_written(
@@ -183,6 +221,25 @@ def test_a_file_is_refused_as_a_batch_directory(
     assert out.read_text() == "mine"
 
 
+def test_an_out_directory_under_a_file_is_refused_naming_it(
+    benchmark: Benchmark, tmp_path: Path
+) -> None:
+    blocker = tmp_path / "a_file"
+    blocker.write_text("mine")
+    out = blocker / "batch"
+
+    with pytest.raises(BatchRefusedError) as raised:
+        write_batch(
+            benchmark,
+            BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
+            out,
+            construction=_never_built,
+        )
+
+    assert str(raised.value) == f"{out}: Not a directory"
+    assert files(tmp_path) == {"a_file": b"mine"}
+
+
 @pytest.mark.parametrize("exists", [True, False])
 def test_an_empty_or_missing_directory_takes_a_batch(
     benchmark: Benchmark, tmp_path: Path, exists: bool
@@ -256,10 +313,14 @@ def test_a_task_whose_writer_failed_part_way_is_built_by_a_resume(
     assert (second / "graph.jsonl").is_file()
     assert not (second / ".build.done").exists()
 
-    complete_already = write_batch(benchmark, batch, out, resume=True)
+    summary = write_batch(benchmark, batch, out, resume=True)
     write_batch(benchmark, batch, whole)
 
-    assert not complete_already
+    assert summary == BuildSummary(
+        built=(TaskPlace(SIMPLEST, 1),),
+        skipped=(TaskPlace(SIMPLEST, 0),),
+        unfilled=(),
+    )
     assert files(out) == files(whole)
 
 
@@ -389,8 +450,7 @@ class Resumed:
     """A stopped batch resumed with the real construction, and what it built."""
 
     out: Path
-    # Whether the resume found the batch complete already.
-    complete_already: bool
+    summary: BuildSummary | CompleteAlready
     # The task seeds construction was called with, the first of each kept.
     built: tuple[int, ...]
 
@@ -442,7 +502,7 @@ def resumed(
     (out / "notes.tmp").write_text("mine")
     built: list[int] = []
 
-    complete_already = write_batch(
+    summary = write_batch(
         benchmark,
         BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
         out,
@@ -450,7 +510,7 @@ def resumed(
         resume=True,
     )
 
-    return Resumed(out, complete_already, tuple(built))
+    return Resumed(out, summary, tuple(built))
 
 
 def test_a_resumed_batch_equals_one_built_in_one_go(
@@ -463,7 +523,15 @@ def test_a_resumed_batch_equals_one_built_in_one_go(
         whole,
     )
 
-    assert not resumed.complete_already
+    assert resumed.summary == BuildSummary(
+        built=(
+            TaskPlace(SIMPLEST, 1),
+            TaskPlace(TWO_VERSIONS, 0),
+            TaskPlace(TWO_VERSIONS, 1),
+        ),
+        skipped=(TaskPlace(SIMPLEST, 0),),
+        unfilled=(),
+    )
     # Every file, so the leftover temporary file is gone too.
     assert files(resumed.out) == {**files(whole), "notes.tmp": b"mine"}
     assert len(files(whole)) == 22
@@ -576,7 +644,7 @@ def test_a_resume_of_a_batch_file_that_is_not_json_is_refused_by_name(
     (out / "reports" / "left.json.tmp").write_text("{")
     before = files(out)
 
-    with pytest.raises(SavedTaskError, match=r"batch\.partial\.json: not JSON"):
+    with pytest.raises(BatchRefusedError) as raised:
         write_batch(
             benchmark,
             BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
@@ -585,6 +653,9 @@ def test_a_resume_of_a_batch_file_that_is_not_json_is_refused_by_name(
             resume=True,
         )
 
+    assert str(raised.value).startswith(
+        f"{out / 'batch.partial.json'}: not JSON: "
+    )
     assert files(out) == before
 
 
@@ -595,7 +666,7 @@ def test_a_missing_build_report_fails_the_logs_rebuild_after_a_build(
     missing = out / "reports" / "8-1-latest-0-answerable-0" / "0.json"
     missing.unlink()
 
-    with pytest.raises(SavedTaskError) as raised:
+    with pytest.raises(PassStoppedError) as raised:
         write_batch(
             benchmark,
             BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
@@ -603,6 +674,8 @@ def test_a_missing_build_report_fails_the_logs_rebuild_after_a_build(
             resume=True,
         )
 
+    # Not a refusal: every task is built by then.
+    assert type(raised.value) is PassStoppedError
     assert str(raised.value) == f"{missing}: No such file or directory"
     assert not (out / "batch.json").exists()
 
@@ -617,7 +690,7 @@ def test_a_resume_of_a_complete_batch_changes_nothing_and_says_so(
             os.utime(path, ns=(0, 0))
     before = files(out)
 
-    complete_already = write_batch(
+    result = write_batch(
         benchmark,
         BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
         out,
@@ -625,7 +698,7 @@ def test_a_resume_of_a_complete_batch_changes_nothing_and_says_so(
         resume=True,
     )
 
-    assert complete_already
+    assert result == CompleteAlready()
     assert files(out) == before
     assert all(
         path.stat().st_mtime_ns == 0
@@ -670,8 +743,14 @@ def test_a_deleted_build_marker_has_a_resume_build_its_task_again(
     (unmarked / REDONE_FILLED / "question.json").write_text("{}\n")
     (unmarked / REDONE_UNFILLED / "task.json").write_text("{}\n")
 
-    write_mixed_batch(benchmark, unmarked, BATCH_SEED, resume=True)
+    summary = write_mixed_batch(benchmark, unmarked, BATCH_SEED, resume=True)
 
+    # The skipped unfilled task is read as such, beside the one built again.
+    assert summary == BuildSummary(
+        built=(TaskPlace(SIMPLEST, 1), TaskPlace(REFUSED, 0)),
+        skipped=(TaskPlace(SIMPLEST, 0), TaskPlace(REFUSED, 1)),
+        unfilled=(TaskPlace(REFUSED, 0), TaskPlace(REFUSED, 1)),
+    )
     # The batch file whole again and the partial one gone, as the first
     # build left them.
     assert files(unmarked) == files(batch)
@@ -696,6 +775,34 @@ def test_a_reopened_batch_whose_build_fails_stays_partial_until_resumed(
     write_mixed_batch(benchmark, unmarked, BATCH_SEED, resume=True)
 
     assert files(unmarked) == files(batch)
+
+
+def test_a_resume_with_every_marker_but_no_whole_batch_file_closes_it(
+    benchmark: Benchmark, batch: Path, tmp_path: Path
+) -> None:
+    out = Path(shutil.copytree(batch, tmp_path / "batch"))
+    # A build stopped after its last marker, before the batch was closed.
+    (out / "batch.json").rename(out / "batch.partial.json")
+
+    result = write_batch(
+        benchmark,
+        BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
+        out,
+        construction=_never_built,
+        resume=True,
+    )
+
+    assert result == BuildSummary(
+        built=(),
+        skipped=(
+            TaskPlace(SIMPLEST, 0),
+            TaskPlace(SIMPLEST, 1),
+            TaskPlace(REFUSED, 0),
+            TaskPlace(REFUSED, 1),
+        ),
+        unfilled=(TaskPlace(REFUSED, 0), TaskPlace(REFUSED, 1)),
+    )
+    assert files(out) == files(batch)
 
 
 def test_a_resume_of_another_batch_leaves_a_complete_one_unopened(

@@ -96,10 +96,6 @@ class Pass(StrEnum):
         return passes[index - 1] if index else None
 
 
-class BatchRefusedError(ValueError):
-    """A batch directory a pass can't work on as asked; names the directory."""
-
-
 class SavedTaskError(ValueError):
     """A saved task that can't be read as one; names the file and field."""
 
@@ -571,6 +567,13 @@ def metadata(batch: Path, place: TaskPlace) -> Metadata:
         return read_form(document["metadata"], Metadata)
     except FormError as error:
         raise _refusal(path, error, "metadata") from error
+
+
+def is_filled(batch: Path, place: TaskPlace) -> bool:
+    """Whether a backbone took the batch's task at that place."""
+
+    # Read through the metadata alone: a task ended on a backbone is filled.
+    return metadata(batch, place).ended_on_scenario_seed is not None
 
 
 def compare(

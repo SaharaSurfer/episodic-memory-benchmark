@@ -1,12 +1,12 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
 from mbench.batch_directory import (
-    BatchRefusedError,
     Pass,
     batch_file,
-    metadata,
+    is_filled,
     not_done,
     place_name,
     rebuild_regeneration_log,
@@ -21,7 +21,13 @@ from mbench.checked_rebuild import (
     generate_backbone,
 )
 from mbench.core.llm_client.recording import RecordingClient
-from mbench.pass_run import Workers, run_pass
+from mbench.pass_run import (
+    BatchRefusedError,
+    Workers,
+    refusing,
+    run_pass,
+    stopping,
+)
 from mbench.rendering.dialogue_twin import dialogue_lines
 from mbench.rendering.renderer import (
     Renderer,
@@ -37,6 +43,28 @@ from mbench.task import BatchParameters, TaskPlace
 _RENDER_NUMBER = 0
 
 
+@dataclass(frozen=True)
+class RenderSummary:
+    """What a render did, each by its tasks' places in batch order."""
+
+    rendered: tuple[TaskPlace, ...]
+    # Saved with no dialogue, which no run renders again.
+    render_failed: tuple[TaskPlace, ...]
+    # Rendered, or failed, by an earlier run, so this one left them alone.
+    skipped: tuple[TaskPlace, ...]
+    # The batch's tasks left out as unfilled; none when places were given,
+    # since a given unfilled place is refused.
+    unfilled: tuple[TaskPlace, ...]
+
+
+@dataclass(frozen=True)
+class _Chosen:
+    """The places a render takes, and the unfilled ones it leaves out."""
+
+    places: tuple[TaskPlace, ...]
+    unfilled: tuple[TaskPlace, ...]
+
+
 def render_batch(
     benchmark: Benchmark,
     batch: Path,
@@ -47,23 +75,34 @@ def render_batch(
     *,
     generation: ScenarioGeneration = generate_backbone,
     construction: ChallengeConstruction = construct_challenge,
-) -> None:
-    """Render each place's task to its dialogue twin, marking each rendered."""
+) -> RenderSummary:
+    """Render each place's task to its dialogue twin; what was rendered."""
 
     # Refused before anything is written or called, so no work is paid for a
     # run that would stop.
-    parameters = _complete_batch(batch)
-    places = _places_to_render(batch, parameters, places)
-    remove_temporary_files(batch)
+    with refusing(batch):
+        parameters = _complete_batch(batch)
+        chosen = _places_to_render(batch, parameters, places)
+        remove_temporary_files(batch)
 
     job = partial(
         _render, benchmark, batch, renderer, client, generation, construction
     )
-    run_pass(batch, Pass.RENDER, places, job, workers)
+    result = run_pass(batch, Pass.RENDER, chosen.places, job, workers)
 
     # Only once the run has returned: a run that raised leaves the log as
     # the last finished pass wrote it, as a stopped build leaves none.
-    rebuild_regeneration_log(batch, parameters)
+    with stopping(batch):
+        rebuild_regeneration_log(batch, parameters)
+
+    return RenderSummary(
+        rendered=tuple(place for place, rendered in result.done if rendered),
+        render_failed=tuple(
+            place for place, rendered in result.done if not rendered
+        ),
+        skipped=result.skipped,
+        unfilled=chosen.unfilled,
+    )
 
 
 def _complete_batch(batch: Path) -> BatchParameters:
@@ -99,7 +138,7 @@ def _complete_batch(batch: Path) -> BatchParameters:
 
 def _places_to_render(
     batch: Path, parameters: BatchParameters, given: Sequence[TaskPlace] | None
-) -> list[TaskPlace]:
+) -> _Chosen:
     """The places to render in batch order: those given, else every one fit."""
 
     order = [place for place, _ in parameters.tasks()]
@@ -107,7 +146,11 @@ def _places_to_render(
     # Unfilled tasks are never taken, so a rebuild never meets one that now
     # builds.
     if given is None:
-        return [place for place in order if _unfit(batch, place) is None]
+        unfit = {place for place in order if _unfit(batch, place) is not None}
+        return _Chosen(
+            places=tuple(place for place in order if place not in unfit),
+            unfilled=tuple(place for place in order if place in unfit),
+        )
 
     # Every place refused is named at once, the batch's in batch order.
     wanted = set(given)
@@ -123,14 +166,15 @@ def _places_to_render(
     if refused:
         raise BatchRefusedError(f"{batch}: can't render {'; '.join(refused)}")
 
-    return [place for place in order if place in wanted]
+    return _Chosen(
+        places=tuple(place for place in order if place in wanted), unfilled=()
+    )
 
 
 def _unfit(batch: Path, place: TaskPlace) -> str | None:
     """Why the batch's task at that place can't be rendered; None if it can."""
 
-    # Read through the metadata alone: a task ended on a backbone is filled.
-    if metadata(batch, place).ended_on_scenario_seed is None:
+    if not is_filled(batch, place):
         return "unfilled"
 
     return None
@@ -144,8 +188,8 @@ def _render(
     generation: ScenarioGeneration,
     construction: ChallengeConstruction,
     place: TaskPlace,
-) -> None:
-    """Render the batch's task at that place and write its files."""
+) -> bool:
+    """Render the batch's task at that place, write its files; if rendered."""
 
     rebuilt = checked_rebuild(benchmark, batch, place, generation, construction)
     parameters = rebuilt.parameters
@@ -179,3 +223,5 @@ def _render(
         regeneration_records(parameters, rendering),
         lines,
     )
+
+    return lines is not None

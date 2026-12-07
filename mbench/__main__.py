@@ -4,12 +4,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from mbench import challenge_report
-from mbench.batch_directory import (
-    BatchRefusedError,
-    SavedTaskError,
-    list_batch,
-)
-from mbench.build_pass import write_batch
+from mbench.build_pass import CompleteAlready, write_batch
 from mbench.config import (
     CELL_AXES,
     BenchmarkConfig,
@@ -19,7 +14,7 @@ from mbench.config import (
     UnknownLevel,
 )
 from mbench.packs.spec import LoadedPack
-from mbench.pass_run import TaskFailedError, TaskInterruptedError
+from mbench.pass_run import PassStoppedError, TaskInterruptedError
 from mbench.scenario.catalogue import Scenario, catalogue, render
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
@@ -135,7 +130,11 @@ def _build(benchmark: Benchmark, options: Namespace) -> int:
 
     try:
         cells = _cells(options.cell, benchmark.config.grid)
-        complete_already = write_batch(
+    except CellError as error:
+        return _fail(str(error))
+
+    try:
+        result = write_batch(
             benchmark,
             BatchParameters(
                 batch_seed=options.seed,
@@ -146,13 +145,7 @@ def _build(benchmark: Benchmark, options: Namespace) -> int:
             resume=options.resume,
             jobs=options.jobs,
         )
-    # A batch file a resume can't read is refused like any other batch.
-    except (
-        CellError,
-        BatchRefusedError,
-        SavedTaskError,
-        TaskFailedError,
-    ) as error:
+    except PassStoppedError as error:
         return _fail(str(error))
     # The tasks before it stay whole, so the line says how to build the rest.
     except TaskInterruptedError as interrupt:
@@ -161,19 +154,13 @@ def _build(benchmark: Benchmark, options: Namespace) -> int:
             " builds the rest",
             status=INTERRUPTED,
         )
-    # An out directory that can't be made, say under a file, is the user's
-    # to fix, so it gets a line rather than a traceback.
-    except OSError as error:
-        return _fail(f"{error.filename or out}: {error.strerror or error}")
 
-    if complete_already:
+    if isinstance(result, CompleteAlready):
         print(f"The batch in {out} is complete already; nothing to build")
         return 0
 
-    # Counted from what the directory holds, so the line says what was saved.
-    tasks = list_batch(benchmark, out).tasks
-    unfilled = sum(not task.filled for task in tasks)
-    print(f"Wrote {len(tasks)} tasks, {unfilled} unfilled, to {out}")
+    tasks = len(result.built) + len(result.skipped)
+    print(f"Wrote {tasks} tasks, {len(result.unfilled)} unfilled, to {out}")
 
     return 0
 

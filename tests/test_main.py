@@ -4,32 +4,32 @@ import signal
 import subprocess
 import sys
 import time
-from functools import partial
+from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
 from mbench import __main__ as command
 from mbench.batch_directory import list_batch
-from mbench.build_pass import write_batch
-from mbench.challenge.construction import (
-    Challenge,
-    NoCandidateLeft,
-    construct_challenge,
-)
-from mbench.challenge.spec import ChallengeSpec, Status
-from mbench.config import BenchmarkConfig, load_config
-from mbench.core.records.log import Log
+from mbench.build_pass import BuildSummary, CompleteAlready
+from mbench.config import load_config
 from mbench.core.regeneration_log import RegenerationLog
-from mbench.packs.spec import LoadedPack
+from mbench.pass_run import (
+    BatchRefusedError,
+    PassStoppedError,
+    TaskFailedError,
+    TaskInterruptedError,
+)
 from mbench.startup import (
     COMMITTED_CONFIG,
     Benchmark,
     BenchmarkLoadError,
     start_benchmark,
 )
-from mbench.task import BatchParameters, TaskParameters
-from mbench.task_builder import ChallengeConstruction, Task, UnfilledTask
+from mbench.task import BatchParameters, TaskParameters, TaskPlace
+from mbench.task_builder import Task, UnfilledTask
+from tests.batches import SIMPLEST
 from tests.benchmark_config import FINANCE_LINE, write_config
 from tests.directory import files
 
@@ -265,11 +265,14 @@ def test_the_seed_option_is_the_batchs_seed(
     assert seeds == [seed]
 
 
+@pytest.mark.parametrize(
+    "subcommand", [["challenge"], ["build", "--out", "batch"]]
+)
 def test_a_cell_off_the_grid_ends_with_a_message(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], subcommand: list[str]
 ) -> None:
     args = [
-        "challenge",
+        *subcommand,
         "--cell",
         "versions=3",
         "--config",
@@ -366,141 +369,121 @@ def test_build_writes_the_batch_the_options_name(
     assert [cell.spec.versions for cell in listing.parameters.cells] == [2, 4]
     assert listing.parameters.tasks_per_cell == 2
     assert len(listing.tasks) == 4
-    assert capsys.readouterr().out == f"Wrote 4 tasks, 0 unfilled, to {out}\n"
 
 
-def _none_when_absent(
-    base: Log,
-    pack: LoadedPack,
-    config: BenchmarkConfig,
-    spec: ChallengeSpec,
-    task_seed: int,
-) -> Challenge | NoCandidateLeft:
-    """Construction, finding no candidate for an absent cell's task."""
+def _returning(
+    result: BuildSummary | CompleteAlready,
+) -> Callable[..., BuildSummary | CompleteAlready]:
+    """A stand-in build pass, returning that whatever it is asked."""
 
-    outcome = construct_challenge(base, pack, config, spec, task_seed)
-    if spec.status is Status.ABSENT:
-        return NoCandidateLeft(outcome.report)
+    def write_batch(*_: object, **__: object) -> BuildSummary | CompleteAlready:
+        """The given result."""
 
-    return outcome
+        return result
+
+    return write_batch
 
 
-# A stand-in construction, so the count is known: of the default cells, one
-# per status, the absent one's tasks are all unfilled.
-def test_build_counts_the_unfilled_tasks(
+def _raising(error: BaseException) -> Callable[..., NoReturn]:
+    """A stand-in build pass, raising that whatever it is asked."""
+
+    def write_batch(*_: object, **__: object) -> NoReturn:
+        """The given error, raised."""
+
+        raise error
+
+    return write_batch
+
+
+def _build(tmp_path: Path, *options: str) -> tuple[int, Path]:
+    """Run the build command into the test's out directory; status and out."""
+
+    config, out = write_config(tmp_path), tmp_path / "batch"
+    args = ["build", *options, "--config", str(config), "--out", str(out)]
+
+    return command.main(args), out
+
+
+def test_build_counts_the_tasks_built_and_skipped_and_the_unfilled(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    config, out = write_config(tmp_path), tmp_path / "batch"
-    monkeypatch.setattr(
-        command,
-        "write_batch",
-        partial(write_batch, construction=_none_when_absent),
+    first, second, third = (TaskPlace(SIMPLEST, index) for index in range(3))
+    summary = BuildSummary(
+        built=(second, third), skipped=(first,), unfilled=(third,)
     )
-    args = ["build", "--tasks", "2", "--config", str(config)]
+    monkeypatch.setattr(command, "write_batch", _returning(summary))
 
-    assert command.main([*args, "--out", str(out)]) == 0
+    status, out = _build(tmp_path)
 
-    assert capsys.readouterr().out == f"Wrote 6 tasks, 2 unfilled, to {out}\n"
-
-
-def test_build_uses_an_empty_out_directory(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    out = tmp_path / "batch"
-    out.mkdir()
-    args = ["build", "--config", str(write_config(tmp_path)), "--out", str(out)]
-
-    assert command.main(args) == 0
-
-    assert capsys.readouterr().out == f"Wrote 3 tasks, 0 unfilled, to {out}\n"
-    assert (out / "batch.json").is_file()
+    assert status == 0
+    assert capsys.readouterr().out == f"Wrote 3 tasks, 1 unfilled, to {out}\n"
 
 
-def test_build_refuses_an_out_it_cannot_make_in_one_line(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    config = write_config(tmp_path)
-    blocker = tmp_path / "a_file"
-    blocker.write_text("mine\n")
-    out = blocker / "batch"
-    args = ["build", "--config", str(config), "--out", str(out)]
-
-    assert command.main(args) == 1
-
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err.splitlines()[-1] == f"error: {out}: Not a directory"
-
-
-def _raising_on_the_second(raised: BaseException) -> ChallengeConstruction:
-    """Construction, raising that on the batch's second task."""
-
-    built: list[int] = []
-
-    def construction(
-        base: Log,
-        pack: LoadedPack,
-        config: BenchmarkConfig,
-        spec: ChallengeSpec,
-        task_seed: int,
-    ) -> Challenge | NoCandidateLeft:
-        """The real construction, until the second task."""
-
-        if task_seed not in built:
-            built.append(task_seed)
-        if len(built) == 2:
-            raise raised
-
-        return construct_challenge(base, pack, config, spec, task_seed)
-
-    return construction
-
-
-def _build_stopped_by(
-    raised: BaseException, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[int, Path]:
-    """Build one cell's two tasks, the second raising; the status and out."""
-
-    config, out = write_config(tmp_path), tmp_path / "batch"
-    monkeypatch.setattr(
-        command,
-        "write_batch",
-        partial(write_batch, construction=_raising_on_the_second(raised)),
-    )
-    args = ["build", "--cell", "versions=1", "--tasks", "2"]
-
-    status = command.main([*args, "--config", str(config), "--out", str(out)])
-
-    return status, out
-
-
-def test_build_stopped_by_a_task_names_it_and_the_error_in_one_line(
+def test_build_resume_of_a_complete_batch_says_so(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    status, out = _build_stopped_by(
-        RuntimeError("construction failed"), tmp_path, monkeypatch
+    monkeypatch.setattr(command, "write_batch", _returning(CompleteAlready()))
+
+    status, out = _build(tmp_path, "--resume")
+
+    assert status == 0
+    assert capsys.readouterr().out == (
+        f"The batch in {out} is complete already; nothing to build\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("error", "line"),
+    [
+        (
+            BatchRefusedError("batch: holds files already"),
+            "error: batch: holds files already",
+        ),
+        (
+            TaskFailedError(
+                TaskPlace(SIMPLEST, 1), RuntimeError("no backbone")
+            ),
+            "error: task 8-1-latest-0-answerable-0 index 1:"
+            " RuntimeError: no backbone",
+        ),
+        (
+            PassStoppedError("reports/0.json: No such file or directory"),
+            "error: reports/0.json: No such file or directory",
+        ),
+    ],
+    ids=["refused", "task failed", "stopped"],
+)
+def test_build_stopped_says_why_in_one_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: PassStoppedError,
+    line: str,
+) -> None:
+    monkeypatch.setattr(command, "write_batch", _raising(error))
+
+    status, _ = _build(tmp_path)
 
     assert status == 1
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err.splitlines()[-1] == (
-        "error: task 8-1-latest-0-answerable-0 index 1:"
-        " RuntimeError: construction failed"
-    )
-    assert not list_batch(start_benchmark(write_config(tmp_path)), out).complete
+    # The pack's load warnings may come before it.
+    assert captured.err.endswith(f"\n{line}\n")
 
 
-def test_build_interrupted_keeps_its_tasks_and_names_resume(
+def test_build_interrupted_names_resume(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    status, out = _build_stopped_by(KeyboardInterrupt(), tmp_path, monkeypatch)
+    interrupt = TaskInterruptedError(TaskPlace(SIMPLEST, 1))
+    monkeypatch.setattr(command, "write_batch", _raising(interrupt))
+
+    status, out = _build(tmp_path)
 
     assert status == 130
     captured = capsys.readouterr()
@@ -509,83 +492,6 @@ def test_build_interrupted_keeps_its_tasks_and_names_resume(
         "error: task 8-1-latest-0-answerable-0 index 1: interrupted; the tasks"
         f" before it stay in {out}, and --resume builds the rest"
     )
-    listing = list_batch(start_benchmark(write_config(tmp_path)), out)
-    assert not listing.complete
-    assert [task.place.index for task in listing.tasks] == [0]
-
-
-def test_build_resume_finishes_a_stopped_batch(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    status, out = _build_stopped_by(
-        RuntimeError("construction failed"), tmp_path, monkeypatch
-    )
-    assert status == 1
-    monkeypatch.undo()
-    capsys.readouterr()
-    args = ["build", "--cell", "versions=1", "--tasks", "2", "--resume"]
-    config = write_config(tmp_path)
-
-    status = command.main([*args, "--config", str(config), "--out", str(out)])
-
-    assert status == 0
-    assert capsys.readouterr().out == f"Wrote 2 tasks, 0 unfilled, to {out}\n"
-    assert list_batch(start_benchmark(config), out).complete
-
-
-def test_build_resume_of_a_complete_batch_says_so_and_builds_nothing(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    config, out = write_config(tmp_path), tmp_path / "batch"
-    args = ["build", "--config", str(config), "--out", str(out)]
-    assert command.main(args) == 0
-    capsys.readouterr()
-    monkeypatch.setattr(
-        command,
-        "write_batch",
-        partial(write_batch, construction=_raising_on_the_second(SystemExit())),
-    )
-
-    assert command.main([*args, "--resume"]) == 0
-
-    assert capsys.readouterr().out == (
-        f"The batch in {out} is complete already; nothing to build\n"
-    )
-
-
-@pytest.mark.parametrize(
-    ("options", "message"),
-    [
-        (["--seed", "3"], "{out}: holds another batch: its seed is 0, not 3"),
-        ([], "{out}: holds no batch to resume"),
-    ],
-    ids=["another batch", "no batch"],
-)
-def test_build_refuses_a_resume_in_one_line(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    options: list[str],
-    message: str,
-) -> None:
-    config, out = write_config(tmp_path), tmp_path / "batch"
-    args = ["build", "--config", str(config), "--out", str(out)]
-    # The batch to resume, or a directory holding none.
-    if options:
-        assert command.main(args) == 0
-    else:
-        out.mkdir()
-        (out / "notes.txt").write_text("mine\n")
-    capsys.readouterr()
-
-    assert command.main([*args, *options, "--resume"]) == 1
-
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err.splitlines()[-1] == "error: " + message.format(out=out)
 
 
 def test_build_needs_an_out_directory(
@@ -598,27 +504,6 @@ def test_build_needs_an_out_directory(
     assert "the following arguments are required: --out" in (
         capsys.readouterr().err
     )
-
-
-def test_build_refuses_a_directory_that_holds_anything(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    out = tmp_path / "batch"
-    out.mkdir()
-    (out / "notes.txt").write_text("mine\n")
-    args = ["build", "--config", str(write_config(tmp_path)), "--out", str(out)]
-
-    assert command.main(args) == 1
-
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    # The pack's load warnings may come before it.
-    errors = [
-        line for line in captured.err.splitlines() if line.startswith("error")
-    ]
-    assert errors == [f"error: {out}: holds files already"]
-    assert captured.err.endswith(f"{errors[0]}\n")
-    assert [path.name for path in out.iterdir()] == ["notes.txt"]
 
 
 # Run as a reader runs it, so a write anywhere else shows.
