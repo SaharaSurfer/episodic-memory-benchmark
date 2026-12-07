@@ -1,20 +1,33 @@
 import hashlib
+import inspect
 import json
 import re
 import shutil
+from collections.abc import Callable
 from dataclasses import fields
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args, get_type_hints
 
 import pytest
 
+from mbench import batch_directory, render_pass
+from mbench.challenge.construction import (
+    Challenge,
+    NoCandidateLeft,
+    construct_challenge,
+)
+from mbench.challenge.spec import ChallengeSpec
+from mbench.config import BenchmarkConfig
 from mbench.core.llm_client.client import LlmClient
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.core.records.log import Log
+from mbench.packs.spec import LoadedPack
 from mbench.pass_run import TaskFailedError
 from mbench.render_pass import render_batch
 from mbench.rendering.renderer import Rendered, RenderInput
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
+from mbench.task_builder import build_task
 from tests.batches import write_mixed_batch
 from tests.core.llm_client.fake_client import ECHO_MODEL, FakeClient, echo
 from tests.directory import files
@@ -331,3 +344,150 @@ def test_a_rendering_short_of_a_session_stops_the_pass_writing_nothing(
         " 7 sessions rendered for a log of 8"
     )
     assert files(batch) == before
+
+
+def _edited(
+    batch: Path, task: str, edit: Callable[[dict[str, Any]], None]
+) -> None:
+    """Rewrite the saved task's file with the edit made to its JSON."""
+
+    path = batch / task / "task.json"
+    document = json.loads(path.read_text())
+    edit(document)
+    path.write_text(json.dumps(document))
+
+
+def _another_anchor(document: dict[str, Any]) -> None:
+    """Save the target spec with its anchor's last four digits changed."""
+
+    for name, value in document["target_spec"]["selector"]["anchor"]["values"]:
+        if name == "lastFour":
+            value["payload"] = "0000"
+
+
+def _other_gold_sessions(document: dict[str, Any]) -> None:
+    """Save the evaluation key with the gold said in another session."""
+
+    document["evaluation_key"]["gold_sessions"] = [5]
+
+
+def _left_unrendered(batch: Path, task: str) -> None:
+    """The task has none of the files a render writes."""
+
+    assert not (batch / _render_report(task)).exists()
+    assert not (batch / task / "dialogue.jsonl").exists()
+    assert not (batch / task / ".render.done").exists()
+
+
+@pytest.mark.parametrize(
+    ("edit", "field"),
+    [
+        (_another_anchor, "target_spec.selector"),
+        (_other_gold_sessions, "evaluation_key.gold_sessions"),
+    ],
+)
+def test_a_saved_task_edited_to_differ_stops_the_pass_naming_the_field(
+    benchmark: Benchmark,
+    batch: Path,
+    store: Path,
+    edit: Callable[[dict[str, Any]], None],
+    field: str,
+) -> None:
+    _edited(batch, FILLED[1], edit)
+    counting = Counting(benchmark)
+
+    with pytest.raises(TaskFailedError) as raised:
+        render_batch(
+            benchmark,
+            batch,
+            None,
+            counting,
+            RecordingClient(FakeClient(echo), store),
+        )
+
+    assert str(raised.value) == (
+        "task 8-1-latest-0-answerable-0 index 1: RebuildMismatchError:"
+        f" the rebuild differs from the saved task in {field}"
+    )
+    _left_unrendered(batch, FILLED[1])
+    # The renderer was called for the first task alone, which was rendered.
+    assert [each.scenario_seed for each in counting.inputs] == [
+        _metadata(batch, FILLED[0], "ended_on_scenario_seed")
+    ]
+    assert (batch / FILLED[0] / ".render.done").is_file()
+
+
+def test_a_saved_task_that_no_longer_builds_stops_the_pass_naming_it(
+    benchmark: Benchmark,
+    batch: Path,
+    store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refused = _metadata(batch, FILLED[1], "task_seed")
+
+    def refusing_the_second(
+        base: Log,
+        pack: LoadedPack,
+        config: BenchmarkConfig,
+        spec: ChallengeSpec,
+        task_seed: int,
+    ) -> Challenge | NoCandidateLeft:
+        """Construction, now finding no candidate for the second task."""
+
+        outcome = construct_challenge(base, pack, config, spec, task_seed)
+        if task_seed == refused:
+            return NoCandidateLeft(outcome.report)
+
+        return outcome
+
+    monkeypatch.setattr(
+        "mbench.render_pass.build_task",
+        partial(build_task, construction=refusing_the_second),
+    )
+    counting = Counting(benchmark)
+
+    with pytest.raises(TaskFailedError) as raised:
+        render_batch(
+            benchmark,
+            batch,
+            None,
+            counting,
+            RecordingClient(FakeClient(echo), store),
+        )
+
+    assert str(raised.value) == (
+        "task 8-1-latest-0-answerable-0 index 1: RebuildMismatchError:"
+        " the saved task no longer builds"
+    )
+    _left_unrendered(batch, FILLED[1])
+    assert len(counting.inputs) == 1
+    assert (batch / FILLED[0] / ".render.done").is_file()
+
+
+# What a reader the render pass imports may never return: each holds the
+# evaluation key, the target spec or both.
+_BARRED = {"EvaluationKey", "TargetSpec", "SavedTask", "UnfilledSavedTask"}
+
+
+def _named_types(annotation: object) -> set[str]:
+    """The names of every type an annotation is built from."""
+
+    names = {getattr(annotation, "__name__", "")}
+    for argument in get_args(annotation):
+        names |= _named_types(argument)
+
+    return names
+
+
+def test_no_batch_directory_reader_the_pass_imports_returns_the_key() -> None:
+    imported = [
+        value
+        for value in vars(render_pass).values()
+        if inspect.isfunction(value)
+        and value.__module__ == batch_directory.__name__
+    ]
+
+    assert imported
+    for function in imported:
+        returned = get_type_hints(function).get("return")
+        assert not _named_types(returned) & _BARRED, function.__name__

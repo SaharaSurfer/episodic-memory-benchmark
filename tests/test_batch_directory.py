@@ -14,6 +14,7 @@ from mbench.batch_directory import (
     ListedTask,
     Pass,
     SavedTaskError,
+    compare,
     is_done,
     list_batch,
     mark_done,
@@ -57,6 +58,8 @@ from mbench.packs.finance.world import (
 from mbench.packs.spec import Direction, LoadedPack
 from mbench.rendering.broker import RenderingFailure
 from mbench.saved_task import (
+    Agreement,
+    Comparison,
     Rebuild,
     SavedTask,
     UnfilledSavedTask,
@@ -1073,6 +1076,24 @@ def test_a_bad_metadata_field_is_refused_by_file_and_field(
         metadata(tmp_path, place)
 
     assert str(refusal.value).startswith(f"{path}: metadata.task_seed ")
+
+
+def test_a_rebuild_compared_with_its_untouched_saved_task_matches(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    place = TaskPlace(SIMPLEST, 1)
+    write_task(benchmark, tmp_path, BATCH_SEED, place, task, ())
+    rebuild = metadata(tmp_path, place).quick_rebuild
+
+    comparison = compare(
+        benchmark,
+        tmp_path,
+        place,
+        rebuild,
+        _rebuilt(benchmark, rebuild),
+    )
+
+    assert comparison == Comparison(Agreement.MATCHES)
 
 
 def test_a_written_task_is_left_for_the_run_to_mark(

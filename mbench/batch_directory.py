@@ -26,7 +26,10 @@ from mbench.questions.formulation import formulate
 from mbench.rendering.broker import RenderingFailure
 from mbench.rendering.graph_twin import graph_twin
 from mbench.saved_task import (
+    Comparison,
     Metadata,
+    Rebuild,
+    Rebuilt,
     SavedTask,
     UnfilledSavedTask,
     document,
@@ -503,6 +506,20 @@ def metadata(batch: Path, place: TaskPlace) -> Metadata:
         return read_form(document["metadata"], Metadata)
     except FormError as error:
         raise _refusal(path, error, "metadata") from error
+
+
+def compare(
+    benchmark: Benchmark,
+    batch: Path,
+    place: TaskPlace,
+    rebuild: Rebuild,
+    rebuilt: Rebuilt,
+) -> Comparison:
+    """How the rebuild stands to the batch's saved task at that place."""
+
+    # Only the comparison leaves, so a caller never holds the saved target
+    # spec or the key.
+    return read_task(benchmark, batch, place).compare(rebuild, rebuilt)
 
 
 def read_task(

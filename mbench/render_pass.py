@@ -6,6 +6,7 @@ from mbench.batch_directory import (
     Pass,
     SavedTaskError,
     batch_file,
+    compare,
     is_done,
     metadata,
     place_name,
@@ -18,9 +19,41 @@ from mbench.core.regeneration_log import RegenerationLog
 from mbench.pass_run import Workers, run_pass
 from mbench.rendering.dialogue_twin import dialogue_lines
 from mbench.rendering.renderer import Rendered, Renderer, RenderInput
+from mbench.saved_task import Agreement, Comparison
 from mbench.startup import Benchmark
 from mbench.task import TaskParameters, TaskPlace
 from mbench.task_builder import Task, build_task
+
+
+class RebuildMismatchError(ValueError):
+    """A task whose rebuild isn't the task saved; names the fields."""
+
+    def __init__(self, comparison: Comparison) -> None:
+        """Hold how the rebuild stands to the saved task."""
+
+        super().__init__(comparison)
+        self.comparison = comparison
+
+    def __str__(self) -> str:
+        """How the rebuild stands, with the names of the differing fields."""
+
+        comparison = self.comparison
+        if comparison.agreement is Agreement.NO_LONGER_BUILDS:
+            return "the saved task no longer builds"
+        if comparison.agreement is Agreement.NOW_BUILDS:
+            return "the saved task was unfilled and now builds"
+
+        named = [
+            f"{part}.{name}"
+            for part, names in (
+                ("target_spec", comparison.target_spec),
+                ("evaluation_key", comparison.evaluation_key),
+                ("metadata", comparison.metadata),
+            )
+            for name in names
+        ]
+        return f"the rebuild differs from the saved task in {', '.join(named)}"
+
 
 # The render number every cassette label holds: raising it would ask for a
 # fresh render without touching the recordings of this one.
@@ -79,8 +112,14 @@ def _render(
         RegenerationLog[TaskParameters](),
         draws=rebuild.draws,
     )
+
+    # Compared inside the batch directory, so only how the two agree and the
+    # names of the fields reach here, never a value of the key.
+    comparison = compare(benchmark, batch, place, rebuild, task)
+    if comparison.agreement is not Agreement.MATCHES:
+        raise RebuildMismatchError(comparison)
     if not isinstance(task, Task):
-        raise ValueError(f"{place_name(place)} no longer builds")
+        raise ValueError(f"{place_name(place)} is unfilled")
     merged_log = task.challenge.merged_log
 
     # Handed the merged log, never the challenge, so no renderer sees the
