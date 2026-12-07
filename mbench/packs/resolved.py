@@ -27,6 +27,7 @@ from mbench.packs.spec import (
     Framing,
     InitAction,
     MutateAction,
+    PersonasBySpeaker,
     Speaker,
     Window,
     default_source,
@@ -121,8 +122,8 @@ class ResolvedPack:
         freeze_fields(self)
 
     @classmethod
-    def of(cls, pack: Pack) -> Self:
-        """The pack and every fact derived from it."""
+    def of(cls, pack: Pack, personas: PersonasBySpeaker) -> Self:
+        """The pack, with each speaker's personas, and every derived fact."""
 
         actions = {
             block.name: tuple(_action_types(block)) for block in pack.types
@@ -133,7 +134,14 @@ class ResolvedPack:
             for action in typed
         }
         speakers = tuple(
-            Speaker(speaker.id, speaker.represents)
+            Speaker(
+                speaker.id,
+                represents=speaker.represents,
+                role=speaker.role,
+                personas=personas[speaker.id],
+                draw=speaker.draw,
+                asks=speaker.asks,
+            )
             for speaker in pack.dialogue.speakers
         )
         moves = {

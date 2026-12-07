@@ -8,7 +8,6 @@ from mbench.packs.spec import (
     LoadedPack,
     Source,
     SourceKind,
-    Speaker,
     equally_weighty,
 )
 from tests.testpack.pack import LOADED_PACK
@@ -92,7 +91,9 @@ def test_the_contestable_initiators_follow_who_the_speakers_represent() -> None:
     # The operator now speaks for the owner, so what it states is uncontested.
     speakers = {
         **LOADED_PACK.speakers,
-        "operator": Speaker("operator", "CLIENT"),
+        "operator": replace(
+            LOADED_PACK.speakers["operator"], represents="CLIENT"
+        ),
     }
     pack = replace(LOADED_PACK, speakers=speakers)
 

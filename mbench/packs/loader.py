@@ -40,7 +40,7 @@ def load(pack: Pack) -> LoadedPack:
     """The pack as the core reads it, once it passes its load checks."""
 
     personas = resolve_names(pack)
-    resolved = ResolvedPack.of(pack)
+    resolved = ResolvedPack.of(pack, personas)
     check(resolved, personas)
 
     dialogue = pack.dialogue

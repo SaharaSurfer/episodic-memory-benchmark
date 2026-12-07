@@ -1,11 +1,6 @@
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
-
-from mbench.packs.personas import Persona
-
-# Per speaker id, the personas its file holds.
-type PersonasBySpeaker = Mapping[str, tuple[Persona, ...]]
 
 
 class Check(Enum):

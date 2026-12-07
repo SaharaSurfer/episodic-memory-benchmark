@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from mbench.packs.personas import Persona, read_personas
+from mbench.packs.personas import read_personas
+from mbench.packs.spec import Persona
 
 
 def test_a_persona_file_reads_as_its_personas_in_line_order(

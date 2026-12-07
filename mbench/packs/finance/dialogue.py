@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from mbench.packs.declared import Dialogue, Draw, SpeakerBlock
-from mbench.packs.spec import Actor, Source, SourceKind
+from mbench.packs.declared import Dialogue, SpeakerBlock
+from mbench.packs.spec import Actor, Draw, Source, SourceKind
 
 CLIENT = Actor("CLIENT")
 BANK = Actor("BANK")
@@ -14,6 +14,7 @@ CUSTOMER = SpeakerBlock(
     role="a retail bank customer talking to their bank",
     personas=Path("personas/customers.jsonl"),
     draw=Draw.PER_SCENARIO,
+    asks=True,
 )
 OPERATOR = SpeakerBlock(
     "operator",
@@ -21,6 +22,7 @@ OPERATOR = SpeakerBlock(
     role="a bank employee who states only what the records say",
     personas=Path("personas/operators.jsonl"),
     draw=Draw.PER_SESSION,
+    asks=False,
 )
 
 # The bank's written notices, which state its changes to an account's terms.

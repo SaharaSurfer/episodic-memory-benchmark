@@ -171,11 +171,37 @@ class Actor:
 
 
 @dataclass(frozen=True)
+class Persona:
+    """One line of a persona file: a speaker's name and its description."""
+
+    name: str
+    text: str
+
+
+# Per speaker id, the personas its file holds.
+type PersonasBySpeaker = Mapping[str, tuple[Persona, ...]]
+
+
+class Draw(Enum):
+    """How often a speaker draws a new persona from its pool."""
+
+    PER_SCENARIO = auto()
+    PER_SESSION = auto()
+
+
+@dataclass(frozen=True)
 class Speaker:
     """A party that talks, speaking for the actor it represents."""
 
     id: str
     represents: str
+    # Who the speaker is and what it may say, the same for every persona.
+    role: str
+    # The pool its persona file holds, in the file's order.
+    personas: tuple[Persona, ...]
+    draw: Draw
+    # Whether the speaker asks the other for facts.
+    asks: bool
 
 
 class SourceKind(Enum):

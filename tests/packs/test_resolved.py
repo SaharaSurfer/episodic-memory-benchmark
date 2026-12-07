@@ -7,7 +7,9 @@ from mbench.packs.declared import (
     InitStep,
     Intent,
     MutateStep,
+    Pack,
 )
+from mbench.packs.personas import read_personas
 from mbench.packs.resolved import ResolvedPack, role_types
 from mbench.packs.spec import Framing
 from tests.packs.base.behaviour import (
@@ -34,8 +36,20 @@ from tests.packs.base.pack import (
 from tests.packs.base.values import OBSERVING, REPAIRING, RETIRED
 
 
+def _resolved(pack: Pack) -> ResolvedPack:
+    """The pack resolved with the personas its files hold."""
+
+    return ResolvedPack.of(
+        pack,
+        {
+            speaker.id: read_personas(pack.folder / speaker.personas)
+            for speaker in pack.dialogue.speakers
+        },
+    )
+
+
 def test_a_types_action_types_are_those_its_block_declares() -> None:
-    resolved = ResolvedPack.of(BASE_PACK)
+    resolved = _resolved(BASE_PACK)
 
     assert {action.name for action in resolved.actions[CAMERA]} == {
         ATTACH_CAMERA
@@ -43,7 +57,7 @@ def test_a_types_action_types_are_those_its_block_declares() -> None:
 
 
 def test_a_types_statuses_are_every_one_its_actions_reach_or_leave() -> None:
-    resolved = ResolvedPack.of(BASE_PACK)
+    resolved = _resolved(BASE_PACK)
 
     assert resolved.statuses == {
         TELESCOPE: {OBSERVING, REPAIRING, RETIRED},
@@ -52,7 +66,7 @@ def test_a_types_statuses_are_every_one_its_actions_reach_or_leave() -> None:
 
 
 def test_a_role_is_of_its_declared_type_or_left_open() -> None:
-    resolved = ResolvedPack.of(with_intents(ASK_ABOUT))
+    resolved = _resolved(with_intents(ASK_ABOUT))
 
     assert resolved.intents[REPAIR_AND_RETURN.name].role_types == {
         SCOPE: TELESCOPE
@@ -61,7 +75,7 @@ def test_a_role_is_of_its_declared_type_or_left_open() -> None:
 
 
 def test_a_created_role_is_of_the_type_its_init_makes() -> None:
-    resolved = ResolvedPack.of(SYNTHETIC_PACK)
+    resolved = _resolved(SYNTHETIC_PACK)
 
     assert resolved.intents[INSTALL_AND_ATTACH.name].role_types == {
         SCOPE: TELESCOPE,
@@ -90,7 +104,7 @@ def test_a_malformed_window_has_none_yet_starts_a_step_group() -> None:
         steps=(REPAIR_STEP, halfway),
     )
 
-    resolved = ResolvedPack.of(with_intents(intent)).intents[intent.name]
+    resolved = _resolved(with_intents(intent)).intents[intent.name]
 
     assert resolved.windows == (None, None)
     assert resolved.malformed == {1}
@@ -102,7 +116,7 @@ def test_a_window_on_the_first_step_is_malformed() -> None:
         "too_soon", roles={SCOPE: Existing(TELESCOPE)}, steps=(RETURN_STEP,)
     )
 
-    resolved = ResolvedPack.of(with_intents(intent)).intents[intent.name]
+    resolved = _resolved(with_intents(intent)).intents[intent.name]
 
     assert resolved.windows == (None,)
     assert resolved.malformed == {0}
@@ -116,7 +130,7 @@ def test_a_misfit_step_leaves_the_pack_resolvable() -> None:
         "misfit", roles={SCOPE: Existing(TELESCOPE)}, steps=(misfit,)
     )
 
-    resolved = ResolvedPack.of(with_intents(intent))
+    resolved = _resolved(with_intents(intent))
 
     assert resolved.intents[intent.name].step_groups == ((0,),)
     assert (

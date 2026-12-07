@@ -62,13 +62,12 @@ from mbench.packs.checks.rules import (
     Failure,
     PackLoadError,
     PackLoadWarning,
-    PersonasBySpeaker,
 )
 from mbench.packs.declared import Pack
 from mbench.packs.decoys import mix
 from mbench.packs.resolved import ResolvedPack
 from mbench.packs.shapes import disabled_mutates, enabled
-from mbench.packs.spec import LoadedPack
+from mbench.packs.spec import LoadedPack, PersonasBySpeaker
 
 
 def resolve_names(pack: Pack) -> PersonasBySpeaker:

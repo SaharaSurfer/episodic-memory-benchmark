@@ -9,9 +9,11 @@ from mbench.core.records.ids import IdAllocator
 from mbench.core.values.factory import Factory
 from mbench.packs.loader import load
 from mbench.packs.spec import (
+    Draw,
     EntityType,
     InitAction,
     MutateAction,
+    Persona,
     Speaker,
 )
 from tests.dependency_rule import declared_names
@@ -146,10 +148,31 @@ def test_the_dialogue_is_the_declared_one_in_order() -> None:
     assert list(LOADED.sources.items()) == [
         (source.id, source) for source in declared.sources
     ]
-    assert LOADED.speakers == {
-        STARGAZER.id: Speaker(STARGAZER.id, ASTRONOMER.name)
-    }
+    assert list(LOADED.speakers) == [
+        speaker.id for speaker in declared.speakers
+    ]
     assert LOADED.owner == declared.owner
+
+
+def test_a_loaded_speaker_is_as_declared_with_its_persona_files_lines() -> None:
+    assert LOADED.speakers[STARGAZER.id] == Speaker(
+        STARGAZER.id,
+        represents=ASTRONOMER.name,
+        role="an amateur astronomer who reports only what they observed",
+        personas=(
+            Persona(
+                "Vela Quist",
+                "A retired teacher who keeps a notebook of every clear night.",
+            ),
+            Persona(
+                "Orrin Ash",
+                "A night-shift nurse who talks about the weather before "
+                "anything else.",
+            ),
+        ),
+        draw=Draw.PER_SCENARIO,
+        asks=True,
+    )
 
 
 def test_a_pack_with_no_intents_has_no_framings_and_no_role_filters() -> None:

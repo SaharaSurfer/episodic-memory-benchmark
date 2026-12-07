@@ -3,7 +3,6 @@ from pathlib import Path
 from mbench.core.values.samplers import ByValue, Choice
 from mbench.packs.declared import (
     Dialogue,
-    Draw,
     Fixed,
     Init,
     Move,
@@ -18,6 +17,7 @@ from mbench.packs.spec import (
     Actor,
     Copy,
     Direction,
+    Draw,
     Pool,
     Source,
     SourceKind,
@@ -156,6 +156,7 @@ STARGAZER = SpeakerBlock(
     role="an amateur astronomer who reports only what they observed",
     personas=Path("personas/stargazers.jsonl"),
     draw=Draw.PER_SCENARIO,
+    asks=True,
 )
 
 # The observatory has no speaker, so its logbook states its acts.

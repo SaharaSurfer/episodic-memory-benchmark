@@ -1,14 +1,7 @@
 import json
-from dataclasses import dataclass
 from pathlib import Path
 
-
-@dataclass(frozen=True)
-class Persona:
-    """One line of a persona file: a speaker's name and its description."""
-
-    name: str
-    text: str
+from mbench.packs.spec import Persona
 
 
 class MalformedPersonaFile(ValueError):

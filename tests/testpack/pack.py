@@ -3,12 +3,14 @@ from mbench.packs.spec import (
     ByType,
     Copy,
     CopyLink,
+    Draw,
     EntityType,
     Framing,
     InitAction,
     Linker,
     LoadedPack,
     MutateAction,
+    Persona,
     RoleFilter,
     Source,
     SourceKind,
@@ -130,8 +132,22 @@ CLIENT = Actor("CLIENT")
 BANK = Actor("BANK")
 
 SPEAKERS = (
-    Speaker("customer", represents=CLIENT.name),
-    Speaker("operator", represents=BANK.name),
+    Speaker(
+        "customer",
+        represents=CLIENT.name,
+        role="a retail bank customer talking to their bank",
+        personas=(Persona("Ines Varga", "Asks before she answers."),),
+        draw=Draw.PER_SCENARIO,
+        asks=True,
+    ),
+    Speaker(
+        "operator",
+        represents=BANK.name,
+        role="a bank employee who states only what the records say",
+        personas=(Persona("Tomas Reed", "Reads the records aloud."),),
+        draw=Draw.PER_SESSION,
+        asks=False,
+    ),
 )
 
 # The four documents tie, so a conflict is two of them, never a speaker.

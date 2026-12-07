@@ -21,7 +21,7 @@ from mbench.packs.declared import (
     Values,
     Where,
 )
-from mbench.packs.personas import MalformedPersonaFile, Persona, read_personas
+from mbench.packs.personas import MalformedPersonaFile, read_personas
 from mbench.packs.resolved import role_types
 from mbench.packs.spec import (
     ByType,
@@ -29,6 +29,7 @@ from mbench.packs.spec import (
     CopyLink,
     FromValue,
     Gate,
+    Persona,
 )
 
 

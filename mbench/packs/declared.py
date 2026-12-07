@@ -13,6 +13,7 @@ from mbench.packs.spec import (
     ByType,
     Copy,
     CopyLink,
+    Draw,
     FromValue,
     Gate,
     Linker,
@@ -149,13 +150,6 @@ class Values:
         freeze_fields(self)
 
 
-class Draw(Enum):
-    """How often a speaker draws a new persona from its pool."""
-
-    PER_SCENARIO = auto()
-    PER_SESSION = auto()
-
-
 @dataclass(frozen=True)
 class SpeakerBlock:
     """A party that talks, as its pack declares it."""
@@ -168,6 +162,8 @@ class SpeakerBlock:
     # path is relative to the pack's folder.
     personas: Path
     draw: Draw
+    # Whether the speaker asks the other for facts.
+    asks: bool
 
 
 @dataclass(frozen=True)

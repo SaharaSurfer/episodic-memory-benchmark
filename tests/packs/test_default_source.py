@@ -2,10 +2,10 @@ from dataclasses import replace
 
 import pytest
 
-from mbench.packs.spec import Actor, Source, SourceKind, Speaker, default_source
+from mbench.packs.spec import Actor, Source, SourceKind, default_source
 from tests.testpack.pack import LOADED_PACK
 
-SPEAKERS = (Speaker("customer", "CLIENT"), Speaker("operator", "BANK"))
+SPEAKERS = tuple(LOADED_PACK.speakers.values())
 LETTER = Source("letter", SourceKind.DOCUMENT, authority=2)
 EMAIL = Source("email", SourceKind.DOCUMENT, authority=2)
 SOURCES = (

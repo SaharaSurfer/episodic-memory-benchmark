@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,6 @@ from mbench.packs.spec import (
     RoleFilter,
     Source,
     SourceKind,
-    Speaker,
 )
 from tests.dependency_rule import (
     VIEWER,
@@ -42,6 +42,9 @@ from tests.packs.finance.shapes import load_finance
 from tests.testpack.pack import LOADED_PACK as FINANCE_SUBSET
 from tests.valuegate.pack import LOADED_PACK as VALUE_GATE_FIXTURE
 from tests.valuegate.pack import WickLength
+
+# A speaker to rename, so the pack below declares the guide alone.
+SPEAKER = FINANCE_SUBSET.speakers["customer"]
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent / "mbench"
 
@@ -366,7 +369,7 @@ def test_every_kind_of_name_a_pack_declares_is_listed() -> None:
         entity_types={lamp.name: lamp},
         action_types={"HANG_LAMP": InitAction("HANG_LAMP", lamp.name)},
         actors={"KEEPER": Actor("KEEPER")},
-        speakers={"guide": Speaker("guide", represents="KEEPER")},
+        speakers={"guide": replace(SPEAKER, id="guide", represents="KEEPER")},
         sources={
             "guide": Source("guide", SourceKind.SPEAKER, authority=1),
             "lamp_log": Source("lamp_log", SourceKind.DOCUMENT, authority=1),
