@@ -3,7 +3,9 @@ import inspect
 import json
 import re
 import shutil
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import fields
 from functools import partial
 from pathlib import Path
@@ -17,6 +19,7 @@ from mbench.batch_directory import (
     SavedTaskError,
     read_regeneration_log,
 )
+from mbench.build_pass import write_batch
 from mbench.challenge.construction import (
     Challenge,
     NoCandidateLeft,
@@ -37,12 +40,12 @@ from mbench.core.regeneration_log import (
     Stage,
 )
 from mbench.packs.spec import LoadedPack
-from mbench.pass_run import TaskFailedError
+from mbench.pass_run import TaskFailedError, Workers
 from mbench.render_pass import render_batch
 from mbench.rendering.broker import RenderingFailure
 from mbench.rendering.renderer import Rendered, RenderFailed, RenderInput
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
-from mbench.task import TaskPlace
+from mbench.task import BatchParameters, TaskPlace
 from mbench.task_builder import build_task
 from tests.batches import (
     DATED_HOP_LURES,
@@ -75,6 +78,13 @@ UNFILLED = (
     "tasks/8-2-latest-0-answerable-0/0",
     "tasks/8-2-latest-0-answerable-0/1",
 )
+# The four-task batch's tasks, every one filled: one for each of four threads.
+FOUR_FILLED = tuple(
+    f"tasks/8-1-latest-0-answerable-0/{index}" for index in range(4)
+)
+# Long enough for four rebuilds sharing the interpreter on a loaded machine
+# to reach a gate, short enough that a broken gate fails instead of hanging.
+GATE_TIMEOUT = 60
 
 
 @pytest.fixture(scope="module")
@@ -137,7 +147,11 @@ def _metadata(batch: Path, task: str, name: str) -> int:
 
 
 def _render_with_stub(
-    benchmark: Benchmark, batch: Path, store: Path, fake: FakeClient | None
+    benchmark: Benchmark,
+    batch: Path,
+    store: Path,
+    fake: FakeClient | None,
+    workers: Workers | None = None,
 ) -> None:
     """Render the batch's filled tasks with the stub, through the fake.
 
@@ -150,6 +164,7 @@ def _render_with_stub(
         None,
         StubRenderer(benchmark.config.broker),
         RecordingClient(fake, store),
+        workers,
     )
 
 
@@ -971,10 +986,10 @@ def test_two_given_places_are_rendered_in_batch_order_and_marked(
         _left_unrendered(batch, task)
 
 
-def _unrendered(batch: Path) -> None:
-    """Delete every file the render wrote for the filled tasks."""
+def _unrendered(batch: Path, tasks: Sequence[str]) -> None:
+    """Delete every file the render wrote for the tasks."""
 
-    for task in FILLED:
+    for task in tasks:
         for path in _render_files(batch, task):
             path.unlink()
 
@@ -984,7 +999,7 @@ def test_a_strict_replay_of_a_deleted_render_writes_the_same_bytes(
 ) -> None:
     _render_with_stub(benchmark, batch, store, FakeClient(echo))
     first = files(batch)
-    _unrendered(batch)
+    _unrendered(batch, FILLED)
 
     _render_with_stub(benchmark, batch, store, None)
 
@@ -995,7 +1010,7 @@ def test_a_strict_replay_missing_a_cassette_stops_naming_it_and_the_task(
     benchmark: Benchmark, batch: Path, store: Path
 ) -> None:
     _render_with_stub(benchmark, batch, store, FakeClient(echo))
-    _unrendered(batch)
+    _unrendered(batch, FILLED)
     rendered, missing = FILLED
     _cassette(store, batch, missing).unlink()
 
@@ -1095,6 +1110,126 @@ def test_a_render_recovered_from_a_client_error_equals_one_never_failed(
     _render_with_stub(benchmark, batch, store, FakeClient(echo))
 
     assert files(batch) == files(never_failed)
+
+
+@pytest.fixture(scope="module")
+def built_four(
+    benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """A built batch of one cell's four tasks, every one filled."""
+
+    out = tmp_path_factory.mktemp("built-four") / "batch"
+    write_batch(benchmark, BatchParameters(BATCH_SEED, (SIMPLEST,), 4), out)
+
+    return out
+
+
+@pytest.fixture
+def four(built_four: Path, tmp_path: Path) -> Path:
+    """A copy of the four-task batch, for the test to render."""
+
+    return Path(shutil.copytree(built_four, tmp_path / "four"))
+
+
+@pytest.fixture
+def four_threads() -> Iterator[Workers]:
+    """A pool of four threads, each a slot."""
+
+    with ThreadPoolExecutor(4) as pool:
+        yield Workers(pool, 4)
+
+
+def test_four_threads_write_the_same_batch_and_store_as_one_thread(
+    benchmark: Benchmark, four: Path, tmp_path: Path, four_threads: Workers
+) -> None:
+    one_thread = Path(shutil.copytree(four, tmp_path / "one-thread"))
+    _render_with_stub(
+        benchmark, one_thread, tmp_path / "one-store", FakeClient(echo)
+    )
+    # Loaded afresh, so the pack's cached properties are computed by the
+    # four threads racing, not read from an earlier render; the module-level
+    # caches are the process's, warm already, and thread-safe.
+    cold = load_benchmark(COMMITTED_CONFIG)
+
+    _render_with_stub(
+        cold, four, tmp_path / "four-store", FakeClient(echo), four_threads
+    )
+
+    for task in FOUR_FILLED:
+        assert (four / task / "dialogue.jsonl").is_file()
+    assert files(four) == files(one_thread)
+    # Each cassette's lines in the same order, as each task has its own.
+    assert files(tmp_path / "four-store") == files(tmp_path / "one-store")
+
+
+def test_four_threads_stop_at_the_first_failure_in_batch_order(
+    benchmark: Benchmark, four: Path, store: Path, four_threads: Workers
+) -> None:
+    stub = StubRenderer(benchmark.config.broker)
+    first, second, third, fourth = FOUR_FILLED
+    second_seed, fourth_seed = (
+        _metadata(four, task, "ended_on_scenario_seed")
+        for task in (second, fourth)
+    )
+    # Each render is told apart by its seed alone.
+    assert len(
+        {
+            _metadata(four, task, "ended_on_scenario_seed")
+            for task in FOUR_FILLED
+        }
+    ) == len(FOUR_FILLED)
+    # Every render waits for the other three, so all four are running when
+    # the failures come; one thread at a time would break it on its timeout.
+    all_running = threading.Barrier(4, timeout=GATE_TIMEOUT)
+    fourth_failed = threading.Event()
+
+    def failing_the_fourth_then_the_second(
+        input: RenderInput, client: LlmClient
+    ) -> Rendered:
+        """The stub's rendering, but the fourth task raises, then the second."""
+
+        all_running.wait()
+        if input.scenario_seed == fourth_seed:
+            fourth_failed.set()
+            raise RuntimeError("fourth broke")
+        if input.scenario_seed == second_seed:
+            assert fourth_failed.wait(GATE_TIMEOUT)
+            raise RuntimeError("second broke")
+        return stub(input, client)
+
+    with pytest.raises(TaskFailedError) as raised:
+        render_batch(
+            benchmark,
+            four,
+            None,
+            failing_the_fourth_then_the_second,
+            RecordingClient(FakeClient(echo), store),
+            four_threads,
+        )
+
+    assert str(raised.value) == (
+        "task 8-1-latest-0-answerable-0 index 1: RuntimeError: second broke"
+    )
+    # Running beside the failures, so finished and marked.
+    for task in (first, third):
+        for path in _render_files(four, task):
+            assert path.is_file()
+    for task in (second, fourth):
+        _left_unrendered(four, task)
+
+
+def test_a_strict_replay_on_four_threads_of_a_one_thread_store(
+    benchmark: Benchmark, four: Path, store: Path, four_threads: Workers
+) -> None:
+    _render_with_stub(benchmark, four, store, FakeClient(echo))
+    first = files(four)
+    recorded = files(store)
+    _unrendered(four, FOUR_FILLED)
+
+    _render_with_stub(benchmark, four, store, None, four_threads)
+
+    assert files(four) == first
+    assert files(store) == recorded
 
 
 # What a reader the render pass imports may never return: each holds the
