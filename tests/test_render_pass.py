@@ -12,7 +12,11 @@ from typing import Any, get_args, get_type_hints
 import pytest
 
 from mbench import batch_directory, render_pass
-from mbench.batch_directory import BatchRefusedError
+from mbench.batch_directory import (
+    BatchRefusedError,
+    SavedTaskError,
+    read_regeneration_log,
+)
 from mbench.challenge.construction import (
     Challenge,
     NoCandidateLeft,
@@ -23,9 +27,16 @@ from mbench.config import BenchmarkConfig
 from mbench.core.llm_client.client import LlmClient
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.core.records.log import Log
+from mbench.core.regeneration_log import (
+    Level,
+    Outcome,
+    RegenerationRecord,
+    Stage,
+)
 from mbench.packs.spec import LoadedPack
 from mbench.pass_run import TaskFailedError
 from mbench.render_pass import render_batch
+from mbench.rendering.broker import RenderingFailure
 from mbench.rendering.renderer import Rendered, RenderInput
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import TaskPlace
@@ -38,7 +49,7 @@ from tests.batches import (
 )
 from tests.core.llm_client.fake_client import ECHO_MODEL, FakeClient, echo
 from tests.directory import files
-from tests.renderers import StubRenderer, stub_request
+from tests.renderers import RetryingStubRenderer, StubRenderer, stub_request
 
 BATCH_SEED = 7
 # The mixed batch's tasks: its first cell fills both, its second neither.
@@ -351,6 +362,165 @@ def test_a_rendering_short_of_a_session_stops_the_pass_writing_nothing(
         " 7 sessions rendered for a log of 8"
     )
     assert files(batch) == before
+
+
+def _render_retrying(
+    benchmark: Benchmark,
+    batch: Path,
+    store: Path,
+    fake: FakeClient,
+    places: list[TaskPlace] | None = None,
+) -> None:
+    """Render the batch's tasks with the retrying stub, through the fake."""
+
+    render_batch(
+        benchmark,
+        batch,
+        places,
+        RetryingStubRenderer(benchmark.config.broker),
+        RecordingClient(fake, store),
+    )
+
+
+def test_a_rendered_tasks_retries_are_saved_in_its_render_report(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    _render_retrying(benchmark, batch, store, FakeClient(echo))
+
+    for index, task in enumerate(FILLED):
+        report = json.loads((batch / _render_report(task)).read_text())
+        assert report["regeneration"] == [
+            {
+                "cell": {
+                    "num_sessions": 8,
+                    "versions": 1,
+                    "mode": "latest",
+                    "lures": 0,
+                    "status": "answerable",
+                    "hops": 0,
+                },
+                "index": index,
+                "stage": "rendering",
+                "level": "turn",
+                "reason": {
+                    "enumeration": "RenderingFailure",
+                    "value": "malformed_turn",
+                },
+                "outcome": "succeeded",
+                "changes_content": False,
+            }
+        ]
+
+
+def test_the_retrying_stubs_repeat_is_a_second_attempt_on_the_cassette(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    fake = FakeClient(echo)
+
+    _render_retrying(benchmark, batch, store, fake)
+
+    # Two tasks of eight sessions, a call each and one repeated.
+    assert len(fake.calls) == 18
+    for task in FILLED:
+        label = f"{_metadata(batch, task, 'task_seed')}/render/0"
+        name = hashlib.sha256(label.encode()).hexdigest() + ".jsonl"
+        lines = [
+            json.loads(line) for line in (store / name).read_text().splitlines()
+        ]
+        attempts: dict[str, list[int]] = {}
+        for line in lines:
+            attempts.setdefault(line["key"], []).append(line["attempt"])
+        assert sorted(attempts.values()) == [[0]] * 7 + [[0, 1]]
+
+
+@pytest.mark.parametrize(
+    "rendered",
+    [
+        (TaskPlace(SIMPLEST, 0), TaskPlace(SIMPLEST, 1)),
+        (TaskPlace(SIMPLEST, 1),),
+    ],
+    ids=["both-filled", "one-given"],
+)
+def test_the_log_holds_each_tasks_build_records_then_its_render_records(
+    benchmark: Benchmark,
+    batch: Path,
+    store: Path,
+    rendered: tuple[TaskPlace, ...],
+) -> None:
+    built = read_regeneration_log(batch).records
+
+    _render_retrying(benchmark, batch, store, FakeClient(echo), list(rendered))
+
+    expected: list[RegenerationRecord[TaskPlace]] = []
+    for place in (
+        TaskPlace(SIMPLEST, 0),
+        TaskPlace(SIMPLEST, 1),
+        TaskPlace(REFUSED, 0),
+        TaskPlace(REFUSED, 1),
+    ):
+        expected.extend(record for record in built if record.task == place)
+        if place in rendered:
+            expected.append(
+                RegenerationRecord(
+                    task=place,
+                    stage=Stage.RENDERING,
+                    level=Level.TURN,
+                    reason=RenderingFailure.MALFORMED_TURN,
+                    outcome=Outcome.SUCCEEDED,
+                    changes_content=False,
+                )
+            )
+    read = read_regeneration_log(batch).records
+    assert read == tuple(expected)
+    # Equal members of two enumerations sharing a value would pass the above.
+    assert [type(record.reason) for record in read] == [
+        type(record.reason) for record in expected
+    ]
+
+
+def test_a_missing_build_report_fails_the_logs_rebuild_after_a_render(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    # An unfilled task's, which the render never reads otherwise.
+    missing = batch / "reports" / "8-2-latest-0-answerable-0" / "0.json"
+    missing.unlink()
+
+    with pytest.raises(SavedTaskError) as raised:
+        _render_retrying(benchmark, batch, store, FakeClient(echo))
+
+    assert str(raised.value) == f"{missing}: No such file or directory"
+
+
+def test_a_render_that_raises_leaves_the_built_log_as_it_was(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    log = batch / "reports" / "regeneration_log.jsonl"
+    before = log.read_bytes()
+    retrying = RetryingStubRenderer(benchmark.config.broker)
+    raising_on = _metadata(batch, FILLED[1], "ended_on_scenario_seed")
+
+    def raising_on_the_second(
+        input: RenderInput, client: LlmClient
+    ) -> Rendered:
+        """The retrying stub's rendering, but the second task raises."""
+
+        if input.scenario_seed == raising_on:
+            raise RuntimeError("renderer broke")
+        return retrying(input, client)
+
+    with pytest.raises(TaskFailedError):
+        render_batch(
+            benchmark,
+            batch,
+            None,
+            raising_on_the_second,
+            RecordingClient(FakeClient(echo), store),
+        )
+
+    # The first task's render report holds its retry, but the log isn't
+    # rebuilt from a stopped run.
+    assert (batch / _render_report(FILLED[0])).is_file()
+    assert log.read_bytes() == before
 
 
 def _edited(

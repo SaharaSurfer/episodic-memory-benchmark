@@ -15,9 +15,8 @@ from mbench.batch_directory import (
     cell_name,
     close_batch,
     open_batch,
-    read_regeneration_log,
+    rebuild_regeneration_log,
     remove_temporary_files,
-    write_regeneration_log,
     write_task,
 )
 from mbench.challenge.construction import construct_challenge
@@ -80,13 +79,9 @@ def write_batch(
         with _spawning_pool(size, builder.worker_start()) as pool:
             run_pass(out, Pass.BUILD, places, job, Workers(pool, size))
 
-    # Put together from the report files, never from the records in memory,
-    # so its bytes don't depend on which run or process built which task.
-    write_regeneration_log(out, batch)
-    # Read back before the batch is marked whole, so a complete batch's log
-    # always reads: two tasks may log one value under two enumerations, which
-    # no one task's file shows.
-    read_regeneration_log(out)
+    # Before the batch is marked whole, so a complete batch's log always
+    # reads.
+    rebuild_regeneration_log(out, batch)
     close_batch(out)
 
     return False

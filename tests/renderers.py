@@ -2,7 +2,18 @@ from dataclasses import dataclass
 
 from mbench.config import BrokerSettings
 from mbench.core.llm_client.client import LlmClient, LlmRequest, Message, Role
+from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
+from mbench.rendering.broker import RenderingFailure
 from mbench.rendering.renderer import Rendered, RenderInput
+
+# The retry the retrying stub returns: its first session's turn said again.
+TURN_RETRY = Retry(
+    Stage.RENDERING,
+    Level.TURN,
+    RenderingFailure.MALFORMED_TURN,
+    Outcome.SUCCEEDED,
+    changes_content=False,
+)
 
 
 def stub_request(
@@ -41,4 +52,26 @@ class StubRenderer:
             sessions=tuple(response.text for response in responses),
             retries=(),
             models=tuple(sorted({response.model for response in responses})),
+        )
+
+
+@dataclass(frozen=True)
+class RetryingStubRenderer:
+    """The stub, sending its first session's request again as a turn retry."""
+
+    broker: BrokerSettings
+
+    def __call__(self, input: RenderInput, client: LlmClient) -> Rendered:
+        """The stub's rendering, its first session the repeat's text."""
+
+        rendered = StubRenderer(self.broker)(input, client)
+        first = min(input.merged_log.sessions)
+        again = client.complete(
+            stub_request(self.broker, input.scenario_seed, first)
+        )
+
+        return Rendered(
+            sessions=(again.text, *rendered.sessions[1:]),
+            retries=(TURN_RETRY,),
+            models=tuple(sorted({*rendered.models, again.model})),
         )

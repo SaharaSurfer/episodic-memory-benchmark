@@ -578,6 +578,25 @@ def test_a_resume_of_a_batch_file_that_is_not_json_is_refused_by_name(
     assert files(out) == before
 
 
+def test_a_missing_build_report_fails_the_logs_rebuild_after_a_build(
+    benchmark: Benchmark, stopped: Stopped, tmp_path: Path
+) -> None:
+    out = Path(shutil.copytree(stopped.out, tmp_path / "batch"))
+    missing = out / "reports" / "8-1-latest-0-answerable-0" / "0.json"
+    missing.unlink()
+
+    with pytest.raises(SavedTaskError) as raised:
+        write_batch(
+            benchmark,
+            BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
+            out,
+            resume=True,
+        )
+
+    assert str(raised.value) == f"{missing}: No such file or directory"
+    assert not (out / "batch.json").exists()
+
+
 def test_a_resume_of_a_complete_batch_changes_nothing_and_says_so(
     benchmark: Benchmark, batch: Path
 ) -> None:

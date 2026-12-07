@@ -10,18 +10,19 @@ from mbench.batch_directory import (
     is_done,
     metadata,
     place_name,
+    rebuild_regeneration_log,
     remove_temporary_files,
     write_dialogue,
     write_render_report,
 )
 from mbench.core.llm_client.recording import RecordingClient
-from mbench.core.regeneration_log import RegenerationLog
+from mbench.core.regeneration_log import RegenerationLog, RegenerationRecord
 from mbench.pass_run import Workers, run_pass
 from mbench.rendering.dialogue_twin import dialogue_lines
 from mbench.rendering.renderer import Rendered, Renderer, RenderInput
 from mbench.saved_task import Agreement, Comparison
 from mbench.startup import Benchmark
-from mbench.task import TaskParameters, TaskPlace
+from mbench.task import BatchParameters, TaskParameters, TaskPlace
 from mbench.task_builder import Task, build_task
 
 
@@ -72,17 +73,20 @@ def render_batch(
 
     # Refused before anything is written or called, so no work is paid for a
     # run that would stop.
-    places = _places_to_render(batch, places)
+    parameters = _complete_batch(batch)
+    places = _places_to_render(batch, parameters, places)
     remove_temporary_files(batch)
 
     job = partial(_render, benchmark, batch, renderer, client)
     run_pass(batch, Pass.RENDER, places, job, workers)
 
+    # Only once the run has returned: a run that raised leaves the log as
+    # the last finished pass wrote it, as a stopped build leaves none.
+    rebuild_regeneration_log(batch, parameters)
 
-def _places_to_render(
-    batch: Path, given: Sequence[TaskPlace] | None
-) -> list[TaskPlace]:
-    """The places to render in batch order: those given, else every one fit."""
+
+def _complete_batch(batch: Path) -> BatchParameters:
+    """The batch the directory holds, refused unless its build is complete."""
 
     # The regeneration log is rebuilt from every build report, so a batch
     # whose build stopped part-way is never rendered.
@@ -94,7 +98,16 @@ def _places_to_render(
             f"{batch}: holds a batch whose build is not complete;"
             " resume the build first"
         )
-    order = [place for place, _ in found.parameters.tasks()]
+
+    return found.parameters
+
+
+def _places_to_render(
+    batch: Path, parameters: BatchParameters, given: Sequence[TaskPlace] | None
+) -> list[TaskPlace]:
+    """The places to render in batch order: those given, else every one fit."""
+
+    order = [place for place, _ in parameters.tasks()]
 
     # Unfilled tasks are never taken, so a rebuild never meets one that now
     # builds.
@@ -167,11 +180,18 @@ def _render(
     label = f"{rebuild.parameters.task_seed}/render/{_RENDER_NUMBER}"
     with client.cassette(label) as cassette:
         rendering = renderer(render_input, cassette)
-    if not isinstance(rendering, Rendered) or rendering.retries:
-        raise NotImplementedError("only a rendering with no retry is saved")
+    if not isinstance(rendering, Rendered):
+        raise NotImplementedError("only a rendered task is saved")
+    # Stamped with the task, as the build stamps its own records.
+    records = [
+        RegenerationRecord.of(rebuild.parameters, retry)
+        for retry in rendering.retries
+    ]
 
     # Built before anything is written, so a rendering of the wrong length
     # leaves the task as the build left it.
     lines = dialogue_lines(merged_log.sessions, rendering.sessions)
-    write_render_report(batch, place, rendering.models)
+    write_render_report(
+        batch, place, rebuild.parameters, rendering.models, records
+    )
     write_dialogue(batch, place, lines)

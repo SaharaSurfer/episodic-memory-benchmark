@@ -422,13 +422,19 @@ def close_batch(batch: Path) -> None:
     os.replace(batch / _PARTIAL_BATCH_FILE, batch / _BATCH_FILE)
 
 
-def write_regeneration_log(batch: Path, parameters: BatchParameters) -> None:
-    """Write the batch's regeneration log whole from its tasks' reports."""
+def rebuild_regeneration_log(batch: Path, parameters: BatchParameters) -> None:
+    """Write the batch's log whole from its tasks' reports; check it reads."""
 
+    # Put together from the report files, never from records in memory, so
+    # its bytes don't depend on which run or process did which task.
     _write_whole(
         _regeneration_log_path(batch),
         _regeneration_text(batch, parameters),
     )
+    # Read back before returning, so a log a pass leaves always reads: two
+    # tasks may log one value under two enumerations, which no one task's
+    # file shows.
+    read_regeneration_log(batch)
 
 
 def write_task(
@@ -449,7 +455,8 @@ def write_task(
     report: dict[str, Json] = {
         "draws": [written_form(draw) for draw in task.draws],
         "regeneration": [
-            _record_form(place, task.parameters, record) for record in records
+            written_form(_record_line(place, task.parameters, record))
+            for record in records
         ],
     }
     _write_whole(_report_path(batch, place), _json_text(report))
@@ -477,13 +484,21 @@ def write_task(
 
 
 def write_render_report(
-    batch: Path, place: TaskPlace, models: Iterable[str]
+    batch: Path,
+    place: TaskPlace,
+    parameters: TaskParameters,
+    models: Iterable[str],
+    records: Iterable[RegenerationRecord[TaskParameters]],
 ) -> None:
     """Save the render report of the batch's rendered task at that place."""
 
     # Before the dialogue, so a task whose dialogue exists has its report.
     report = _RenderReport(
-        render_failed=False, models=tuple(sorted(set(models))), regeneration=()
+        render_failed=False,
+        models=tuple(sorted(set(models))),
+        regeneration=tuple(
+            _record_line(place, parameters, record) for record in records
+        ),
     )
     _write_whole(
         _render_report_path(batch, place), _json_text(written_form(report))
@@ -624,27 +639,34 @@ def _regeneration_text(batch: Path, parameters: BatchParameters) -> str:
 
     lines: list[str] = []
     for place, _ in parameters.tasks():
-        path = _report_path(batch, place)
-        report = _json_of(path)
-        records = (
-            report.get("regeneration") if isinstance(report, dict) else None
-        )
-        # Read only to be copied out: the log is read back once whole.
-        if not isinstance(records, list):
-            raise SavedTaskError(f"{path}: regeneration needs a list")
-        lines.extend(
-            json.dumps(record, ensure_ascii=False) for record in records
-        )
+        # Every task has its build report; only a task the render pass took
+        # has a render report, whose records follow the build's.
+        lines.extend(_report_lines(_report_path(batch, place)))
+        render_report = _render_report_path(batch, place)
+        if render_report.is_file():
+            lines.extend(_report_lines(render_report))
 
     # A batch with no retry gives an empty file, not one blank line.
     return "".join(f"{line}\n" for line in lines)
 
 
-def _record_form(
+def _report_lines(path: Path) -> list[str]:
+    """The report's regeneration records, each as the log writes its line."""
+
+    report = _json_of(path)
+    records = report.get("regeneration") if isinstance(report, dict) else None
+    # Read only to be copied out: the log is read back once whole.
+    if not isinstance(records, list):
+        raise SavedTaskError(f"{path}: regeneration needs a list")
+
+    return [json.dumps(record, ensure_ascii=False) for record in records]
+
+
+def _record_line(
     place: TaskPlace,
     parameters: TaskParameters,
     record: RegenerationRecord[TaskParameters],
-) -> dict[str, Json]:
+) -> _RecordLine:
     """The record as written: its task by place, its reason by enumeration."""
 
     if record.task != parameters:
@@ -654,4 +676,4 @@ def _record_form(
     if _REASONS.get(reasons.__name__) is not reasons:
         raise TypeError(f"no written form for reason {reasons.__name__}")
 
-    return cast(dict[str, Json], written_form(_RecordLine.of(place, record)))
+    return _RecordLine.of(place, record)

@@ -1330,6 +1330,35 @@ def test_the_regeneration_log_has_a_line_per_record_by_cell_then_index(
     ] == [(1, 0), (1, 1), (2, 0), (2, 1)]
 
 
+def test_a_built_batchs_log_is_its_build_reports_records_line_by_line(
+    batch: Path,
+) -> None:
+    records = [
+        record
+        for cell in ("8-1-latest-0-answerable-0", "8-2-latest-0-answerable-0")
+        for index in range(2)
+        for record in _report(batch, cell, index)["regeneration"]
+    ]
+
+    written = (batch / "reports" / "regeneration_log.jsonl").read_bytes()
+
+    # Compact, in batch order, one record a line: the bytes a batch built
+    # before any render report existed holds.
+    assert written == (
+        "".join(
+            json.dumps(record, ensure_ascii=False) + "\n" for record in records
+        ).encode()
+    )
+    # The last task's last record, byte for byte, as such a batch wrote it.
+    assert written.endswith(
+        b'\n{"cell": {"num_sessions": 8, "versions": 2, "mode": "latest",'
+        b' "lures": 0, "status": "answerable", "hops": 0}, "index": 1,'
+        b' "stage": "task_builder", "level": "backbone", "reason":'
+        b' {"enumeration": "RedrawReason", "value": "no_candidate_left"},'
+        b' "outcome": "failed", "changes_content": true}\n'
+    )
+
+
 def test_the_regeneration_log_reads_back_equal_to_one_built_in_memory(
     benchmark: Benchmark, batch: Path
 ) -> None:
