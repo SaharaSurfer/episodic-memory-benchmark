@@ -66,6 +66,11 @@ WORDING = Wording(
         ("SERVICE_CASE", DENIED): "{referent} was denied",
         ("SERVICE_CASE", CLOSED): "{referent} was closed",
     },
+    link_phrases={
+        "hasCorrespondingAccount": "draws on",
+        "replaces": "stands in for",
+        "isAbout": "concerns",
+    },
     hops={
         ("hasCorrespondingAccount", Direction.FORWARD): (
             "the account {mention} draws on"

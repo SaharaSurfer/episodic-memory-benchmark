@@ -13,6 +13,7 @@ def _wording(verbs: dict[str, str]) -> Wording:
         type_nouns={},
         init_phrases={},
         status_phrases={},
+        link_phrases={},
     )
 
 

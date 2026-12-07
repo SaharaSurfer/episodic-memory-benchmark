@@ -164,7 +164,7 @@ def test_an_init_naming_none_of_its_types_links_loads() -> None:
         TELESCOPE_BLOCK, links={HOUSED_IN: frozenset({TELESCOPE})}
     )
 
-    load(replace(BASE_PACK, types=(telescope, CAMERA_BLOCK)))
+    load(worded(replace(BASE_PACK, types=(telescope, CAMERA_BLOCK))))
 
 
 def test_every_broken_recipe_of_one_pack_is_reported_once() -> None:

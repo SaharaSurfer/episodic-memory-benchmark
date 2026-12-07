@@ -106,8 +106,9 @@ class Check(Enum):
         " relation of a pack class a render hint; every type a noun and a"
         " mention template whose slots are exactly its anchor parts; every"
         " type with an INIT an INIT phrase, and every status a move writes a"
-        " status phrase, each with exactly one `{referent}` slot, so every"
-        " fact and event can be put into words"
+        " status phrase, each with exactly one `{referent}` slot; every"
+        " structural link a link phrase, so every fact and event can be put"
+        " into words"
     )
     ANCHOR_ON_EVERY_TYPE = (
         "every type has an anchor, so an entity of it can always be named"

@@ -16,11 +16,13 @@ from mbench.packs.spec import (
 
 
 def wording_failures(resolved: ResolvedPack) -> Iterator[Failure]:
-    """Each ActionType, relation, type or status the wording can't say."""
+    """Each ActionType, relation, type, status or link the wording can't say."""
 
     pack = resolved.pack
 
     wording = pack.wording
+
+    yield from _link_phrase_failures(pack.types, wording)
 
     for block in pack.types:
         actions = resolved.actions[block.name]
@@ -49,6 +51,17 @@ def wording_failures(resolved: ResolvedPack) -> Iterator[Failure]:
                     Check.WORDING_COMPLETE,
                     (block.name, relation, rel.cls.__name__),
                 )
+
+
+def _link_phrase_failures(
+    blocks: tuple[TypeBlock, ...], wording: Wording
+) -> Iterator[Failure]:
+    """Each structural link with no link phrase, once however many have it."""
+
+    links = dict.fromkeys(link for block in blocks for link in block.links)
+    for link in links:
+        if link not in wording.link_phrases:
+            yield Failure(Check.WORDING_COMPLETE, (link, "link phrase"))
 
 
 def _event_phrase_failures(

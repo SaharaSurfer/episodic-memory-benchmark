@@ -598,6 +598,9 @@ class Wording:
     # Per (entity type, status value) a move writes, a passive phrase
     # saying its `{referent}` reached the status, true of every such move.
     status_phrases: Mapping[tuple[str, ValueClass], str]
+    # Per structural link, a phrase saying it between two mentions ("is
+    # on"); the broker reads it, never a question.
+    link_phrases: Mapping[str, str]
     # Per (link, direction), a phrase for where the core's own hop phrase
     # reads badly.
     hops: Mapping[tuple[str, Direction], str] = field(default_factory=dict)

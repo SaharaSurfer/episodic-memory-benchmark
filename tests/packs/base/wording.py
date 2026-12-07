@@ -12,6 +12,7 @@ NOUN_PHRASE = "a value of {holder}"
 TYPE_NOUN = "thing"
 INIT_PHRASE = "{referent} was made"
 STATUS_PHRASE = "{referent} changed state"
+LINK_PHRASE = "goes with"
 
 # The anchors the base pack's mention templates were written for.
 _BASE_ANCHORS = {block.name: block.anchor for block in BASE_PACK.types}
@@ -62,6 +63,9 @@ def worded(pack: Pack) -> Pack:
         status_phrases={
             key: wording.status_phrases.get(key, STATUS_PHRASE)
             for key in written
+        },
+        link_phrases={
+            link: wording.link_phrases.get(link, LINK_PHRASE) for link in links
         },
         hops={
             key: phrase
@@ -124,6 +128,26 @@ def with_hops(*hops: tuple[str, Direction, str]) -> Pack:
     }
 
     return with_wording(replace(WORDING, hops=worded_hops))
+
+
+def with_link_phrases(*phrases: tuple[str, str]) -> Pack:
+    """The base pack whose wording adds these (link, phrase)."""
+
+    link_phrases = {**WORDING.link_phrases, **dict(phrases)}
+
+    return with_wording(replace(WORDING, link_phrases=link_phrases))
+
+
+def without_link_phrase(link: str) -> Pack:
+    """The base pack whose wording has no phrase for this link."""
+
+    link_phrases = {
+        name: phrase
+        for name, phrase in WORDING.link_phrases.items()
+        if name != link
+    }
+
+    return with_wording(replace(WORDING, link_phrases=link_phrases))
 
 
 def with_init_phrase(entity_type: str, phrase: str) -> Pack:

@@ -10,7 +10,9 @@ def occasion_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     dialogue = resolved.pack.dialogue
 
     if dialogue.started_by not in {speaker.id for speaker in dialogue.speakers}:
-        yield Failure(Check.OCCASION_STATED, ("started_by", dialogue.started_by))
+        yield Failure(
+            Check.OCCASION_STATED, ("started_by", dialogue.started_by)
+        )
 
     if not dialogue.occasion.strip():
         yield Failure(Check.OCCASION_STATED, ("occasion",))

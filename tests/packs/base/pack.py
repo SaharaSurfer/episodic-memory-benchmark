@@ -195,6 +195,7 @@ WORDING = Wording(
         (TELESCOPE, OBSERVING): "{referent} was back in use",
         (TELESCOPE, RETIRED): "{referent} was retired",
     },
+    link_phrases={MOUNTED_ON: "sits on"},
     hops={(MOUNTED_ON, Direction.FORWARD): "the telescope {mention} sits on"},
 )
 

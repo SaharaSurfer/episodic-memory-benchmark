@@ -16,6 +16,7 @@ from tests.packs.base.pack import (
     INSTALL_TELESCOPE,
     MAGNIFICATION,
     MIRROR_SIZE,
+    MOUNTED_ON,
     REFOCUS_TELESCOPE,
     RETIRE_TELESCOPE,
     RETURN_TELESCOPE,
@@ -36,6 +37,7 @@ from tests.packs.base.wording import (
     with_verb,
     with_wording,
     without_init_phrase,
+    without_link_phrase,
     without_mention,
     without_noun_phrase,
     without_status_phrase,
@@ -187,6 +189,11 @@ UPDATED_NOT_ASKABLE = replace(
             without_type_noun(TELESCOPE),
             (TELESCOPE, "noun"),
             id="a-type-with-no-noun",
+        ),
+        pytest.param(
+            without_link_phrase(MOUNTED_ON),
+            (MOUNTED_ON, "link phrase"),
+            id="a-link-with-no-link-phrase",
         ),
         pytest.param(
             WITH_A_SILENT_EYEPIECE,

@@ -427,8 +427,9 @@ def _wording_key_failures(
     )
     for entity_type in sorted(worded_types - blocks.keys()):
         yield _undeclared(entity_type)
-    # A link worded both ways dangles once.
-    for link in sorted({link for link, _ in wording.hops} - links):
+    # A link worded both ways, or by a hop and a link phrase, dangles once.
+    hopped = {link for link, _ in wording.hops}
+    for link in sorted((hopped | wording.link_phrases.keys()) - links):
         yield _undeclared(link)
 
 

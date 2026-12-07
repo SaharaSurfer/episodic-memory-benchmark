@@ -38,6 +38,7 @@ from tests.packs.base.values import OBSERVING, REFRACTOR, Condition, LensKind
 from tests.packs.base.wording import (
     with_hops,
     with_init_phrase,
+    with_link_phrases,
     with_mention,
     with_noun_phrases,
     with_status_phrase,
@@ -341,6 +342,11 @@ DANGLING = [
         with_hops((RESTS_ON, Direction.BACKWARD, "what rests on {mention}")),
         (RESTS_ON,),
         id="hop-override-for-an-undeclared-link",
+    ),
+    pytest.param(
+        with_link_phrases((RESTS_ON, "rests on")),
+        (RESTS_ON,),
+        id="link-phrase-for-an-undeclared-link",
     ),
     pytest.param(
         with_init_phrase(TRIPOD, "{referent} was set up"),

@@ -15,6 +15,7 @@ from mbench.packs.finance.world import (
     ACTIVATE_CARD,
     AMOUNT,
     ANNUAL_FEE,
+    APPLIES_TO_ACCOUNT,
     APPROVE_CASE,
     CANCEL_SCHEDULED_PAYMENT,
     CARD_ACCOUNT,
@@ -167,6 +168,14 @@ WORDING = Wording(
         (SERVICE_CASE, APPROVED): "{referent} was approved",
         (SERVICE_CASE, DENIED): "{referent} was denied",
         (SERVICE_CASE, CLOSED): "{referent} was closed",
+    },
+    # Each reads between two mentions in a fact line, "the dispute case 15967
+    # is about the card ending 3307", never in a question.
+    link_phrases={
+        IS_ABOUT: "is about",
+        HAS_CORRESPONDING_ACCOUNT: "is linked to",
+        APPLIES_TO_ACCOUNT: "is on",
+        REPLACES: "replaces",
     },
     # The core's own hop phrase reads badly for these four. A case can be
     # about three types, so its phrase names the end by that type's noun.
