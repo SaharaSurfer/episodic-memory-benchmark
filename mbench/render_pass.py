@@ -16,10 +16,16 @@ from mbench.batch_directory import (
     write_render_report,
 )
 from mbench.core.llm_client.recording import RecordingClient
-from mbench.core.regeneration_log import RegenerationLog, RegenerationRecord
+from mbench.core.regeneration_log import (
+    Level,
+    Outcome,
+    RegenerationLog,
+    RegenerationRecord,
+    Stage,
+)
 from mbench.pass_run import Workers, run_pass
 from mbench.rendering.dialogue_twin import dialogue_lines
-from mbench.rendering.renderer import Rendered, Renderer, RenderInput
+from mbench.rendering.renderer import Renderer, RenderFailed, RenderInput
 from mbench.saved_task import Agreement, Comparison
 from mbench.startup import Benchmark
 from mbench.task import BatchParameters, TaskParameters, TaskPlace
@@ -180,18 +186,51 @@ def _render(
     label = f"{rebuild.parameters.task_seed}/render/{_RENDER_NUMBER}"
     with client.cassette(label) as cassette:
         rendering = renderer(render_input, cassette)
-    if not isinstance(rendering, Rendered):
-        raise NotImplementedError("only a rendered task is saved")
+
+    # The renderer's bug: a failure no retry led to has no reason to log.
+    if isinstance(rendering, RenderFailed) and not rendering.retries:
+        raise ValueError("a render failure with no retry to give its reason")
+
     # Stamped with the task, as the build stamps its own records.
     records = [
         RegenerationRecord.of(rebuild.parameters, retry)
         for retry in rendering.retries
     ]
 
+    if isinstance(rendering, RenderFailed):
+        # The task keeps its build and returns, so the run marks it done and
+        # no run renders it again; its leaving the dataset is selection, so
+        # it is logged as a record that changes content.
+        records.append(
+            RegenerationRecord(
+                task=rebuild.parameters,
+                stage=Stage.RENDERING,
+                level=Level.TASK,
+                reason=rendering.retries[-1].reason,
+                outcome=Outcome.FAILED,
+                changes_content=True,
+            )
+        )
+
+        write_render_report(
+            batch,
+            place,
+            rebuild.parameters,
+            rendering.models,
+            records,
+            render_failed=True,
+        )
+        return
+
     # Built before anything is written, so a rendering of the wrong length
     # leaves the task as the build left it.
     lines = dialogue_lines(merged_log.sessions, rendering.sessions)
     write_render_report(
-        batch, place, rebuild.parameters, rendering.models, records
+        batch,
+        place,
+        rebuild.parameters,
+        rendering.models,
+        records,
+        render_failed=False,
     )
     write_dialogue(batch, place, lines)

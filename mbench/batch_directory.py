@@ -489,12 +489,14 @@ def write_render_report(
     parameters: TaskParameters,
     models: Iterable[str],
     records: Iterable[RegenerationRecord[TaskParameters]],
+    *,
+    render_failed: bool,
 ) -> None:
-    """Save the render report of the batch's rendered task at that place."""
+    """Save the render report of the batch's task at that place."""
 
     # Before the dialogue, so a task whose dialogue exists has its report.
     report = _RenderReport(
-        render_failed=False,
+        render_failed=render_failed,
         models=tuple(sorted(set(models))),
         regeneration=tuple(
             _record_line(place, parameters, record) for record in records

@@ -37,7 +37,7 @@ from mbench.packs.spec import LoadedPack
 from mbench.pass_run import TaskFailedError
 from mbench.render_pass import render_batch
 from mbench.rendering.broker import RenderingFailure
-from mbench.rendering.renderer import Rendered, RenderInput
+from mbench.rendering.renderer import Rendered, RenderFailed, RenderInput
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import TaskPlace
 from mbench.task_builder import build_task
@@ -49,7 +49,12 @@ from tests.batches import (
 )
 from tests.core.llm_client.fake_client import ECHO_MODEL, FakeClient, echo
 from tests.directory import files
-from tests.renderers import RetryingStubRenderer, StubRenderer, stub_request
+from tests.renderers import (
+    FailingStubRenderer,
+    RetryingStubRenderer,
+    StubRenderer,
+    stub_request,
+)
 
 BATCH_SEED = 7
 # The mixed batch's tasks: its first cell fills both, its second neither.
@@ -521,6 +526,142 @@ def test_a_render_that_raises_leaves_the_built_log_as_it_was(
     # rebuilt from a stopped run.
     assert (batch / _render_report(FILLED[0])).is_file()
     assert log.read_bytes() == before
+
+
+def _render_failing_second(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    """Render the batch with the failing stub, giving up on the second task."""
+
+    failing = _metadata(batch, FILLED[1], "ended_on_scenario_seed")
+
+    render_batch(
+        benchmark,
+        batch,
+        None,
+        FailingStubRenderer(benchmark.config.broker, frozenset({failing})),
+        RecordingClient(FakeClient(echo), store),
+    )
+
+
+def test_a_render_failed_task_has_a_failed_report_and_a_marker_only(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    before = files(batch)
+
+    _render_failing_second(benchmark, batch, store)
+
+    rendered, failed = FILLED
+    written = sorted(set(files(batch)) - set(before))
+    assert written == sorted(
+        [
+            f"{rendered}/dialogue.jsonl",
+            f"{rendered}/.render.done",
+            _render_report(rendered),
+            f"{failed}/.render.done",
+            _render_report(failed),
+        ]
+    )
+    # Its task.json, graph.jsonl and question.json among them; the log is
+    # rebuilt with its records.
+    log = "reports/regeneration_log.jsonl"
+    after = files(batch)
+    assert {name: after[name] for name in before if name != log} == {
+        name: data for name, data in before.items() if name != log
+    }
+    cell = {
+        "num_sessions": 8,
+        "versions": 1,
+        "mode": "latest",
+        "lures": 0,
+        "status": "answerable",
+        "hops": 0,
+    }
+    reason = {"enumeration": "RenderingFailure", "value": "value_not_verbatim"}
+    assert json.loads((batch / _render_report(failed)).read_text()) == {
+        "render_failed": True,
+        "models": [ECHO_MODEL],
+        "regeneration": [
+            {
+                "cell": cell,
+                "index": 1,
+                "stage": "rendering",
+                "level": "session",
+                "reason": reason,
+                "outcome": "failed",
+                "changes_content": False,
+            },
+            {
+                "cell": cell,
+                "index": 1,
+                "stage": "rendering",
+                "level": "task",
+                "reason": reason,
+                "outcome": "failed",
+                "changes_content": True,
+            },
+        ],
+    }
+
+
+def test_the_log_holds_a_render_failed_tasks_task_record_after_its_others(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    failed = TaskPlace(SIMPLEST, 1)
+    built = read_regeneration_log(batch).records
+
+    _render_failing_second(benchmark, batch, store)
+
+    log = read_regeneration_log(batch)
+    task_records = [record for record in log.records if record.task == failed]
+    assert task_records == [
+        *(record for record in built if record.task == failed),
+        RegenerationRecord(
+            task=failed,
+            stage=Stage.RENDERING,
+            level=Level.SESSION,
+            reason=RenderingFailure.VALUE_NOT_VERBATIM,
+            outcome=Outcome.FAILED,
+            changes_content=False,
+        ),
+        RegenerationRecord(
+            task=failed,
+            stage=Stage.RENDERING,
+            level=Level.TASK,
+            reason=RenderingFailure.VALUE_NOT_VERBATIM,
+            outcome=Outcome.FAILED,
+            changes_content=True,
+        ),
+    ]
+    assert log.count_by_stage_and_level()[Stage.RENDERING, Level.TASK] == 1
+
+
+def test_a_render_failed_with_no_retry_stops_the_pass_naming_the_task(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    def failing_with_no_retry(
+        input: RenderInput, client: LlmClient
+    ) -> RenderFailed:
+        """A failure no retry led to: the renderer's bug."""
+
+        return RenderFailed(retries=(), models=(ECHO_MODEL,))
+
+    with pytest.raises(TaskFailedError) as raised:
+        render_batch(
+            benchmark,
+            batch,
+            None,
+            failing_with_no_retry,
+            RecordingClient(FakeClient(echo), store),
+        )
+
+    assert str(raised.value) == (
+        "task 8-1-latest-0-answerable-0 index 0: ValueError:"
+        " a render failure with no retry to give its reason"
+    )
+    first = FILLED[0]
+    assert not (batch / _render_report(first)).exists()
+    assert not (batch / first / ".render.done").exists()
 
 
 def _edited(
