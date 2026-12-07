@@ -1,19 +1,19 @@
+import ast
 import hashlib
 import inspect
 import json
 import re
 import shutil
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import fields
-from functools import partial
+from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import Any, get_args, get_type_hints
 
 import pytest
 
-from mbench import batch_directory, render_pass
+from mbench import batch_directory, checked_rebuild, render_pass
 from mbench.batch_directory import (
     BatchRefusedError,
     SavedTaskError,
@@ -43,10 +43,9 @@ from mbench.packs.spec import LoadedPack
 from mbench.pass_run import TaskFailedError, Workers
 from mbench.render_pass import render_batch
 from mbench.rendering.broker import RenderingFailure
-from mbench.rendering.renderer import Rendered, RenderFailed, RenderInput
+from mbench.rendering.renderer import Rendered, RenderInput
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
-from mbench.task_builder import build_task
 from tests.batches import (
     DATED_HOP_LURES,
     REFUSED,
@@ -645,91 +644,6 @@ def test_a_render_failed_task_has_a_failed_report_and_a_marker_only(
     }
 
 
-def test_the_log_holds_a_render_failed_tasks_task_record_after_its_others(
-    benchmark: Benchmark, batch: Path, store: Path
-) -> None:
-    failed = TaskPlace(SIMPLEST, 1)
-    built = read_regeneration_log(batch).records
-
-    _render_failing_second(benchmark, batch, store)
-
-    log = read_regeneration_log(batch)
-    task_records = [record for record in log.records if record.task == failed]
-    assert task_records == [
-        *(record for record in built if record.task == failed),
-        RegenerationRecord(
-            task=failed,
-            stage=Stage.RENDERING,
-            level=Level.SESSION,
-            reason=RenderingFailure.VALUE_NOT_VERBATIM,
-            outcome=Outcome.FAILED,
-            changes_content=False,
-        ),
-        RegenerationRecord(
-            task=failed,
-            stage=Stage.RENDERING,
-            level=Level.TASK,
-            reason=RenderingFailure.VALUE_NOT_VERBATIM,
-            outcome=Outcome.FAILED,
-            changes_content=True,
-        ),
-    ]
-    assert log.count_by_stage_and_level()[Stage.RENDERING, Level.TASK] == 1
-
-
-def test_a_render_failed_with_no_retry_stops_the_pass_naming_the_task(
-    benchmark: Benchmark, batch: Path, store: Path
-) -> None:
-    def failing_with_no_retry(
-        input: RenderInput, client: LlmClient
-    ) -> RenderFailed:
-        """A failure no retry led to: the renderer's bug."""
-
-        return RenderFailed(retries=(), models=(ECHO_MODEL,))
-
-    with pytest.raises(TaskFailedError) as raised:
-        render_batch(
-            benchmark,
-            batch,
-            None,
-            failing_with_no_retry,
-            RecordingClient(FakeClient(echo), store),
-        )
-
-    assert str(raised.value) == (
-        "task 8-1-latest-0-answerable-0 index 0: ValueError:"
-        " a render failure with no retry to give its reason"
-    )
-    first = FILLED[0]
-    assert not (batch / _render_report(first)).exists()
-    assert not (batch / first / ".render.done").exists()
-
-
-def _edited(
-    batch: Path, task: str, edit: Callable[[dict[str, Any]], None]
-) -> None:
-    """Rewrite the saved task's file with the edit made to its JSON."""
-
-    path = batch / task / "task.json"
-    document = json.loads(path.read_text())
-    edit(document)
-    path.write_text(json.dumps(document))
-
-
-def _another_anchor(document: dict[str, Any]) -> None:
-    """Save the target spec with its anchor's last four digits changed."""
-
-    for name, value in document["target_spec"]["selector"]["anchor"]["values"]:
-        if name == "lastFour":
-            value["payload"] = "0000"
-
-
-def _other_gold_sessions(document: dict[str, Any]) -> None:
-    """Save the evaluation key with the gold said in another session."""
-
-    document["evaluation_key"]["gold_sessions"] = [5]
-
-
 def _left_unrendered(batch: Path, task: str) -> None:
     """The task has none of the files a render writes."""
 
@@ -737,49 +651,8 @@ def _left_unrendered(batch: Path, task: str) -> None:
         assert not path.exists()
 
 
-@pytest.mark.parametrize(
-    ("edit", "field"),
-    [
-        (_another_anchor, "target_spec.selector"),
-        (_other_gold_sessions, "evaluation_key.gold_sessions"),
-    ],
-)
-def test_a_saved_task_edited_to_differ_stops_the_pass_naming_the_field(
-    benchmark: Benchmark,
-    batch: Path,
-    store: Path,
-    edit: Callable[[dict[str, Any]], None],
-    field: str,
-) -> None:
-    _edited(batch, FILLED[1], edit)
-    counting = Counting(benchmark)
-
-    with pytest.raises(TaskFailedError) as raised:
-        render_batch(
-            benchmark,
-            batch,
-            None,
-            counting,
-            RecordingClient(FakeClient(echo), store),
-        )
-
-    assert str(raised.value) == (
-        "task 8-1-latest-0-answerable-0 index 1: RebuildMismatchError:"
-        f" the rebuild differs from the saved task in {field}"
-    )
-    _left_unrendered(batch, FILLED[1])
-    # The renderer was called for the first task alone, which was rendered.
-    assert [each.scenario_seed for each in counting.inputs] == [
-        _metadata(batch, FILLED[0], "ended_on_scenario_seed")
-    ]
-    assert (batch / FILLED[0] / ".render.done").is_file()
-
-
 def test_a_saved_task_that_no_longer_builds_stops_the_pass_naming_it(
-    benchmark: Benchmark,
-    batch: Path,
-    store: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    benchmark: Benchmark, batch: Path, store: Path
 ) -> None:
     refused = _metadata(batch, FILLED[1], "task_seed")
 
@@ -798,10 +671,6 @@ def test_a_saved_task_that_no_longer_builds_stops_the_pass_naming_it(
 
         return outcome
 
-    monkeypatch.setattr(
-        "mbench.render_pass.build_task",
-        partial(build_task, construction=refusing_the_second),
-    )
     counting = Counting(benchmark)
 
     with pytest.raises(TaskFailedError) as raised:
@@ -811,6 +680,7 @@ def test_a_saved_task_that_no_longer_builds_stops_the_pass_naming_it(
             None,
             counting,
             RecordingClient(FakeClient(echo), store),
+            construction=refusing_the_second,
         )
 
     assert str(raised.value) == (
@@ -1291,30 +1161,70 @@ def test_a_strict_replay_on_four_threads_of_a_one_thread_store(
     assert files(store) == recorded
 
 
-# What a reader the render pass imports may never return: each holds the
-# evaluation key, the target spec or both.
-_BARRED = {"EvaluationKey", "TargetSpec", "SavedTask", "UnfilledSavedTask"}
+# What a function the render pass imports may never return, nor hold in any
+# field of what it returns: each holds the evaluation key, the target spec or
+# both.
+_BARRED = {
+    "EvaluationKey",
+    "TargetSpec",
+    "SavedTask",
+    "UnfilledSavedTask",
+    "Task",
+    "Challenge",
+}
 
 
-def _named_types(annotation: object) -> set[str]:
-    """The names of every type an annotation is built from."""
+def _named_types(annotation: object, seen: set[object]) -> set[str]:
+    """The names of every type an annotation is built from, fields and all."""
+
+    if annotation in seen:
+        return set()
+    seen.add(annotation)
 
     names = {getattr(annotation, "__name__", "")}
     for argument in get_args(annotation):
-        names |= _named_types(argument)
+        names |= _named_types(argument, seen)
+    # A type alias names its value only through it.
+    value = getattr(annotation, "__value__", None)
+    if value is not None:
+        names |= _named_types(value, seen)
+    if isinstance(annotation, type) and is_dataclass(annotation):
+        for hint in get_type_hints(annotation).values():
+            names |= _named_types(hint, seen)
 
     return names
 
 
-def test_no_batch_directory_reader_the_pass_imports_returns_the_key() -> None:
+def test_no_function_the_pass_imports_returns_the_key() -> None:
     imported = [
         value
         for value in vars(render_pass).values()
         if inspect.isfunction(value)
-        and value.__module__ == batch_directory.__name__
+        and value.__module__
+        in {batch_directory.__name__, checked_rebuild.__name__}
     ]
 
-    assert imported
+    assert {function.__module__ for function in imported} == {
+        batch_directory.__name__,
+        checked_rebuild.__name__,
+    }
     for function in imported:
         returned = get_type_hints(function).get("return")
-        assert not _named_types(returned) & _BARRED, function.__name__
+        assert not _named_types(returned, set()) & _BARRED, function.__name__
+
+
+def test_the_pass_imports_nothing_from_the_task_builder() -> None:
+    tree = ast.parse(inspect.getsource(render_pass))
+
+    nodes = list(ast.walk(tree))
+    imported = {
+        node.module for node in nodes if isinstance(node, ast.ImportFrom)
+    } | {
+        alias.name
+        for node in nodes
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    }
+
+    assert "mbench.checked_rebuild" in imported
+    assert "mbench.task_builder" not in imported

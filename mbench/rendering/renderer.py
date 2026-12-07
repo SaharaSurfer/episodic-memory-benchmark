@@ -3,7 +3,13 @@ from typing import Protocol
 
 from mbench.core.llm_client.client import LlmClient
 from mbench.core.records.log import Log
-from mbench.core.regeneration_log import Retry
+from mbench.core.regeneration_log import (
+    Level,
+    Outcome,
+    RegenerationRecord,
+    Retry,
+    Stage,
+)
 from mbench.packs.spec import LoadedPack
 
 
@@ -36,6 +42,14 @@ class RenderFailed:
     retries: tuple[Retry, ...]
     models: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        """Refuse a failure with no retry, which has no reason to log."""
+
+        if not self.retries:
+            raise ValueError(
+                "a render failure with no retry to give its reason"
+            )
+
 
 type Rendering = Rendered | RenderFailed
 
@@ -46,3 +60,30 @@ class Renderer(Protocol):
     def __call__(self, input: RenderInput, client: LlmClient) -> Rendering:
         """The task's rendering, every call made through the client."""
         ...
+
+
+def regeneration_records[T](
+    task: T, rendering: Rendering
+) -> tuple[RegenerationRecord[T], ...]:
+    """What the task's rendering adds to the regeneration log, in order."""
+
+    # Stamped with the task, as the build stamps its own records.
+    records = [
+        RegenerationRecord.of(task, retry) for retry in rendering.retries
+    ]
+
+    # The task keeps its build and has no dialogue; its leaving the dataset
+    # is selection, so it is logged as a record that changes content.
+    if isinstance(rendering, RenderFailed):
+        records.append(
+            RegenerationRecord(
+                task=task,
+                stage=Stage.RENDERING,
+                level=Level.TASK,
+                reason=rendering.retries[-1].reason,
+                outcome=Outcome.FAILED,
+                changes_content=True,
+            )
+        )
+
+    return tuple(records)

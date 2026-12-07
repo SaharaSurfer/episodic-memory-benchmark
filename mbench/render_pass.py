@@ -6,7 +6,6 @@ from mbench.batch_directory import (
     BatchRefusedError,
     Pass,
     batch_file,
-    compare,
     metadata,
     not_done,
     place_name,
@@ -14,52 +13,24 @@ from mbench.batch_directory import (
     remove_temporary_files,
     write_render,
 )
-from mbench.core.llm_client.recording import RecordingClient
-from mbench.core.regeneration_log import (
-    Level,
-    Outcome,
-    RegenerationLog,
-    RegenerationRecord,
-    Stage,
+from mbench.challenge.construction import construct_challenge
+from mbench.checked_rebuild import (
+    ChallengeConstruction,
+    ScenarioGeneration,
+    checked_rebuild,
+    generate_backbone,
 )
+from mbench.core.llm_client.recording import RecordingClient
 from mbench.pass_run import Workers, run_pass
 from mbench.rendering.dialogue_twin import dialogue_lines
-from mbench.rendering.renderer import Renderer, RenderFailed, RenderInput
-from mbench.saved_task import Agreement, Comparison
+from mbench.rendering.renderer import (
+    Renderer,
+    RenderFailed,
+    RenderInput,
+    regeneration_records,
+)
 from mbench.startup import Benchmark
-from mbench.task import BatchParameters, TaskParameters, TaskPlace
-from mbench.task_builder import Task, build_task
-
-
-class RebuildMismatchError(ValueError):
-    """A task whose rebuild isn't the task saved; names the fields."""
-
-    def __init__(self, comparison: Comparison) -> None:
-        """Hold how the rebuild stands to the saved task."""
-
-        super().__init__(comparison)
-        self.comparison = comparison
-
-    def __str__(self) -> str:
-        """How the rebuild stands, with the names of the differing fields."""
-
-        comparison = self.comparison
-        if comparison.agreement is Agreement.NO_LONGER_BUILDS:
-            return "the saved task no longer builds"
-        if comparison.agreement is Agreement.NOW_BUILDS:
-            return "the saved task was unfilled and now builds"
-
-        named = [
-            f"{part}.{name}"
-            for part, names in (
-                ("target_spec", comparison.target_spec),
-                ("evaluation_key", comparison.evaluation_key),
-                ("metadata", comparison.metadata),
-            )
-            for name in names
-        ]
-        return f"the rebuild differs from the saved task in {', '.join(named)}"
-
+from mbench.task import BatchParameters, TaskPlace
 
 # The render number every cassette label holds: raising it would ask for a
 # fresh render without touching the recordings of this one.
@@ -73,6 +44,9 @@ def render_batch(
     renderer: Renderer,
     client: RecordingClient,
     workers: Workers | None = None,
+    *,
+    generation: ScenarioGeneration = generate_backbone,
+    construction: ChallengeConstruction = construct_challenge,
 ) -> None:
     """Render each place's task to its dialogue twin, marking each rendered."""
 
@@ -82,7 +56,9 @@ def render_batch(
     places = _places_to_render(batch, parameters, places)
     remove_temporary_files(batch)
 
-    job = partial(_render, benchmark, batch, renderer, client)
+    job = partial(
+        _render, benchmark, batch, renderer, client, generation, construction
+    )
     run_pass(batch, Pass.RENDER, places, job, workers)
 
     # Only once the run has returned: a run that raised leaves the log as
@@ -165,71 +141,41 @@ def _render(
     batch: Path,
     renderer: Renderer,
     client: RecordingClient,
+    generation: ScenarioGeneration,
+    construction: ChallengeConstruction,
     place: TaskPlace,
 ) -> None:
     """Render the batch's task at that place and write its files."""
 
-    rebuild = metadata(batch, place).quick_rebuild
-    # A throwaway log: the build's records are saved in its report already.
-    task = build_task(
-        benchmark,
-        rebuild.parameters,
-        RegenerationLog[TaskParameters](),
-        draws=rebuild.draws,
-    )
-
-    # Compared inside the batch directory, so only how the two agree and the
-    # names of the fields reach here, never a value of the key.
-    comparison = compare(benchmark, batch, place, rebuild, task)
-    if comparison.agreement is not Agreement.MATCHES:
-        raise RebuildMismatchError(comparison)
-    if not isinstance(task, Task):
-        raise ValueError(f"{place_name(place)} is unfilled")
-    merged_log = task.challenge.merged_log
+    rebuilt = checked_rebuild(benchmark, batch, place, generation, construction)
+    parameters = rebuilt.parameters
 
     # Handed the merged log, never the challenge, so no renderer sees the
     # target, the origins or the key.
     render_input = RenderInput(
-        merged_log=merged_log,
+        merged_log=rebuilt.merged_log,
         pack=benchmark.pack,
-        scenario_seed=rebuild.parameters.key.seed,
+        scenario_seed=parameters.key.seed,
     )
-    label = f"{rebuild.parameters.task_seed}/render/{_RENDER_NUMBER}"
+    label = f"{parameters.task_seed}/render/{_RENDER_NUMBER}"
     with client.cassette(label) as cassette:
         rendering = renderer(render_input, cassette)
 
-    # The renderer's bug: a failure no retry led to has no reason to log.
-    if isinstance(rendering, RenderFailed) and not rendering.retries:
-        raise ValueError("a render failure with no retry to give its reason")
-
-    # Stamped with the task, as the build stamps its own records.
-    records = [
-        RegenerationRecord.of(rebuild.parameters, retry)
-        for retry in rendering.retries
-    ]
-
-    # The dialogue twin's lines; None for a render that failed.
-    lines: tuple[str, ...] | None
-    if isinstance(rendering, RenderFailed):
-        # The task keeps its build and has no dialogue, so the run marks it
-        # done and no run renders it again; its leaving the dataset is
-        # selection, so it is logged as a record that changes content.
-        records.append(
-            RegenerationRecord(
-                task=rebuild.parameters,
-                stage=Stage.RENDERING,
-                level=Level.TASK,
-                reason=rendering.retries[-1].reason,
-                outcome=Outcome.FAILED,
-                changes_content=True,
-            )
-        )
-        lines = None
-    else:
-        # Built before anything is written, so a rendering of the wrong
-        # length leaves the task as the build left it.
-        lines = dialogue_lines(merged_log.sessions, rendering.sessions)
+    # A failed render has no dialogue, so the run marks the task done with
+    # its build kept and no run renders it again. A rendered one's lines are
+    # built before anything is written, so a rendering of the wrong length
+    # leaves the task as the build left it.
+    lines = (
+        None
+        if isinstance(rendering, RenderFailed)
+        else dialogue_lines(rebuilt.merged_log.sessions, rendering.sessions)
+    )
 
     write_render(
-        batch, place, rebuild.parameters, rendering.models, records, lines
+        batch,
+        place,
+        parameters,
+        rendering.models,
+        regeneration_records(parameters, rendering),
+        lines,
     )
