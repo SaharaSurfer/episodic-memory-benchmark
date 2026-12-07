@@ -6,7 +6,9 @@ from mbench.packs.finance.world import (
     APPLIES_TO_ACCOUNT,
     HAS_CORRESPONDING_ACCOUNT,
     IS_ABOUT,
+    KIND,
     REPLACES,
+    TRANSACTION,
 )
 from mbench.packs.spec import LoadedPack
 
@@ -34,6 +36,14 @@ def test_every_link_has_its_link_phrase(loaded: LoadedPack) -> None:
         APPLIES_TO_ACCOUNT: "is on",
         REPLACES: "replaces",
     }
+
+
+def test_a_transactions_kind_has_its_noun_phrase(loaded: LoadedPack) -> None:
+    # Nobody asks a transaction's kind, but a turn may still state it.
+    assert loaded.wording is not None
+    assert (
+        loaded.wording.noun_phrases[TRANSACTION, KIND] == "the type of {holder}"
+    )
 
 
 def test_every_actor_and_document_source_has_its_noun(

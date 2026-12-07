@@ -585,7 +585,7 @@ class Wording:
     # Per ActionType, a verb phrase around the `{referent}` it acted on;
     # the broker's hint only, never a question's.
     verbs: Mapping[str, str]
-    # Per (entity type, relation askable or a MUTATE updates), a noun
+    # Per (entity type, relation not one of its anchor parts), a noun
     # phrase naming the value of `{holder}`.
     noun_phrases: Mapping[tuple[str, str], str]
     # Per entity type, a template naming an entity by its `{anchor part}`s.

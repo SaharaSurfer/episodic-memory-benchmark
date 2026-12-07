@@ -102,7 +102,7 @@ class Check(Enum):
     )
     WORDING_COMPLETE = (
         "every ActionType has a verb with a `{referent}` slot; every relation"
-        " that is askable or that a MUTATE updates a noun phrase; every"
+        " that isn't one of its type's anchor parts a noun phrase; every"
         " relation of a pack class a render hint; every type a noun and a"
         " mention template whose slots are exactly its anchor parts; every"
         " type with an INIT an INIT phrase, and every status a move writes a"

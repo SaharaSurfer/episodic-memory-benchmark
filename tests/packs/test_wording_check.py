@@ -15,8 +15,8 @@ from tests.packs.base.pack import (
     CAMERA,
     CAMERA_BLOCK,
     INSTALL_TELESCOPE,
-    MAGNIFICATION,
-    MIRROR_SIZE,
+    LENS_KIND,
+    MOUNT_CODE,
     MOUNTED_ON,
     OBSERVATORY,
     REFOCUS_TELESCOPE,
@@ -74,27 +74,6 @@ WITH_A_SILENT_EYEPIECE = drawing_a_telescope_relation(
 )
 
 
-def _with_telescope_relation(relation: str, rel: Rel) -> Pack:
-    """The base pack whose telescope declares this relation so."""
-
-    telescope = replace(
-        TELESCOPE_BLOCK,
-        relations={**TELESCOPE_BLOCK.relations, relation: rel},
-    )
-
-    return replace(BASE_PACK, types=(telescope, CAMERA_BLOCK))
-
-
-# The magnification is still refocused, but no longer asked about.
-UPDATED_NOT_ASKABLE = replace(
-    _with_telescope_relation(
-        MAGNIFICATION,
-        replace(TELESCOPE_BLOCK.relations[MAGNIFICATION], askable=False),
-    ),
-    wording=without_noun_phrase(TELESCOPE, MAGNIFICATION).wording,
-)
-
-
 @pytest.mark.parametrize(
     ("pack", "names"),
     [
@@ -125,14 +104,11 @@ UPDATED_NOT_ASKABLE = replace(
             id="a-verb-whose-slot-is-not-closed",
         ),
         pytest.param(
-            without_noun_phrase(TELESCOPE, MAGNIFICATION),
-            (TELESCOPE, MAGNIFICATION),
-            id="an-askable-relation-with-no-noun-phrase",
-        ),
-        pytest.param(
-            UPDATED_NOT_ASKABLE,
-            (TELESCOPE, MAGNIFICATION),
-            id="an-updated-relation-not-askable-with-no-noun-phrase",
+            # Nobody asks the lens kind and no MUTATE updates it, but a turn
+            # may still state it.
+            without_noun_phrase(TELESCOPE, LENS_KIND),
+            (TELESCOPE, LENS_KIND),
+            id="a-relation-neither-askable-nor-updated-with-no-noun-phrase",
         ),
         pytest.param(
             without_init_phrase(CAMERA),
@@ -242,18 +218,12 @@ def test_one_load_reports_every_missing_verb() -> None:
     assert named == {(RETIRE_TELESCOPE,), (REFOCUS_TELESCOPE,)}
 
 
-def test_a_relation_neither_askable_nor_updated_needs_no_noun_phrase() -> None:
-    # The mirror size is no longer asked about, and no MUTATE updates it,
-    # so its phrase can go.
-    pack = replace(
-        _with_telescope_relation(
-            MIRROR_SIZE,
-            replace(TELESCOPE_BLOCK.relations[MIRROR_SIZE], askable=False),
-        ),
-        wording=without_noun_phrase(TELESCOPE, MIRROR_SIZE).wording,
-    )
+def test_an_anchor_part_needs_no_noun_phrase() -> None:
+    # The mount code picks the telescope out, so is said in its mention.
+    assert MOUNT_CODE in TELESCOPE_BLOCK.anchor
+    assert (TELESCOPE, MOUNT_CODE) not in WORDING.noun_phrases
 
-    load(pack)
+    load(BASE_PACK)
 
 
 def test_an_entry_status_no_move_returns_to_needs_no_phrase() -> None:

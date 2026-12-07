@@ -32,8 +32,8 @@ def worded(pack: Pack) -> Pack:
     worded_relations = [
         (block.name, relation)
         for block in pack.types
-        for relation, rel in block.relations.items()
-        if rel.askable or rel.extended_by is not None
+        for relation in block.relations
+        if relation not in block.anchor
     ]
     types = {block.name: block.anchor for block in pack.types}
     created = [block.name for block in pack.types if block.inits]

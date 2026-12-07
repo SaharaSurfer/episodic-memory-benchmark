@@ -28,13 +28,6 @@ def wording_failures(resolved: ResolvedPack) -> Iterator[Failure]:
 
     for block in pack.types:
         actions = resolved.actions[block.name]
-        # The core's update phrase names a relation a MUTATE updates by its
-        # noun phrase; a move's status has a status phrase instead.
-        updated = {
-            action.relation
-            for action in actions
-            if isinstance(action, MutateAction) and action.fixes is None
-        }
         yield from _type_wording_failures(block, wording)
         yield from _event_phrase_failures(block.name, actions, wording)
         for action_type in block.action_type_names():
@@ -44,8 +37,12 @@ def wording_failures(resolved: ResolvedPack) -> Iterator[Failure]:
             elif "referent" not in _slots(verb):
                 yield Failure(Check.WORDING_COMPLETE, (action_type, verb))
         for relation, rel in block.relations.items():
-            worded = rel.askable or relation in updated
-            if worded and (block.name, relation) not in wording.noun_phrases:
+            # A turn may state any relation, asked or not, by its noun
+            # phrase; an anchor part is said in the type's mention instead.
+            if (
+                relation not in block.anchor
+                and (block.name, relation) not in wording.noun_phrases
+            ):
                 yield Failure(Check.WORDING_COMPLETE, (block.name, relation))
             # An offset relation's values are said as the days they name.
             if not can_say(compared_class(rel.cls)):

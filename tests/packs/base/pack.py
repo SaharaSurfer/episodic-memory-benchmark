@@ -175,6 +175,8 @@ WORDING = Wording(
         ATTACH_CAMERA: "attached {referent}",
     },
     noun_phrases={
+        (TELESCOPE, LENS_KIND): "the lens kind of {holder}",
+        (TELESCOPE, FINDER_LENS): "the finder lens of {holder}",
         (TELESCOPE, MIRROR_SIZE): "the mirror size of {holder}",
         (TELESCOPE, MAGNIFICATION): "the magnification of {holder}",
         (TELESCOPE, CONDITION): "the condition of {holder}",

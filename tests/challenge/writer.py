@@ -319,6 +319,21 @@ def asking_only(pack: Pack, relation: str) -> Pack:
     return _unasked(pack, *others)
 
 
+def _with_noun_phrase(
+    pack: Pack, entity_type: str, relation: str, phrase: str
+) -> Pack:
+    """The pack whose wording also states this relation by this phrase."""
+
+    noun_phrases = {
+        **pack.wording.noun_phrases,
+        (entity_type, relation): phrase,
+    }
+
+    return replace(
+        pack, wording=replace(pack.wording, noun_phrases=noun_phrases)
+    )
+
+
 def _camera_changed(
     pack: Pack, change: Callable[[TypeBlock], TypeBlock]
 ) -> Pack:
@@ -369,15 +384,9 @@ def _camera_models_asked(pack: Pack) -> Pack:
 
         return replace(block, relations={**block.relations, MODEL: model})
 
-    wording = replace(
-        pack.wording,
-        noun_phrases={
-            **pack.wording.noun_phrases,
-            (CAMERA, MODEL): "the model of {holder}",
-        },
+    return _with_noun_phrase(
+        _camera_changed(pack, asked), CAMERA, MODEL, "the model of {holder}"
     )
-
-    return replace(_camera_changed(pack, asked), wording=wording)
 
 
 # A question may name a camera, by a model none looks like, and asks only
@@ -408,15 +417,12 @@ def _cameras_stated(pack: Pack) -> Pack:
             inits=(replace(attach, entry=OBSERVING),),
         )
 
-    wording = replace(
-        pack.wording,
-        noun_phrases={
-            **pack.wording.noun_phrases,
-            (CAMERA, CONDITION): "the condition of {holder}",
-        },
+    return _with_noun_phrase(
+        _camera_changed(pack, stated),
+        CAMERA,
+        CONDITION,
+        "the condition of {holder}",
     )
-
-    return replace(_camera_changed(pack, stated), wording=wording)
 
 
 # A camera has a condition a question may ask, so an attach's filter, which
@@ -461,9 +467,13 @@ def _camera_models_copied(pack: Pack) -> Pack:
         (INSTALL_TELESCOPE, FITTED_MODEL): models,
     }
 
-    return replace(
+    changed = replace(
         _camera_changed(_telescope_changed(pack, fitted), copied),
         values=replace(pack.values, init_samplers=init_samplers),
+    )
+
+    return _with_noun_phrase(
+        changed, TELESCOPE, FITTED_MODEL, "the fitted model of {holder}"
     )
 
 
@@ -534,7 +544,12 @@ def _cameras_stacked(pack: Pack) -> Pack:
             ATTACH_CAMERA,
             MAGNIFICATION,
             Choice((LOW, HIGH)),
-            _camera_changed(pack, stacked),
+            _with_noun_phrase(
+                _camera_changed(pack, stacked),
+                CAMERA,
+                MAGNIFICATION,
+                "the magnification of {holder}",
+            ),
         ),
     )
 
