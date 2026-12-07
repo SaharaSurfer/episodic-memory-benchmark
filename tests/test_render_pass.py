@@ -866,10 +866,36 @@ def test_a_directory_holding_no_batch_is_refused(
     assert counting.inputs == []
 
 
-def test_given_places_unfilled_and_unbuilt_are_refused_naming_each(
+def test_a_complete_batch_with_unbuilt_tasks_is_refused_naming_each(
     benchmark: Benchmark, batch: Path, store: Path
 ) -> None:
     (batch / FILLED[1] / ".build.done").unlink()
+    (batch / UNFILLED[0] / ".build.done").unlink()
+    before = files(batch)
+    counting = Counting(benchmark)
+    fake = FakeClient(echo)
+
+    with pytest.raises(BatchRefusedError) as raised:
+        render_batch(
+            benchmark, batch, None, counting, RecordingClient(fake, store)
+        )
+
+    assert str(raised.value) == (
+        f"{batch}: holds tasks without a build marker:"
+        " task 8-1-latest-0-answerable-0 index 1,"
+        " task 8-2-latest-0-answerable-0 index 0;"
+        " resume the build first"
+    )
+    # Not even the built filled task was rendered.
+    assert counting.inputs == []
+    assert fake.calls == []
+    assert files(batch) == before
+    assert not store.exists()
+
+
+def test_given_unfilled_places_are_refused_naming_each(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
     before = files(batch)
     counting = Counting(benchmark)
     fake = FakeClient(echo)
@@ -880,9 +906,9 @@ def test_given_places_unfilled_and_unbuilt_are_refused_naming_each(
             batch,
             # Given out of batch order, beside a good place.
             [
-                TaskPlace(REFUSED, 0),
+                TaskPlace(REFUSED, 1),
                 TaskPlace(SIMPLEST, 1),
-                TaskPlace(SIMPLEST, 0),
+                TaskPlace(REFUSED, 0),
             ],
             counting,
             RecordingClient(fake, store),
@@ -890,8 +916,8 @@ def test_given_places_unfilled_and_unbuilt_are_refused_naming_each(
 
     assert str(raised.value) == (
         f"{batch}: can't render"
-        " task 8-1-latest-0-answerable-0 index 1, which is unbuilt;"
-        " task 8-2-latest-0-answerable-0 index 0, which is unfilled"
+        " task 8-2-latest-0-answerable-0 index 0, which is unfilled;"
+        " task 8-2-latest-0-answerable-0 index 1, which is unfilled"
     )
     # Not even the good place was rendered.
     assert counting.inputs == []
@@ -938,10 +964,9 @@ def test_a_given_place_the_batch_does_not_hold_is_refused(
     assert not store.exists()
 
 
-def test_a_given_place_alone_is_rendered_and_an_unbuilt_one_skipped(
+def test_a_given_place_alone_is_rendered(
     benchmark: Benchmark, batch: Path, store: Path
 ) -> None:
-    (batch / FILLED[0] / ".build.done").unlink()
     before = files(batch)
     counting = Counting(benchmark)
 
@@ -1138,8 +1163,6 @@ def redone(benchmark: Benchmark, batch: Path, store: Path) -> Redone:
     rendered = files(batch)
     rendered_log = read_regeneration_log(batch).records
     (batch / REDONE_TASK / ".build.done").unlink()
-    # Reopened by hand, as a resume of a complete batch changes nothing.
-    (batch / "batch.json").rename(batch / "batch.partial.json")
 
     write_mixed_batch(benchmark, batch, BATCH_SEED, resume=True)
 

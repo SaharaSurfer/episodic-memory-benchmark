@@ -7,11 +7,11 @@ from mbench.batch_directory import (
     Pass,
     batch_file,
     compare,
-    is_done,
     metadata,
     place_name,
     rebuild_regeneration_log,
     remove_temporary_files,
+    unbuilt,
     write_dialogue,
     write_render_report,
 )
@@ -105,7 +105,19 @@ def _complete_batch(batch: Path) -> BatchParameters:
             " resume the build first"
         )
 
-    return found.parameters
+    # A complete batch whose build marker was deleted asks for that task's
+    # build again, which a resumed build does; until then no task is
+    # skipped in silence.
+    parameters = found.parameters
+    unmarked = unbuilt(batch, parameters)
+    if unmarked:
+        names = ", ".join(place_name(place) for place in unmarked)
+        raise BatchRefusedError(
+            f"{batch}: holds tasks without a build marker: {names};"
+            " resume the build first"
+        )
+
+    return parameters
 
 
 def _places_to_render(
@@ -140,8 +152,6 @@ def _places_to_render(
 def _unfit(batch: Path, place: TaskPlace) -> str | None:
     """Why the batch's task at that place can't be rendered; None if it can."""
 
-    if not is_done(batch, place, Pass.BUILD):
-        return "unbuilt"
     # Read through the metadata alone: a task ended on a backbone is filled.
     if metadata(batch, place).ended_on_scenario_seed is None:
         return "unfilled"

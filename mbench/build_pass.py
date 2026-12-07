@@ -18,6 +18,8 @@ from mbench.batch_directory import (
     rebuild_regeneration_log,
     remove_render,
     remove_temporary_files,
+    reopen_batch,
+    unbuilt,
     write_task,
 )
 from mbench.challenge.construction import construct_challenge
@@ -55,8 +57,14 @@ def write_batch(
     if out.exists() and not out.is_dir():
         raise BatchRefusedError(f"{out}: is no directory")
     if resume:
-        if _batch_to_resume(out, batch).complete:
-            return True
+        found = _batch_to_resume(out, batch)
+        if found.complete:
+            if not unbuilt(out, found.parameters):
+                return True
+            # A deleted marker asks for its task's build again. Renamed
+            # before any other write, so a resume stopped part-way leaves
+            # an ordinary partial batch.
+            reopen_batch(out)
         remove_temporary_files(out)
     else:
         if out.exists() and any(out.iterdir()):

@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -598,20 +599,115 @@ def test_a_missing_build_report_fails_the_logs_rebuild_after_a_build(
 
 
 def test_a_resume_of_a_complete_batch_changes_nothing_and_says_so(
-    benchmark: Benchmark, batch: Path
+    benchmark: Benchmark, batch: Path, tmp_path: Path
 ) -> None:
-    before = files(batch)
+    out = Path(shutil.copytree(batch, tmp_path / "batch"))
+    # Set back far, so a file written again shows even within a clock tick.
+    for path in out.rglob("*"):
+        if path.is_file():
+            os.utime(path, ns=(0, 0))
+    before = files(out)
 
     complete_already = write_batch(
         benchmark,
         BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
-        batch,
+        out,
         construction=_never_built,
         resume=True,
     )
 
     assert complete_already
-    assert files(batch) == before
+    assert files(out) == before
+    assert all(
+        path.stat().st_mtime_ns == 0
+        for path in out.rglob("*")
+        if path.is_file()
+    )
+
+
+# A filled task and an unfilled one of the mixed batch, by directory.
+REDONE_FILLED = "tasks/8-1-latest-0-answerable-0/1"
+REDONE_UNFILLED = "tasks/8-2-latest-0-answerable-0/0"
+
+
+def _failing(
+    base: Log,
+    pack: LoadedPack,
+    config: BenchmarkConfig,
+    spec: ChallengeSpec,
+    task_seed: int,
+) -> NoCandidateLeft:
+    """Construction that fails on every task it is asked to build."""
+
+    raise RuntimeError("construction failed")
+
+
+@pytest.fixture
+def unmarked(batch: Path, tmp_path: Path) -> Path:
+    """A copy of the complete batch, a filled task's build marker deleted."""
+
+    out = Path(shutil.copytree(batch, tmp_path / "batch"))
+    (out / REDONE_FILLED / ".build.done").unlink()
+
+    return out
+
+
+def test_a_deleted_build_marker_has_a_resume_build_its_task_again(
+    benchmark: Benchmark, batch: Path, unmarked: Path
+) -> None:
+    (unmarked / REDONE_UNFILLED / ".build.done").unlink()
+    # Written over, so only a build of the task again gives its files back.
+    (unmarked / REDONE_FILLED / "graph.jsonl").write_text('{"id": "S-01"}\n')
+    (unmarked / REDONE_FILLED / "question.json").write_text("{}\n")
+    (unmarked / REDONE_UNFILLED / "task.json").write_text("{}\n")
+
+    write_mixed_batch(benchmark, unmarked, BATCH_SEED, resume=True)
+
+    # The batch file whole again and the partial one gone, as the first
+    # build left them.
+    assert files(unmarked) == files(batch)
+
+
+def test_a_reopened_batch_whose_build_fails_stays_partial_until_resumed(
+    benchmark: Benchmark, batch: Path, unmarked: Path
+) -> None:
+    with pytest.raises(TaskFailedError) as raised:
+        write_batch(
+            benchmark,
+            BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
+            unmarked,
+            construction=_failing,
+            resume=True,
+        )
+
+    assert raised.value.place == TaskPlace(SIMPLEST, 1)
+    assert (unmarked / "batch.partial.json").is_file()
+    assert not (unmarked / "batch.json").exists()
+
+    write_mixed_batch(benchmark, unmarked, BATCH_SEED, resume=True)
+
+    assert files(unmarked) == files(batch)
+
+
+def test_a_resume_of_another_batch_leaves_a_complete_one_unopened(
+    benchmark: Benchmark, unmarked: Path
+) -> None:
+    before = files(unmarked)
+
+    with pytest.raises(BatchRefusedError) as raised:
+        write_batch(
+            benchmark,
+            BatchParameters(8, (SIMPLEST, REFUSED), 2),
+            unmarked,
+            construction=_never_built,
+            resume=True,
+        )
+
+    assert str(raised.value) == (
+        f"{unmarked}: holds another batch: its seed is 7, not 8"
+    )
+    # The batch file still whole, under its own name.
+    assert files(unmarked) == before
 
 
 # Cells of every status, one dated through a hop with lures, so the tasks

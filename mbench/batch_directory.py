@@ -402,6 +402,16 @@ def is_done(batch: Path, place: TaskPlace, pass_: Pass) -> bool:
     return _marker_path(batch, place, pass_).is_file()
 
 
+def unbuilt(batch: Path, parameters: BatchParameters) -> list[TaskPlace]:
+    """The batch's places without a build marker, in batch order."""
+
+    return [
+        place
+        for place, _ in parameters.tasks()
+        if not is_done(batch, place, Pass.BUILD)
+    ]
+
+
 def mark_done(batch: Path, place: TaskPlace, pass_: Pass) -> None:
     """Mark the pass done for the batch's task at that place."""
 
@@ -420,6 +430,12 @@ def close_batch(batch: Path) -> None:
     """Rename the batch's partial file to the whole one: it is complete."""
 
     os.replace(batch / _PARTIAL_BATCH_FILE, batch / _BATCH_FILE)
+
+
+def reopen_batch(batch: Path) -> None:
+    """Rename the batch's whole file back to the partial one: it is open."""
+
+    os.replace(batch / _BATCH_FILE, batch / _PARTIAL_BATCH_FILE)
 
 
 def rebuild_regeneration_log(batch: Path, parameters: BatchParameters) -> None:
