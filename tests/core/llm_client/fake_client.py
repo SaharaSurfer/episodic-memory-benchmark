@@ -2,7 +2,12 @@ import hashlib
 import json
 from collections.abc import Callable
 
-from mbench.core.llm_client.client import LlmRequest, LlmResponse, Usage
+from mbench.core.llm_client.client import (
+    LlmClientError,
+    LlmRequest,
+    LlmResponse,
+    Usage,
+)
 
 # What a fake answers a request with: a response, or an error it raises.
 type Responder = Callable[[LlmRequest], LlmResponse | Exception]
@@ -55,6 +60,19 @@ def echo(request: LlmRequest) -> LlmResponse:
         provider=ECHO_PROVIDER,
         usage=ECHO_USAGE,
     )
+
+
+def failing_on(*chosen: LlmRequest) -> Responder:
+    """Echo, but answer each chosen request with a client error."""
+
+    def respond(request: LlmRequest) -> LlmResponse | Exception:
+        """The error for a chosen request; echo's response for any other."""
+
+        if request in chosen:
+            return LlmClientError(503, "upstream overloaded")
+        return echo(request)
+
+    return respond
 
 
 def no_call(request: LlmRequest) -> LlmResponse:

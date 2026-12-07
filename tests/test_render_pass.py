@@ -25,7 +25,10 @@ from mbench.challenge.construction import (
 from mbench.challenge.spec import ChallengeSpec
 from mbench.config import BenchmarkConfig
 from mbench.core.llm_client.client import LlmClient
-from mbench.core.llm_client.recording import RecordingClient
+from mbench.core.llm_client.recording import (
+    MissingRecordingError,
+    RecordingClient,
+)
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import (
     Level,
@@ -47,7 +50,13 @@ from tests.batches import (
     SIMPLEST,
     write_mixed_batch,
 )
-from tests.core.llm_client.fake_client import ECHO_MODEL, FakeClient, echo
+from tests.core.llm_client.fake_client import (
+    ECHO_MODEL,
+    FakeClient,
+    echo,
+    failing_on,
+    no_call,
+)
 from tests.directory import files
 from tests.renderers import (
     FailingStubRenderer,
@@ -128,9 +137,12 @@ def _metadata(batch: Path, task: str, name: str) -> int:
 
 
 def _render_with_stub(
-    benchmark: Benchmark, batch: Path, store: Path, fake: FakeClient
+    benchmark: Benchmark, batch: Path, store: Path, fake: FakeClient | None
 ) -> None:
-    """Render the batch's filled tasks with the stub, through the fake."""
+    """Render the batch's filled tasks with the stub, through the fake.
+
+    With no fake, the store alone answers, in strict replay.
+    """
 
     render_batch(
         benchmark,
@@ -147,6 +159,30 @@ def _render_report(task: str) -> str:
     _, cell, index = task.split("/")
 
     return f"reports/{cell}/{index}.render.json"
+
+
+def _render_files(batch: Path, task: str) -> list[Path]:
+    """Every file a render writes for the task: report, dialogue, marker."""
+
+    return [
+        batch / _render_report(task),
+        batch / task / "dialogue.jsonl",
+        batch / task / ".render.done",
+    ]
+
+
+def _label(batch: Path, task: str) -> str:
+    """The label of the cassette the task is rendered on."""
+
+    return f"{_metadata(batch, task, 'task_seed')}/render/0"
+
+
+def _cassette(store: Path, batch: Path, task: str) -> Path:
+    """The file of the task's cassette in the store."""
+
+    digest = hashlib.sha256(_label(batch, task).encode()).hexdigest()
+
+    return store / f"{digest}.jsonl"
 
 
 def test_every_filled_task_is_rendered_and_no_unfilled_one(
@@ -299,12 +335,8 @@ def test_each_task_records_its_calls_on_its_own_cassette(
 
     _render_with_stub(benchmark, batch, store, fake)
 
-    labels = [
-        f"{_metadata(batch, task, 'task_seed')}/render/0" for task in FILLED
-    ]
-    assert sorted(path.name for path in store.iterdir()) == sorted(
-        hashlib.sha256(label.encode()).hexdigest() + ".jsonl"
-        for label in labels
+    assert sorted(store.iterdir()) == sorted(
+        _cassette(store, batch, task) for task in FILLED
     )
     # Two tasks of eight sessions, a call each.
     assert len(fake.calls) == 16
@@ -427,11 +459,8 @@ def test_the_retrying_stubs_repeat_is_a_second_attempt_on_the_cassette(
     # Two tasks of eight sessions, a call each and one repeated.
     assert len(fake.calls) == 18
     for task in FILLED:
-        label = f"{_metadata(batch, task, 'task_seed')}/render/0"
-        name = hashlib.sha256(label.encode()).hexdigest() + ".jsonl"
-        lines = [
-            json.loads(line) for line in (store / name).read_text().splitlines()
-        ]
+        cassette = _cassette(store, batch, task)
+        lines = [json.loads(line) for line in cassette.read_text().splitlines()]
         attempts: dict[str, list[int]] = {}
         for line in lines:
             attempts.setdefault(line["key"], []).append(line["attempt"])
@@ -692,9 +721,8 @@ def _other_gold_sessions(document: dict[str, Any]) -> None:
 def _left_unrendered(batch: Path, task: str) -> None:
     """The task has none of the files a render writes."""
 
-    assert not (batch / _render_report(task)).exists()
-    assert not (batch / task / "dialogue.jsonl").exists()
-    assert not (batch / task / ".render.done").exists()
+    for path in _render_files(batch, task):
+        assert not path.exists()
 
 
 @pytest.mark.parametrize(
@@ -941,6 +969,132 @@ def test_two_given_places_are_rendered_in_batch_order_and_marked(
         assert (batch / task / ".render.done").is_file()
     for task in UNFILLED:
         _left_unrendered(batch, task)
+
+
+def _unrendered(batch: Path) -> None:
+    """Delete every file the render wrote for the filled tasks."""
+
+    for task in FILLED:
+        for path in _render_files(batch, task):
+            path.unlink()
+
+
+def test_a_strict_replay_of_a_deleted_render_writes_the_same_bytes(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    _render_with_stub(benchmark, batch, store, FakeClient(echo))
+    first = files(batch)
+    _unrendered(batch)
+
+    _render_with_stub(benchmark, batch, store, None)
+
+    assert files(batch) == first
+
+
+def test_a_strict_replay_missing_a_cassette_stops_naming_it_and_the_task(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    _render_with_stub(benchmark, batch, store, FakeClient(echo))
+    _unrendered(batch)
+    rendered, missing = FILLED
+    _cassette(store, batch, missing).unlink()
+
+    with pytest.raises(TaskFailedError) as raised:
+        _render_with_stub(benchmark, batch, store, None)
+
+    assert isinstance(raised.value.cause, MissingRecordingError)
+    assert str(raised.value).startswith(
+        "task 8-1-latest-0-answerable-0 index 1: MissingRecordingError:"
+        f" strict replay: cassette {_label(batch, missing)!r}"
+    )
+    assert (batch / rendered / "dialogue.jsonl").is_file()
+    assert (batch / rendered / ".render.done").is_file()
+    _left_unrendered(batch, missing)
+
+
+def test_a_rerun_of_deleted_markers_makes_no_call_and_the_same_bytes(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    _render_with_stub(benchmark, batch, store, FakeClient(echo))
+    first = files(batch)
+    for task in FILLED:
+        (batch / task / ".render.done").unlink()
+    counting = Counting(benchmark)
+
+    # A call fails the test, the fake raising inside the renderer.
+    render_batch(
+        benchmark,
+        batch,
+        None,
+        counting,
+        RecordingClient(FakeClient(no_call), store),
+    )
+
+    # Rendered again, so answered from the store, not skipped.
+    assert len(counting.inputs) == len(FILLED)
+    assert files(batch) == first
+
+
+def _stopped_by_a_client_error(
+    benchmark: Benchmark, batch: Path, store: Path, task: str
+) -> TaskFailedError:
+    """Render the batch, the request for the task's second session failing."""
+
+    seed = _metadata(batch, task, "ended_on_scenario_seed")
+    failing_request = stub_request(benchmark.config.broker, seed, 2)
+
+    with pytest.raises(TaskFailedError) as raised:
+        _render_with_stub(
+            benchmark, batch, store, FakeClient(failing_on(failing_request))
+        )
+
+    return raised.value
+
+
+def test_a_client_error_stops_the_pass_and_a_later_run_calls_only_the_rest(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    broker = benchmark.config.broker
+    failed = FILLED[1]
+    seed = _metadata(batch, failed, "ended_on_scenario_seed")
+
+    error = _stopped_by_a_client_error(benchmark, batch, store, failed)
+
+    assert str(error) == (
+        "task 8-1-latest-0-answerable-0 index 1: LlmClientError: LLM call"
+        f" failed with status 503 on cassette {_label(batch, failed)!r}:"
+        " upstream overloaded"
+    )
+    _left_unrendered(batch, failed)
+    recorded = [
+        json.loads(line)["request"]["messages"][0]["content"]
+        for line in _cassette(store, batch, failed).read_text().splitlines()
+    ]
+    assert recorded == [f"backbone {seed} session 1"]
+
+    fake = FakeClient(echo)
+    _render_with_stub(benchmark, batch, store, fake)
+
+    # The second session's request called again, and every later one; the
+    # first session's, recorded before the error, not at all.
+    assert fake.calls == [
+        stub_request(broker, seed, index) for index in range(2, 9)
+    ]
+    assert (batch / failed / ".render.done").is_file()
+
+
+def test_a_render_recovered_from_a_client_error_equals_one_never_failed(
+    benchmark: Benchmark, batch: Path, store: Path, tmp_path: Path
+) -> None:
+    never_failed = Path(shutil.copytree(batch, tmp_path / "never-failed"))
+    _render_with_stub(
+        benchmark, never_failed, tmp_path / "other-store", FakeClient(echo)
+    )
+
+    _stopped_by_a_client_error(benchmark, batch, store, FILLED[1])
+    _render_with_stub(benchmark, batch, store, FakeClient(echo))
+
+    assert files(batch) == files(never_failed)
 
 
 # What a reader the render pass imports may never return: each holds the
