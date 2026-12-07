@@ -91,6 +91,11 @@ class Check(Enum):
         " range, so every step lands on a point and a value at an end moves"
         " only inwards"
     )
+    OCCASION_STATED = (
+        "`started_by` names a declared speaker, and the occasion is not empty"
+        " or blank, so the broker's first turn and ending have a speaker to"
+        " give them and a reason to talk"
+    )
     PERSONA_NAMED_LIKE_A_VALUE = (
         "no persona is named, case aside, as any value of a pool or an inline"
         " `Choice` list is said, so a greeting can't read as a fact"

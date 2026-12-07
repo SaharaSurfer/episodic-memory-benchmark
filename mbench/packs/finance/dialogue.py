@@ -46,4 +46,12 @@ DIALOGUE = Dialogue(
     speakers=(CUSTOMER, OPERATOR),
     sources=SOURCES,
     owner=CLIENT.name,
+    started_by=CUSTOMER.id,
+    # It names no channel, so a session says nothing of how it is held.
+    occasion=(
+        "The customer has got in touch with the bank to go over their"
+        " accounts and recent activity with the operator, one thing at a"
+        " time: the customer goes through what they did themselves, and the"
+        " operator goes through what the bank did or sent."
+    ),
 )

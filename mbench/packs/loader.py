@@ -54,6 +54,8 @@ def load(pack: Pack) -> LoadedPack:
         speakers={speaker.id: speaker for speaker in resolved.speakers},
         sources={source.id: source for source in dialogue.sources},
         owner=dialogue.owner,
+        started_by=dialogue.started_by,
+        occasion=dialogue.occasion,
         role_filters={
             role_filter.name: role_filter
             for intent in resolved.intents.values()

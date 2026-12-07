@@ -706,6 +706,10 @@ class LoadedPack:
     sources: Mapping[str, Source]
     # The actor whose world this is.
     owner: str
+    # The id of the speaker who started the conversation, and why the two
+    # are talking; None for a pack built by hand that is never rendered.
+    started_by: str | None = None
+    occasion: str | None = None
     role_filters: Mapping[str, RoleFilter] = field(default_factory=dict)
     # Per ActionType name, every way the pack has it occur.
     framings: Mapping[str, tuple[Framing, ...]] = field(default_factory=dict)

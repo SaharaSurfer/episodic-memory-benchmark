@@ -175,6 +175,11 @@ class Dialogue:
     # In declaration order, which decides the document a default falls to.
     sources: tuple[Source, ...]
     owner: str
+    # The id of the speaker who started the conversation.
+    started_by: str
+    # Why the two are talking: one line, the same for every session, that
+    # states no fact.
+    occasion: str
 
 
 @dataclass(frozen=True)

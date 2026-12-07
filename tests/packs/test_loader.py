@@ -152,6 +152,8 @@ def test_the_dialogue_is_the_declared_one_in_order() -> None:
         speaker.id for speaker in declared.speakers
     ]
     assert LOADED.owner == declared.owner
+    assert LOADED.started_by == declared.started_by
+    assert LOADED.occasion == declared.occasion
 
 
 def test_a_loaded_speaker_is_as_declared_with_its_persona_files_lines() -> None:

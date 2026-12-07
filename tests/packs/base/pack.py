@@ -215,6 +215,11 @@ BASE_PACK = Pack(
         speakers=(STARGAZER,),
         sources=SOURCES,
         owner=ASTRONOMER.name,
+        started_by=STARGAZER.id,
+        occasion=(
+            "The stargazer has come to the observatory to compare notes on"
+            " its telescopes and their cameras."
+        ),
     ),
     wording=WORDING,
     folder=Path(__file__).parent,

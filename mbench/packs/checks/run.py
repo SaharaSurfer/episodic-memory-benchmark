@@ -4,6 +4,7 @@ from dataclasses import replace
 from itertools import chain
 
 from mbench.packs.checks._classes import exact_class_failures
+from mbench.packs.checks._dialogue import occasion_failures
 from mbench.packs.checks._intents import (
     created_before_use_failures,
     date_failures,
@@ -152,6 +153,7 @@ def _run_checks(resolved: ResolvedPack, personas: PersonasBySpeaker) -> None:
             branch_failures(resolved),
             step_only_failures(resolved),
             first_value_failures(resolved),
+            occasion_failures(resolved),
             persona_name_failures(resolved, personas),
             wording_failures(resolved),
             anchorless_failures(resolved),
