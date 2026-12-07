@@ -60,3 +60,15 @@ def test_every_actor_and_document_source_has_its_noun(
         "letter": "letter",
         "statement": "statement",
     }
+
+
+def test_the_render_examples_are_the_forms_easy_to_miscopy(
+    loaded: LoadedPack,
+) -> None:
+    assert loaded.wording is not None
+    assert loaded.wording.render_examples == (
+        "ending 4471",
+        "26.40%",
+        "$1,234.56",
+        "the 15th",
+    )

@@ -109,7 +109,8 @@ class Check(Enum):
         " status phrase, each with exactly one `{referent}` slot; every"
         " structural link a link phrase; every actor and every document"
         " source a noun, and no speaker source one, so every fact and event"
-        " can be put into words"
+        " can be put into words; and at least one render example, so the"
+        " broker's prompt shows an exact form to copy"
     )
     ANCHOR_ON_EVERY_TYPE = (
         "every type has an anchor, so an entity of it can always be named"

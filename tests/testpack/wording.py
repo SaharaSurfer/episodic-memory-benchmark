@@ -78,6 +78,7 @@ WORDING = Wording(
         "letter": "notice",
         "statement": "monthly statement",
     },
+    render_examples=("ending 9182", "7.50%", "$88.00"),
     hops={
         ("hasCorrespondingAccount", Direction.FORWARD): (
             "the account {mention} draws on"

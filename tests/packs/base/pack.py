@@ -203,6 +203,7 @@ WORDING = Wording(
         OBSERVATORY.name: "observatory",
     },
     source_nouns={"logbook": "logbook"},
+    render_examples=("900 mm",),
     hops={(MOUNTED_ON, Direction.FORWARD): "the telescope {mention} sits on"},
 )
 

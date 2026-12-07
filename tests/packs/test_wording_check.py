@@ -194,6 +194,11 @@ WITH_A_SILENT_EYEPIECE = drawing_a_telescope_relation(
             id="a-speaker-source-with-a-noun",
         ),
         pytest.param(
+            with_wording(replace(WORDING, render_examples=())),
+            ("render examples",),
+            id="a-wording-with-no-render-example",
+        ),
+        pytest.param(
             WITH_A_SILENT_EYEPIECE,
             (TELESCOPE, EYEPIECE, Eyepiece.__name__),
             id="a-relation-whose-class-has-no-render-hint",

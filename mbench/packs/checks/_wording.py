@@ -17,7 +17,7 @@ from mbench.packs.spec import (
 
 
 def wording_failures(resolved: ResolvedPack) -> Iterator[Failure]:
-    """Each pack name the wording can't say, or names by a noun it mustn't."""
+    """Each pack name the wording can't say or mustn't, and no example."""
 
     pack = resolved.pack
 
@@ -25,6 +25,9 @@ def wording_failures(resolved: ResolvedPack) -> Iterator[Failure]:
 
     yield from _link_phrase_failures(pack.types, wording)
     yield from _party_noun_failures(pack.dialogue, wording)
+
+    if not wording.render_examples:
+        yield Failure(Check.WORDING_COMPLETE, ("render examples",))
 
     for block in pack.types:
         actions = resolved.actions[block.name]

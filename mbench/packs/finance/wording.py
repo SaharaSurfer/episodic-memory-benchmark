@@ -190,6 +190,8 @@ WORDING = Wording(
         LETTER: "letter",
         "statement": "statement",
     },
+    # The forms a reply most often miscopies, for the broker's prompt.
+    render_examples=("ending 4471", "26.40%", "$1,234.56", "the 15th"),
     # The core's own hop phrase reads badly for these four. A case can be
     # about three types, so its phrase names the end by that type's noun.
     # None ends on a preposition: "is about when …" read as the case being

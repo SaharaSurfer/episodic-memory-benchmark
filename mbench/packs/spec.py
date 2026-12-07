@@ -607,6 +607,9 @@ class Wording:
     # Per document source, the noun a turn names it by ("the letter
     # says …"); a speaker source is named by its persona, so has none.
     source_nouns: Mapping[str, str]
+    # A few exact forms easy to miscopy ("ending 4471", "26.40%"), at least
+    # one, for the broker's prompt to show as examples; tied to no class.
+    render_examples: tuple[str, ...]
     # Per (link, direction), a phrase for where the core's own hop phrase
     # reads badly.
     hops: Mapping[tuple[str, Direction], str] = field(default_factory=dict)

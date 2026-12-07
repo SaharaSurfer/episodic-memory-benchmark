@@ -83,6 +83,7 @@ def worded(pack: Pack) -> Pack:
             source: wording.source_nouns.get(source, SOURCE_NOUN)
             for source in documents
         },
+        render_examples=wording.render_examples,
         hops={
             key: phrase
             for key, phrase in wording.hops.items()

@@ -16,6 +16,7 @@ def _wording(verbs: dict[str, str]) -> Wording:
         link_phrases={},
         actor_nouns={},
         source_nouns={},
+        render_examples=(),
     )
 
 
