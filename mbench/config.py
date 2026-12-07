@@ -369,7 +369,7 @@ type SamplingValue = int | float | str
 
 @dataclass(frozen=True)
 class BrokerSettings:
-    """What generates the dialogue: one model, its pinned provider, sampling."""
+    """What generates the dialogue, and the counts that shape and bound it."""
 
     # One model for every speaker, so no speaker of a pack is named here.
     model: str
@@ -378,9 +378,18 @@ class BrokerSettings:
     # The values sent with each call, by the provider's names for them; none
     # leaves every one at the endpoint's default. Read-only once built.
     sampling: Mapping[str, SamplingValue]
+    # The most disclosures one turn states, riders aside.
+    disclosures_per_turn: int
+    # The hard-checked attempts a turn gets after its first, before its
+    # session is rendered again from the first turn.
+    turn_regenerations: int
+    # How many times a session is rendered again before its task fails.
+    session_rerenders: int
+    # The retries a turn gets for how it reads, outside the caps above.
+    soft_retries: int
 
     def __post_init__(self) -> None:
-        """Refuse a name that says nothing and a value a request can't send."""
+        """Refuse an empty name, an unsendable value and a count too low."""
 
         for field, name in (
             ("broker.model", self.model),
@@ -397,6 +406,21 @@ class BrokerSettings:
             if isinstance(value, float) and not math.isfinite(value):
                 raise BadConfig(field, "needs a finite number")
 
+        if self.disclosures_per_turn < 1:
+            raise BadConfig(
+                "broker.disclosures_per_turn", "needs 1 or more disclosures"
+            )
+        if self.turn_regenerations < 0:
+            raise BadConfig(
+                "broker.turn_regenerations", "needs 0 or more regenerations"
+            )
+        if self.session_rerenders < 0:
+            raise BadConfig(
+                "broker.session_rerenders", "needs 0 or more re-renders"
+            )
+        if self.soft_retries < 0:
+            raise BadConfig("broker.soft_retries", "needs 0 or more retries")
+
         # A copy, so the caller's dict can't change what the config says.
         object.__setattr__(self, "sampling", freeze(self.sampling))
 
@@ -405,7 +429,17 @@ class BrokerSettings:
 
         # The config held every field hashable before the broker came in.
         sampling = frozenset(self.sampling.items())
-        return hash((self.model, self.provider, sampling))
+        return hash(
+            (
+                self.model,
+                self.provider,
+                sampling,
+                self.disclosures_per_turn,
+                self.turn_regenerations,
+                self.session_rerenders,
+                self.soft_retries,
+            )
+        )
 
     def __reduce__(self) -> tuple[object, ...]:
         """Rebuild from a plain dict, as a read-only view can't be pickled."""
@@ -413,7 +447,15 @@ class BrokerSettings:
         # Worker processes are handed the config, so it crosses a pickle.
         return (
             BrokerSettings,
-            (self.model, self.provider, dict(self.sampling)),
+            (
+                self.model,
+                self.provider,
+                dict(self.sampling),
+                self.disclosures_per_turn,
+                self.turn_regenerations,
+                self.session_rerenders,
+                self.soft_retries,
+            ),
         )
 
 
@@ -491,7 +533,19 @@ def parse_config(text: str) -> BenchmarkConfig:
         },
     )
     texts = _table(document, "texts", {"format_note"})
-    broker = _table(document, "broker", {"model", "provider", "sampling"})
+    broker = _table(
+        document,
+        "broker",
+        {
+            "model",
+            "provider",
+            "sampling",
+            "disclosures_per_turn",
+            "turn_regenerations",
+            "session_rerenders",
+            "soft_retries",
+        },
+    )
 
     pack = _pack_name(document, "pack")
     edges = _integers(tiers, "tiers.edges")
@@ -527,6 +581,10 @@ def parse_config(text: str) -> BenchmarkConfig:
     model = _text(broker, "broker.model")
     provider = _text(broker, "broker.provider")
     sampling = _inline_table(broker, "broker.sampling")
+    disclosures_per_turn = _integer(broker, "broker.disclosures_per_turn")
+    turn_regenerations = _integer(broker, "broker.turn_regenerations")
+    session_rerenders = _integer(broker, "broker.session_rerenders")
+    soft_retries = _integer(broker, "broker.soft_retries")
 
     # Every field is read and typed before Tiers and Grid check their rules.
     return BenchmarkConfig(
@@ -563,7 +621,13 @@ def parse_config(text: str) -> BenchmarkConfig:
         ),
         texts=ContextTexts(format_note=format_note),
         broker=BrokerSettings(
-            model=model, provider=provider, sampling=sampling
+            model=model,
+            provider=provider,
+            sampling=sampling,
+            disclosures_per_turn=disclosures_per_turn,
+            turn_regenerations=turn_regenerations,
+            session_rerenders=session_rerenders,
+            soft_retries=soft_retries,
         ),
     )
 

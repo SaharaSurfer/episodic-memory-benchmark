@@ -19,11 +19,18 @@ format_note = '''The memory below is a graph, written as one block per conversat
 [broker]
 # What generates the dialogue: one model for every speaker, the one provider
 # pinned to serve it, and the sampling values sent with each call (an empty
-# table sends none, leaving the endpoint's defaults). Placeholders until the
-# pilot picks the model.
+# table sends none, leaving the endpoint's defaults). Then the counts: the
+# most disclosures one turn states (riders aside), the hard-checked attempts
+# a turn gets after its first before its session is rendered again, the
+# re-renders a session gets before its task fails, and the retries a turn
+# gets for how it reads.
 model = "deepseek/deepseek-v4-flash"
 provider = "deepinfra/fp8"
 sampling = { temperature = 1.3 }
+disclosures_per_turn = 3
+turn_regenerations = 3
+session_rerenders = 2
+soft_retries = 2
 
 [grid]
 # Every level must be a positive multiple of the mix's sum, so each tier gets

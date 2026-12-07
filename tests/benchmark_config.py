@@ -18,6 +18,10 @@ format_note = "Read the blocks."
 model = "lab/model-1"
 provider = "host/fp8"
 sampling = {}
+disclosures_per_turn = 3
+turn_regenerations = 3
+session_rerenders = 2
+soft_retries = 2
 
 [grid]
 num_sessions = [8]

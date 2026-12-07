@@ -73,6 +73,10 @@ def _document(
     model: str | None = '"lab/model-1"',
     provider: str | None = '"host/fp8"',
     sampling: str | None = '{ temperature = 1.3, stop = "END" }',
+    disclosures_per_turn: str | None = "3",
+    turn_regenerations: str | None = "3",
+    session_rerenders: str | None = "2",
+    soft_retries: str | None = "2",
     **axes: str | None,
 ) -> str:
     # A field given as None is left out of the text.
@@ -106,6 +110,10 @@ def _document(
             ("model", model),
             ("provider", provider),
             ("sampling", sampling),
+            ("disclosures_per_turn", disclosures_per_turn),
+            ("turn_regenerations", turn_regenerations),
+            ("session_rerenders", session_rerenders),
+            ("soft_retries", soft_retries),
         )
         if value is not None
     )
@@ -163,6 +171,10 @@ GOOD_BROKER = BrokerSettings(
     model="lab/model-1",
     provider="host/fp8",
     sampling={"temperature": 1.3, "stop": "END"},
+    disclosures_per_turn=3,
+    turn_regenerations=3,
+    session_rerenders=2,
+    soft_retries=2,
 )
 
 # Three levels of num_sessions, and the levels the grid is designed with.
@@ -199,11 +211,15 @@ def test_the_committed_format_note_is_written_out_word_for_word() -> None:
     assert load_config(COMMITTED).texts.format_note == FORMAT_NOTE
 
 
-def test_the_committed_broker_names_its_model_provider_and_sampling() -> None:
+def test_the_committed_broker_names_its_model_sampling_and_counts() -> None:
     assert load_config(COMMITTED).broker == BrokerSettings(
         model="deepseek/deepseek-v4-flash",
         provider="deepinfra/fp8",
         sampling={"temperature": 1.3},
+        disclosures_per_turn=3,
+        turn_regenerations=3,
+        session_rerenders=2,
+        soft_retries=2,
     )
 
 
@@ -465,10 +481,20 @@ def test_one_task_per_cell_is_enough() -> None:
         (_document(model=None), "broker.model"),
         (_document(provider=None), "broker.provider"),
         (_document(sampling=None), "broker.sampling"),
+        (_document(disclosures_per_turn=None), "broker.disclosures_per_turn"),
+        (_document(turn_regenerations=None), "broker.turn_regenerations"),
+        (_document(session_rerenders=None), "broker.session_rerenders"),
+        (_document(soft_retries=None), "broker.soft_retries"),
         (
-            _document(model=None, provider=None, sampling=None).replace(
-                "[broker]\n", ""
-            ),
+            _document(
+                model=None,
+                provider=None,
+                sampling=None,
+                disclosures_per_turn=None,
+                turn_regenerations=None,
+                session_rerenders=None,
+                soft_retries=None,
+            ).replace("[broker]\n", ""),
             "broker",
         ),
         (
@@ -535,6 +561,10 @@ def test_one_task_per_cell_is_enough() -> None:
         "model",
         "provider",
         "sampling",
+        "disclosures_per_turn",
+        "turn_regenerations",
+        "session_rerenders",
+        "soft_retries",
         "broker",
         "challenge",
         "grid",
@@ -595,6 +625,13 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         ),
         (_document(sampling="{ stream = true }"), "broker.sampling.stream"),
         (
+            _document(disclosures_per_turn="3.0"),
+            "broker.disclosures_per_turn",
+        ),
+        (_document(turn_regenerations="true"), "broker.turn_regenerations"),
+        (_document(session_rerenders='"2"'), "broker.session_rerenders"),
+        (_document(soft_retries="2.0"), "broker.soft_retries"),
+        (
             'texts = "Read the blocks."\n'
             + _document(format_note=None).replace("[texts]\n", ""),
             "texts",
@@ -638,6 +675,10 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         "sampling_value_a_list",
         "sampling_value_a_table",
         "sampling_value_a_bool",
+        "disclosures_per_turn_a_float",
+        "turn_regenerations_a_bool",
+        "session_rerenders_text",
+        "soft_retries_a_float",
         "texts_not_a_table",
         "tiers_not_a_table",
         "grid_not_a_table",
@@ -731,6 +772,45 @@ def test_any_sampling_key_loads_with_its_value() -> None:
         "seed": 7,
         "verbosity": "low",
     }
+
+
+@pytest.mark.parametrize(
+    ("field", "below", "problem"),
+    [
+        ("disclosures_per_turn", "0", "needs 1 or more disclosures"),
+        ("turn_regenerations", "-1", "needs 0 or more regenerations"),
+        ("session_rerenders", "-1", "needs 0 or more re-renders"),
+        ("soft_retries", "-1", "needs 0 or more retries"),
+    ],
+)
+def test_a_broker_count_below_its_least_is_refused(
+    field: str, below: str, problem: str
+) -> None:
+    assert _refusal(_document(**{field: below})) == f"broker.{field}: {problem}"
+
+
+def test_each_broker_count_at_its_least_loads() -> None:
+    text = _document(
+        disclosures_per_turn="1",
+        turn_regenerations="0",
+        session_rerenders="0",
+        soft_retries="0",
+    )
+
+    assert parse_config(text).broker == replace(
+        GOOD_BROKER,
+        disclosures_per_turn=1,
+        turn_regenerations=0,
+        session_rerenders=0,
+        soft_retries=0,
+    )
+
+
+def test_a_broker_count_built_directly_is_checked_too() -> None:
+    with pytest.raises(BadConfig) as refused:
+        replace(GOOD_BROKER, soft_retries=-1)
+
+    assert refused.value.field == "broker.soft_retries"
 
 
 def test_a_broker_built_directly_is_checked_too() -> None:
