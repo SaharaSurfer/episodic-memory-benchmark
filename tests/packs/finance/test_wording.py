@@ -1,5 +1,6 @@
 import pytest
 
+from mbench.packs.finance.dialogue import BANK, CLIENT
 from mbench.packs.finance.wording import WORDING
 from mbench.packs.finance.world import (
     APPLIES_TO_ACCOUNT,
@@ -32,4 +33,20 @@ def test_every_link_has_its_link_phrase(loaded: LoadedPack) -> None:
         HAS_CORRESPONDING_ACCOUNT: "is linked to",
         APPLIES_TO_ACCOUNT: "is on",
         REPLACES: "replaces",
+    }
+
+
+def test_every_actor_and_document_source_has_its_noun(
+    loaded: LoadedPack,
+) -> None:
+    assert loaded.wording is not None
+    assert loaded.wording.actor_nouns == {
+        CLIENT.name: "client",
+        BANK.name: "bank",
+    }
+    assert loaded.wording.source_nouns == {
+        "app_notification": "app notification",
+        "email": "email",
+        "letter": "letter",
+        "statement": "statement",
     }

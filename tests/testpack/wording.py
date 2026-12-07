@@ -71,6 +71,13 @@ WORDING = Wording(
         "replaces": "stands in for",
         "isAbout": "concerns",
     },
+    actor_nouns={"CLIENT": "customer", "BANK": "lender"},
+    source_nouns={
+        "app_notification": "push alert",
+        "email": "message",
+        "letter": "notice",
+        "statement": "monthly statement",
+    },
     hops={
         ("hasCorrespondingAccount", Direction.FORWARD): (
             "the account {mention} draws on"

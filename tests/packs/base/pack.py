@@ -196,6 +196,11 @@ WORDING = Wording(
         (TELESCOPE, RETIRED): "{referent} was retired",
     },
     link_phrases={MOUNTED_ON: "sits on"},
+    actor_nouns={
+        ASTRONOMER.name: "astronomer",
+        OBSERVATORY.name: "observatory",
+    },
+    source_nouns={"logbook": "logbook"},
     hops={(MOUNTED_ON, Direction.FORWARD): "the telescope {mention} sits on"},
 )
 

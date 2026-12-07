@@ -1,3 +1,4 @@
+from mbench.packs.finance.dialogue import BANK, CLIENT, LETTER
 from mbench.packs.finance.values import (
     ACTIVE,
     APPROVED,
@@ -176,6 +177,16 @@ WORDING = Wording(
         HAS_CORRESPONDING_ACCOUNT: "is linked to",
         APPLIES_TO_ACCOUNT: "is on",
         REPLACES: "replaces",
+    },
+    # The broker's frame says who acted, "the bank changed …", and a turn
+    # names the document it quotes, "the letter says …". A speaker source
+    # is named by its persona, so has no noun.
+    actor_nouns={CLIENT.name: "client", BANK.name: "bank"},
+    source_nouns={
+        "app_notification": "app notification",
+        "email": "email",
+        LETTER: "letter",
+        "statement": "statement",
     },
     # The core's own hop phrase reads badly for these four. A case can be
     # about three types, so its phrase names the end by that type's noun.

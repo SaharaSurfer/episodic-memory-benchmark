@@ -2,7 +2,7 @@ from dataclasses import replace
 
 from mbench.core.values.protocol import ValueClass
 from mbench.packs.declared import Pack
-from mbench.packs.spec import Direction, Wording
+from mbench.packs.spec import Direction, SourceKind, Wording
 from tests.packs.base.pack import BASE_PACK, WORDING
 
 # Said of an ActionType, relation, type or status a fixture adds, so a
@@ -13,6 +13,8 @@ TYPE_NOUN = "thing"
 INIT_PHRASE = "{referent} was made"
 STATUS_PHRASE = "{referent} changed state"
 LINK_PHRASE = "goes with"
+ACTOR_NOUN = "party"
+SOURCE_NOUN = "document"
 
 # The anchors the base pack's mention templates were written for.
 _BASE_ANCHORS = {block.name: block.anchor for block in BASE_PACK.types}
@@ -42,6 +44,12 @@ def worded(pack: Pack) -> Pack:
         for move in block.status_moves
     }
     links = {link for block in pack.types for link in block.links}
+    actors = [actor.name for actor in pack.dialogue.actors]
+    documents = [
+        source.id
+        for source in pack.dialogue.sources
+        if source.kind is SourceKind.DOCUMENT
+    ]
 
     fitted = Wording(
         verbs={name: wording.verbs.get(name, VERB) for name in action_types},
@@ -66,6 +74,14 @@ def worded(pack: Pack) -> Pack:
         },
         link_phrases={
             link: wording.link_phrases.get(link, LINK_PHRASE) for link in links
+        },
+        actor_nouns={
+            actor: wording.actor_nouns.get(actor, ACTOR_NOUN)
+            for actor in actors
+        },
+        source_nouns={
+            source: wording.source_nouns.get(source, SOURCE_NOUN)
+            for source in documents
         },
         hops={
             key: phrase
@@ -148,6 +164,46 @@ def without_link_phrase(link: str) -> Pack:
     }
 
     return with_wording(replace(WORDING, link_phrases=link_phrases))
+
+
+def with_actor_nouns(*nouns: tuple[str, str]) -> Pack:
+    """The base pack whose wording adds these (actor, noun)."""
+
+    actor_nouns = {**WORDING.actor_nouns, **dict(nouns)}
+
+    return with_wording(replace(WORDING, actor_nouns=actor_nouns))
+
+
+def without_actor_noun(actor: str) -> Pack:
+    """The base pack whose wording has no noun for this actor."""
+
+    actor_nouns = {
+        name: noun
+        for name, noun in WORDING.actor_nouns.items()
+        if name != actor
+    }
+
+    return with_wording(replace(WORDING, actor_nouns=actor_nouns))
+
+
+def with_source_nouns(*nouns: tuple[str, str]) -> Pack:
+    """The base pack whose wording adds these (source, noun)."""
+
+    source_nouns = {**WORDING.source_nouns, **dict(nouns)}
+
+    return with_wording(replace(WORDING, source_nouns=source_nouns))
+
+
+def without_source_noun(source: str) -> Pack:
+    """The base pack whose wording has no noun for this source."""
+
+    source_nouns = {
+        name: noun
+        for name, noun in WORDING.source_nouns.items()
+        if name != source
+    }
+
+    return with_wording(replace(WORDING, source_nouns=source_nouns))
 
 
 def with_init_phrase(entity_type: str, phrase: str) -> Pack:

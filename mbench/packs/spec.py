@@ -601,6 +601,12 @@ class Wording:
     # Per structural link, a phrase saying it between two mentions ("is
     # on"); the broker reads it, never a question.
     link_phrases: Mapping[str, str]
+    # Per actor, the noun a frame says who acted by ("the bank changed …");
+    # the broker reads it, never a question.
+    actor_nouns: Mapping[str, str]
+    # Per document source, the noun a turn names it by ("the letter
+    # says …"); a speaker source is named by its persona, so has none.
+    source_nouns: Mapping[str, str]
     # Per (link, direction), a phrase for where the core's own hop phrase
     # reads badly.
     hops: Mapping[tuple[str, Direction], str] = field(default_factory=dict)

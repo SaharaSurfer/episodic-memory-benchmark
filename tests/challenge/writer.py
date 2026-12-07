@@ -294,6 +294,7 @@ def _contestable(
         ),
     )
     notice = Source(NOTICE, SourceKind.DOCUMENT, authority=2)
+    source_nouns = {**pack.wording.source_nouns, NOTICE: NOTICE}
 
     return replace(
         pack,
@@ -301,6 +302,7 @@ def _contestable(
         dialogue=replace(
             pack.dialogue, sources=(*pack.dialogue.sources, notice)
         ),
+        wording=replace(pack.wording, source_nouns=source_nouns),
     )
 
 

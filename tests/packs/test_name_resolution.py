@@ -36,11 +36,13 @@ from tests.packs.base.pack import (
 from tests.packs.base.samplers import with_init_sampler
 from tests.packs.base.values import OBSERVING, REFRACTOR, Condition, LensKind
 from tests.packs.base.wording import (
+    with_actor_nouns,
     with_hops,
     with_init_phrase,
     with_link_phrases,
     with_mention,
     with_noun_phrases,
+    with_source_nouns,
     with_status_phrase,
     with_type_noun,
     with_verb,
@@ -53,6 +55,7 @@ HOUSED_IN = "housedIn"
 TRIPOD = "TRIPOD"
 PIER = "PIER"
 COMET = "COMET"
+TELEGRAM = "telegram"
 INSTALL_REFLECTOR = "INSTALL_REFLECTOR"
 STATE = "state"
 (INSTALL,) = TELESCOPE_BLOCK.inits
@@ -347,6 +350,16 @@ DANGLING = [
         with_link_phrases((RESTS_ON, "rests on")),
         (RESTS_ON,),
         id="link-phrase-for-an-undeclared-link",
+    ),
+    pytest.param(
+        with_actor_nouns((COMET, "comet")),
+        (COMET,),
+        id="actor-noun-for-an-undeclared-actor",
+    ),
+    pytest.param(
+        with_source_nouns((TELEGRAM, "telegram")),
+        (TELEGRAM,),
+        id="source-noun-for-an-undeclared-source",
     ),
     pytest.param(
         with_init_phrase(TRIPOD, "{referent} was set up"),

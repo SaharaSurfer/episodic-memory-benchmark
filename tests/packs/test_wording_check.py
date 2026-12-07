@@ -8,6 +8,7 @@ from mbench.core.values.samplers import Choice
 from mbench.packs.checks.rules import Check
 from mbench.packs.declared import Pack, Rel
 from mbench.packs.loader import load
+from tests.packs.base.behaviour import LOGBOOK
 from tests.packs.base.errors import load_error
 from tests.packs.base.pack import (
     BASE_PACK,
@@ -17,9 +18,11 @@ from tests.packs.base.pack import (
     MAGNIFICATION,
     MIRROR_SIZE,
     MOUNTED_ON,
+    OBSERVATORY,
     REFOCUS_TELESCOPE,
     RETIRE_TELESCOPE,
     RETURN_TELESCOPE,
+    STARGAZER,
     TELESCOPE,
     TELESCOPE_BLOCK,
     WORDING,
@@ -33,13 +36,16 @@ from tests.packs.base.values import OBSERVING, REPAIRING, RETIRED
 from tests.packs.base.wording import (
     with_init_phrase,
     with_mention,
+    with_source_nouns,
     with_status_phrase,
     with_verb,
     with_wording,
+    without_actor_noun,
     without_init_phrase,
     without_link_phrase,
     without_mention,
     without_noun_phrase,
+    without_source_noun,
     without_status_phrase,
     without_type_noun,
     without_verbs,
@@ -194,6 +200,22 @@ UPDATED_NOT_ASKABLE = replace(
             without_link_phrase(MOUNTED_ON),
             (MOUNTED_ON, "link phrase"),
             id="a-link-with-no-link-phrase",
+        ),
+        pytest.param(
+            without_actor_noun(OBSERVATORY.name),
+            (OBSERVATORY.name, "actor noun"),
+            id="an-actor-with-no-noun",
+        ),
+        pytest.param(
+            without_source_noun(LOGBOOK),
+            (LOGBOOK, "source noun"),
+            id="a-document-source-with-no-noun",
+        ),
+        pytest.param(
+            # A speaker is named by its persona, never by a noun.
+            with_source_nouns((STARGAZER.id, "stargazer")),
+            (STARGAZER.id, "source noun of a speaker"),
+            id="a-speaker-source-with-a-noun",
         ),
         pytest.param(
             WITH_A_SILENT_EYEPIECE,

@@ -4,25 +4,27 @@ from string import Formatter
 from mbench.core.values.rendering import can_say, compared_class, say
 from mbench.packs.checks._samplers import listed_values
 from mbench.packs.checks.rules import Check, Failure
-from mbench.packs.declared import TypeBlock
+from mbench.packs.declared import Dialogue, TypeBlock
 from mbench.packs.resolved import ResolvedPack
 from mbench.packs.spec import (
     ActionType,
     InitAction,
     MutateAction,
     PersonasBySpeaker,
+    SourceKind,
     Wording,
 )
 
 
 def wording_failures(resolved: ResolvedPack) -> Iterator[Failure]:
-    """Each ActionType, relation, type, status or link the wording can't say."""
+    """Each pack name the wording can't say, or names by a noun it mustn't."""
 
     pack = resolved.pack
 
     wording = pack.wording
 
     yield from _link_phrase_failures(pack.types, wording)
+    yield from _party_noun_failures(pack.dialogue, wording)
 
     for block in pack.types:
         actions = resolved.actions[block.name]
@@ -62,6 +64,25 @@ def _link_phrase_failures(
     for link in links:
         if link not in wording.link_phrases:
             yield Failure(Check.WORDING_COMPLETE, (link, "link phrase"))
+
+
+def _party_noun_failures(
+    dialogue: Dialogue, wording: Wording
+) -> Iterator[Failure]:
+    """Each actor or document source with no noun, each speaker one with one."""
+
+    for actor in dialogue.actors:
+        if actor.name not in wording.actor_nouns:
+            yield Failure(Check.WORDING_COMPLETE, (actor.name, "actor noun"))
+
+    for source in dialogue.sources:
+        named = source.id in wording.source_nouns
+        if source.kind is SourceKind.DOCUMENT and not named:
+            yield Failure(Check.WORDING_COMPLETE, (source.id, "source noun"))
+        elif source.kind is SourceKind.SPEAKER and named:
+            yield Failure(
+                Check.WORDING_COMPLETE, (source.id, "source noun of a speaker")
+            )
 
 
 def _event_phrase_failures(

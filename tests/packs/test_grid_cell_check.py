@@ -48,9 +48,17 @@ def _logbook_spoken(
         for source in dialogue.sources
     )
     speakers: tuple[SpeakerBlock, ...] = (*dialogue.speakers, keeper)
+    # The keeper is named by its persona, so the logbook loses its noun.
+    source_nouns = {
+        source: noun
+        for source, noun in pack.wording.source_nouns.items()
+        if source != LOGBOOK
+    }
 
     return replace(
-        pack, dialogue=replace(dialogue, speakers=speakers, sources=sources)
+        pack,
+        dialogue=replace(dialogue, speakers=speakers, sources=sources),
+        wording=replace(pack.wording, source_nouns=source_nouns),
     )
 
 

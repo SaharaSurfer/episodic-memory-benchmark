@@ -406,7 +406,7 @@ def _dialogue_failures(dialogue: Dialogue) -> Iterator[Failure]:
 def _wording_key_failures(
     pack: Pack, blocks: Mapping[str, TypeBlock]
 ) -> Iterator[Failure]:
-    """Each ActionType, type, relation or link wording keys dangle on."""
+    """Each wording key naming nothing the pack declares."""
 
     wording = pack.wording
     action_types = _declared_action_types(pack)
@@ -431,6 +431,14 @@ def _wording_key_failures(
     hopped = {link for link, _ in wording.hops}
     for link in sorted((hopped | wording.link_phrases.keys()) - links):
         yield _undeclared(link)
+    # A noun on a speaker source names something declared, so WORDING_COMPLETE
+    # refuses it, not this check.
+    actors = {actor.name for actor in pack.dialogue.actors}
+    sources = {source.id for source in pack.dialogue.sources}
+    for actor in sorted(wording.actor_nouns.keys() - actors):
+        yield _undeclared(actor)
+    for source in sorted(wording.source_nouns.keys() - sources):
+        yield _undeclared(source)
 
 
 def speaker_personas(
