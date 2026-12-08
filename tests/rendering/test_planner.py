@@ -1,3 +1,4 @@
+import itertools
 from dataclasses import replace
 
 import pytest
@@ -43,12 +44,19 @@ LETTER = Frame(
 )
 
 
+@pytest.fixture
+def quiet(benchmark: Benchmark) -> LoadedPack:
+    """The finance pack with no speaker that asks: alternation inserts acks."""
+
+    return _asking(benchmark.pack, False)
+
+
 def test_a_unit_holds_at_most_disclosures_per_turn(
-    benchmark: Benchmark,
+    quiet: LoadedPack,
 ) -> None:
     session = _session(*[(ACCOUNT, OPENING)] * 4)
 
-    assert _body(plan_session(session, benchmark.pack, 3)) == (
+    assert _body(plan_session(session, quiet, 3)) == (
         PlannedTurn("customer", TurnKind.STATE, ("d1", "d2", "d3")),
         PlannedTurn("customer", TurnKind.STATE, ("d4",)),
     )
@@ -74,13 +82,13 @@ def test_a_unit_holds_at_most_disclosures_per_turn(
     ],
 )
 def test_a_change_of_frame_or_entity_starts_a_unit(
-    entity: EntityView, frame: Frame, benchmark: Benchmark
+    entity: EntityView, frame: Frame, quiet: LoadedPack
 ) -> None:
     session = _session((ACCOUNT, OPENING), (entity, frame))
 
     assert [
         turn.labels
-        for turn in plan_session(session, benchmark.pack, 3)
+        for turn in plan_session(session, quiet, 3)
         if turn.kind is TurnKind.STATE
     ] == [
         ("d1",),
@@ -89,7 +97,7 @@ def test_a_change_of_frame_or_entity_starts_a_unit(
 
 
 def test_a_speaker_states_its_own_and_a_document_falls_to_its_initiator(
-    benchmark: Benchmark,
+    quiet: LoadedPack,
 ) -> None:
     session = _session(
         (ACCOUNT, OPENING),
@@ -98,7 +106,7 @@ def test_a_speaker_states_its_own_and_a_document_falls_to_its_initiator(
         (ACCOUNT, replace(LETTER, initiator="CLIENT")),
     )
 
-    assert _body(plan_session(session, benchmark.pack, 3)) == (
+    assert _body(plan_session(session, quiet, 3)) == (
         PlannedTurn("customer", TurnKind.STATE, ("d1",)),
         PlannedTurn("operator", TurnKind.STATE, ("d2",)),
         PlannedTurn("operator", TurnKind.STATE, ("d3",)),
@@ -116,11 +124,11 @@ def test_a_document_whose_initiator_has_no_speaker_raises(
 
 
 def test_riders_join_their_entity_s_first_unit_outside_the_count(
-    benchmark: Benchmark,
+    quiet: LoadedPack,
 ) -> None:
     session = _session(*[(ACCOUNT, OPENING)] * 5, riders=("d2", "d4"))
 
-    assert _body(plan_session(session, benchmark.pack, 3)) == (
+    assert _body(plan_session(session, quiet, 3)) == (
         PlannedTurn(
             "customer",
             TurnKind.STATE,
@@ -131,11 +139,11 @@ def test_riders_join_their_entity_s_first_unit_outside_the_count(
 
 
 def test_a_rider_is_held_back_for_the_first_unit_only(
-    benchmark: Benchmark,
+    quiet: LoadedPack,
 ) -> None:
     session = _session(*[(ACCOUNT, OPENING)] * 5, riders=("d5",))
 
-    assert _body(plan_session(session, benchmark.pack, 3)) == (
+    assert _body(plan_session(session, quiet, 3)) == (
         PlannedTurn(
             "customer",
             TurnKind.STATE,
@@ -147,7 +155,7 @@ def test_a_rider_is_held_back_for_the_first_unit_only(
 
 
 def test_riders_with_nothing_else_to_ride_are_one_unit_at_the_first_rider(
-    benchmark: Benchmark,
+    quiet: LoadedPack,
 ) -> None:
     session = _session(
         (ACCOUNT, OPENING),
@@ -158,7 +166,7 @@ def test_riders_with_nothing_else_to_ride_are_one_unit_at_the_first_rider(
         riders=("d2", "d3", "d5"),
     )
 
-    assert _body(plan_session(session, benchmark.pack, 2)) == (
+    assert _body(plan_session(session, quiet, 2)) == (
         PlannedTurn("customer", TurnKind.STATE, ("d1",)),
         PlannedTurn(
             "customer",
@@ -171,7 +179,7 @@ def test_riders_with_nothing_else_to_ride_are_one_unit_at_the_first_rider(
 
 
 def test_a_conflict_is_one_state_turn_then_notice_and_unresolved(
-    benchmark: Benchmark,
+    quiet: LoadedPack,
 ) -> None:
     session = _session(
         (ACCOUNT, LETTER),
@@ -181,7 +189,7 @@ def test_a_conflict_is_one_state_turn_then_notice_and_unresolved(
     )
     about = "the monthly fee on the savings account ending 4471"
 
-    assert _body(plan_session(session, benchmark.pack, 3)) == (
+    assert _body(plan_session(session, quiet, 3)) == (
         PlannedTurn("operator", TurnKind.STATE, ("d1", "d3")),
         PlannedTurn("customer", TurnKind.NOTICE, (), about=about),
         PlannedTurn("operator", TurnKind.UNRESOLVED, (), about=about),
@@ -190,7 +198,7 @@ def test_a_conflict_is_one_state_turn_then_notice_and_unresolved(
 
 
 def test_an_agreeing_pair_is_one_turn_by_its_first_speaker_source(
-    benchmark: Benchmark,
+    quiet: LoadedPack,
 ) -> None:
     session = _session(
         (ACCOUNT, LETTER),
@@ -198,26 +206,28 @@ def test_an_agreeing_pair_is_one_turn_by_its_first_speaker_source(
         fees={"d1": "$5.00", "d2": "$5.00"},
     )
 
-    assert _body(plan_session(session, benchmark.pack, 3)) == (
+    assert _body(plan_session(session, quiet, 3)) == (
         PlannedTurn("operator", TurnKind.RAISE, ("d1", "d2")),
         PlannedTurn("customer", TurnKind.STATE, ("d1", "d2")),
     )
 
 
 def test_a_pair_joins_no_unit_and_none_joins_it(
-    benchmark: Benchmark,
+    quiet: LoadedPack,
 ) -> None:
     session = _session(
         *[(ACCOUNT, OPENING)] * 4, fees={"d2": "$5.00", "d3": "$5.00"}
     )
 
-    assert [
-        turn.labels for turn in _body(plan_session(session, benchmark.pack, 3))
-    ] == [("d1",), ("d2", "d3"), ("d4",)]
+    assert [turn.labels for turn in _body(plan_session(session, quiet, 3))] == [
+        ("d1",),
+        ("d2", "d3"),
+        ("d4",),
+    ]
 
 
 def test_a_pair_takes_its_entity_s_riders_when_it_is_the_first_unit(
-    benchmark: Benchmark,
+    quiet: LoadedPack,
 ) -> None:
     session = _session(
         *[(ACCOUNT, OPENING)] * 3,
@@ -225,7 +235,7 @@ def test_a_pair_takes_its_entity_s_riders_when_it_is_the_first_unit(
         fees={"d2": "$5.00", "d3": "$5.00"},
     )
 
-    assert _body(plan_session(session, benchmark.pack, 3)) == (
+    assert _body(plan_session(session, quiet, 3)) == (
         PlannedTurn(
             "customer", TurnKind.STATE, ("d1", "d2", "d3"), riders=("d1",)
         ),
@@ -233,7 +243,7 @@ def test_a_pair_takes_its_entity_s_riders_when_it_is_the_first_unit(
 
 
 def test_a_write_and_a_later_read_of_one_pair_are_not_a_pair(
-    benchmark: Benchmark,
+    quiet: LoadedPack,
 ) -> None:
     read = Frame(
         action_type="READ",
@@ -248,7 +258,7 @@ def test_a_write_and_a_later_read_of_one_pair_are_not_a_pair(
         fees={"d1": "$5.00", "d2": "$7.00"},
     )
 
-    assert _body(plan_session(session, benchmark.pack, 3)) == (
+    assert _body(plan_session(session, quiet, 3)) == (
         PlannedTurn("operator", TurnKind.STATE, ("d1",)),
         PlannedTurn("customer", TurnKind.RAISE, ("d2",)),
         PlannedTurn("operator", TurnKind.STATE, ("d2",)),
@@ -269,12 +279,12 @@ def test_a_raise_by_the_initiator_s_speaker_carries_the_unit_s_riders(
 
 
 def test_a_raise_is_once_per_run_of_one_entity_and_initiator(
-    benchmark: Benchmark,
+    quiet: LoadedPack,
 ) -> None:
     told = replace(OPENING, source="operator")
     session = _session((ACCOUNT, told), (ACCOUNT, told), (CARD, told))
 
-    assert _body(plan_session(session, benchmark.pack, 1)) == (
+    assert _body(plan_session(session, quiet, 1)) == (
         PlannedTurn("customer", TurnKind.RAISE, ("d1",)),
         PlannedTurn("operator", TurnKind.STATE, ("d1",)),
         PlannedTurn("operator", TurnKind.STATE, ("d2",)),
@@ -335,6 +345,82 @@ def test_a_pack_that_names_no_starter_raises(benchmark: Benchmark) -> None:
         plan_session(_session((ACCOUNT, OPENING)), pack, 3)
 
 
+def test_a_speaker_that_asks_raises_between_two_state_turns_of_the_other(
+    benchmark: Benchmark,
+) -> None:
+    session = _session(
+        (ACCOUNT, LETTER),
+        (ACCOUNT, replace(LETTER, action_type="CLOSE_DEPOSIT_ACCOUNT")),
+    )
+
+    assert plan_session(session, benchmark.pack, 3) == (
+        PlannedTurn("operator", TurnKind.INTRO, ()),
+        PlannedTurn("customer", TurnKind.RAISE, ("d1",)),
+        PlannedTurn("operator", TurnKind.STATE, ("d1",)),
+        PlannedTurn("customer", TurnKind.RAISE, ("d2",)),
+        PlannedTurn("operator", TurnKind.STATE, ("d2",)),
+        PlannedTurn("customer", TurnKind.DONE, ()),
+        PlannedTurn("operator", TurnKind.BYE, ()),
+    )
+
+
+def test_a_speaker_that_doesn_t_ask_acknowledges_between_two_of_the_other(
+    benchmark: Benchmark,
+) -> None:
+    session = _session(
+        (ACCOUNT, OPENING),
+        (ACCOUNT, replace(OPENING, action_type="CLOSE_DEPOSIT_ACCOUNT")),
+    )
+
+    assert plan_session(session, benchmark.pack, 3) == (
+        PlannedTurn("operator", TurnKind.INTRO, ()),
+        PlannedTurn("customer", TurnKind.STATE, ("d1",)),
+        PlannedTurn("operator", TurnKind.ACK, ()),
+        PlannedTurn("customer", TurnKind.STATE, ("d2",)),
+        PlannedTurn("operator", TurnKind.ACK, ()),
+        PlannedTurn("customer", TurnKind.DONE, ()),
+        PlannedTurn("operator", TurnKind.BYE, ()),
+    )
+
+
+@pytest.mark.parametrize(
+    ("frame", "stater", "listener"),
+    [
+        pytest.param(LETTER, "operator", "customer", id="customer listens"),
+        pytest.param(OPENING, "customer", "operator", id="operator listens"),
+    ],
+)
+def test_a_state_turn_with_a_rider_is_acknowledged_never_raised(
+    frame: Frame, stater: str, listener: str, benchmark: Benchmark
+) -> None:
+    pack = _asking(benchmark.pack, True)
+    session = _session((CARD, frame), (ACCOUNT, frame), riders=("d2",))
+
+    plan = plan_session(session, pack, 3)
+
+    rider = plan.index(
+        PlannedTurn(stater, TurnKind.STATE, ("d2",), riders=("d2",))
+    )
+    assert plan[rider - 1] == PlannedTurn(listener, TurnKind.ACK, ())
+
+
+@pytest.mark.parametrize("name", list(PLACES))
+def test_no_two_adjacent_turns_have_one_speaker(
+    name: str, built: dict[str, Task], benchmark: Benchmark
+) -> None:
+    count = benchmark.config.broker.disclosures_per_turn
+
+    for session in broker_view(
+        built[name].challenge.merged_log, benchmark.pack
+    ):
+        plan = plan_session(session, benchmark.pack, count)
+
+        assert all(
+            before.speaker != after.speaker
+            for before, after in itertools.pairwise(plan)
+        )
+
+
 @pytest.mark.parametrize("name", list(PLACES))
 def test_every_finance_plan_ends_done_by_the_customer_then_bye(
     name: str, built: dict[str, Task], benchmark: Benchmark
@@ -371,14 +457,27 @@ def test_every_label_is_in_exactly_one_state_turn(
         ) == sorted(disclosure.label for disclosure in session.disclosures)
 
 
-# The kinds of turn that open and close every plan.
-_FRAMING = {TurnKind.INTRO, TurnKind.DONE, TurnKind.BYE}
+# The kinds of turn outside a plan's body: those that open and close every
+# plan, and the ack that alternation inserts when the listener doesn't ask.
+_OUTSIDE_BODY = {TurnKind.INTRO, TurnKind.DONE, TurnKind.BYE, TurnKind.ACK}
 
 
 def _body(plan: tuple[PlannedTurn, ...]) -> tuple[PlannedTurn, ...]:
-    """The plan without its introductions and its two closing turns."""
+    """The plan without its intros, its two closing turns and its acks."""
 
-    return tuple(turn for turn in plan if turn.kind not in _FRAMING)
+    return tuple(turn for turn in plan if turn.kind not in _OUTSIDE_BODY)
+
+
+def _asking(pack: LoadedPack, asks: bool) -> LoadedPack:
+    """The pack with every speaker asking, or none."""
+
+    return replace(
+        pack,
+        speakers={
+            name: replace(speaker, asks=asks)
+            for name, speaker in pack.speakers.items()
+        },
+    )
 
 
 def _drawn(pack: LoadedPack, draw: Draw) -> LoadedPack:

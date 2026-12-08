@@ -19,6 +19,8 @@ class TurnKind(StrEnum):
     NOTICE = auto()
     # The other speaker can't say which of them applies.
     UNRESOLVED = auto()
+    # Responds briefly to the other speaker, stating nothing.
+    ACK = auto()
     # The speaker who started the conversation says it is done.
     DONE = auto()
     # The other speaker says goodbye.
@@ -47,7 +49,7 @@ class PlannedTurn:
 def plan_session(
     session: SessionView, pack: LoadedPack, disclosures_per_turn: int
 ) -> tuple[PlannedTurn, ...]:
-    """The session's turns, framed by introductions and a goodbye."""
+    """The session's turns, alternating, framed by intros and a goodbye."""
 
     # A rider is said by naming its entity, so it rides with the entity's
     # first unit, outside the count, when the entity has more to state. The
@@ -140,7 +142,34 @@ def plan_session(
     turns.append(PlannedTurn(starter, TurnKind.DONE, ()))
     turns.append(PlannedTurn(_other(starter, pack), TurnKind.BYE, ()))
 
-    return tuple(turns)
+    return _alternate(turns, pack)
+
+
+def _alternate(
+    turns: list[PlannedTurn], pack: LoadedPack
+) -> tuple[PlannedTurn, ...]:
+    """The turns, with the other speaker's between any two of one speaker."""
+
+    alternating = turns[:1]
+    for turn in turns[1:]:
+        if turn.speaker == alternating[-1].speaker:
+            listener = _other(turn.speaker, pack)
+            # A speaker who asks brings up a topic it already knows the name
+            # of; a rider would have the asker name the entity first, which
+            # would make the asker its source.
+            if (
+                turn.kind is TurnKind.STATE
+                and not turn.riders
+                and pack.speakers[listener].asks
+            ):
+                alternating.append(
+                    PlannedTurn(listener, TurnKind.RAISE, turn.labels)
+                )
+            else:
+                alternating.append(PlannedTurn(listener, TurnKind.ACK, ()))
+        alternating.append(turn)
+
+    return tuple(alternating)
 
 
 def _doubles(
