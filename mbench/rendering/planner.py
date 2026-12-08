@@ -1,5 +1,8 @@
+import itertools
+from collections import Counter
 from dataclasses import dataclass, replace
 from enum import StrEnum, auto
+from typing import NoReturn
 
 from mbench.core.records.log import READ
 from mbench.packs.spec import Draw, LoadedPack, SourceKind
@@ -70,8 +73,49 @@ def plan_session(
     turns = _mark_brief(
         _plan_turns(session, pack, disclosures_per_turn), session
     )
+    plan = _mark_lead(_mark_purpose(turns, pack), session)
 
-    return _mark_lead(_mark_purpose(turns, pack), session)
+    check_plan(plan, session)
+
+    return plan
+
+
+def check_plan(plan: tuple[PlannedTurn, ...], session: SessionView) -> None:
+    """Raise unless each label is stated once, speakers alternate, done, bye."""
+
+    # The planner's rules make every plan pass, so a failure is a bug in them,
+    # never the LLM's: it is raised, not logged as a rendering failure.
+    stated = Counter(
+        label
+        for turn in plan
+        if turn.kind is TurnKind.STATE
+        for label in turn.labels
+    )
+    for disclosure in session.disclosures:
+        count = stated.pop(disclosure.label, 0)
+        if count == 0:
+            _raise_bug(session, f"{disclosure.label} is in no state turn")
+        if count > 1:
+            _raise_bug(session, f"{disclosure.label} is in {count} state turns")
+    for label in stated:
+        _raise_bug(session, f"{label} is stated but isn't the session's")
+
+    for index, (before, after) in enumerate(itertools.pairwise(plan)):
+        if before.speaker == after.speaker:
+            _raise_bug(
+                session,
+                f"{after.speaker} has turns {index} and {index + 1} in a row",
+            )
+
+    ending = tuple(turn.kind for turn in plan[-2:])
+    if ending != (TurnKind.DONE, TurnKind.BYE):
+        _raise_bug(session, f"it ends {', '.join(ending)}, not done, bye")
+
+
+def _raise_bug(session: SessionView, what: str) -> NoReturn:
+    """Raise the planner's bug in the session's plan, naming what failed."""
+
+    raise AssertionError(f"the plan of {session.label} is wrong: {what}")
 
 
 def _plan_turns(

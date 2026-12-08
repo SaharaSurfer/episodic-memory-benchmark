@@ -1,4 +1,3 @@
-import itertools
 from dataclasses import replace
 
 import pytest
@@ -11,7 +10,12 @@ from mbench.rendering.broker_view import (
     SessionView,
     broker_view,
 )
-from mbench.rendering.planner import PlannedTurn, TurnKind, plan_session
+from mbench.rendering.planner import (
+    PlannedTurn,
+    TurnKind,
+    check_plan,
+    plan_session,
+)
 from mbench.startup import Benchmark
 from mbench.task_builder import Task
 from tests.rendering.built_tasks import PLACES
@@ -563,7 +567,7 @@ def test_a_state_about_an_entity_nobody_brought_up_is_marked_lead(
 
 
 @pytest.mark.parametrize("name", list(PLACES))
-def test_no_two_adjacent_turns_have_one_speaker(
+def test_every_session_of_a_built_task_plans_without_raising(
     name: str, built: dict[str, Task], benchmark: Benchmark
 ) -> None:
     count = benchmark.config.broker.disclosures_per_turn
@@ -571,11 +575,20 @@ def test_no_two_adjacent_turns_have_one_speaker(
     for session in broker_view(
         built[name].challenge.merged_log, benchmark.pack
     ):
-        plan = plan_session(session, benchmark.pack, count)
+        plan_session(session, benchmark.pack, count)
 
-        assert all(
-            before.speaker != after.speaker
-            for before, after in itertools.pairwise(plan)
+
+@pytest.mark.parametrize("name", list(PLACES))
+def test_the_same_view_pack_and_count_give_an_equal_plan(
+    name: str, built: dict[str, Task], benchmark: Benchmark
+) -> None:
+    count = benchmark.config.broker.disclosures_per_turn
+
+    for session in broker_view(
+        built[name].challenge.merged_log, benchmark.pack
+    ):
+        assert plan_session(session, benchmark.pack, count) == plan_session(
+            session, benchmark.pack, count
         )
 
 
@@ -596,23 +609,72 @@ def test_every_finance_plan_ends_done_by_the_customer_then_bye(
         )
 
 
-@pytest.mark.parametrize("name", list(PLACES))
-def test_every_label_is_in_exactly_one_state_turn(
-    name: str, built: dict[str, Task], benchmark: Benchmark
+_INTRO = PlannedTurn("operator", TurnKind.INTRO, ())
+_ACK = PlannedTurn("operator", TurnKind.ACK, ())
+_DONE = PlannedTurn("customer", TurnKind.DONE, ())
+_BYE = PlannedTurn("operator", TurnKind.BYE, ())
+
+
+@pytest.mark.parametrize(
+    ("body", "fault"),
+    [
+        pytest.param(
+            (PlannedTurn("customer", TurnKind.STATE, ("d1",)), _ACK),
+            "the plan of S-01 is wrong: d2 is in no state turn",
+            id="a label dropped",
+        ),
+        pytest.param(
+            (
+                PlannedTurn("customer", TurnKind.STATE, ("d1", "d2")),
+                PlannedTurn("operator", TurnKind.STATE, ("d2",)),
+                PlannedTurn("customer", TurnKind.ACK, ()),
+                _ACK,
+            ),
+            "the plan of S-01 is wrong: d2 is in 2 state turns",
+            id="a label stated twice",
+        ),
+        pytest.param(
+            (
+                PlannedTurn("customer", TurnKind.STATE, ("d1", "d2", "d9")),
+                _ACK,
+            ),
+            "the plan of S-01 is wrong: d9 is stated but isn't the session's",
+            id="a label not the session's",
+        ),
+        pytest.param(
+            (
+                PlannedTurn("customer", TurnKind.STATE, ("d1",)),
+                PlannedTurn("customer", TurnKind.STATE, ("d2",)),
+                _ACK,
+            ),
+            "the plan of S-01 is wrong: customer has turns 1 and 2 in a row",
+            id="one speaker twice in a row",
+        ),
+    ],
+)
+def test_a_tampered_plan_fails_the_check_naming_the_fault(
+    body: tuple[PlannedTurn, ...], fault: str
 ) -> None:
-    count = benchmark.config.broker.disclosures_per_turn
+    session = _session((ACCOUNT, OPENING), (ACCOUNT, OPENING))
 
-    for session in broker_view(
-        built[name].challenge.merged_log, benchmark.pack
+    with pytest.raises(AssertionError, match=fault):
+        check_plan((_INTRO, *body, _DONE, _BYE), session)
+
+
+def test_a_plan_that_doesn_t_end_done_then_bye_fails_the_check() -> None:
+    session = _session((ACCOUNT, OPENING))
+    plan = (
+        _INTRO,
+        PlannedTurn("customer", TurnKind.STATE, ("d1",)),
+        _ACK,
+        _DONE,
+    )
+
+    with pytest.raises(
+        AssertionError,
+        match="the plan of S-01 is wrong: it ends ack, done, not done, bye",
     ):
-        plan = plan_session(session, benchmark.pack, count)
-
-        assert sorted(
-            label
-            for turn in plan
-            if turn.kind is TurnKind.STATE
-            for label in turn.labels
-        ) == sorted(disclosure.label for disclosure in session.disclosures)
+        check_plan(plan, session)
 
 
 # The kinds of turn outside a plan's body: those that open and close every
