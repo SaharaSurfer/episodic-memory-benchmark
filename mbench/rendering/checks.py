@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from mbench.packs.spec import LoadedPack
 from mbench.rendering.broker import RenderingFailure
-from mbench.rendering.broker_view import SessionView
+from mbench.rendering.broker_view import DisclosureView, EntityView, SessionView
 from mbench.rendering.planner import PlannedTurn, TurnKind
 
 
@@ -52,11 +52,33 @@ def check_turn(
     if rejection is not None:
         return rejection
 
+    missing = _missing_forms(accepted, turn, session, named)
+    if missing:
+        return Rejection(RenderingFailure.VALUE_NOT_VERBATIM, missing)
+
     unsaid = tuple(label for label in to_state if label not in accepted.cited)
     if unsaid:
         return Rejection(RenderingFailure.DISCLOSURE_UNSAID, unsaid)
 
     return accepted
+
+
+def named_after(
+    accepted: AcceptedTurn,
+    turn: PlannedTurn,
+    session: SessionView,
+    named: Set[str],
+) -> frozenset[str]:
+    """The handles of the entities named once the accepted turn is said."""
+
+    by_label = _by_label(session)
+    targets = {
+        target.handle
+        for label in accepted.cited
+        if (target := by_label[label].target) is not None
+    }
+
+    return frozenset(named) | _about(turn, session).keys() | targets
 
 
 def _read_turn(
@@ -104,6 +126,65 @@ def _stray_citation(
         return Rejection(RenderingFailure.DISCLOSURE_OFF_TURN, off_turn)
 
     return None
+
+
+def _missing_forms(
+    accepted: AcceptedTurn,
+    turn: PlannedTurn,
+    session: SessionView,
+    named: Set[str],
+) -> tuple[str, ...]:
+    """The forms the turn must contain verbatim but doesn't, in order."""
+
+    by_label = _by_label(session)
+    forms = [
+        form for label in accepted.cited for form in _forms(by_label[label])
+    ]
+    # An entity's first naming in the session is by its anchor, cited or not,
+    # so a later turn can refer to it briefly.
+    for handle, entity in _about(turn, session).items():
+        if handle not in named:
+            forms.extend(entity.anchor_parts)
+
+    return tuple(
+        form for form in dict.fromkeys(forms) if not _has(accepted.text, form)
+    )
+
+
+def _forms(disclosure: DisclosureView) -> tuple[str, ...]:
+    """What a turn citing the disclosure must contain verbatim."""
+
+    if disclosure.target is not None:
+        return disclosure.target.anchor_parts
+    # Only a link's said form is None, and a link has a target.
+    assert disclosure.said is not None
+
+    return (disclosure.said,)
+
+
+def _about(turn: PlannedTurn, session: SessionView) -> dict[str, EntityView]:
+    """The entities a raise or state is about, by handle, in label order."""
+
+    if turn.kind not in (TurnKind.RAISE, TurnKind.STATE):
+        return {}
+    by_label = _by_label(session)
+
+    return {
+        by_label[label].entity.handle: by_label[label].entity
+        for label in turn.labels
+    }
+
+
+def _by_label(session: SessionView) -> dict[str, DisclosureView]:
+    """The session's disclosures by their labels."""
+
+    return {disclosure.label: disclosure for disclosure in session.disclosures}
+
+
+def _has(text: str, form: str) -> bool:
+    """Whether the text holds the form, its first letter's case aside."""
+
+    return form in text or form[:1].swapcase() + form[1:] in text
 
 
 def _opens_with_speaker(pack: LoadedPack) -> re.Pattern[str]:
