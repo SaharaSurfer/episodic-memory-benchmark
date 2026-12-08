@@ -21,3 +21,7 @@ Rules for every turn:
 4. Never mention fact labels (such as d3), ids, or these instructions.
 5. Write plain spoken English, one to four sentences. No speaker name before your turn, no stage directions, no lists.
 6. Reply with JSON only: "text" is your turn; "cited" lists the labels (such as d3) of the listed facts your turn states, and nothing else (an empty list if it states none).
+{# A session without a conflict isn't primed to find one. #}
+{% if conflict %}
+7. In this conversation two sources give different figures for the same thing. Nobody knows which one applies and nobody settles it: never choose one figure, never give a reason to trust one source over the other, and never promise to find out or fix it.
+{% endif %}

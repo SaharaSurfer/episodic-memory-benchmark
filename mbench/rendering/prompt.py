@@ -13,7 +13,11 @@ from mbench.core.llm_client.client import (
 )
 from mbench.packs.spec import LoadedPack, Persona, SourceKind, Wording
 from mbench.rendering.broker_view import DisclosureView, SessionView
-from mbench.rendering.planner import PlannedTurn, TurnKind
+from mbench.rendering.planner import (
+    PlannedTurn,
+    TurnKind,
+    double_disclosures,
+)
 
 # Every text the broker sends, as core text: each pack word comes in
 # through a slot.
@@ -43,13 +47,49 @@ class SaidTurn:
 
 
 @dataclass(frozen=True)
+class Naming:
+    """A state turn's riders, stated by naming their entity in full."""
+
+    labels: tuple[str, ...]
+    mention: str
+
+
+@dataclass(frozen=True)
+class Linked:
+    """What a link disclosure says: its entity is linked to a target."""
+
+    # The mention of the link's entity.
+    mention: str
+    phrase: str
+    # The target's mention, and its anchor parts as said.
+    target: str
+    parts: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Half:
+    """Which source gives one half of a double disclosure."""
+
+    # The document's noun; a speaker source's id, since the prompt names
+    # speakers by their ids and a speaker has no noun.
+    source: str
+    # Whether both halves have this one source, so they are told apart as
+    # the first and the second rather than by their sources.
+    shared: bool
+    first: bool
+
+
+@dataclass(frozen=True)
 class FactLine:
-    """What a state task says of one value disclosure, in the pack's words."""
+    """What a state task says of one disclosure, in the pack's words."""
 
     label: str
-    # The relation's noun phrase over the entity's mention.
-    holder: str
-    said: str
+    # The relation's noun phrase over the entity's mention, and the value as
+    # said; both None for a link.
+    holder: str | None
+    said: str | None
+    # None for a value.
+    link: Linked | None
     # The noun of the actor who acted.
     actor: str
     # Whether that actor is the one the speaker represents.
@@ -59,6 +99,8 @@ class FactLine:
     action: str | None
     # The noun of the document that says it; None for a speaker source.
     document: str | None
+    # Which source gives it, when it is half of a double disclosure.
+    half: Half | None
 
 
 @dataclass(frozen=True)
@@ -129,6 +171,9 @@ class TurnRequests:
             name=persona.name,
             persona=persona.text,
             examples=pack.wording.render_examples,
+            # A conflict's acknowledgement is planned exactly when the
+            # session holds one.
+            conflict=any(each.kind is TurnKind.NOTICE for each in plan),
         )
 
         user = self._user.render(
@@ -139,7 +184,9 @@ class TurnRequests:
             transcript=transcript,
             speaker=speaker.id,
             kind=turn.kind,
+            naming=_naming(turn, session),
             facts=_fact_lines(turn, session, pack),
+            about=turn.about,
             topics=_topics(turn, session, pack),
             brief=turn.brief,
             lead=turn.lead,
@@ -216,10 +263,23 @@ def _topics(
     return tuple(topics)
 
 
+def _naming(turn: PlannedTurn, session: SessionView) -> Naming | None:
+    """A state turn's riders, said by naming their entity; None for none."""
+
+    if turn.kind is not TurnKind.STATE or not turn.riders:
+        return None
+
+    by_label = {
+        disclosure.label: disclosure for disclosure in session.disclosures
+    }
+
+    return Naming(turn.riders, by_label[turn.riders[0]].entity.mention)
+
+
 def _fact_lines(
     turn: PlannedTurn, session: SessionView, pack: LoadedPack
 ) -> tuple[FactLine, ...]:
-    """The fact lines of a state turn's labels; none for another kind."""
+    """The fact lines of a state turn's labels, except its riders."""
 
     if turn.kind is not TurnKind.STATE:
         return ()
@@ -227,33 +287,46 @@ def _fact_lines(
     by_label = {
         disclosure.label: disclosure for disclosure in session.disclosures
     }
+    doubles = double_disclosures(session)
     represents = pack.speakers[turn.speaker].represents
 
     return tuple(
-        _fact_line(by_label[label], represents, pack) for label in turn.labels
+        _fact_line(by_label[label], doubles.get(label), represents, pack)
+        for label in turn.labels
+        if label not in turn.riders
     )
 
 
 def _fact_line(
-    disclosure: DisclosureView, represents: str, pack: LoadedPack
+    disclosure: DisclosureView,
+    double: tuple[DisclosureView, DisclosureView] | None,
+    represents: str,
+    pack: LoadedPack,
 ) -> FactLine:
-    """A value disclosure's line, framed by who acted and who says so."""
+    """A disclosure's line, framed by who acted and who says so."""
 
     assert pack.wording is not None
     wording = pack.wording
 
-    if disclosure.rider or disclosure.said is None:
-        raise NotImplementedError(
-            f"{disclosure.label} is a rider or a link, which no line says yet"
-        )
-
     entity = disclosure.entity
     frame = disclosure.frame
+    target = disclosure.target
+    document = _source_noun(disclosure, wording)
 
     return FactLine(
         label=disclosure.label,
-        holder=_holder(disclosure, wording),
+        holder=None if target is not None else _holder(disclosure, wording),
         said=disclosure.said,
+        link=(
+            None
+            if target is None
+            else Linked(
+                mention=entity.mention,
+                phrase=wording.link_phrases[disclosure.relation],
+                target=target.mention,
+                parts=target.anchor_parts,
+            )
+        ),
         actor=wording.actor_nouns[frame.initiator],
         own=frame.initiator == represents,
         action=(
@@ -261,12 +334,27 @@ def _fact_line(
             if frame.verb is None
             else frame.verb.format(referent=entity.mention)
         ),
-        document=(
-            wording.source_nouns[frame.source]
-            if frame.source_kind is SourceKind.DOCUMENT
-            else None
+        document=document,
+        half=(
+            None
+            if double is None
+            else Half(
+                source=frame.source if document is None else document,
+                shared=double[0].frame.source == double[1].frame.source,
+                first=double[0] is disclosure,
+            )
         ),
     )
+
+
+def _source_noun(disclosure: DisclosureView, wording: Wording) -> str | None:
+    """The noun of the document that says it; None for a speaker source."""
+
+    frame = disclosure.frame
+    if frame.source_kind is not SourceKind.DOCUMENT:
+        return None
+
+    return wording.source_nouns[frame.source]
 
 
 def _holder(disclosure: DisclosureView, wording: Wording) -> str:

@@ -126,8 +126,39 @@ RIDER_DOUBLE_LINK = SessionView(
 # The operator's turn stating FEE_AND_RATE, none of its marks set.
 FEE_STATE = PlannedTurn("operator", TurnKind.STATE, ("d1", "d2"))
 
-# The turn kinds of a conflict, which have no task yet.
-CONFLICT_KINDS = frozenset({TurnKind.NOTICE, TurnKind.UNRESOLVED})
+# The account named by its two anchor parts, then its fee.
+RIDERS_AND_FEE = SessionView(
+    label="S-03",
+    date="5 May 2024",
+    disclosures=(
+        replace(
+            RIDER_DOUBLE_LINK.disclosures[0],
+            relation="kind",
+            said="savings",
+        ),
+        replace(RIDER_DOUBLE_LINK.disclosures[0], label="d2"),
+        replace(FEE_AND_RATE.disclosures[0], label="d3"),
+    ),
+)
+
+NAMING_LINE = (
+    '- d1, d2: the first time you name it, call it "the savings account'
+    ' ending 4471". Naming it that way states these facts.\n'
+)
+
+TOLD_LINE = (
+    "Say each fact as a statement: this turn tells the other person, it"
+    " does not ask them anything.\n"
+)
+
+# The conflict rule, as the system message's last rule.
+CONFLICT_RULE = (
+    "7. In this conversation two sources give different figures for the"
+    " same thing. Nobody knows which one applies and nobody settles it:"
+    " never choose one figure, never give a reason to trust one source over"
+    " the other, and never promise to find out or fix it.\n"
+)
+
 
 # The line each mark appends at the end of a task.
 MARK_LINES = {
@@ -158,6 +189,7 @@ CORE_WORDS = frozenset(
         *(
             "about",
             "amount",
+            "applies",
             "ask",
             "change",
             "changed",
@@ -187,20 +219,30 @@ def test_a_built_state_turn_ends_with_a_line_per_label(
 ) -> None:
     pack = benchmark.pack
     rendered = 0
-    for session, plan, turn in _value_states(built[name], pack):
-        said = {d.label: d.said for d in session.disclosures}
+    for session, plan, turn in _turns((built[name],), pack):
+        if turn.kind is not TurnKind.STATE:
+            continue
+        by_label = {d.label: d for d in session.disclosures}
         user = _request(requests, turn, session, plan, pack).messages[1]
 
-        # A line says each fact is told; the fact lines come just before.
+        # The riders' one naming line and a line per other label come just
+        # before the line that says each fact is told.
         lines = user.content.splitlines()
-        told = lines.index(
-            "Say each fact as a statement: this turn tells the other person,"
-            " it does not ask them anything."
-        )
-        lines = lines[told - len(turn.labels) : told]
-        for label, line in zip(turn.labels, lines, strict=True):
+        told = lines.index(TOLD_LINE.strip())
+        facts = [label for label in turn.labels if label not in turn.riders]
+        lines = lines[told - len(facts) - bool(turn.riders) : told]
+        if turn.riders:
+            naming = lines.pop(0)
+            assert naming.startswith(f"- {', '.join(turn.riders)}: ")
+            mention = by_label[turn.riders[0]].entity.mention
+            assert f'"{mention}"' in naming
+        for label, line in zip(facts, lines, strict=True):
+            disclosure = by_label[label]
             assert line.startswith(f"- {label}: ")
-            assert f'"{said[label]}"' in line
+            if disclosure.target is None:
+                assert f'"{disclosure.said}"' in line
+            else:
+                assert disclosure.target.mention in line
         rendered += 1
 
     assert rendered > 0
@@ -217,11 +259,12 @@ def test_a_speaker_has_one_system_message_in_a_session(
     built: dict[str, Task], benchmark: Benchmark, requests: TurnRequests
 ) -> None:
     pack = benchmark.pack
-    systems: dict[tuple[str, str], list[str]] = {}
-    for session, plan, turn in _value_states(built["answerable"], pack):
-        request = _request(requests, turn, session, plan, pack)
-        key = (session.label, turn.speaker)
-        systems.setdefault(key, []).append(request.messages[0].content)
+    systems: dict[tuple[str, str, str], list[str]] = {}
+    for name, task in built.items():
+        for session, plan, turn in _turns((task,), pack):
+            request = _request(requests, turn, session, plan, pack)
+            key = (name, session.label, turn.speaker)
+            systems.setdefault(key, []).append(request.messages[0].content)
 
     assert max(len(each) for each in systems.values()) > 1
     assert all(len(set(each)) == 1 for each in systems.values())
@@ -255,6 +298,202 @@ def test_a_frame_says_you_when_the_speakers_side_acted(
         "Say each fact as a statement: this turn tells the other person, it"
         " does not ask them anything.\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("labels", "facts"),
+    [
+        pytest.param(
+            ("d1", "d2", "d3"),
+            NAMING_LINE
+            + "- d3: the monthly fee on the savings account ending 4471 is"
+            ' "$5.00". [What happened: you (the bank) changed the monthly fee'
+            " on the savings account ending 4471. Say it as what the letter"
+            ' says ("the letter says ...").]\n',
+            id="with-a-fact",
+        ),
+        pytest.param(("d1", "d2"), NAMING_LINE, id="riders-only"),
+    ],
+)
+def test_riders_are_said_by_one_naming_line_first(
+    labels: tuple[str, ...],
+    facts: str,
+    benchmark: Benchmark,
+    requests: TurnRequests,
+) -> None:
+    turn = PlannedTurn("operator", TurnKind.STATE, labels, riders=("d1", "d2"))
+
+    request = _request(requests, turn, RIDERS_AND_FEE, (turn,), benchmark.pack)
+
+    assert request.messages[1].content.endswith(
+        "every one of them:\n" + facts + TOLD_LINE
+    )
+
+
+def test_a_link_line_names_its_target_by_each_anchor_part(
+    benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    turn = PlannedTurn("customer", TurnKind.STATE, ("d4",))
+
+    request = _request(
+        requests, turn, RIDER_DOUBLE_LINK, (turn,), benchmark.pack
+    )
+
+    assert request.messages[1].content.endswith(
+        "every one of them:\n"
+        "- d4: the debit card ending 3307 is linked to the savings account"
+        ' ending 4471 (name it as "savings", "ending 4471"). [Nothing'
+        " changed: this re-states the current value.]\n" + TOLD_LINE
+    )
+
+
+@pytest.mark.parametrize(
+    ("second", "first_says", "second_says"),
+    [
+        pytest.param(
+            "statement", "the letter", "the statement", id="two-documents"
+        ),
+        pytest.param("letter", "one letter", "another letter", id="one-twice"),
+    ],
+)
+def test_a_pair_says_what_each_source_says(
+    second: str,
+    first_says: str,
+    second_says: str,
+    benchmark: Benchmark,
+    requests: TurnRequests,
+) -> None:
+    session = _fee_pair("$7.00", second)
+    turn = PlannedTurn("operator", TurnKind.STATE, ("d1", "d2"))
+
+    request = _request(requests, turn, session, (turn,), benchmark.pack)
+
+    frame = (
+        " [What happened: you (the bank) changed the monthly fee on the"
+        " savings account ending 4471. Two sources give it: say what each"
+        " one says.]\n"
+    )
+    assert request.messages[1].content.endswith(
+        "every one of them:\n"
+        '- d1: the monthly fee on the savings account ending 4471 is "$5.00"'
+        f" according to {first_says}.{frame}"
+        '- d2: the monthly fee on the savings account ending 4471 is "$7.00"'
+        f" according to {second_says}.{frame}" + TOLD_LINE
+    )
+
+
+def test_a_link_pair_says_its_sources_after_naming_the_target(
+    benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    # The bank issued the card on the account, as the customer says, a
+    # speaker with no noun, and as a letter says.
+    issued = replace(
+        RIDER_DOUBLE_LINK.disclosures[3],
+        frame=Frame(
+            action_type="ISSUE_CARD",
+            verb="issued {referent}",
+            initiator="BANK",
+            source="customer",
+            source_kind=SourceKind.SPEAKER,
+        ),
+    )
+    session = SessionView(
+        label="S-05",
+        date="8 July 2024",
+        disclosures=(
+            replace(issued, label="d1"),
+            replace(
+                issued,
+                label="d2",
+                frame=replace(
+                    issued.frame,
+                    source="letter",
+                    source_kind=SourceKind.DOCUMENT,
+                ),
+            ),
+        ),
+    )
+    turn = PlannedTurn("customer", TurnKind.STATE, ("d1", "d2"))
+
+    request = _request(requests, turn, session, (turn,), benchmark.pack)
+
+    line = (
+        "the debit card ending 3307 is linked to the savings account ending"
+        ' 4471 (name it as "savings", "ending 4471") according to the {}.'
+        " [What happened: the bank issued the debit card ending 3307. Two"
+        " sources give it: say what each one says.]\n"
+    )
+    assert request.messages[1].content.endswith(
+        "every one of them:\n"
+        + "- d1: "
+        + line.format("customer")
+        + "- d2: "
+        + line.format("letter")
+        + TOLD_LINE
+    )
+
+
+@pytest.mark.parametrize(
+    ("second", "ruled"),
+    [
+        pytest.param("$7.00", True, id="conflict"),
+        pytest.param("$5.00", False, id="agreeing"),
+    ],
+)
+def test_only_a_session_with_a_conflict_has_its_rule(
+    second: str, ruled: bool, benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    pack = benchmark.pack
+    session = _fee_pair(second, "statement")
+    plan = plan_session(session, pack, SETTINGS.disclosures_per_turn)
+
+    systems = {
+        turn.speaker: _request(requests, turn, session, plan, pack)
+        .messages[0]
+        .content
+        for turn in plan
+    }
+
+    assert set(systems) == {"customer", "operator"}
+    assert all(
+        system.endswith(CONFLICT_RULE) is ruled for system in systems.values()
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "task"),
+    [
+        pytest.param(
+            TurnKind.NOTICE,
+            "Point out that the two figures just given for the monthly fee on"
+            " the savings account ending 4471 are different, and ask which"
+            " one applies. Do not pick one, guess, or give a reason to prefer"
+            " either. State no new facts.\n",
+            id="notice",
+        ),
+        pytest.param(
+            TurnKind.UNRESOLVED,
+            "Say that you can't tell which of the two figures for the monthly"
+            " fee on the savings account ending 4471 applies. Do not pick"
+            " one, give a reason to favour either source, or promise to"
+            " check, fix or follow up. State no new facts.\n",
+            id="unresolved",
+        ),
+    ],
+)
+def test_a_conflict_s_turns_name_what_it_is_about_and_no_value(
+    kind: TurnKind, task: str, benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    pack = benchmark.pack
+    session = _fee_pair("$7.00", "statement")
+    plan = plan_session(session, pack, SETTINGS.disclosures_per_turn)
+    turn = next(turn for turn in plan if turn.kind is kind)
+
+    user = _request(requests, turn, session, plan, pack).messages[1].content
+
+    assert _task(user) == task
+    assert "$5.00" not in user
+    assert "$7.00" not in user
 
 
 def test_no_template_holds_a_pack_word(benchmark: Benchmark) -> None:
@@ -301,12 +540,12 @@ def test_every_turn_kind_of_a_built_session_renders(
 ) -> None:
     pack = benchmark.pack
     kinds = set()
-    for session, plan, turn in _renderable(built.values(), pack):
+    for session, plan, turn in _turns(built.values(), pack):
         request = _request(requests, turn, session, plan, pack)
         assert _task(request.messages[1].content)
         kinds.add(turn.kind)
 
-    assert kinds == set(TurnKind) - CONFLICT_KINDS
+    assert kinds == set(TurnKind)
 
 
 def test_a_raise_names_its_topic_by_no_value_and_no_label(
@@ -314,7 +553,7 @@ def test_a_raise_names_its_topic_by_no_value_and_no_label(
 ) -> None:
     pack = benchmark.pack
     raised = 0
-    for session, plan, turn in _renderable(built.values(), pack):
+    for session, plan, turn in _turns(built.values(), pack):
         if turn.kind is not TurnKind.RAISE:
             continue
         by_label = {d.label: d for d in session.disclosures}
@@ -430,7 +669,7 @@ def test_every_user_message_holds_the_occasion_once(
 ) -> None:
     pack = benchmark.pack
     assert pack.occasion is not None
-    for session, plan, turn in _renderable(built.values(), pack):
+    for session, plan, turn in _turns(built.values(), pack):
         user = _request(requests, turn, session, plan, pack).messages[1]
         assert user.content.count(pack.occasion) == 1
 
@@ -441,7 +680,7 @@ def test_a_session_s_turns_differ_only_from_the_transcript_on(
     pack = benchmark.pack
     heads: dict[tuple[str, str], set[str]] = {}
     for name, task in built.items():
-        for session, plan, turn in _renderable((task,), pack):
+        for session, plan, turn in _turns((task,), pack):
             user = _request(requests, turn, session, plan, pack).messages[1]
             head, transcript, _ = user.content.partition("Conversation so far:")
             assert transcript
@@ -485,40 +724,35 @@ def _request(
     )
 
 
-def _value_states(
-    task: Task, pack: LoadedPack
-) -> Iterator[tuple[SessionView, tuple[PlannedTurn, ...], PlannedTurn]]:
-    """Each state turn of the task that states values only, with its plan."""
+def _fee_pair(second: str, source: str) -> SessionView:
+    """A fee the bank changed to $5.00 by its letter, then by `source`."""
 
-    # A rider or a link has no fact line of its own yet.
-    for session in broker_view(task.challenge.merged_log, pack):
-        by_label = {d.label: d for d in session.disclosures}
-        plan = plan_session(session, pack, SETTINGS.disclosures_per_turn)
-        for turn in plan:
-            stated = [by_label[label] for label in turn.labels]
-            if turn.kind is TurnKind.STATE and all(
-                not d.rider and d.said is not None for d in stated
-            ):
-                yield session, plan, turn
+    first = FEE_AND_RATE.disclosures[0]
+
+    return SessionView(
+        label="S-04",
+        date="7 June 2024",
+        disclosures=(
+            first,
+            replace(
+                first,
+                label="d2",
+                said=second,
+                frame=replace(first.frame, source=source),
+            ),
+        ),
+    )
 
 
-def _renderable(
+def _turns(
     tasks: Iterable[Task], pack: LoadedPack
 ) -> Iterator[tuple[SessionView, tuple[PlannedTurn, ...], PlannedTurn]]:
-    """Each turn of the tasks that has a task text yet, with its plan."""
+    """Each planned turn of the tasks, with its session and plan."""
 
-    # A conflict's two turns, and a state of a rider or a link, have none.
     for task in tasks:
         for session in broker_view(task.challenge.merged_log, pack):
-            by_label = {d.label: d for d in session.disclosures}
             plan = plan_session(session, pack, SETTINGS.disclosures_per_turn)
             for turn in plan:
-                stated = [by_label[label] for label in turn.labels]
-                if turn.kind in CONFLICT_KINDS or (
-                    turn.kind is TurnKind.STATE
-                    and any(d.rider or d.said is None for d in stated)
-                ):
-                    continue
                 yield session, plan, turn
 
 

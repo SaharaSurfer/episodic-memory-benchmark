@@ -1,13 +1,24 @@
 The other person does not know these facts yet: you are telling them, as someone who knows them for sure. Your voice shapes the words around each fact, never how certain it sounds and never what you think of it. State these facts in this turn, every one of them:
+{# A rider is said by naming its entity, so its riders share one line. #}
+{% if naming is not none %}
+- {{ naming.labels | join(", ") }}: the first time you name it, call it "{{ naming.mention }}". Naming it that way states {% if naming.labels | length == 1 %}this fact{% else %}these facts{% endif %}.
+{% endif %}
 {% for fact in facts %}
 {# A frame says who acted, or that nothing changed, and who says so. #}
-- {{ fact.label }}: {{ fact.holder }} is "{{ fact.said }}". [
+- {{ fact.label }}:
+{%- if fact.link is not none %} {{ fact.link.mention }} {{ fact.link.phrase }} {{ fact.link.target }}
+{%- else %} {{ fact.holder }} is "{{ fact.said }}"
+{%- endif %}
+{%- if fact.link is not none %} (name it as "{{ fact.link.parts | join('", "') }}")
+{%- endif %}
+{%- if fact.half is not none %} according to {% if not fact.half.shared %}the{% elif fact.half.first %}one{% else %}another{% endif %} {{ fact.half.source }}
+{%- endif %}. [
 {%- if fact.action is none -%}
 Nothing changed: this re-states the current value.
 {%- else -%}
 What happened: {% if fact.own %}you (the {{ fact.actor }}){% else %}the {{ fact.actor }}{% endif %} {{ fact.action }}.
 {%- endif %}
-{% if fact.document is not none %} Say it as what the {{ fact.document }} says ("the {{ fact.document }} says ...").{% endif %}
+{% if fact.half is not none %} Two sources give it: say what each one says.{% elif fact.document is not none %} Say it as what the {{ fact.document }} says ("the {{ fact.document }} says ...").{% endif %}
 ]
 {% endfor %}
 Say each fact as a statement: this turn tells the other person, it does not ask them anything.

@@ -134,7 +134,7 @@ def _plan_turns(
 
     # A double disclosure is stated as one unit of both halves, at the place
     # of the first; it joins no other unit and none joins it.
-    doubles = _doubles(session)
+    doubles = double_disclosures(session)
     # The units that are double disclosures.
     double_units: list[list[DisclosureView]] = []
 
@@ -338,7 +338,7 @@ def _entity_of(session: SessionView) -> dict[str, EntityView]:
     }
 
 
-def _doubles(
+def double_disclosures(
     session: SessionView,
 ) -> dict[str, tuple[DisclosureView, DisclosureView]]:
     """Each half of a double disclosure, by its label, to the pair."""
