@@ -1,0 +1,13 @@
+The other person does not know these facts yet: you are telling them, as someone who knows them for sure. Your voice shapes the words around each fact, never how certain it sounds and never what you think of it. State these facts in this turn, every one of them:
+{% for fact in facts %}
+{# A frame says who acted, or that nothing changed, and who says so. #}
+- {{ fact.label }}: {{ fact.holder }} is "{{ fact.said }}". [
+{%- if fact.action is none -%}
+Nothing changed: this re-states the current value.
+{%- else -%}
+What happened: {% if fact.own %}you (the {{ fact.actor }}){% else %}the {{ fact.actor }}{% endif %} {{ fact.action }}.
+{%- endif %}
+{% if fact.document is not none %} Say it as what the {{ fact.document }} says ("the {{ fact.document }} says ...").{% endif %}
+]
+{% endfor %}
+Say each fact as a statement: this turn tells the other person, it does not ask them anything.

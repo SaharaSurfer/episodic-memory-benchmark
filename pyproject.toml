@@ -13,6 +13,8 @@ build-backend = "poetry.core.masonry.api"
 [dependency-groups]
 main = [
     "openrouter (>=1.3.252)",
+    "jinja2 (>=3.1.6,<4.0.0)",
+    "python-dotenv (>=1.2.4,<2.0.0)",
 ]
 
 dev = [

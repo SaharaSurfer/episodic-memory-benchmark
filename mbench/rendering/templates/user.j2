@@ -1,0 +1,12 @@
+{# Everything that differs between two turns of a session comes last. #}
+Conversation on {{ date }}. {% if introducer is not none %}The {{ introducer }} starts by introducing themselves; then the {{ raiser }} raises the first topic.{% else %}The {{ raiser }} raises the first topic.{% endif +%}
+
+Conversation so far:
+{% for line in transcript %}
+{{ line.speaker }}: {{ line.text }}
+{% else %}
+(nothing yet: yours is the first turn)
+{% endfor %}
+
+Now write your next turn, as {{ speaker }}.
+{% include "tasks/" ~ kind ~ ".j2" %}
