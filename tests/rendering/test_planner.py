@@ -387,8 +387,10 @@ def test_the_starter_says_done_and_the_other_says_bye(
 
     plan = plan_session(_session((ACCOUNT, OPENING)), pack, 3)
 
+    # The customer states the one unit, so the operator's first turn after
+    # its intro is its done, which says why too.
     assert plan[-2:] == (
-        PlannedTurn("operator", TurnKind.DONE, ()),
+        PlannedTurn("operator", TurnKind.DONE, (), purpose_first=True),
         PlannedTurn("customer", TurnKind.BYE, ()),
     )
 
@@ -410,7 +412,7 @@ def test_a_speaker_that_asks_raises_between_two_state_turns_of_the_other(
 
     assert plan_session(session, benchmark.pack, 3) == (
         PlannedTurn("operator", TurnKind.INTRO, ()),
-        PlannedTurn("customer", TurnKind.RAISE, ("d1",)),
+        PlannedTurn("customer", TurnKind.RAISE, ("d1",), purpose_first=True),
         PlannedTurn(
             "operator",
             TurnKind.STATE,
@@ -444,7 +446,13 @@ def test_a_speaker_that_doesn_t_ask_acknowledges_between_two_of_the_other(
 
     assert plan_session(session, benchmark.pack, 3) == (
         PlannedTurn("operator", TurnKind.INTRO, ()),
-        PlannedTurn("customer", TurnKind.STATE, ("d1",)),
+        PlannedTurn(
+            "customer",
+            TurnKind.STATE,
+            ("d1",),
+            lead=True,
+            purpose_first=True,
+        ),
         PlannedTurn("operator", TurnKind.ACK, ()),
         PlannedTurn(
             "customer",
@@ -474,9 +482,84 @@ def test_a_state_turn_with_a_rider_is_acknowledged_never_raised(
     plan = plan_session(session, pack, 3)
 
     rider = plan.index(
-        PlannedTurn(stater, TurnKind.STATE, ("d2",), riders=("d2",))
+        PlannedTurn(stater, TurnKind.STATE, ("d2",), riders=("d2",), lead=True)
     )
     assert plan[rider - 1] == PlannedTurn(listener, TurnKind.ACK, ())
+
+
+def test_the_customer_s_ack_after_the_operator_opens_says_why(
+    quiet: LoadedPack,
+) -> None:
+    session = _session((ACCOUNT, LETTER))
+
+    assert plan_session(session, quiet, 3) == (
+        PlannedTurn("operator", TurnKind.INTRO, ()),
+        PlannedTurn("customer", TurnKind.PURPOSE, ()),
+        PlannedTurn("operator", TurnKind.STATE, ("d1",), lead=True),
+        PlannedTurn("customer", TurnKind.DONE, ()),
+        PlannedTurn("operator", TurnKind.BYE, ()),
+    )
+
+
+def test_the_customer_s_first_state_begins_by_saying_why(
+    benchmark: Benchmark,
+) -> None:
+    session = _session((ACCOUNT, OPENING))
+
+    plan = plan_session(session, benchmark.pack, 3)
+
+    assert plan[1] == PlannedTurn(
+        "customer", TurnKind.STATE, ("d1",), lead=True, purpose_first=True
+    )
+    assert [turn for turn in plan if turn.purpose_first] == [plan[1]]
+
+
+@pytest.mark.parametrize(
+    ("said", "asking", "lead"),
+    [
+        pytest.param(
+            ((ACCOUNT, OPENING), (CARD, OPENING)),
+            False,
+            True,
+            id="new entity after an ack",
+        ),
+        pytest.param(
+            ((ACCOUNT, LETTER), (CARD, LETTER)),
+            True,
+            False,
+            id="new entity after a raise",
+        ),
+        pytest.param(
+            (
+                (ACCOUNT, OPENING),
+                (
+                    ACCOUNT,
+                    replace(OPENING, action_type="CLOSE_DEPOSIT_ACCOUNT"),
+                ),
+            ),
+            False,
+            False,
+            id="same entity",
+        ),
+    ],
+)
+def test_a_state_about_an_entity_nobody_brought_up_is_marked_lead(
+    said: tuple[tuple[EntityView, Frame], ...],
+    asking: bool,
+    lead: bool,
+    benchmark: Benchmark,
+) -> None:
+    pack = _asking(benchmark.pack, asking)
+
+    plan = plan_session(_session(*said), pack, 3)
+
+    second = next(
+        index
+        for index, turn in enumerate(plan)
+        if turn.kind is TurnKind.STATE and turn.labels == ("d2",)
+    )
+    assert plan[second - 1].kind is (TurnKind.RAISE if asking else TurnKind.ACK)
+    assert plan[second].lead is lead
 
 
 @pytest.mark.parametrize("name", list(PLACES))
@@ -533,14 +616,29 @@ def test_every_label_is_in_exactly_one_state_turn(
 
 
 # The kinds of turn outside a plan's body: those that open and close every
-# plan, and the ack that alternation inserts when the listener doesn't ask.
-_OUTSIDE_BODY = {TurnKind.INTRO, TurnKind.DONE, TurnKind.BYE, TurnKind.ACK}
+# plan, and the ack that alternation inserts when the listener doesn't ask,
+# which may have become the starter's purpose.
+_OUTSIDE_BODY = {
+    TurnKind.INTRO,
+    TurnKind.DONE,
+    TurnKind.BYE,
+    TurnKind.ACK,
+    TurnKind.PURPOSE,
+}
 
 
 def _body(plan: tuple[PlannedTurn, ...]) -> tuple[PlannedTurn, ...]:
-    """The plan without its intros, its two closing turns and its acks."""
+    """The plan without its intros, its two closing turns and its acks.
 
-    return tuple(turn for turn in plan if turn.kind not in _OUTSIDE_BODY)
+    Its turns lose their `lead` and `purpose_first` marks, which the tests
+    of the flow check on whole plans.
+    """
+
+    return tuple(
+        replace(turn, lead=False, purpose_first=False)
+        for turn in plan
+        if turn.kind not in _OUTSIDE_BODY
+    )
 
 
 def _asking(pack: LoadedPack, asks: bool) -> LoadedPack:

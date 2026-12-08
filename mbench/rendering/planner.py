@@ -25,6 +25,8 @@ class TurnKind(StrEnum):
     UNRESOLVED = auto()
     # Responds briefly to the other speaker, stating nothing.
     ACK = auto()
+    # The speaker who started the conversation says why, stating nothing.
+    PURPOSE = auto()
     # The speaker who started the conversation says it is done.
     DONE = auto()
     # The other speaker says goodbye.
@@ -52,6 +54,12 @@ class PlannedTurn:
     # or the raise just before, was about it too, so it may be referred to
     # briefly. None when it may not.
     brief: str | None = None
+    # Whether a state brings up an entity nobody raised or was just talking
+    # about, so it leads into it.
+    lead: bool = False
+    # Whether the turn is the starter's first after the intros, so it begins
+    # by saying why the starter got in touch.
+    purpose_first: bool = False
 
 
 def plan_session(
@@ -59,9 +67,11 @@ def plan_session(
 ) -> tuple[PlannedTurn, ...]:
     """The session's turns, alternating, framed by intros and a goodbye."""
 
-    return _mark_brief(
+    turns = _mark_brief(
         _plan_turns(session, pack, disclosures_per_turn), session
     )
+
+    return _mark_lead(_mark_purpose(turns, pack), session)
 
 
 def _plan_turns(
@@ -195,10 +205,7 @@ def _mark_brief(
 ) -> tuple[PlannedTurn, ...]:
     """The turns, those that go on about the entity just named marked brief."""
 
-    entity_of = {
-        disclosure.label: disclosure.entity
-        for disclosure in session.disclosures
-    }
+    entity_of = _entity_of(session)
 
     marked = []
     # The entities the last state was about, kept across a raise or an ack,
@@ -226,6 +233,65 @@ def _mark_brief(
             stated = set()
 
     return tuple(marked)
+
+
+def _mark_purpose(
+    turns: tuple[PlannedTurn, ...], pack: LoadedPack
+) -> tuple[PlannedTurn, ...]:
+    """The turns, the starter's first after the intros saying why."""
+
+    # The starter always says done, so it has a turn that isn't an intro.
+    first = next(
+        index
+        for index, turn in enumerate(turns)
+        if turn.speaker == pack.started_by and turn.kind is not TurnKind.INTRO
+    )
+    turn = turns[first]
+    # An ack says nothing else, so it says why; any other turn begins with it.
+    if turn.kind is TurnKind.ACK:
+        turn = replace(turn, kind=TurnKind.PURPOSE)
+    else:
+        turn = replace(turn, purpose_first=True)
+
+    return (*turns[:first], turn, *turns[first + 1 :])
+
+
+def _mark_lead(
+    turns: tuple[PlannedTurn, ...], session: SessionView
+) -> tuple[PlannedTurn, ...]:
+    """The turns, each state about an entity nobody brought up marked lead."""
+
+    entity_of = _entity_of(session)
+
+    marked = []
+    # The entities of the last turn that had labels, and the turn just before.
+    talked: set[EntityView] = set()
+    before: PlannedTurn | None = None
+    for turn in turns:
+        entities = {entity_of[label] for label in turn.labels}
+        # A raise has brought the topic up already.
+        if (
+            turn.kind is TurnKind.STATE
+            and (before is None or before.kind is not TurnKind.RAISE)
+            and not entities <= talked
+        ):
+            turn = replace(turn, lead=True)
+        marked.append(turn)
+
+        if turn.labels:
+            talked = entities
+        before = turn
+
+    return tuple(marked)
+
+
+def _entity_of(session: SessionView) -> dict[str, EntityView]:
+    """Each disclosure's entity, by its label in the session."""
+
+    return {
+        disclosure.label: disclosure.entity
+        for disclosure in session.disclosures
+    }
 
 
 def _doubles(
