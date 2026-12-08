@@ -16,6 +16,7 @@ from mbench.rendering.broker_view import (
     SessionView,
     broker_view,
 )
+from mbench.rendering.checks import HEDGES
 from mbench.rendering.planner import PlannedTurn, TurnKind, plan_session
 from mbench.rendering.prompt import (
     TEMPLATES,
@@ -512,13 +513,12 @@ def test_a_conflict_s_turns_name_what_it_is_about_and_no_value(
     assert "$7.00" not in user
 
 
-def test_no_template_holds_a_pack_word(benchmark: Benchmark) -> None:
+def test_no_template_or_hedge_holds_a_pack_word(benchmark: Benchmark) -> None:
     pack_words = _pack_words(benchmark.pack) | _pack_words(LOADED_PACK)
 
-    for path in sorted(TEMPLATES.rglob("*")):
-        if path.is_file():
-            leaked = _template_words(path.read_text()) & pack_words
-            assert leaked <= CORE_WORDS, (path.name, leaked - CORE_WORDS)
+    for path in _core_texts():
+        leaked = _template_words(path.read_text()) & pack_words
+        assert leaked <= CORE_WORDS, (path.name, leaked - CORE_WORDS)
 
 
 def test_the_request_carries_the_brokers_values_and_the_turn_schema(
@@ -747,15 +747,22 @@ def test_a_session_s_turns_differ_only_from_the_transcript_on(
     assert all(len(each) == 1 for each in heads.values())
 
 
-def test_no_template_names_a_channel() -> None:
+def test_no_template_or_hedge_names_a_channel() -> None:
     # "Call it" names a thing, as rule 3 and the brief line do; any other
     # call, calling or called names how the two talk, which no core text
     # says.
     channel = re.compile(r"\bcall(?!\s+it\b)|\bcalling\b|\bcalled\b", re.I)
 
-    for path in sorted(TEMPLATES.rglob("*")):
-        if path.is_file():
-            assert not channel.search(path.read_text()), path.name
+    for path in _core_texts():
+        assert not channel.search(path.read_text()), path.name
+
+
+def _core_texts() -> list[Path]:
+    """Every template file, then the hedge list: the broker's core texts."""
+
+    templates = sorted(path for path in TEMPLATES.rglob("*") if path.is_file())
+
+    return [*templates, HEDGES]
 
 
 def _request(

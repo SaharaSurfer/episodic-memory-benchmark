@@ -16,3 +16,15 @@ class RenderingFailure(StrEnum):
     VALUE_NOT_VERBATIM = auto()
     # A label the plan gave this turn isn't cited.
     DISCLOSURE_UNSAID = auto()
+
+
+class SoftFailure(StrEnum):
+    """Why an accepted turn reads badly, a stable code that fails no task."""
+
+    # The turn's first three words are an earlier opening of its speaker's
+    # in the session.
+    OPENING_REPEATED = auto()
+    # A state turn holds a phrase of the hedge list.
+    FACT_HEDGED = auto()
+    # A state turn holds a question mark.
+    FACT_ASKED = auto()

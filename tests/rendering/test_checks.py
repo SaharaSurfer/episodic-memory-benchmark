@@ -1,7 +1,7 @@
 import pytest
 
 from mbench.packs.spec import SourceKind
-from mbench.rendering.broker import RenderingFailure
+from mbench.rendering.broker import RenderingFailure, SoftFailure
 from mbench.rendering.broker_view import (
     DisclosureView,
     EntityView,
@@ -11,8 +11,10 @@ from mbench.rendering.broker_view import (
 from mbench.rendering.checks import (
     AcceptedTurn,
     Rejection,
+    SoftRejection,
     check_turn,
     named_after,
+    soft_check,
 )
 from mbench.rendering.planner import PlannedTurn, TurnKind
 from mbench.startup import Benchmark
@@ -314,3 +316,89 @@ def test_an_off_turn_citation_is_found_before_a_form_not_verbatim(
     assert check_turn(
         reply, STATE_D1, SESSION, frozenset({"E1"}), benchmark.pack
     ) == Rejection(RenderingFailure.DISCLOSURE_OFF_TURN, ("d2",))
+
+
+def test_a_speaker_s_repeated_opening_is_flagged_with_its_openings() -> None:
+    earlier = (
+        AcceptedTurn("customer", "Hi, I'd like to ask about my account.", ()),
+        AcceptedTurn("operator", "Sure, I can help.", ()),
+        AcceptedTurn("customer", "Thanks. It has a $5.00 fee.", ()),
+        AcceptedTurn("customer", "Hi, I'd like a word.", ()),
+    )
+    turn = AcceptedTurn("customer", "HI -- I'D LIKE to know more.", ())
+
+    assert soft_check(turn, TurnKind.ACK, earlier) == SoftRejection(
+        SoftFailure.OPENING_REPEATED, ("hi i'd like", "thanks it has")
+    )
+
+
+def test_the_other_speaker_s_opening_is_not_repeated() -> None:
+    earlier = (AcceptedTurn("operator", "Sure, I can help.", ()),)
+    turn = AcceptedTurn("customer", "Sure, I can wait.", ())
+
+    assert soft_check(turn, TurnKind.ACK, earlier) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "expected"),
+    [
+        pytest.param(
+            "Its fee is $15.00?",
+            TurnKind.STATE,
+            SoftRejection(SoftFailure.FACT_ASKED, ()),
+            id="asked",
+        ),
+        pytest.param(
+            "I think it's $15.00.",
+            TurnKind.STATE,
+            SoftRejection(SoftFailure.FACT_HEDGED, ("I think",)),
+            id="hedged",
+        ),
+        pytest.param(
+            "Its fee is, if I'm NOT mistaken, $15.00.",
+            TurnKind.STATE,
+            SoftRejection(SoftFailure.FACT_HEDGED, ("if I'm NOT mistaken",)),
+            id="hedged-in-another-case",
+        ),
+        pytest.param(
+            "Its fee is $15.00, as confirmed.",
+            TurnKind.STATE,
+            SoftRejection(SoftFailure.FACT_HEDGED, ("confirm",)),
+            id="hedge-opens-a-word",
+        ),
+        pytest.param(
+            "Its fee is $15.00, Abi thinks.",
+            TurnKind.STATE,
+            None,
+            id="mid-word",
+        ),
+        pytest.param("What's its fee?", TurnKind.RAISE, None, id="raise-asks"),
+        pytest.param(
+            "I think it's $15.00.", TurnKind.ACK, None, id="ack-hedges"
+        ),
+        pytest.param("Its fee is $15.00.", TurnKind.STATE, None, id="plain"),
+    ],
+)
+def test_a_stating_turn_reads_as_a_fact(
+    text: str, kind: TurnKind, expected: SoftRejection | None
+) -> None:
+    turn = AcceptedTurn("customer", text, ())
+
+    assert soft_check(turn, kind, ()) == expected
+
+
+def test_a_question_is_flagged_before_a_hedge() -> None:
+    turn = AcceptedTurn("customer", "I think it's $15.00?", ())
+
+    assert soft_check(turn, TurnKind.STATE, ()) == SoftRejection(
+        SoftFailure.FACT_ASKED, ()
+    )
+
+
+def test_a_repeated_opening_is_flagged_before_a_hedge() -> None:
+    earlier = (AcceptedTurn("customer", "I think so, yes.", ()),)
+    turn = AcceptedTurn("customer", "I think so: it's $15.00.", ())
+
+    assert soft_check(turn, TurnKind.STATE, earlier) == SoftRejection(
+        SoftFailure.OPENING_REPEATED, ("i think so",)
+    )

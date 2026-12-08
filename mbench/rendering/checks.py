@@ -1,12 +1,17 @@
 import json
 import re
-from collections.abc import Set
+from collections.abc import Sequence, Set
 from dataclasses import dataclass
+from pathlib import Path
 
 from mbench.packs.spec import LoadedPack
-from mbench.rendering.broker import RenderingFailure
+from mbench.rendering.broker import RenderingFailure, SoftFailure
 from mbench.rendering.broker_view import DisclosureView, EntityView, SessionView
 from mbench.rendering.planner import PlannedTurn, TurnKind
+
+# One phrase per line, each matched case-insensitively from the start of a
+# word: "confirm" also flags "confirmed".
+HEDGES = Path(__file__).with_name("hedges.txt")
 
 
 @dataclass(frozen=True)
@@ -27,6 +32,16 @@ class Rejection:
     reason: RenderingFailure
     # The labels, or the missing forms, the reason is about; empty when it
     # is about the reply as a whole.
+    detail: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SoftRejection:
+    """Why an accepted turn reads badly, and what reads so."""
+
+    reason: SoftFailure
+    # The speaker's earlier openings, or the hedge as the turn writes it;
+    # empty for a question.
     detail: tuple[str, ...]
 
 
@@ -79,6 +94,34 @@ def named_after(
     }
 
     return frozenset(named) | _about(turn, session).keys() | targets
+
+
+def soft_check(
+    accepted: AcceptedTurn, kind: TurnKind, earlier: Sequence[AcceptedTurn]
+) -> SoftRejection | None:
+    """The first soft check the accepted turn fails, or None."""
+
+    # `earlier` holds the session's turns accepted before this one.
+    openings = tuple(
+        dict.fromkeys(
+            _opening(turn.text)
+            for turn in earlier
+            if turn.speaker == accepted.speaker
+        )
+    )
+
+    if _opening(accepted.text) in openings:
+        return SoftRejection(SoftFailure.OPENING_REPEATED, openings)
+
+    if kind is not TurnKind.STATE:
+        return None
+    if "?" in accepted.text:
+        return SoftRejection(SoftFailure.FACT_ASKED, ())
+    hedge = _HEDGE.search(accepted.text)
+    if hedge is not None:
+        return SoftRejection(SoftFailure.FACT_HEDGED, (hedge.group(),))
+
+    return None
 
 
 def _read_turn(
@@ -193,3 +236,23 @@ def _opens_with_speaker(pack: LoadedPack) -> re.Pattern[str]:
     ids = "|".join(re.escape(speaker) for speaker in pack.speakers)
 
     return re.compile(rf"(?:{ids}) *:")
+
+
+def _opening(text: str) -> str:
+    """The text's first three words, lower-cased, letters and apostrophes."""
+
+    return " ".join(re.findall(r"[a-z']+", text.lower())[:3])
+
+
+def _hedge_pattern(path: Path) -> re.Pattern[str]:
+    """Any phrase of the hedge list, case aside, from a word's start."""
+
+    phrases = [
+        line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    alternatives = "|".join(re.escape(phrase) for phrase in phrases if phrase)
+
+    return re.compile(rf"\b(?:{alternatives})", re.IGNORECASE)
+
+
+_HEDGE = _hedge_pattern(HEDGES)
