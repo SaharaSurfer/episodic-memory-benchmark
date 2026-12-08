@@ -39,6 +39,16 @@ SESSION = SessionView(
 )
 ACK = PlannedTurn("operator", TurnKind.ACK, ())
 STATE = PlannedTurn("customer", TurnKind.STATE, ("d1", "d2"))
+# A state whose session holds a label, d2, it doesn't state.
+STATE_D1 = PlannedTurn("customer", TurnKind.STATE, ("d1",))
+
+
+def _reply(*cited: str) -> str:
+    """A well-formed reply citing the labels given."""
+
+    labels = ", ".join(f'"{label}"' for label in cited)
+
+    return f'{{"text": "Right, about that.", "cited": [{labels}]}}'
 
 
 @pytest.mark.parametrize(
@@ -103,3 +113,53 @@ def test_an_accepted_turn_s_citations_lose_their_repeats(
     assert check_turn(reply, STATE, SESSION, frozenset(), benchmark.pack) == (
         AcceptedTurn("customer", text, ("d2", "d1"))
     )
+
+
+@pytest.mark.parametrize(
+    ("turn", "cited"),
+    [
+        pytest.param(
+            STATE_D1,
+            ("d1", "d2"),
+            id="state-cites-a-later-turn-s-label",
+        ),
+        pytest.param(
+            PlannedTurn("operator", TurnKind.RAISE, ("d2",)),
+            ("d2",),
+            id="raise-cites-its-topic",
+        ),
+        pytest.param(ACK, ("d2",), id="ack-cites-a-session-label"),
+    ],
+)
+def test_a_session_label_not_the_turn_s_to_state_is_off_turn(
+    benchmark: Benchmark, turn: PlannedTurn, cited: tuple[str, ...]
+) -> None:
+    assert check_turn(
+        _reply(*cited), turn, SESSION, frozenset(), benchmark.pack
+    ) == Rejection(RenderingFailure.DISCLOSURE_OFF_TURN, ("d2",))
+
+
+def test_a_state_s_label_left_uncited_is_unsaid(benchmark: Benchmark) -> None:
+    reply = _reply("d2")
+
+    assert check_turn(reply, STATE, SESSION, frozenset(), benchmark.pack) == (
+        Rejection(RenderingFailure.DISCLOSURE_UNSAID, ("d1",))
+    )
+
+
+def test_a_foreign_citation_is_found_before_an_off_turn_one(
+    benchmark: Benchmark,
+) -> None:
+    reply = _reply("d2", "d99")
+
+    assert check_turn(reply, ACK, SESSION, frozenset(), benchmark.pack) == (
+        Rejection(RenderingFailure.FOREIGN_CITATION, ("d99",))
+    )
+
+
+def test_an_off_turn_citation_is_found_before_an_unsaid_label(
+    benchmark: Benchmark,
+) -> None:
+    assert check_turn(
+        _reply("d2"), STATE_D1, SESSION, frozenset(), benchmark.pack
+    ) == Rejection(RenderingFailure.DISCLOSURE_OFF_TURN, ("d2",))

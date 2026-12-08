@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from mbench.packs.spec import LoadedPack
 from mbench.rendering.broker import RenderingFailure
 from mbench.rendering.broker_view import SessionView
-from mbench.rendering.planner import PlannedTurn
+from mbench.rendering.planner import PlannedTurn, TurnKind
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,17 @@ def check_turn(
     if accepted is None:
         return Rejection(RenderingFailure.MALFORMED_TURN, ())
 
+    # A raise carries its topic's labels but states none of them, so only a
+    # state has labels it may, and must, cite.
+    to_state = turn.labels if turn.kind is TurnKind.STATE else ()
+    rejection = _stray_citation(accepted.cited, to_state, session)
+    if rejection is not None:
+        return rejection
+
+    unsaid = tuple(label for label in to_state if label not in accepted.cited)
+    if unsaid:
+        return Rejection(RenderingFailure.DISCLOSURE_UNSAID, unsaid)
+
     return accepted
 
 
@@ -76,6 +87,23 @@ def _read_turn(
         return None
 
     return AcceptedTurn(speaker, text, tuple(dict.fromkeys(cited)))
+
+
+def _stray_citation(
+    cited: tuple[str, ...], to_state: tuple[str, ...], session: SessionView
+) -> Rejection | None:
+    """Why a cited label isn't the turn's to cite, or None if all are."""
+
+    session_labels = {disclosure.label for disclosure in session.disclosures}
+    foreign = tuple(label for label in cited if label not in session_labels)
+    if foreign:
+        return Rejection(RenderingFailure.FOREIGN_CITATION, foreign)
+
+    off_turn = tuple(label for label in cited if label not in to_state)
+    if off_turn:
+        return Rejection(RenderingFailure.DISCLOSURE_OFF_TURN, off_turn)
+
+    return None
 
 
 def _opens_with_speaker(pack: LoadedPack) -> re.Pattern[str]:
