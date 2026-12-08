@@ -3,7 +3,11 @@ from enum import StrEnum, auto
 
 from mbench.core.records.log import READ
 from mbench.packs.spec import Draw, LoadedPack, SourceKind
-from mbench.rendering.broker_view import DisclosureView, SessionView
+from mbench.rendering.broker_view import (
+    DisclosureView,
+    EntityView,
+    SessionView,
+)
 
 
 class TurnKind(StrEnum):
@@ -44,12 +48,26 @@ class PlannedTurn:
     # What a conflict's acknowledgement is about: the relation's noun phrase
     # over the entity's mention. None for any other turn.
     about: str | None = None
+    # The mention of the one entity the turn is about, when the last state,
+    # or the raise just before, was about it too, so it may be referred to
+    # briefly. None when it may not.
+    brief: str | None = None
 
 
 def plan_session(
     session: SessionView, pack: LoadedPack, disclosures_per_turn: int
 ) -> tuple[PlannedTurn, ...]:
     """The session's turns, alternating, framed by intros and a goodbye."""
+
+    return _mark_brief(
+        _plan_turns(session, pack, disclosures_per_turn), session
+    )
+
+
+def _plan_turns(
+    session: SessionView, pack: LoadedPack, disclosures_per_turn: int
+) -> tuple[PlannedTurn, ...]:
+    """The session's turns, alternating, none marked brief."""
 
     # A rider is said by naming its entity, so it rides with the entity's
     # first unit, outside the count, when the entity has more to state. The
@@ -170,6 +188,44 @@ def _alternate(
         alternating.append(turn)
 
     return tuple(alternating)
+
+
+def _mark_brief(
+    turns: tuple[PlannedTurn, ...], session: SessionView
+) -> tuple[PlannedTurn, ...]:
+    """The turns, those that go on about the entity just named marked brief."""
+
+    entity_of = {
+        disclosure.label: disclosure.entity
+        for disclosure in session.disclosures
+    }
+
+    marked = []
+    # The entities the last state was about, kept across a raise or an ack,
+    # and those the raise just before asked about.
+    stated: set[EntityView] = set()
+    asked: set[EntityView] = set()
+    for turn in turns:
+        entities = {entity_of[label] for label in turn.labels}
+        # A turn about several entities has no one mention to shorten, though
+        # every unit is of one entity today. A rider is stated by naming its
+        # entity in full.
+        if (
+            turn.kind in (TurnKind.RAISE, TurnKind.STATE)
+            and len(entities) == 1
+            and not turn.riders
+            and (entities == stated or entities == asked)
+        ):
+            turn = replace(turn, brief=next(iter(entities)).mention)
+        marked.append(turn)
+
+        asked = entities if turn.kind is TurnKind.RAISE else set()
+        if turn.kind is TurnKind.STATE:
+            stated = entities
+        elif turn.kind not in (TurnKind.RAISE, TurnKind.ACK):
+            stated = set()
+
+    return tuple(marked)
 
 
 def _doubles(

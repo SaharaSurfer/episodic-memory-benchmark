@@ -58,7 +58,12 @@ def test_a_unit_holds_at_most_disclosures_per_turn(
 
     assert _body(plan_session(session, quiet, 3)) == (
         PlannedTurn("customer", TurnKind.STATE, ("d1", "d2", "d3")),
-        PlannedTurn("customer", TurnKind.STATE, ("d4",)),
+        PlannedTurn(
+            "customer",
+            TurnKind.STATE,
+            ("d4",),
+            brief="the savings account ending 4471",
+        ),
     )
 
 
@@ -108,9 +113,24 @@ def test_a_speaker_states_its_own_and_a_document_falls_to_its_initiator(
 
     assert _body(plan_session(session, quiet, 3)) == (
         PlannedTurn("customer", TurnKind.STATE, ("d1",)),
-        PlannedTurn("operator", TurnKind.STATE, ("d2",)),
-        PlannedTurn("operator", TurnKind.STATE, ("d3",)),
-        PlannedTurn("customer", TurnKind.STATE, ("d4",)),
+        PlannedTurn(
+            "operator",
+            TurnKind.STATE,
+            ("d2",),
+            brief="the savings account ending 4471",
+        ),
+        PlannedTurn(
+            "operator",
+            TurnKind.STATE,
+            ("d3",),
+            brief="the savings account ending 4471",
+        ),
+        PlannedTurn(
+            "customer",
+            TurnKind.STATE,
+            ("d4",),
+            brief="the savings account ending 4471",
+        ),
     )
 
 
@@ -150,7 +170,12 @@ def test_a_rider_is_held_back_for_the_first_unit_only(
             ("d5", "d1", "d2", "d3"),
             riders=("d5",),
         ),
-        PlannedTurn("customer", TurnKind.STATE, ("d4",)),
+        PlannedTurn(
+            "customer",
+            TurnKind.STATE,
+            ("d4",),
+            brief="the savings account ending 4471",
+        ),
     )
 
 
@@ -208,7 +233,12 @@ def test_an_agreeing_pair_is_one_turn_by_its_first_speaker_source(
 
     assert _body(plan_session(session, quiet, 3)) == (
         PlannedTurn("operator", TurnKind.RAISE, ("d1", "d2")),
-        PlannedTurn("customer", TurnKind.STATE, ("d1", "d2")),
+        PlannedTurn(
+            "customer",
+            TurnKind.STATE,
+            ("d1", "d2"),
+            brief="the savings account ending 4471",
+        ),
     )
 
 
@@ -260,8 +290,18 @@ def test_a_write_and_a_later_read_of_one_pair_are_not_a_pair(
 
     assert _body(plan_session(session, quiet, 3)) == (
         PlannedTurn("operator", TurnKind.STATE, ("d1",)),
-        PlannedTurn("customer", TurnKind.RAISE, ("d2",)),
-        PlannedTurn("operator", TurnKind.STATE, ("d2",)),
+        PlannedTurn(
+            "customer",
+            TurnKind.RAISE,
+            ("d2",),
+            brief="the savings account ending 4471",
+        ),
+        PlannedTurn(
+            "operator",
+            TurnKind.STATE,
+            ("d2",),
+            brief="the savings account ending 4471",
+        ),
     )
 
 
@@ -286,10 +326,25 @@ def test_a_raise_is_once_per_run_of_one_entity_and_initiator(
 
     assert _body(plan_session(session, quiet, 1)) == (
         PlannedTurn("customer", TurnKind.RAISE, ("d1",)),
-        PlannedTurn("operator", TurnKind.STATE, ("d1",)),
-        PlannedTurn("operator", TurnKind.STATE, ("d2",)),
+        PlannedTurn(
+            "operator",
+            TurnKind.STATE,
+            ("d1",),
+            brief="the savings account ending 4471",
+        ),
+        PlannedTurn(
+            "operator",
+            TurnKind.STATE,
+            ("d2",),
+            brief="the savings account ending 4471",
+        ),
         PlannedTurn("customer", TurnKind.RAISE, ("d3",)),
-        PlannedTurn("operator", TurnKind.STATE, ("d3",)),
+        PlannedTurn(
+            "operator",
+            TurnKind.STATE,
+            ("d3",),
+            brief="the debit card ending 8203",
+        ),
     )
 
 
@@ -356,9 +411,24 @@ def test_a_speaker_that_asks_raises_between_two_state_turns_of_the_other(
     assert plan_session(session, benchmark.pack, 3) == (
         PlannedTurn("operator", TurnKind.INTRO, ()),
         PlannedTurn("customer", TurnKind.RAISE, ("d1",)),
-        PlannedTurn("operator", TurnKind.STATE, ("d1",)),
-        PlannedTurn("customer", TurnKind.RAISE, ("d2",)),
-        PlannedTurn("operator", TurnKind.STATE, ("d2",)),
+        PlannedTurn(
+            "operator",
+            TurnKind.STATE,
+            ("d1",),
+            brief="the savings account ending 4471",
+        ),
+        PlannedTurn(
+            "customer",
+            TurnKind.RAISE,
+            ("d2",),
+            brief="the savings account ending 4471",
+        ),
+        PlannedTurn(
+            "operator",
+            TurnKind.STATE,
+            ("d2",),
+            brief="the savings account ending 4471",
+        ),
         PlannedTurn("customer", TurnKind.DONE, ()),
         PlannedTurn("operator", TurnKind.BYE, ()),
     )
@@ -376,7 +446,12 @@ def test_a_speaker_that_doesn_t_ask_acknowledges_between_two_of_the_other(
         PlannedTurn("operator", TurnKind.INTRO, ()),
         PlannedTurn("customer", TurnKind.STATE, ("d1",)),
         PlannedTurn("operator", TurnKind.ACK, ()),
-        PlannedTurn("customer", TurnKind.STATE, ("d2",)),
+        PlannedTurn(
+            "customer",
+            TurnKind.STATE,
+            ("d2",),
+            brief="the savings account ending 4471",
+        ),
         PlannedTurn("operator", TurnKind.ACK, ()),
         PlannedTurn("customer", TurnKind.DONE, ()),
         PlannedTurn("operator", TurnKind.BYE, ()),
