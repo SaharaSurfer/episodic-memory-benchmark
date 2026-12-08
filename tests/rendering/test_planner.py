@@ -79,7 +79,9 @@ def test_a_change_of_frame_or_entity_starts_a_unit(
     session = _session((ACCOUNT, OPENING), (entity, frame))
 
     assert [
-        turn.labels for turn in plan_session(session, benchmark.pack, 3)
+        turn.labels
+        for turn in plan_session(session, benchmark.pack, 3)
+        if turn.kind is TurnKind.STATE
     ] == [
         ("d1",),
         ("d2",),
@@ -197,6 +199,7 @@ def test_an_agreeing_pair_is_one_turn_by_its_first_speaker_source(
     )
 
     assert plan_session(session, benchmark.pack, 3) == (
+        PlannedTurn("operator", TurnKind.RAISE, ("d1", "d2")),
         PlannedTurn("customer", TurnKind.STATE, ("d1", "d2")),
     )
 
@@ -247,12 +250,41 @@ def test_a_write_and_a_later_read_of_one_pair_are_not_a_pair(
 
     assert plan_session(session, benchmark.pack, 3) == (
         PlannedTurn("operator", TurnKind.STATE, ("d1",)),
+        PlannedTurn("customer", TurnKind.RAISE, ("d2",)),
         PlannedTurn("operator", TurnKind.STATE, ("d2",)),
     )
 
 
+def test_a_raise_by_the_initiator_s_speaker_carries_the_unit_s_riders(
+    benchmark: Benchmark,
+) -> None:
+    session = _session(
+        *[(ACCOUNT, replace(OPENING, source="operator"))] * 2, riders=("d1",)
+    )
+
+    assert plan_session(session, benchmark.pack, 3) == (
+        PlannedTurn("customer", TurnKind.RAISE, ("d1", "d2"), riders=("d1",)),
+        PlannedTurn("operator", TurnKind.STATE, ("d1", "d2"), riders=("d1",)),
+    )
+
+
+def test_a_raise_is_once_per_run_of_one_entity_and_initiator(
+    benchmark: Benchmark,
+) -> None:
+    told = replace(OPENING, source="operator")
+    session = _session((ACCOUNT, told), (ACCOUNT, told), (CARD, told))
+
+    assert plan_session(session, benchmark.pack, 1) == (
+        PlannedTurn("customer", TurnKind.RAISE, ("d1",)),
+        PlannedTurn("operator", TurnKind.STATE, ("d1",)),
+        PlannedTurn("operator", TurnKind.STATE, ("d2",)),
+        PlannedTurn("customer", TurnKind.RAISE, ("d3",)),
+        PlannedTurn("operator", TurnKind.STATE, ("d3",)),
+    )
+
+
 @pytest.mark.parametrize("name", list(PLACES))
-def test_every_label_is_in_exactly_one_turn(
+def test_every_label_is_in_exactly_one_state_turn(
     name: str, built: dict[str, Task], benchmark: Benchmark
 ) -> None:
     count = benchmark.config.broker.disclosures_per_turn
@@ -262,9 +294,12 @@ def test_every_label_is_in_exactly_one_turn(
     ):
         plan = plan_session(session, benchmark.pack, count)
 
-        assert sorted(label for turn in plan for label in turn.labels) == (
-            sorted(disclosure.label for disclosure in session.disclosures)
-        )
+        assert sorted(
+            label
+            for turn in plan
+            if turn.kind is TurnKind.STATE
+            for label in turn.labels
+        ) == sorted(disclosure.label for disclosure in session.disclosures)
 
 
 def _session(

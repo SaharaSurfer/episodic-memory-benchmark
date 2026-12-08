@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum, auto
 
 from mbench.core.records.log import READ
@@ -9,6 +9,8 @@ from mbench.rendering.broker_view import DisclosureView, SessionView
 class TurnKind(StrEnum):
     """What a planned turn does in the conversation."""
 
+    # Asks about its labels' disclosures, as its topic, stating none of them.
+    RAISE = auto()
     # States its labels' disclosures.
     STATE = auto()
     # The owner's speaker notices that a conflict's two values differ.
@@ -25,9 +27,11 @@ class PlannedTurn:
     speaker: str
     kind: TurnKind
     # The disclosures it must state, by their labels in the session: its
-    # riders first, then the rest.
+    # riders first, then the rest. A raise carries the labels and riders of
+    # the turn it asks about, as its topic, and states none of them.
     labels: tuple[str, ...]
-    # Those of its labels that are riders, stated by naming their entity.
+    # Those of its labels that are riders, stated by naming their entity (a
+    # raise names none).
     riders: tuple[str, ...] = ()
     # What a conflict's acknowledgement is about: the relation's noun phrase
     # over the entity's mention. None for any other turn.
@@ -37,7 +41,7 @@ class PlannedTurn:
 def plan_session(
     session: SessionView, pack: LoadedPack, disclosures_per_turn: int
 ) -> tuple[PlannedTurn, ...]:
-    """The session's turns, each stating one unit of its disclosures."""
+    """The session's turns: one stating each unit, some raising it first."""
 
     # A rider is said by naming its entity, so it rides with the entity's
     # first unit, outside the count, when the entity has more to state. The
@@ -86,21 +90,31 @@ def plan_session(
             units.append([disclosure])
 
     turns = []
+    # The entity and initiator of the unit before. A unit that shares them
+    # follows on from it, so it isn't raised, even when that unit wasn't.
+    acted_before: tuple[str, str] | None = None
     for unit in units:
         is_double = any(unit is double for double in double_units)
         stating = held.pop(unit[0].entity.handle, []) + unit
-        turns.append(
-            PlannedTurn(
-                speaker=_stater(unit, is_double, pack),
-                kind=TurnKind.STATE,
-                labels=tuple(disclosure.label for disclosure in stating),
-                riders=tuple(
-                    disclosure.label
-                    for disclosure in stating
-                    if disclosure.rider
-                ),
-            )
+        state = PlannedTurn(
+            speaker=_stater(unit, is_double, pack),
+            kind=TurnKind.STATE,
+            labels=tuple(disclosure.label for disclosure in stating),
+            riders=tuple(
+                disclosure.label for disclosure in stating if disclosure.rider
+            ),
         )
+
+        # Whoever acted brings the topic up when someone else states it, so
+        # the frame's "who acted" is heard.
+        initiator = unit[0].frame.initiator
+        raiser = _speaker_of(initiator, pack)
+        acted = (unit[0].entity.handle, initiator)
+        if raiser != state.speaker and acted != acted_before:
+            turns.append(replace(state, speaker=raiser, kind=TurnKind.RAISE))
+        acted_before = acted
+        turns.append(state)
+
         # Nobody can say which of a conflict's values applies, so the plan
         # says it was noticed and stays unresolved, never which is right.
         if is_double:
