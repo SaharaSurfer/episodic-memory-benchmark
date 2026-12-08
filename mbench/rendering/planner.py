@@ -2,13 +2,15 @@ from dataclasses import dataclass, replace
 from enum import StrEnum, auto
 
 from mbench.core.records.log import READ
-from mbench.packs.spec import LoadedPack, SourceKind
+from mbench.packs.spec import Draw, LoadedPack, SourceKind
 from mbench.rendering.broker_view import DisclosureView, SessionView
 
 
 class TurnKind(StrEnum):
     """What a planned turn does in the conversation."""
 
+    # A speaker drawn per session greets and gives its persona's name.
+    INTRO = auto()
     # Asks about its labels' disclosures, as its topic, stating none of them.
     RAISE = auto()
     # States its labels' disclosures.
@@ -17,6 +19,10 @@ class TurnKind(StrEnum):
     NOTICE = auto()
     # The other speaker can't say which of them applies.
     UNRESOLVED = auto()
+    # The speaker who started the conversation says it is done.
+    DONE = auto()
+    # The other speaker says goodbye.
+    BYE = auto()
 
 
 @dataclass(frozen=True)
@@ -41,7 +47,7 @@ class PlannedTurn:
 def plan_session(
     session: SessionView, pack: LoadedPack, disclosures_per_turn: int
 ) -> tuple[PlannedTurn, ...]:
-    """The session's turns: one stating each unit, some raising it first."""
+    """The session's turns, framed by introductions and a goodbye."""
 
     # A rider is said by naming its entity, so it rides with the entity's
     # first unit, outside the count, when the entity has more to state. The
@@ -89,7 +95,12 @@ def plan_session(
         else:
             units.append([disclosure])
 
-    turns = []
+    # A persona drawn per session is new to the other speaker each time.
+    turns = [
+        PlannedTurn(speaker.id, TurnKind.INTRO, ())
+        for speaker in pack.speakers.values()
+        if speaker.draw is Draw.PER_SESSION
+    ]
     # The entity and initiator of the unit before. A unit that shares them
     # follows on from it, so it isn't raised, even when that unit wasn't.
     acted_before: tuple[str, str] | None = None
@@ -121,6 +132,13 @@ def plan_session(
             first, second = unit
             if _value(first) != _value(second):
                 turns.extend(_acknowledgement(first, pack))
+
+    # The speaker who started the conversation ends it.
+    starter = pack.started_by
+    if starter is None:
+        raise ValueError("the pack names no speaker who started the session")
+    turns.append(PlannedTurn(starter, TurnKind.DONE, ()))
+    turns.append(PlannedTurn(_other(starter, pack), TurnKind.BYE, ()))
 
     return tuple(turns)
 
@@ -167,11 +185,12 @@ def _acknowledgement(
         holder=entity.mention
     )
     noticer = _speaker_of(pack.owner, pack)
-    other = next(speaker for speaker in pack.speakers if speaker != noticer)
 
     return (
         PlannedTurn(noticer, TurnKind.NOTICE, (), about=about),
-        PlannedTurn(other, TurnKind.UNRESOLVED, (), about=about),
+        PlannedTurn(
+            _other(noticer, pack), TurnKind.UNRESOLVED, (), about=about
+        ),
     )
 
 
@@ -212,3 +231,9 @@ def _speaker_of(actor: str, pack: LoadedPack) -> str:
             return speaker.id
 
     raise ValueError(f"no speaker represents {actor}")
+
+
+def _other(speaker: str, pack: LoadedPack) -> str:
+    """The first declared speaker who isn't `speaker`."""
+
+    return next(other for other in pack.speakers if other != speaker)

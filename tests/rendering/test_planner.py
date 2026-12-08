@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from mbench.packs.spec import SourceKind
+from mbench.packs.spec import Draw, LoadedPack, SourceKind
 from mbench.rendering.broker_view import (
     DisclosureView,
     EntityView,
@@ -48,7 +48,7 @@ def test_a_unit_holds_at_most_disclosures_per_turn(
 ) -> None:
     session = _session(*[(ACCOUNT, OPENING)] * 4)
 
-    assert plan_session(session, benchmark.pack, 3) == (
+    assert _body(plan_session(session, benchmark.pack, 3)) == (
         PlannedTurn("customer", TurnKind.STATE, ("d1", "d2", "d3")),
         PlannedTurn("customer", TurnKind.STATE, ("d4",)),
     )
@@ -98,7 +98,7 @@ def test_a_speaker_states_its_own_and_a_document_falls_to_its_initiator(
         (ACCOUNT, replace(LETTER, initiator="CLIENT")),
     )
 
-    assert plan_session(session, benchmark.pack, 3) == (
+    assert _body(plan_session(session, benchmark.pack, 3)) == (
         PlannedTurn("customer", TurnKind.STATE, ("d1",)),
         PlannedTurn("operator", TurnKind.STATE, ("d2",)),
         PlannedTurn("operator", TurnKind.STATE, ("d3",)),
@@ -120,7 +120,7 @@ def test_riders_join_their_entity_s_first_unit_outside_the_count(
 ) -> None:
     session = _session(*[(ACCOUNT, OPENING)] * 5, riders=("d2", "d4"))
 
-    assert plan_session(session, benchmark.pack, 3) == (
+    assert _body(plan_session(session, benchmark.pack, 3)) == (
         PlannedTurn(
             "customer",
             TurnKind.STATE,
@@ -135,7 +135,7 @@ def test_a_rider_is_held_back_for_the_first_unit_only(
 ) -> None:
     session = _session(*[(ACCOUNT, OPENING)] * 5, riders=("d5",))
 
-    assert plan_session(session, benchmark.pack, 3) == (
+    assert _body(plan_session(session, benchmark.pack, 3)) == (
         PlannedTurn(
             "customer",
             TurnKind.STATE,
@@ -158,7 +158,7 @@ def test_riders_with_nothing_else_to_ride_are_one_unit_at_the_first_rider(
         riders=("d2", "d3", "d5"),
     )
 
-    assert plan_session(session, benchmark.pack, 2) == (
+    assert _body(plan_session(session, benchmark.pack, 2)) == (
         PlannedTurn("customer", TurnKind.STATE, ("d1",)),
         PlannedTurn(
             "customer",
@@ -181,7 +181,7 @@ def test_a_conflict_is_one_state_turn_then_notice_and_unresolved(
     )
     about = "the monthly fee on the savings account ending 4471"
 
-    assert plan_session(session, benchmark.pack, 3) == (
+    assert _body(plan_session(session, benchmark.pack, 3)) == (
         PlannedTurn("operator", TurnKind.STATE, ("d1", "d3")),
         PlannedTurn("customer", TurnKind.NOTICE, (), about=about),
         PlannedTurn("operator", TurnKind.UNRESOLVED, (), about=about),
@@ -198,7 +198,7 @@ def test_an_agreeing_pair_is_one_turn_by_its_first_speaker_source(
         fees={"d1": "$5.00", "d2": "$5.00"},
     )
 
-    assert plan_session(session, benchmark.pack, 3) == (
+    assert _body(plan_session(session, benchmark.pack, 3)) == (
         PlannedTurn("operator", TurnKind.RAISE, ("d1", "d2")),
         PlannedTurn("customer", TurnKind.STATE, ("d1", "d2")),
     )
@@ -212,7 +212,7 @@ def test_a_pair_joins_no_unit_and_none_joins_it(
     )
 
     assert [
-        turn.labels for turn in plan_session(session, benchmark.pack, 3)
+        turn.labels for turn in _body(plan_session(session, benchmark.pack, 3))
     ] == [("d1",), ("d2", "d3"), ("d4",)]
 
 
@@ -225,7 +225,7 @@ def test_a_pair_takes_its_entity_s_riders_when_it_is_the_first_unit(
         fees={"d2": "$5.00", "d3": "$5.00"},
     )
 
-    assert plan_session(session, benchmark.pack, 3) == (
+    assert _body(plan_session(session, benchmark.pack, 3)) == (
         PlannedTurn(
             "customer", TurnKind.STATE, ("d1", "d2", "d3"), riders=("d1",)
         ),
@@ -248,7 +248,7 @@ def test_a_write_and_a_later_read_of_one_pair_are_not_a_pair(
         fees={"d1": "$5.00", "d2": "$7.00"},
     )
 
-    assert plan_session(session, benchmark.pack, 3) == (
+    assert _body(plan_session(session, benchmark.pack, 3)) == (
         PlannedTurn("operator", TurnKind.STATE, ("d1",)),
         PlannedTurn("customer", TurnKind.RAISE, ("d2",)),
         PlannedTurn("operator", TurnKind.STATE, ("d2",)),
@@ -262,7 +262,7 @@ def test_a_raise_by_the_initiator_s_speaker_carries_the_unit_s_riders(
         *[(ACCOUNT, replace(OPENING, source="operator"))] * 2, riders=("d1",)
     )
 
-    assert plan_session(session, benchmark.pack, 3) == (
+    assert _body(plan_session(session, benchmark.pack, 3)) == (
         PlannedTurn("customer", TurnKind.RAISE, ("d1", "d2"), riders=("d1",)),
         PlannedTurn("operator", TurnKind.STATE, ("d1", "d2"), riders=("d1",)),
     )
@@ -274,13 +274,82 @@ def test_a_raise_is_once_per_run_of_one_entity_and_initiator(
     told = replace(OPENING, source="operator")
     session = _session((ACCOUNT, told), (ACCOUNT, told), (CARD, told))
 
-    assert plan_session(session, benchmark.pack, 1) == (
+    assert _body(plan_session(session, benchmark.pack, 1)) == (
         PlannedTurn("customer", TurnKind.RAISE, ("d1",)),
         PlannedTurn("operator", TurnKind.STATE, ("d1",)),
         PlannedTurn("operator", TurnKind.STATE, ("d2",)),
         PlannedTurn("customer", TurnKind.RAISE, ("d3",)),
         PlannedTurn("operator", TurnKind.STATE, ("d3",)),
     )
+
+
+def test_a_finance_session_opens_with_the_operator_s_intro_alone(
+    benchmark: Benchmark,
+) -> None:
+    plan = plan_session(_session((ACCOUNT, OPENING)), benchmark.pack, 3)
+
+    assert plan[0] == PlannedTurn("operator", TurnKind.INTRO, ())
+    assert [turn for turn in plan if turn.kind is TurnKind.INTRO] == [
+        PlannedTurn("operator", TurnKind.INTRO, ())
+    ]
+
+
+def test_intros_follow_the_pack_s_speaker_order(benchmark: Benchmark) -> None:
+    pack = _drawn(benchmark.pack, Draw.PER_SESSION)
+
+    plan = plan_session(_session((ACCOUNT, OPENING)), pack, 3)
+
+    assert plan[:2] == (
+        PlannedTurn("customer", TurnKind.INTRO, ()),
+        PlannedTurn("operator", TurnKind.INTRO, ()),
+    )
+
+
+def test_a_pack_with_no_speaker_drawn_per_session_has_no_intro(
+    benchmark: Benchmark,
+) -> None:
+    pack = _drawn(benchmark.pack, Draw.PER_SCENARIO)
+
+    plan = plan_session(_session((ACCOUNT, OPENING)), pack, 3)
+
+    assert all(turn.kind is not TurnKind.INTRO for turn in plan)
+
+
+def test_the_starter_says_done_and_the_other_says_bye(
+    benchmark: Benchmark,
+) -> None:
+    pack = replace(benchmark.pack, started_by="operator")
+
+    plan = plan_session(_session((ACCOUNT, OPENING)), pack, 3)
+
+    assert plan[-2:] == (
+        PlannedTurn("operator", TurnKind.DONE, ()),
+        PlannedTurn("customer", TurnKind.BYE, ()),
+    )
+
+
+def test_a_pack_that_names_no_starter_raises(benchmark: Benchmark) -> None:
+    pack = replace(benchmark.pack, started_by=None)
+
+    with pytest.raises(ValueError, match="started"):
+        plan_session(_session((ACCOUNT, OPENING)), pack, 3)
+
+
+@pytest.mark.parametrize("name", list(PLACES))
+def test_every_finance_plan_ends_done_by_the_customer_then_bye(
+    name: str, built: dict[str, Task], benchmark: Benchmark
+) -> None:
+    count = benchmark.config.broker.disclosures_per_turn
+
+    for session in broker_view(
+        built[name].challenge.merged_log, benchmark.pack
+    ):
+        plan = plan_session(session, benchmark.pack, count)
+
+        assert plan[-2:] == (
+            PlannedTurn("customer", TurnKind.DONE, ()),
+            PlannedTurn("operator", TurnKind.BYE, ()),
+        )
 
 
 @pytest.mark.parametrize("name", list(PLACES))
@@ -300,6 +369,28 @@ def test_every_label_is_in_exactly_one_state_turn(
             if turn.kind is TurnKind.STATE
             for label in turn.labels
         ) == sorted(disclosure.label for disclosure in session.disclosures)
+
+
+# The kinds of turn that open and close every plan.
+_FRAMING = {TurnKind.INTRO, TurnKind.DONE, TurnKind.BYE}
+
+
+def _body(plan: tuple[PlannedTurn, ...]) -> tuple[PlannedTurn, ...]:
+    """The plan without its introductions and its two closing turns."""
+
+    return tuple(turn for turn in plan if turn.kind not in _FRAMING)
+
+
+def _drawn(pack: LoadedPack, draw: Draw) -> LoadedPack:
+    """The pack with every speaker's persona drawn by `draw`."""
+
+    return replace(
+        pack,
+        speakers={
+            name: replace(speaker, draw=draw)
+            for name, speaker in pack.speakers.items()
+        },
+    )
 
 
 def _session(
