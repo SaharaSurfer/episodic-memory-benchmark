@@ -168,6 +168,89 @@ def test_riders_with_nothing_else_to_ride_are_one_unit_at_the_first_rider(
     )
 
 
+def test_a_conflict_is_one_state_turn_then_notice_and_unresolved(
+    benchmark: Benchmark,
+) -> None:
+    session = _session(
+        (ACCOUNT, LETTER),
+        (ACCOUNT, LETTER),
+        (ACCOUNT, LETTER),
+        fees={"d1": "$5.00", "d3": "$7.00"},
+    )
+    about = "the monthly fee on the savings account ending 4471"
+
+    assert plan_session(session, benchmark.pack, 3) == (
+        PlannedTurn("operator", TurnKind.STATE, ("d1", "d3")),
+        PlannedTurn("customer", TurnKind.NOTICE, (), about=about),
+        PlannedTurn("operator", TurnKind.UNRESOLVED, (), about=about),
+        PlannedTurn("operator", TurnKind.STATE, ("d2",)),
+    )
+
+
+def test_an_agreeing_pair_is_one_turn_by_its_first_speaker_source(
+    benchmark: Benchmark,
+) -> None:
+    session = _session(
+        (ACCOUNT, LETTER),
+        (ACCOUNT, replace(OPENING, action_type="CHANGE_ACCOUNT_FEE")),
+        fees={"d1": "$5.00", "d2": "$5.00"},
+    )
+
+    assert plan_session(session, benchmark.pack, 3) == (
+        PlannedTurn("customer", TurnKind.STATE, ("d1", "d2")),
+    )
+
+
+def test_a_pair_joins_no_unit_and_none_joins_it(
+    benchmark: Benchmark,
+) -> None:
+    session = _session(
+        *[(ACCOUNT, OPENING)] * 4, fees={"d2": "$5.00", "d3": "$5.00"}
+    )
+
+    assert [
+        turn.labels for turn in plan_session(session, benchmark.pack, 3)
+    ] == [("d1",), ("d2", "d3"), ("d4",)]
+
+
+def test_a_pair_takes_its_entity_s_riders_when_it_is_the_first_unit(
+    benchmark: Benchmark,
+) -> None:
+    session = _session(
+        *[(ACCOUNT, OPENING)] * 3,
+        riders=("d1",),
+        fees={"d2": "$5.00", "d3": "$5.00"},
+    )
+
+    assert plan_session(session, benchmark.pack, 3) == (
+        PlannedTurn(
+            "customer", TurnKind.STATE, ("d1", "d2", "d3"), riders=("d1",)
+        ),
+    )
+
+
+def test_a_write_and_a_later_read_of_one_pair_are_not_a_pair(
+    benchmark: Benchmark,
+) -> None:
+    read = Frame(
+        action_type="READ",
+        verb=None,
+        initiator="CLIENT",
+        source="operator",
+        source_kind=SourceKind.SPEAKER,
+    )
+    session = _session(
+        (ACCOUNT, LETTER),
+        (ACCOUNT, read),
+        fees={"d1": "$5.00", "d2": "$7.00"},
+    )
+
+    assert plan_session(session, benchmark.pack, 3) == (
+        PlannedTurn("operator", TurnKind.STATE, ("d1",)),
+        PlannedTurn("operator", TurnKind.STATE, ("d2",)),
+    )
+
+
 @pytest.mark.parametrize("name", list(PLACES))
 def test_every_label_is_in_exactly_one_turn(
     name: str, built: dict[str, Task], benchmark: Benchmark
@@ -185,9 +268,17 @@ def test_every_label_is_in_exactly_one_turn(
 
 
 def _session(
-    *said: tuple[EntityView, Frame], riders: tuple[str, ...] = ()
+    *said: tuple[EntityView, Frame],
+    riders: tuple[str, ...] = (),
+    fees: dict[str, str] | None = None,
 ) -> SessionView:
-    """Fee disclosures of the entities and frames given, `riders` marked."""
+    """Disclosures of the entities and frames given, `riders` marked.
+
+    Those labelled in `fees` state the monthly fee at the value given; every
+    other states a relation of its own, so it is half of no pair.
+    """
+
+    fees = fees or {}
 
     return SessionView(
         label="S-01",
@@ -196,8 +287,8 @@ def _session(
             DisclosureView(
                 f"d{number}",
                 entity,
-                "hasMonthlyFee",
-                "$5.00",
+                "hasMonthlyFee" if f"d{number}" in fees else f"r{number}",
+                fees.get(f"d{number}", "$5.00"),
                 None,
                 frame,
                 f"d{number}" in riders,

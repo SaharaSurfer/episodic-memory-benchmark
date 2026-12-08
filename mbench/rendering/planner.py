@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from enum import StrEnum, auto
 
+from mbench.core.records.log import READ
 from mbench.packs.spec import LoadedPack, SourceKind
 from mbench.rendering.broker_view import DisclosureView, SessionView
 
@@ -10,6 +11,10 @@ class TurnKind(StrEnum):
 
     # States its labels' disclosures.
     STATE = auto()
+    # The owner's speaker notices that a conflict's two values differ.
+    NOTICE = auto()
+    # The other speaker can't say which of them applies.
+    UNRESOLVED = auto()
 
 
 @dataclass(frozen=True)
@@ -24,6 +29,9 @@ class PlannedTurn:
     labels: tuple[str, ...]
     # Those of its labels that are riders, stated by naming their entity.
     riders: tuple[str, ...] = ()
+    # What a conflict's acknowledgement is about: the relation's noun phrase
+    # over the entity's mention. None for any other turn.
+    about: str | None = None
 
 
 def plan_session(
@@ -40,6 +48,12 @@ def plan_session(
         if not disclosure.rider
     }
 
+    # A double disclosure is stated as one unit of both halves, at the place
+    # of the first; it joins no other unit and none joins it.
+    doubles = _doubles(session)
+    # The units that are double disclosures.
+    double_units: list[list[DisclosureView]] = []
+
     units: list[list[DisclosureView]] = []
     # Riders held back for the first unit of their entity, by handle.
     held: dict[str, list[DisclosureView]] = {}
@@ -47,6 +61,7 @@ def plan_session(
     alone: dict[str, list[DisclosureView]] = {}
     for disclosure in session.disclosures:
         handle = disclosure.entity.handle
+        double = doubles.get(disclosure.label)
         if disclosure.rider and handle in with_more:
             held.setdefault(handle, []).append(disclosure)
         # A unit of riders alone is of an entity no other disclosure has, so
@@ -56,8 +71,13 @@ def plan_session(
                 alone[handle] = []
                 units.append(alone[handle])
             alone[handle].append(disclosure)
+        elif double is not None:
+            if double[0] is disclosure:
+                double_units.append(list(double))
+                units.append(double_units[-1])
         elif (
             units
+            and not any(units[-1] is unit for unit in double_units)
             and _topic(units[-1][-1]) == _topic(disclosure)
             and len(units[-1]) < disclosures_per_turn
         ):
@@ -67,10 +87,11 @@ def plan_session(
 
     turns = []
     for unit in units:
+        is_double = any(unit is double for double in double_units)
         stating = held.pop(unit[0].entity.handle, []) + unit
         turns.append(
             PlannedTurn(
-                speaker=_stater(unit[0], pack),
+                speaker=_stater(unit, is_double, pack),
                 kind=TurnKind.STATE,
                 labels=tuple(disclosure.label for disclosure in stating),
                 riders=tuple(
@@ -80,8 +101,64 @@ def plan_session(
                 ),
             )
         )
+        # Nobody can say which of a conflict's values applies, so the plan
+        # says it was noticed and stays unresolved, never which is right.
+        if is_double:
+            first, second = unit
+            if _value(first) != _value(second):
+                turns.extend(_acknowledgement(first, pack))
 
     return tuple(turns)
+
+
+def _doubles(
+    session: SessionView,
+) -> dict[str, tuple[DisclosureView, DisclosureView]]:
+    """Each half of a double disclosure, by its label, to the pair."""
+
+    # The graph fold's test for two value nodes created in one session on one
+    # pair (`evolve_trace`), read from the view: neither half is a READ.
+    by_pair: dict[tuple[str, str], list[DisclosureView]] = {}
+    for disclosure in session.disclosures:
+        if disclosure.frame.action_type != READ:
+            key = (disclosure.entity.handle, disclosure.relation)
+            by_pair.setdefault(key, []).append(disclosure)
+
+    return {
+        disclosure.label: (both[0], both[1])
+        for both in by_pair.values()
+        if len(both) == 2
+        for disclosure in both
+    }
+
+
+def _value(disclosure: DisclosureView) -> tuple[str | None, str | None]:
+    """What the disclosure says: its value, or its link's target."""
+
+    target = disclosure.target
+
+    return disclosure.said, None if target is None else target.handle
+
+
+def _acknowledgement(
+    disclosure: DisclosureView, pack: LoadedPack
+) -> tuple[PlannedTurn, PlannedTurn]:
+    """A conflict's two turns, which state nothing and settle nothing."""
+
+    if pack.wording is None:
+        raise ValueError("the pack has no wording for the broker to read")
+
+    entity = disclosure.entity
+    about = pack.wording.noun_phrases[entity.type, disclosure.relation].format(
+        holder=entity.mention
+    )
+    noticer = _speaker_of(pack.owner, pack)
+    other = next(speaker for speaker in pack.speakers if speaker != noticer)
+
+    return (
+        PlannedTurn(noticer, TurnKind.NOTICE, (), about=about),
+        PlannedTurn(other, TurnKind.UNRESOLVED, (), about=about),
+    )
 
 
 def _topic(disclosure: DisclosureView) -> tuple[str, str, str, str]:
@@ -97,18 +174,27 @@ def _topic(disclosure: DisclosureView) -> tuple[str, str, str, str]:
     )
 
 
-def _stater(disclosure: DisclosureView, pack: LoadedPack) -> str:
-    """The speaker who states the disclosure's unit."""
+def _stater(
+    unit: list[DisclosureView], is_double: bool, pack: LoadedPack
+) -> str:
+    """The speaker who states the unit."""
 
-    frame = disclosure.frame
-
-    if frame.source_kind is SourceKind.SPEAKER:
-        return frame.source
+    # A double disclosure's halves may have different sources, so either
+    # half's speaker states it; any other unit is its first disclosure's.
+    for disclosure in unit if is_double else unit[:1]:
+        if disclosure.frame.source_kind is SourceKind.SPEAKER:
+            return disclosure.frame.source
 
     # A document doesn't talk: the speaker for the actor it quotes reads it
-    # out, the first declared if several represent that actor.
+    # out, the first's when a pair holds two documents.
+    return _speaker_of(unit[0].frame.initiator, pack)
+
+
+def _speaker_of(actor: str, pack: LoadedPack) -> str:
+    """The first declared speaker who represents the actor."""
+
     for speaker in pack.speakers.values():
-        if speaker.represents == frame.initiator:
+        if speaker.represents == actor:
             return speaker.id
 
-    raise ValueError(f"no speaker represents {frame.initiator}")
+    raise ValueError(f"no speaker represents {actor}")
