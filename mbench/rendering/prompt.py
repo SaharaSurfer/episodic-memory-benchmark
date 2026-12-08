@@ -183,6 +183,7 @@ class TurnRequests:
             raiser=_raiser(plan, session),
             transcript=transcript,
             speaker=speaker.id,
+            asks=speaker.asks,
             kind=turn.kind,
             naming=_naming(turn, session),
             facts=_fact_lines(turn, session, pack),

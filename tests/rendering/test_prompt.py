@@ -123,6 +123,22 @@ RIDER_DOUBLE_LINK = SessionView(
     ),
 )
 
+# The fee the bank changed, as the customer tells it: the operator, who
+# doesn't ask, raises it and the customer states it.
+BANK_FEE_TOLD = replace(
+    FEE_AND_RATE,
+    disclosures=(
+        replace(
+            FEE_AND_RATE.disclosures[0],
+            frame=replace(
+                FEE_AND_RATE.disclosures[0].frame,
+                source="customer",
+                source_kind=SourceKind.SPEAKER,
+            ),
+        ),
+    ),
+)
+
 # The operator's turn stating FEE_AND_RATE, none of its marks set.
 FEE_STATE = PlannedTurn("operator", TurnKind.STATE, ("d1", "d2"))
 
@@ -588,6 +604,48 @@ def test_a_raise_names_each_thing_once(
         " monthly fee on the savings account ending 4471; what the debit card"
         " ending 3307 is linked to, in your own words, so that they can state"
         ' the facts in their next turn. "cited" stays empty in this turn.\n'
+    )
+
+
+def test_a_raise_by_a_speaker_who_doesn_t_ask_brings_its_topic_up(
+    benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    pack = benchmark.pack
+    plan = plan_session(BANK_FEE_TOLD, pack, SETTINGS.disclosures_per_turn)
+    raise_ = next(turn for turn in plan if turn.kind is TurnKind.RAISE)
+    assert raise_.speaker == "operator"
+    assert not pack.speakers[raise_.speaker].asks
+
+    task = _task(
+        _request(requests, raise_, BANK_FEE_TOLD, plan, pack)
+        .messages[1]
+        .content
+    )
+
+    assert task == (
+        "Bring up the monthly fee on the savings account ending 4471 as the"
+        " next thing to go over, in your own words, and hand over so that"
+        " the other person can state the facts in their next turn. This turn"
+        ' asks nothing: no question. State no facts about it. "cited" stays'
+        " empty in this turn.\n"
+    )
+
+
+def test_an_ack_shows_it_was_heard_with_no_thanks(
+    benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    pack = benchmark.pack
+    plan = plan_session(BANK_FEE_TOLD, pack, SETTINGS.disclosures_per_turn)
+    ack = next(turn for turn in plan if turn.kind is TurnKind.ACK)
+
+    task = _task(
+        _request(requests, ack, BANK_FEE_TOLD, plan, pack).messages[1].content
+    )
+
+    assert task == (
+        "Show in a few words that you heard it, the way a listener does, and"
+        " let them go on: no thanks, no question, no comment on it. State no"
+        " facts and name no thing; don't repeat any detail they gave.\n"
     )
 
 

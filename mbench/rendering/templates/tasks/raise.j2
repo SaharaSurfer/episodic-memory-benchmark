@@ -1,7 +1,16 @@
 {# A topic names a thing, never its value or its label. #}
-Ask the other person about {% for topic in topics %}
+{% set topic_list %}
+{% for topic in topics %}
 {%- if topic.link is not none %}what {{ topic.mention }} {{ topic.link }}
 {%- elif topic.holder is not none %}{{ topic.holder }}
 {%- else %}{{ topic.mention }}{% endif %}
 {%- if not loop.last %}; {% endif %}
-{%- endfor %}, in your own words, so that they can state the facts in their next turn. "cited" stays empty in this turn.
+{%- endfor %}
+{% endset %}
+{# A speaker the pack says doesn't ask the other for facts would sound wrong
+   asking, so they name the topic and hand over instead. #}
+{% if asks %}
+Ask the other person about {{ topic_list }}, in your own words, so that they can state the facts in their next turn. "cited" stays empty in this turn.
+{% else %}
+Bring up {{ topic_list }} as the next thing to go over, in your own words, and hand over so that the other person can state the facts in their next turn. This turn asks nothing: no question. State no facts about it. "cited" stays empty in this turn.
+{% endif %}
