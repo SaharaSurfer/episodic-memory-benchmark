@@ -1,10 +1,11 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import cast
 
+from mbench.core.folds.dated_values import DatedValues
+from mbench.core.folds.graph import Graph, evolve_trace
 from mbench.core.records.ids import NodeId
-from mbench.core.records.log import READ, Disclosure, Link, Log
+from mbench.core.records.log import READ, Disclosure, Link, Log, SessionRow
 from mbench.core.values.day_offset import DayOffset
-from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import said_date, say, session_label
 from mbench.packs.spec import LoadedPack, SourceKind, Wording
 
@@ -44,10 +45,11 @@ class DisclosureView:
     label: str
     entity: EntityView
     relation: str
-    # The value as the pack's render hint says it. None for a link, which
-    # states an entity rather than a value, and for a day offset, which is
-    # not yet said here: its day counts from the session that wrote it.
+    # The value as the pack's render hint says it, a day offset as the date
+    # it names. None for a link, which states an entity rather than a value.
     said: str | None
+    # The entity a link points at; None for a value.
+    target: EntityView | None
     frame: Frame
     # Whether it states one of its entity's anchor parts, which is said by
     # naming the entity rather than as a fact of its own.
@@ -73,7 +75,7 @@ def broker_view(log: Log, pack: LoadedPack) -> tuple[SessionView, ...]:
         if isinstance(record, Disclosure):
             by_session[record.session].append(record)
 
-    reader = _Reader(pack)
+    reader = _Reader(pack, log.sessions)
     views = []
     for index in sorted(log.sessions):
         day = log.sessions[index].date
@@ -83,16 +85,17 @@ def broker_view(log: Log, pack: LoadedPack) -> tuple[SessionView, ...]:
         disclosures = by_session[index]
         # Anchor parts are folded through the whole session first, since a
         # rider may come after a disclosure that names its entity.
-        for disclosure in disclosures:
-            reader.fold(disclosure)
+        said = [reader.fold(disclosure) for disclosure in disclosures]
 
         views.append(
             SessionView(
                 label=session_label(index),
                 date=said_date(day),
                 disclosures=tuple(
-                    reader.view(f"d{number}", disclosure)
-                    for number, disclosure in enumerate(disclosures, start=1)
+                    reader.view(f"d{number}", disclosure, value)
+                    for number, (disclosure, value) in enumerate(
+                        zip(disclosures, said, strict=True), start=1
+                    )
                 ),
             )
         )
@@ -103,8 +106,10 @@ def broker_view(log: Log, pack: LoadedPack) -> tuple[SessionView, ...]:
 class _Reader:
     """Reads disclosures, naming each entity by what is folded so far."""
 
-    def __init__(self, pack: LoadedPack) -> None:
-        """Start with no entity seen."""
+    def __init__(
+        self, pack: LoadedPack, sessions: Mapping[int, SessionRow]
+    ) -> None:
+        """Start with no entity seen, dating values by the session table."""
 
         if pack.wording is None:
             raise ValueError("the pack has no wording for the broker to read")
@@ -114,9 +119,13 @@ class _Reader:
         self._handles: dict[NodeId, str] = {}
         self._types: dict[NodeId, str] = {}
         self._parts: dict[NodeId, dict[str, str]] = {}
+        self._sessions = sessions
+        # The graph twin's graph, so a date is counted from the session the
+        # graph twin counts it from.
+        self._graph = Graph()
 
-    def fold(self, disclosure: Disclosure) -> None:
-        """Take what the disclosure says of its entity's identity."""
+    def fold(self, disclosure: Disclosure) -> str | None:
+        """Take what the disclosure says of its entity, and say its value."""
 
         entity = disclosure.entity
         if entity not in self._types:
@@ -128,12 +137,19 @@ class _Reader:
             self._handles[entity] = f"E{len(self._handles) + 1}"
             self._parts[entity] = {}
 
-        # A rider states a value, never a link.
-        if self._is_rider(disclosure):
-            value = cast(ValueClass, disclosure.value)
-            self._parts[entity][disclosure.relation] = say(value)
+        self._graph = evolve_trace(self._graph, disclosure, self._pack)
+        said = self._said(disclosure)
 
-    def view(self, label: str, disclosure: Disclosure) -> DisclosureView:
+        # A rider states a value, never a link, so only a link's `said` is
+        # None: the check narrows the type and skips nothing a rider says.
+        if said is not None and self._is_rider(disclosure):
+            self._parts[entity][disclosure.relation] = said
+
+        return said
+
+    def view(
+        self, label: str, disclosure: Disclosure, said: str | None
+    ) -> DisclosureView:
         """The disclosure with its label, entity, said value and frame."""
 
         value = disclosure.value
@@ -143,7 +159,10 @@ class _Reader:
             label=label,
             entity=self._entity(disclosure.entity),
             relation=disclosure.relation,
-            said=None if isinstance(value, Link | DayOffset) else say(value),
+            said=said,
+            target=(
+                self._entity(value.target) if isinstance(value, Link) else None
+            ),
             frame=Frame(
                 action_type=action_type,
                 verb=(
@@ -158,8 +177,33 @@ class _Reader:
             rider=self._is_rider(disclosure),
         )
 
+    def _said(self, disclosure: Disclosure) -> str | None:
+        """The disclosure's value as said, once the graph has folded it."""
+
+        value = disclosure.value
+        if isinstance(value, Link):
+            return None
+        if not isinstance(value, DayOffset):
+            return say(value)
+
+        # The node the disclosure writes or re-says is the pair's latest one
+        # of its value. Its date counts from the session that wrote it, never
+        # from a later READ, as the graph twin dates it.
+        node = next(
+            node
+            for node in self._graph.latest(
+                (disclosure.entity, disclosure.relation)
+            )
+            if node.value == value
+        )
+
+        return say(DatedValues(self._graph, self._sessions).value(node.id))
+
     def _entity(self, entity: NodeId) -> EntityView:
         """The entity named by the anchor parts folded so far."""
+
+        if entity not in self._types:
+            raise ValueError(f"{entity} is named before it is disclosed")
 
         anchor = self._anchor(entity)
         parts = self._parts[entity]
