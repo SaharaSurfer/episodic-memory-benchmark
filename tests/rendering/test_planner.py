@@ -113,8 +113,63 @@ def test_a_document_whose_initiator_has_no_speaker_raises(
         plan_session(session, benchmark.pack, 3)
 
 
+def test_riders_join_their_entity_s_first_unit_outside_the_count(
+    benchmark: Benchmark,
+) -> None:
+    session = _session(*[(ACCOUNT, OPENING)] * 5, riders=("d2", "d4"))
+
+    assert plan_session(session, benchmark.pack, 3) == (
+        PlannedTurn(
+            "customer",
+            TurnKind.STATE,
+            ("d2", "d4", "d1", "d3", "d5"),
+            riders=("d2", "d4"),
+        ),
+    )
+
+
+def test_a_rider_is_held_back_for_the_first_unit_only(
+    benchmark: Benchmark,
+) -> None:
+    session = _session(*[(ACCOUNT, OPENING)] * 5, riders=("d5",))
+
+    assert plan_session(session, benchmark.pack, 3) == (
+        PlannedTurn(
+            "customer",
+            TurnKind.STATE,
+            ("d5", "d1", "d2", "d3"),
+            riders=("d5",),
+        ),
+        PlannedTurn("customer", TurnKind.STATE, ("d4",)),
+    )
+
+
+def test_riders_with_nothing_else_to_ride_are_one_unit_at_the_first_rider(
+    benchmark: Benchmark,
+) -> None:
+    session = _session(
+        (ACCOUNT, OPENING),
+        (CARD, OPENING),
+        (CARD, OPENING),
+        (ACCOUNT, OPENING),
+        (CARD, OPENING),
+        riders=("d2", "d3", "d5"),
+    )
+
+    assert plan_session(session, benchmark.pack, 2) == (
+        PlannedTurn("customer", TurnKind.STATE, ("d1",)),
+        PlannedTurn(
+            "customer",
+            TurnKind.STATE,
+            ("d2", "d3", "d5"),
+            riders=("d2", "d3", "d5"),
+        ),
+        PlannedTurn("customer", TurnKind.STATE, ("d4",)),
+    )
+
+
 @pytest.mark.parametrize("name", list(PLACES))
-def test_every_label_is_in_one_turn_in_the_log_s_order(
+def test_every_label_is_in_exactly_one_turn(
     name: str, built: dict[str, Task], benchmark: Benchmark
 ) -> None:
     count = benchmark.config.broker.disclosures_per_turn
@@ -124,13 +179,15 @@ def test_every_label_is_in_one_turn_in_the_log_s_order(
     ):
         plan = plan_session(session, benchmark.pack, count)
 
-        assert [label for turn in plan for label in turn.labels] == [
-            disclosure.label for disclosure in session.disclosures
-        ]
+        assert sorted(label for turn in plan for label in turn.labels) == (
+            sorted(disclosure.label for disclosure in session.disclosures)
+        )
 
 
-def _session(*said: tuple[EntityView, Frame]) -> SessionView:
-    """A session of fee disclosures, each of the entity and frame given."""
+def _session(
+    *said: tuple[EntityView, Frame], riders: tuple[str, ...] = ()
+) -> SessionView:
+    """Fee disclosures of the entities and frames given, `riders` marked."""
 
     return SessionView(
         label="S-01",
@@ -143,7 +200,7 @@ def _session(*said: tuple[EntityView, Frame]) -> SessionView:
                 "$5.00",
                 None,
                 frame,
-                False,
+                f"d{number}" in riders,
             )
             for number, (entity, frame) in enumerate(said, start=1)
         ),
