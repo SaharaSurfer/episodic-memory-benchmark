@@ -11,7 +11,7 @@ from mbench.core.llm_client.client import (
     ResponseSchema,
     Role,
 )
-from mbench.packs.spec import LoadedPack, Persona, SourceKind
+from mbench.packs.spec import LoadedPack, Persona, SourceKind, Wording
 from mbench.rendering.broker_view import DisclosureView, SessionView
 from mbench.rendering.planner import PlannedTurn, TurnKind
 
@@ -61,6 +61,20 @@ class FactLine:
     document: str | None
 
 
+@dataclass(frozen=True)
+class Topic:
+    """What a raise asks about of one disclosure, naming no value."""
+
+    # The mention of the disclosure's entity.
+    mention: str
+    # The link's phrase, asked as what the entity is linked to; None for a
+    # value.
+    link: str | None
+    # The relation's noun phrase over the mention; None for a link or a
+    # rider, whose entity's mention is the topic.
+    holder: str | None
+
+
 def prompt_templates(folder: Path = TEMPLATES) -> Environment:
     """The templates of the folder, a slot left unfilled raising."""
 
@@ -99,6 +113,8 @@ class TurnRequests:
 
         if pack.wording is None:
             raise ValueError("the pack has no wording for the broker to read")
+        if pack.occasion is None:
+            raise ValueError("the pack gives no occasion for the broker")
 
         speaker = pack.speakers[turn.speaker]
         other = next(
@@ -117,12 +133,17 @@ class TurnRequests:
 
         user = self._user.render(
             date=session.date,
+            occasion=pack.occasion,
             introducer=_introducer(plan),
             raiser=_raiser(plan, session),
             transcript=transcript,
             speaker=speaker.id,
             kind=turn.kind,
             facts=_fact_lines(turn, session, pack),
+            topics=_topics(turn, session, pack),
+            brief=turn.brief,
+            lead=turn.lead,
+            purpose_first=turn.purpose_first,
         )
 
         return LlmRequest(
@@ -156,6 +177,43 @@ def _raiser(plan: Sequence[PlannedTurn], session: SessionView) -> str:
             return turn.speaker
 
     raise ValueError(f"the plan of {session.label} raises no topic")
+
+
+def _topics(
+    turn: PlannedTurn, session: SessionView, pack: LoadedPack
+) -> tuple[Topic, ...]:
+    """What a raise asks about, each thing once; none for another kind."""
+
+    if turn.kind is not TurnKind.RAISE:
+        return ()
+
+    assert pack.wording is not None
+    wording = pack.wording
+    by_label = {
+        disclosure.label: disclosure for disclosure in session.disclosures
+    }
+
+    topics: dict[Topic, None] = {}
+    for label in turn.labels:
+        disclosure = by_label[label]
+        entity = disclosure.entity
+        if disclosure.rider:
+            topic = Topic(entity.mention, link=None, holder=None)
+        elif disclosure.target is not None:
+            topic = Topic(
+                entity.mention,
+                link=wording.link_phrases[disclosure.relation],
+                holder=None,
+            )
+        else:
+            topic = Topic(
+                entity.mention,
+                link=None,
+                holder=_holder(disclosure, wording),
+            )
+        topics[topic] = None
+
+    return tuple(topics)
 
 
 def _fact_lines(
@@ -194,9 +252,7 @@ def _fact_line(
 
     return FactLine(
         label=disclosure.label,
-        holder=wording.noun_phrases[entity.type, disclosure.relation].format(
-            holder=entity.mention
-        ),
+        holder=_holder(disclosure, wording),
         said=disclosure.said,
         actor=wording.actor_nouns[frame.initiator],
         own=frame.initiator == represents,
@@ -210,4 +266,14 @@ def _fact_line(
             if frame.source_kind is SourceKind.DOCUMENT
             else None
         ),
+    )
+
+
+def _holder(disclosure: DisclosureView, wording: Wording) -> str:
+    """The relation's noun phrase over the entity's mention."""
+
+    entity = disclosure.entity
+
+    return wording.noun_phrases[entity.type, disclosure.relation].format(
+        holder=entity.mention
     )

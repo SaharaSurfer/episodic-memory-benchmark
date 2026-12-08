@@ -1,6 +1,6 @@
 import re
-from collections.abc import Iterator, Mapping
-from dataclasses import fields
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import fields, replace
 from pathlib import Path
 
 import pytest
@@ -88,6 +88,65 @@ FEE_AND_RATE = SessionView(
     ),
 )
 
+CARD = EntityView(
+    handle="E2",
+    type="PAYMENT_CARD",
+    mention="the debit card ending 3307",
+    anchor_parts=("debit", "ending 3307"),
+)
+
+# A raise's topic: a rider, a fee said twice, and a link.
+RIDER_DOUBLE_LINK = SessionView(
+    label="S-02",
+    date="9 April 2024",
+    disclosures=(
+        DisclosureView(
+            label="d1",
+            entity=ACCOUNT,
+            relation="lastFour",
+            said="ending 4471",
+            target=None,
+            frame=FEE_AND_RATE.disclosures[1].frame,
+            rider=True,
+        ),
+        replace(FEE_AND_RATE.disclosures[0], label="d2"),
+        replace(FEE_AND_RATE.disclosures[0], label="d3", said="$7.00"),
+        DisclosureView(
+            label="d4",
+            entity=CARD,
+            relation="hasCorrespondingAccount",
+            said=None,
+            target=ACCOUNT,
+            frame=FEE_AND_RATE.disclosures[1].frame,
+            rider=False,
+        ),
+    ),
+)
+
+# The operator's turn stating FEE_AND_RATE, none of its marks set.
+FEE_STATE = PlannedTurn("operator", TurnKind.STATE, ("d1", "d2"))
+
+# The turn kinds of a conflict, which have no task yet.
+CONFLICT_KINDS = frozenset({TurnKind.NOTICE, TurnKind.UNRESOLVED})
+
+# The line each mark appends at the end of a task.
+MARK_LINES = {
+    "brief": (
+        "That thing, the savings account ending 4471, was named just now:"
+        ' call it briefly ("that one", "it", or a short noun), not by its'
+        " full name again."
+    ),
+    "lead": (
+        "Nobody asked about this: bring it up with a few words that change"
+        " the subject, the way a person does in conversation. Leave what was"
+        " just said as it is: no comment on it, no verdict on it."
+    ),
+    "purpose_first": (
+        "This is your first turn after the greeting: begin by saying in a"
+        " few words why you got in touch."
+    ),
+}
+
 # Core words the templates use in their own sense that some pack also
 # uses: English function words, and words of the rules and tasks as they
 # were measured ("one to four sentences", "say each fact as a statement"),
@@ -95,8 +154,18 @@ FEE_AND_RATE = SessionView(
 CORE_WORDS = frozenset(
     {
         *("a", "and", "as", "for", "has", "in", "is", "no", "of", "on"),
-        *("that", "the", "to", "with"),
-        *("amount", "ask", "changed", "date", "day", "four", "kind"),
+        *("that", "the", "to", "was", "with"),
+        *(
+            "about",
+            "amount",
+            "ask",
+            "change",
+            "changed",
+            "date",
+            "day",
+            "four",
+            "kind",
+        ),
         *("last", "mark", "name", "number", "open", "product", "statement"),
     }
 )
@@ -122,8 +191,13 @@ def test_a_built_state_turn_ends_with_a_line_per_label(
         said = {d.label: d.said for d in session.disclosures}
         user = _request(requests, turn, session, plan, pack).messages[1]
 
-        # The last line says each fact is told; the fact lines come before.
-        lines = user.content.splitlines()[-1 - len(turn.labels) : -1]
+        # A line says each fact is told; the fact lines come just before.
+        lines = user.content.splitlines()
+        told = lines.index(
+            "Say each fact as a statement: this turn tells the other person,"
+            " it does not ask them anything."
+        )
+        lines = lines[told - len(turn.labels) : told]
         for label, line in zip(turn.labels, lines, strict=True):
             assert line.startswith(f"- {label}: ")
             assert f'"{said[label]}"' in line
@@ -222,6 +296,171 @@ def test_the_request_carries_the_brokers_values_and_the_turn_schema(
     )
 
 
+def test_every_turn_kind_of_a_built_session_renders(
+    built: dict[str, Task], benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    pack = benchmark.pack
+    kinds = set()
+    for session, plan, turn in _renderable(built.values(), pack):
+        request = _request(requests, turn, session, plan, pack)
+        assert _task(request.messages[1].content)
+        kinds.add(turn.kind)
+
+    assert kinds == set(TurnKind) - CONFLICT_KINDS
+
+
+def test_a_raise_names_its_topic_by_no_value_and_no_label(
+    built: dict[str, Task], benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    pack = benchmark.pack
+    raised = 0
+    for session, plan, turn in _renderable(built.values(), pack):
+        if turn.kind is not TurnKind.RAISE:
+            continue
+        by_label = {d.label: d for d in session.disclosures}
+        task = _task(
+            _request(requests, turn, session, plan, pack).messages[1].content
+        )
+
+        # A rider's value is its entity's mention, which names the topic.
+        for label in turn.labels:
+            said = by_label[label].said
+            assert by_label[label].rider or said is None or said not in task
+        assert not _words(task) & set(turn.labels)
+        raised += 1
+
+    assert raised > 0
+
+
+def test_a_raise_names_each_thing_once(
+    benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    turn = PlannedTurn(
+        "customer", TurnKind.RAISE, ("d1", "d2", "d3", "d4"), riders=("d1",)
+    )
+
+    request = _request(
+        requests, turn, RIDER_DOUBLE_LINK, (turn,), benchmark.pack
+    )
+
+    assert request.messages[1].content.endswith(
+        "as customer.\n"
+        "Ask the other person about the savings account ending 4471; the"
+        " monthly fee on the savings account ending 4471; what the debit card"
+        " ending 3307 is linked to, in your own words, so that they can state"
+        ' the facts in their next turn. "cited" stays empty in this turn.\n'
+    )
+
+
+@pytest.mark.parametrize(
+    ("mark", "turn"),
+    [
+        ("brief", replace(FEE_STATE, brief=ACCOUNT.mention)),
+        ("lead", replace(FEE_STATE, lead=True)),
+        ("purpose_first", replace(FEE_STATE, purpose_first=True)),
+    ],
+)
+def test_a_marked_turn_ends_with_its_marks_line(
+    mark: str,
+    turn: PlannedTurn,
+    benchmark: Benchmark,
+    requests: TurnRequests,
+) -> None:
+    request = _request(requests, turn, FEE_AND_RATE, (turn,), benchmark.pack)
+
+    content = request.messages[1].content
+    assert content.endswith(
+        "it does not ask them anything.\n" + MARK_LINES[mark] + "\n"
+    )
+    others = set(MARK_LINES) - {mark}
+    assert not any(MARK_LINES[other] in content for other in others)
+
+
+def test_a_raise_marked_twice_ends_with_both_lines_in_order(
+    benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    turn = PlannedTurn(
+        "customer",
+        TurnKind.RAISE,
+        ("d2",),
+        brief=ACCOUNT.mention,
+        purpose_first=True,
+    )
+
+    request = _request(requests, turn, FEE_AND_RATE, (turn,), benchmark.pack)
+
+    assert request.messages[1].content.endswith(
+        '"cited" stays empty in this turn.\n'
+        + MARK_LINES["brief"]
+        + "\n"
+        + MARK_LINES["purpose_first"]
+        + "\n"
+    )
+
+
+def test_an_unmarked_turn_has_no_marks_line(
+    benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    request = _request(
+        requests, FEE_STATE, FEE_AND_RATE, (FEE_STATE,), benchmark.pack
+    )
+
+    assert request.messages[1].content.endswith(
+        "it does not ask them anything.\n"
+    )
+
+
+def test_the_occasion_comes_after_the_date_and_before_the_opener(
+    benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    pack = benchmark.pack
+    assert pack.occasion is not None
+    turn = PlannedTurn("customer", TurnKind.STATE, ("d2",))
+
+    request = _request(requests, turn, FEE_AND_RATE, (turn,), pack)
+
+    assert request.messages[1].content.startswith(
+        f"Conversation on 3 March 2024. {pack.occasion} The customer raises"
+        " the first topic.\n"
+    )
+
+
+def test_every_user_message_holds_the_occasion_once(
+    built: dict[str, Task], benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    pack = benchmark.pack
+    assert pack.occasion is not None
+    for session, plan, turn in _renderable(built.values(), pack):
+        user = _request(requests, turn, session, plan, pack).messages[1]
+        assert user.content.count(pack.occasion) == 1
+
+
+def test_a_session_s_turns_differ_only_from_the_transcript_on(
+    built: dict[str, Task], benchmark: Benchmark, requests: TurnRequests
+) -> None:
+    pack = benchmark.pack
+    heads: dict[tuple[str, str], set[str]] = {}
+    for name, task in built.items():
+        for session, plan, turn in _renderable((task,), pack):
+            user = _request(requests, turn, session, plan, pack).messages[1]
+            head, transcript, _ = user.content.partition("Conversation so far:")
+            assert transcript
+            heads.setdefault((name, session.label), set()).add(head)
+
+    assert all(len(each) == 1 for each in heads.values())
+
+
+def test_no_template_names_a_channel() -> None:
+    # "Call it" names a thing, as rule 3 and the brief line do; any other
+    # call, calling or called names how the two talk, which no core text
+    # says.
+    channel = re.compile(r"\bcall(?!\s+it\b)|\bcalling\b|\bcalled\b", re.I)
+
+    for path in sorted(TEMPLATES.rglob("*")):
+        if path.is_file():
+            assert not channel.search(path.read_text()), path.name
+
+
 def _request(
     requests: TurnRequests,
     turn: PlannedTurn,
@@ -261,6 +500,35 @@ def _value_states(
                 not d.rider and d.said is not None for d in stated
             ):
                 yield session, plan, turn
+
+
+def _renderable(
+    tasks: Iterable[Task], pack: LoadedPack
+) -> Iterator[tuple[SessionView, tuple[PlannedTurn, ...], PlannedTurn]]:
+    """Each turn of the tasks that has a task text yet, with its plan."""
+
+    # A conflict's two turns, and a state of a rider or a link, have none.
+    for task in tasks:
+        for session in broker_view(task.challenge.merged_log, pack):
+            by_label = {d.label: d for d in session.disclosures}
+            plan = plan_session(session, pack, SETTINGS.disclosures_per_turn)
+            for turn in plan:
+                stated = [by_label[label] for label in turn.labels]
+                if turn.kind in CONFLICT_KINDS or (
+                    turn.kind is TurnKind.STATE
+                    and any(d.rider or d.said is None for d in stated)
+                ):
+                    continue
+                yield session, plan, turn
+
+
+def _task(user: str) -> str:
+    """The user message's task: what follows "Now write your next turn"."""
+
+    _, marker, rest = user.partition("Now write your next turn, as ")
+    assert marker
+
+    return rest.partition("\n")[2]
 
 
 def _words(text: str) -> set[str]:

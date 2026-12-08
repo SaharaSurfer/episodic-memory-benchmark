@@ -1,0 +1,7 @@
+{# A topic names a thing, never its value or its label. #}
+Ask the other person about {% for topic in topics %}
+{%- if topic.link is not none %}what {{ topic.mention }} {{ topic.link }}
+{%- elif topic.holder is not none %}{{ topic.holder }}
+{%- else %}{{ topic.mention }}{% endif %}
+{%- if not loop.last %}; {% endif %}
+{%- endfor %}, in your own words, so that they can state the facts in their next turn. "cited" stays empty in this turn.

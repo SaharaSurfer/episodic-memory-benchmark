@@ -1,5 +1,5 @@
 {# Everything that differs between two turns of a session comes last. #}
-Conversation on {{ date }}. {% if introducer is not none %}The {{ introducer }} starts by introducing themselves; then the {{ raiser }} raises the first topic.{% else %}The {{ raiser }} raises the first topic.{% endif +%}
+Conversation on {{ date }}. {{ occasion }} {% if introducer is not none %}The {{ introducer }} starts by introducing themselves; then the {{ raiser }} raises the first topic.{% else %}The {{ raiser }} raises the first topic.{% endif +%}
 
 Conversation so far:
 {% for line in transcript %}
@@ -10,3 +10,13 @@ Conversation so far:
 
 Now write your next turn, as {{ speaker }}.
 {% include "tasks/" ~ kind ~ ".j2" %}
+{# The planner's marks, each a line at the end of the task. #}
+{% if brief is not none %}
+That thing, {{ brief }}, was named just now: call it briefly ("that one", "it", or a short noun), not by its full name again.
+{% endif %}
+{% if lead %}
+Nobody asked about this: bring it up with a few words that change the subject, the way a person does in conversation. Leave what was just said as it is: no comment on it, no verdict on it.
+{% endif %}
+{% if purpose_first %}
+This is your first turn after the greeting: begin by saying in a few words why you got in touch.
+{% endif %}
