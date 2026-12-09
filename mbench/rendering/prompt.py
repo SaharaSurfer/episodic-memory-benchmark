@@ -1,5 +1,5 @@
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
@@ -13,6 +13,7 @@ from mbench.core.llm_client.client import (
 )
 from mbench.packs.spec import LoadedPack, Persona, SourceKind, Wording
 from mbench.rendering.broker_view import DisclosureView, SessionView
+from mbench.rendering.checks import Rejection
 from mbench.rendering.planner import (
     PlannedTurn,
     TurnKind,
@@ -140,6 +141,7 @@ class TurnRequests:
         environment = prompt_templates()
         self._system = environment.get_template("system.j2")
         self._user = environment.get_template("user.j2")
+        self._retry = environment.get_template("retry.j2")
 
     def request(
         self,
@@ -203,6 +205,26 @@ class TurnRequests:
             ),
             sampling=self._settings.sampling,
             response_schema=TURN_SCHEMA,
+        )
+
+    def retry(
+        self, first: LlmRequest, reply: str, rejection: Rejection
+    ) -> LlmRequest:
+        """The turn's first request, then the rejected reply and why."""
+
+        # Built from the first request, so only the last rejected reply is
+        # shown, never the ones before it.
+        feedback = self._retry.render(
+            reason=rejection.reason.value, detail=rejection.detail
+        )
+
+        return replace(
+            first,
+            messages=(
+                *first.messages,
+                Message(Role.ASSISTANT, reply),
+                Message(Role.USER, feedback),
+            ),
         )
 
 

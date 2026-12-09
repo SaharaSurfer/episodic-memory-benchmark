@@ -1,4 +1,5 @@
 import json
+from collections.abc import Sequence
 
 from mbench.core.llm_client.client import LlmResponse
 from mbench.rendering.broker_view import SessionView, broker_view
@@ -43,8 +44,25 @@ def passing_script(
 ) -> list[LlmResponse]:
     """A passing response for every planned turn of the task, in order."""
 
-    return [
-        answered(passing_reply(turn, session))
-        for session in broker_view(input.merged_log, input.pack)
-        for turn in plan_session(session, input.pack, disclosures_per_turn)
-    ]
+    return script_with(input, disclosures_per_turn, (0, 0), ())
+
+
+def script_with(
+    input: RenderInput,
+    disclosures_per_turn: int,
+    at: tuple[int, int],
+    bad: Sequence[str],
+) -> list[LlmResponse]:
+    """The passing script, the bad replies said first at (session, turn)."""
+
+    script: list[LlmResponse] = []
+    for session_at, session in enumerate(
+        broker_view(input.merged_log, input.pack)
+    ):
+        plan = plan_session(session, input.pack, disclosures_per_turn)
+        for turn_at, turn in enumerate(plan):
+            if (session_at, turn_at) == at:
+                script.extend(answered(reply) for reply in bad)
+            script.append(answered(passing_reply(turn, session)))
+
+    return script

@@ -1,0 +1,13 @@
+{# One line: why the last reply was rejected, its detail filled in. #}
+Your previous attempt was rejected:
+{%- if reason == "malformed_turn" %} the reply was not the JSON object asked for.
+{%- elif reason == "foreign_citation" %} it cited {{ detail | join(", ") }}, which are not facts of this conversation.
+{%- elif reason == "disclosure_off_turn" %} it cited {{ detail | join(", ") }}, which belong to another turn: state and cite only the facts listed for this turn.
+{%- elif reason == "value_not_verbatim" %} the turn does not contain
+{%- for form in detail %} "{{ form }}"{% if not loop.last %},{% endif %}{% endfor %} exactly as given.
+{%- elif reason == "disclosure_unsaid" %} it did not state {{ detail | join(", ") }}, which this turn must state.
+{#- A reason with no sentence would send an empty one: the unfilled slot
+    raises instead. #}
+{%- else %}{{ no_sentence_for_the_reason }}
+{%- endif %} Write the turn again, following every rule.
+{#- The message ends with its sentence, not a newline. #}
