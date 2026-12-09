@@ -1,5 +1,5 @@
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from mbench.core.records.log import SessionRow
 from mbench.core.values.rendering import said_date, session_label
@@ -12,6 +12,12 @@ def session_header(row: SessionRow) -> str:
         raise ValueError(f"session {row.index} has no date")
 
     return f"{session_label(row.index)} · {said_date(row.date)}"
+
+
+def session_text(turns: Iterable[tuple[str, str]]) -> str:
+    """A session's accepted turns, one line each opened by its speaker's id."""
+
+    return "\n".join(f"{speaker}: {text}" for speaker, text in turns)
 
 
 def dialogue_lines(

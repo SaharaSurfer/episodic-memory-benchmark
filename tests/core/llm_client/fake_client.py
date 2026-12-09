@@ -1,6 +1,10 @@
 import hashlib
 import json
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+
+import pytest
 
 from mbench.core.llm_client.client import (
     LlmClientError,
@@ -54,12 +58,7 @@ def echo(request: LlmRequest) -> LlmResponse:
     written = json.dumps(form, sort_keys=True, default=dict)
     digest = hashlib.sha256(written.encode()).hexdigest()
 
-    return LlmResponse(
-        text=f"echo {digest[:16]}",
-        model=ECHO_MODEL,
-        provider=ECHO_PROVIDER,
-        usage=ECHO_USAGE,
-    )
+    return answered(f"echo {digest[:16]}")
 
 
 def failing_on(*chosen: LlmRequest) -> Responder:
@@ -79,3 +78,34 @@ def no_call(request: LlmRequest) -> LlmResponse:
     """Fail the test: the request should have been answered from the store."""
 
     raise AssertionError(f"unexpected call: {request!r}")
+
+
+def answered(text: str) -> LlmResponse:
+    """A response of the text, served as echo's are."""
+
+    return LlmResponse(
+        text=text, model=ECHO_MODEL, provider=ECHO_PROVIDER, usage=ECHO_USAGE
+    )
+
+
+@contextmanager
+def in_order(
+    script: Iterable[LlmResponse | Exception],
+) -> Iterator[Responder]:
+    """Answer each request with the script's next item, all of it used."""
+
+    left = deque(script)
+
+    def respond(request: LlmRequest) -> LlmResponse | Exception:
+        """The script's next item, failing the test once none is left."""
+
+        if not left:
+            pytest.fail("the script ran out before the requests did")
+        return left.popleft()
+
+    yield respond
+
+    # Checked only when the block ends without raising: a test expecting an
+    # error stops the requests early on purpose.
+    if left:
+        pytest.fail(f"the script has unrequested items left: {len(left)}")
