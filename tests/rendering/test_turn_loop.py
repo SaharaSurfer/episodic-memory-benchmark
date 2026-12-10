@@ -1,6 +1,7 @@
 import json
 import re
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -10,13 +11,19 @@ from mbench.core.llm_client.client import (
     Message,
     Role,
 )
+from mbench.core.llm_client.recording import RecordingClient
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
 from mbench.rendering.broker import RenderingFailure
 from mbench.rendering.broker_view import broker_view
 from mbench.rendering.personas import session_personas
 from mbench.rendering.planner import plan_session
 from mbench.rendering.prompt import SaidTurn, TurnRequests
-from mbench.rendering.renderer import Rendered, Renderer, RenderInput
+from mbench.rendering.renderer import (
+    Rendered,
+    Renderer,
+    RenderFailed,
+    RenderInput,
+)
 from mbench.rendering.turn_loop import Broker
 from mbench.startup import Benchmark
 from mbench.task_builder import Task
@@ -28,6 +35,7 @@ from tests.core.llm_client.fake_client import (
 )
 from tests.rendering.built_tasks import PLACES
 from tests.rendering.scripts import (
+    failed_render,
     passing_reply,
     passing_script,
     passing_text,
@@ -341,6 +349,122 @@ def test_a_rejected_reply_is_retried_with_its_reason_and_recorded(
         ),
     )
     assert rendering.retries == (_turn_retry(reason),)
+
+
+def test_a_turn_out_of_regenerations_renders_its_session_again_from_the_start(
+    built: dict[str, Task], benchmark: Benchmark, broker: Renderer
+) -> None:
+    input = _input(built["answerable"], benchmark)
+    settings = benchmark.config.broker
+    per_turn = settings.disclosures_per_turn
+    foreign = json.dumps({"text": FIRST_STATE_TEXT, "cited": ["d99"]})
+    bad = ["not a turn"] * settings.turn_regenerations + [foreign]
+    script = [
+        *failed_render(input, per_turn, FIRST_STATE, bad),
+        *passing_script(input, per_turn),
+    ]
+
+    with in_order(script) as respond:
+        fake = FakeClient(respond)
+        rendering = broker(input, fake)
+
+    assert isinstance(rendering, Rendered)
+    # The session's record takes the reason of the turn's last reply.
+    assert rendering.retries == (
+        *[_turn_retry(RenderingFailure.MALFORMED_TURN, Outcome.FAILED)]
+        * settings.turn_regenerations,
+        _turn_retry(RenderingFailure.FOREIGN_CITATION, Outcome.FAILED),
+        _session_retry(RenderingFailure.FOREIGN_CITATION),
+    )
+    # The re-render asks for its first two turns as the first render did:
+    # same plan and personas, and nothing said before them.
+    rerender = FIRST_STATE[1] + len(bad)
+    assert fake.calls[rerender : rerender + 2] == fake.calls[:2]
+
+
+def test_a_session_failing_past_its_rerenders_leaves_the_task_render_failed(
+    built: dict[str, Task], benchmark: Benchmark, broker: Renderer
+) -> None:
+    input = _input(built["answerable"], benchmark)
+    settings = benchmark.config.broker
+    attempts = 1 + settings.turn_regenerations
+    turn_failed = [_turn_retry(RenderingFailure.MALFORMED_TURN, Outcome.FAILED)]
+    session_failed = [
+        _session_retry(RenderingFailure.MALFORMED_TURN, Outcome.FAILED)
+    ]
+    script = failed_render(
+        input,
+        settings.disclosures_per_turn,
+        FIRST_STATE,
+        ["not a turn"] * attempts,
+    ) * (1 + settings.session_rerenders)
+
+    # The script is used up exactly, so no later session was asked for.
+    with in_order(script) as respond:
+        rendering = broker(input, FakeClient(respond))
+
+    assert rendering == RenderFailed(
+        retries=(
+            *(turn_failed * attempts + session_failed)
+            * settings.session_rerenders,
+            *turn_failed * attempts,
+        ),
+        models=(ECHO_MODEL,),
+    )
+
+
+def test_a_rerendered_sessions_repeated_first_request_is_attempt_1(
+    built: dict[str, Task],
+    benchmark: Benchmark,
+    broker: Renderer,
+    tmp_path: Path,
+) -> None:
+    input = _input(built["answerable"], benchmark)
+    settings = benchmark.config.broker
+    per_turn = settings.disclosures_per_turn
+    bad = ["not a turn"] * (1 + settings.turn_regenerations)
+    script = [
+        *failed_render(input, per_turn, FIRST_STATE, bad),
+        *passing_script(input, per_turn),
+    ]
+
+    with in_order(script) as respond:
+        recording = RecordingClient(FakeClient(respond), tmp_path)
+        with recording.cassette("task") as cassette:
+            broker(input, cassette)
+
+    (path,) = tmp_path.iterdir()
+    lines = [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+    first, repeated = lines[0], lines[FIRST_STATE[1] + len(bad)]
+    assert repeated["key"] == first["key"]
+    assert (first["attempt"], repeated["attempt"]) == (0, 1)
+
+
+def test_with_both_caps_at_0_one_bad_reply_leaves_the_task_render_failed(
+    built: dict[str, Task], benchmark: Benchmark
+) -> None:
+    input = _input(built["answerable"], benchmark)
+    settings = replace(
+        benchmark.config.broker, turn_regenerations=0, session_rerenders=0
+    )
+
+    with in_order([answered("not a turn")]) as respond:
+        rendering = Broker(settings)(input, FakeClient(respond))
+
+    assert rendering == RenderFailed(
+        retries=(_turn_retry(RenderingFailure.MALFORMED_TURN, Outcome.FAILED),),
+        models=(ECHO_MODEL,),
+    )
+
+
+def _session_retry(
+    reason: RenderingFailure, outcome: Outcome = Outcome.SUCCEEDED
+) -> Retry:
+    """A re-rendered session's record, which changes only wording."""
+
+    return Retry(
+        Stage.RENDERING, Level.SESSION, reason, outcome, changes_content=False
+    )
 
 
 def _turn_retry(

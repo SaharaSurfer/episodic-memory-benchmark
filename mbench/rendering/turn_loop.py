@@ -16,7 +16,12 @@ from mbench.rendering.dialogue_twin import session_text
 from mbench.rendering.personas import session_personas
 from mbench.rendering.planner import PlannedTurn, plan_session
 from mbench.rendering.prompt import SaidTurn, TurnRequests
-from mbench.rendering.renderer import Rendered, Rendering, RenderInput
+from mbench.rendering.renderer import (
+    Rendered,
+    RenderFailed,
+    Rendering,
+    RenderInput,
+)
 
 
 class Broker:
@@ -29,7 +34,7 @@ class Broker:
         self._requests = TurnRequests(settings)
 
     def __call__(self, input: RenderInput, client: LlmClient) -> Rendering:
-        """The task's sessions in order, and the models that served them."""
+        """The task's sessions in order, or its failure at the first to fail."""
 
         log = input.merged_log
         sessions: list[str] = []
@@ -40,6 +45,11 @@ class Broker:
             sorted(log.sessions), broker_view(log, input.pack), strict=True
         ):
             text = self._session(input, index, session, client, retries, models)
+            # Later sessions are not rendered: the task is already failed.
+            if isinstance(text, RenderingFailure):
+                return RenderFailed(
+                    retries=tuple(retries), models=tuple(sorted(models))
+                )
             sessions.append(text)
 
         return Rendered(
@@ -56,8 +66,38 @@ class Broker:
         client: LlmClient,
         retries: list[Retry],
         models: set[str],
-    ) -> str:
-        """The session's text, its retries and served models kept as made."""
+    ) -> str | RenderingFailure:
+        """The session's text, rendered again on a failure up to the cap."""
+
+        rendered = self._render(input, index, session, client, retries, models)
+        for _ in range(self._settings.session_rerenders):
+            # A failure is a string too, so it is the type tested.
+            if not isinstance(rendered, RenderingFailure):
+                return rendered
+            failure = rendered
+
+            rerendered: list[Retry] = []
+            rendered = self._render(
+                input, index, session, client, rerendered, models
+            )
+            # The re-render's record precedes the re-render's own records,
+            # and it succeeds when the render it asks for does.
+            succeeded = not isinstance(rendered, RenderingFailure)
+            retries.append(_session_retry(failure, succeeded=succeeded))
+            retries.extend(rerendered)
+
+        return rendered
+
+    def _render(
+        self,
+        input: RenderInput,
+        index: int,
+        session: SessionView,
+        client: LlmClient,
+        retries: list[Retry],
+        models: set[str],
+    ) -> str | RenderingFailure:
+        """One render of the session from its first turn, or why it failed."""
 
         pack = input.pack
         personas = session_personas(pack, input.scenario_seed, index)
@@ -77,6 +117,8 @@ class Broker:
             accepted = self._turn(
                 request, turn, session, named, pack, client, retries, models
             )
+            if isinstance(accepted, RenderingFailure):
+                return accepted
             named = named_after(accepted, turn, session, named)
             said.append(SaidTurn(accepted.speaker, accepted.text))
 
@@ -92,8 +134,8 @@ class Broker:
         client: LlmClient,
         retries: list[Retry],
         models: set[str],
-    ) -> AcceptedTurn:
-        """The turn's first accepted reply, each rejected one retried."""
+    ) -> AcceptedTurn | RenderingFailure:
+        """The turn's first accepted reply, or the last rejection's reason."""
 
         # `named` holds the handles of the entities named earlier in the
         # session.
@@ -106,29 +148,44 @@ class Broker:
 
             checked = check_turn(response.text, turn, session, named, pack)
             if not isinstance(checked, Rejection):
-                retries.extend(_turn_retries(rejected))
+                retries.extend(_turn_retries(rejected, accepted=True))
                 return checked
             rejected.append(checked.reason)
             request = self._requests.retry(first, response.text, checked)
 
-        raise NotImplementedError(
-            f"a turn of {session.label} ran out of regenerations "
-            f"({rejected[-1]}), and no session is re-rendered yet"
-        )
+        retries.extend(_turn_retries(rejected, accepted=False))
+
+        return rejected[-1]
 
 
-def _turn_retries(rejected: list[RenderingFailure]) -> list[Retry]:
-    """A record per rejected reply of a turn that was then accepted."""
+def _turn_retries(
+    rejected: list[RenderingFailure], *, accepted: bool
+) -> list[Retry]:
+    """A record per rejected reply of a turn, accepted at the end or not."""
 
-    # A retry succeeds when the attempt it asks for is accepted, so only the
-    # last one does.
+    # A retry succeeds when the attempt it asks for is accepted, so at most
+    # the last one does.
     return [
         Retry(
             Stage.RENDERING,
             Level.TURN,
             reason,
-            Outcome.SUCCEEDED if at == len(rejected) - 1 else Outcome.FAILED,
+            Outcome.SUCCEEDED
+            if accepted and at == len(rejected) - 1
+            else Outcome.FAILED,
             changes_content=False,
         )
         for at, reason in enumerate(rejected)
     ]
+
+
+def _session_retry(reason: RenderingFailure, *, succeeded: bool) -> Retry:
+    """The record of a session rendered again for its failed turn's reason."""
+
+    return Retry(
+        Stage.RENDERING,
+        Level.SESSION,
+        reason,
+        Outcome.SUCCEEDED if succeeded else Outcome.FAILED,
+        changes_content=False,
+    )

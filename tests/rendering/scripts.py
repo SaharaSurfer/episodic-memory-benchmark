@@ -66,3 +66,20 @@ def script_with(
             script.append(answered(passing_reply(turn, session)))
 
     return script
+
+
+def failed_render(
+    input: RenderInput,
+    disclosures_per_turn: int,
+    at: tuple[int, int],
+    bad: Sequence[str],
+) -> list[LlmResponse]:
+    """One render of a session failing at (session, turn): passing, then bad."""
+
+    session = broker_view(input.merged_log, input.pack)[at[0]]
+    plan = plan_session(session, input.pack, disclosures_per_turn)
+
+    return [
+        *(answered(passing_reply(turn, session)) for turn in plan[: at[1]]),
+        *(answered(reply) for reply in bad),
+    ]
