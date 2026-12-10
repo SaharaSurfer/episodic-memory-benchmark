@@ -30,9 +30,12 @@ class Rejection:
     """Why a reply failed the per-turn checks, and what failed."""
 
     reason: RenderingFailure
-    # The labels, or the missing forms, the reason is about; empty when it
-    # is about the reply as a whole.
+    # The labels, the missing forms or the stray numbers the reason is
+    # about; empty when it is about the reply as a whole.
     detail: tuple[str, ...]
+    # Whether the detail holds runs of digits outside every form the turn
+    # may say, rather than forms missing from it.
+    stray_numbers: bool = False
 
 
 @dataclass(frozen=True)
@@ -50,12 +53,13 @@ def check_turn(
     turn: PlannedTurn,
     session: SessionView,
     named: Set[str],
+    stated: Set[str],
     pack: LoadedPack,
 ) -> AcceptedTurn | Rejection:
     """The reply as the planned turn, or the first check it fails."""
 
     # `named` holds the handles of the entities earlier turns of the session
-    # have named.
+    # have named, and `stated` the labels they cited.
     accepted = _read_turn(reply, turn.speaker, pack)
     if accepted is None:
         return Rejection(RenderingFailure.MALFORMED_TURN, ())
@@ -70,6 +74,12 @@ def check_turn(
     missing = _missing_forms(accepted, turn, session, named)
     if missing:
         return Rejection(RenderingFailure.VALUE_NOT_VERBATIM, missing)
+
+    stray = _stray_numbers(accepted.text, {*turn.labels, *stated}, session)
+    if stray:
+        return Rejection(
+            RenderingFailure.VALUE_NOT_VERBATIM, stray, stray_numbers=True
+        )
 
     unsaid = tuple(label for label in to_state if label not in accepted.cited)
     if unsaid:
@@ -194,6 +204,41 @@ def _missing_forms(
     )
 
 
+def _stray_numbers(
+    text: str, labels: Set[str], session: SessionView
+) -> tuple[str, ...]:
+    """The text's runs of digits outside every form the labels may say."""
+
+    by_label = _by_label(session)
+    covered = [
+        span
+        for label in labels
+        for form in _sayable(by_label[label])
+        for span in _spans(text, form)
+    ]
+
+    # A number spelled out in words has no digits, so it is not checked.
+    runs = (
+        run.group()
+        for run in re.finditer(r"\d+", text)
+        if not any(
+            start <= run.start() and run.end() <= end for start, end in covered
+        )
+    )
+
+    return tuple(dict.fromkeys(runs))
+
+
+def _sayable(disclosure: DisclosureView) -> tuple[str, ...]:
+    """The forms a turn may say for the disclosure: its value and anchors."""
+
+    target = disclosure.target
+    said = () if disclosure.said is None else (disclosure.said,)
+    targets = () if target is None else target.anchor_parts
+
+    return (*said, *disclosure.entity.anchor_parts, *targets)
+
+
 def _forms(disclosure: DisclosureView) -> tuple[str, ...]:
     """What a turn citing the disclosure must contain verbatim."""
 
@@ -227,7 +272,28 @@ def _by_label(session: SessionView) -> dict[str, DisclosureView]:
 def _has(text: str, form: str) -> bool:
     """Whether the text holds the form, its first letter's case aside."""
 
-    return form in text or form[:1].swapcase() + form[1:] in text
+    return any(variant in text for variant in _variants(form))
+
+
+def _spans(text: str, form: str) -> list[tuple[int, int]]:
+    """Where the text holds the form, its first letter's case aside."""
+
+    spans: list[tuple[int, int]] = []
+    for variant in _variants(form):
+        # A lookahead finds overlapping occurrences too: a run of digits
+        # may lie only inside the later of two.
+        spans.extend(
+            (found.start(), found.start() + len(variant))
+            for found in re.finditer(f"(?={re.escape(variant)})", text)
+        )
+
+    return spans
+
+
+def _variants(form: str) -> set[str]:
+    """The form as written and with its first letter's case swapped."""
+
+    return {form, form[:1].swapcase() + form[1:]}
 
 
 def _opens_with_speaker(pack: LoadedPack) -> re.Pattern[str]:

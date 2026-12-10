@@ -153,6 +153,7 @@ class Broker:
         asked_again: list[RenderingFailure | SoftFailure] = []
         hard_failures: list[RenderingFailure] = []
         soft_left = self._settings.soft_retries
+        stated = {label for prior in earlier for label in prior.cited}
         request = first
         # A soft retry spends no attempt, so only the hard failures count.
         while len(hard_failures) < 1 + self._settings.turn_regenerations:
@@ -160,7 +161,9 @@ class Broker:
             response = client.complete(request)
             models.add(response.model)
 
-            checked = check_turn(response.text, turn, session, named, pack)
+            checked = check_turn(
+                response.text, turn, session, named, stated, pack
+            )
             rejection: Rejection | SoftRejection
             if isinstance(checked, Rejection):
                 rejection = checked

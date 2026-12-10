@@ -219,7 +219,10 @@ class TurnRequests:
         # shown, never the ones before it. A soft rejection is asked again
         # the same way, with its own sentence.
         feedback = self._retry.render(
-            reason=rejection.reason.value, detail=rejection.detail
+            reason=rejection.reason.value,
+            detail=rejection.detail,
+            stray_numbers=isinstance(rejection, Rejection)
+            and rejection.stray_numbers,
         )
 
         return replace(

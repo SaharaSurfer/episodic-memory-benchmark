@@ -322,6 +322,21 @@ def test_a_retry_shows_only_the_last_rejected_reply_and_why_it_failed(
         pytest.param(
             FIRST_STATE,
             json.dumps(
+                {
+                    "text": "So, checking, ending 3511, active since 2019,"
+                    " Premier Checking, 0.36%, 3 and 6 percent.",
+                    "cited": FIRST_STATE_LABELS,
+                }
+            ),
+            RenderingFailure.VALUE_NOT_VERBATIM,
+            "it has a number that is not one of the given values written"
+            ' exactly as given ("2019", "3", "6"). Write each value exactly as'
+            " it is given in quotes, and add no other number.",
+            id="stray-numbers",
+        ),
+        pytest.param(
+            FIRST_STATE,
+            json.dumps(
                 {"text": FIRST_STATE_TEXT, "cited": FIRST_STATE_LABELS[1:]}
             ),
             RenderingFailure.DISCLOSURE_UNSAID,
@@ -359,6 +374,24 @@ def test_a_rejected_reply_is_retried_with_its_reason_and_recorded(
         ),
     )
     assert rendering.retries == (_turn_retry(reason),)
+
+
+def test_a_turn_may_repeat_the_numbers_an_earlier_turn_stated(
+    built: dict[str, Task], benchmark: Benchmark, broker: Renderer
+) -> None:
+    input = _input(built["answerable"], benchmark)
+    # The ack after the first stating turn, saying its anchor and its rate.
+    ack = json.dumps({"text": "Noted: ending 3511, at 0.36%.", "cited": []})
+    script = script_at(
+        input, benchmark.config.broker.disclosures_per_turn, (0, 2), [ack]
+    )
+
+    with in_order(script) as respond:
+        rendering = broker(input, FakeClient(respond))
+
+    assert isinstance(rendering, Rendered)
+    assert rendering.retries == ()
+    assert "operator: Noted: ending 3511, at 0.36%." in rendering.sessions[0]
 
 
 def test_a_turn_out_of_regenerations_renders_its_session_again_from_the_start(

@@ -3,6 +3,8 @@ Your previous attempt was rejected:
 {%- if reason == "malformed_turn" %} the reply was not the JSON object asked for.
 {%- elif reason == "foreign_citation" %} it cited {{ detail | join(", ") }}, which are not facts of this conversation.
 {%- elif reason == "disclosure_off_turn" %} it cited {{ detail | join(", ") }}, which belong to another turn: state and cite only the facts listed for this turn.
+{%- elif reason == "value_not_verbatim" and stray_numbers %} it has a number that is not one of the given values written exactly as given (
+{%- for run in detail %}"{{ run }}"{% if not loop.last %}, {% endif %}{% endfor %}). Write each value exactly as it is given in quotes, and add no other number.
 {%- elif reason == "value_not_verbatim" %} the turn does not contain
 {%- for form in detail %} "{{ form }}"{% if not loop.last %},{% endif %}{% endfor %} exactly as given.
 {%- elif reason == "disclosure_unsaid" %} it did not state {{ detail | join(", ") }}, which this turn must state.

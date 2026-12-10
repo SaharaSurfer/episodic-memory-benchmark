@@ -64,6 +64,15 @@ SESSION = SessionView(
             OPENING,
             False,
         ),
+        DisclosureView(
+            "d5",
+            CARD_ACCOUNT,
+            "lastPaymentAmount",
+            "$22.52",
+            None,
+            OPENING,
+            False,
+        ),
     ),
 )
 ACK = PlannedTurn("operator", TurnKind.ACK, ())
@@ -72,6 +81,7 @@ STATE = PlannedTurn("customer", TurnKind.STATE, ("d1", "d2"))
 STATE_D1 = PlannedTurn("customer", TurnKind.STATE, ("d1",))
 STATE_LINK = PlannedTurn("customer", TurnKind.STATE, ("d3",))
 STATE_D4 = PlannedTurn("customer", TurnKind.STATE, ("d4",))
+STATE_D5 = PlannedTurn("customer", TurnKind.STATE, ("d5",))
 RAISE = PlannedTurn("operator", TurnKind.RAISE, ("d1",))
 
 
@@ -108,9 +118,9 @@ def _reply(*cited: str, text: str = "Right, about that.") -> str:
 def test_a_reply_that_isn_t_a_turn_is_malformed(
     benchmark: Benchmark, reply: str
 ) -> None:
-    assert check_turn(reply, ACK, SESSION, frozenset(), benchmark.pack) == (
-        Rejection(RenderingFailure.MALFORMED_TURN, ())
-    )
+    assert check_turn(
+        reply, ACK, SESSION, frozenset(), frozenset(), benchmark.pack
+    ) == (Rejection(RenderingFailure.MALFORMED_TURN, ()))
 
 
 def test_a_well_formed_reply_is_accepted_stripped(
@@ -118,9 +128,9 @@ def test_a_well_formed_reply_is_accepted_stripped(
 ) -> None:
     reply = '{"text": "  Thanks, go on.\\n", "cited": []}'
 
-    assert check_turn(reply, ACK, SESSION, frozenset(), benchmark.pack) == (
-        AcceptedTurn("operator", "Thanks, go on.", ())
-    )
+    assert check_turn(
+        reply, ACK, SESSION, frozenset(), frozenset(), benchmark.pack
+    ) == (AcceptedTurn("operator", "Thanks, go on.", ()))
 
 
 def test_a_speaker_id_later_in_the_line_is_accepted(
@@ -128,7 +138,9 @@ def test_a_speaker_id_later_in_the_line_is_accepted(
 ) -> None:
     reply = '{"text": "I can pass that to the operator: fine?", "cited": []}'
 
-    assert check_turn(reply, ACK, SESSION, frozenset(), benchmark.pack) == (
+    assert check_turn(
+        reply, ACK, SESSION, frozenset(), frozenset(), benchmark.pack
+    ) == (
         AcceptedTurn("operator", "I can pass that to the operator: fine?", ())
     )
 
@@ -142,9 +154,9 @@ def test_an_accepted_turn_s_citations_lose_their_repeats(
     )
     reply = f'{{"text": "{text}", "cited": ["d2", "d1", "d2"]}}'
 
-    assert check_turn(reply, STATE, SESSION, frozenset(), benchmark.pack) == (
-        AcceptedTurn("customer", text, ("d2", "d1"))
-    )
+    assert check_turn(
+        reply, STATE, SESSION, frozenset(), frozenset(), benchmark.pack
+    ) == (AcceptedTurn("customer", text, ("d2", "d1")))
 
 
 @pytest.mark.parametrize(
@@ -167,7 +179,7 @@ def test_a_session_label_not_the_turn_s_to_state_is_off_turn(
     benchmark: Benchmark, turn: PlannedTurn, cited: tuple[str, ...]
 ) -> None:
     assert check_turn(
-        _reply(*cited), turn, SESSION, frozenset(), benchmark.pack
+        _reply(*cited), turn, SESSION, frozenset(), frozenset(), benchmark.pack
     ) == Rejection(RenderingFailure.DISCLOSURE_OFF_TURN, ("d2",))
 
 
@@ -176,9 +188,9 @@ def test_a_state_s_label_left_uncited_is_unsaid(benchmark: Benchmark) -> None:
         "d2", text="My savings account ending 4471 has a $200.00 overdraft."
     )
 
-    assert check_turn(reply, STATE, SESSION, frozenset(), benchmark.pack) == (
-        Rejection(RenderingFailure.DISCLOSURE_UNSAID, ("d1",))
-    )
+    assert check_turn(
+        reply, STATE, SESSION, frozenset(), frozenset(), benchmark.pack
+    ) == (Rejection(RenderingFailure.DISCLOSURE_UNSAID, ("d1",)))
 
 
 def test_a_foreign_citation_is_found_before_an_off_turn_one(
@@ -186,16 +198,21 @@ def test_a_foreign_citation_is_found_before_an_off_turn_one(
 ) -> None:
     reply = _reply("d2", "d99")
 
-    assert check_turn(reply, ACK, SESSION, frozenset(), benchmark.pack) == (
-        Rejection(RenderingFailure.FOREIGN_CITATION, ("d99",))
-    )
+    assert check_turn(
+        reply, ACK, SESSION, frozenset(), frozenset(), benchmark.pack
+    ) == (Rejection(RenderingFailure.FOREIGN_CITATION, ("d99",)))
 
 
 def test_an_off_turn_citation_is_found_before_an_unsaid_label(
     benchmark: Benchmark,
 ) -> None:
     assert check_turn(
-        _reply("d2"), STATE_D1, SESSION, frozenset(), benchmark.pack
+        _reply("d2"),
+        STATE_D1,
+        SESSION,
+        frozenset(),
+        frozenset(),
+        benchmark.pack,
     ) == Rejection(RenderingFailure.DISCLOSURE_OFF_TURN, ("d2",))
 
 
@@ -254,9 +271,9 @@ def test_a_form_missing_from_the_text_is_not_verbatim(
 ) -> None:
     reply = _reply(*cited, text=text)
 
-    assert check_turn(reply, turn, SESSION, named, benchmark.pack) == (
-        Rejection(RenderingFailure.VALUE_NOT_VERBATIM, missing)
-    )
+    assert check_turn(
+        reply, turn, SESSION, named, frozenset(), benchmark.pack
+    ) == (Rejection(RenderingFailure.VALUE_NOT_VERBATIM, missing))
 
 
 @pytest.mark.parametrize(
@@ -287,9 +304,9 @@ def test_a_turn_with_every_form_verbatim_is_accepted(
 ) -> None:
     reply = _reply(*cited, text=text)
 
-    assert check_turn(reply, turn, SESSION, named, benchmark.pack) == (
-        AcceptedTurn(turn.speaker, text, cited)
-    )
+    assert check_turn(
+        reply, turn, SESSION, named, frozenset(), benchmark.pack
+    ) == (AcceptedTurn(turn.speaker, text, cited))
 
 
 def test_a_cited_link_names_its_target_once_accepted(
@@ -297,7 +314,12 @@ def test_a_cited_link_names_its_target_once_accepted(
 ) -> None:
     text = "That case is about my savings account ending 4471."
     accepted = check_turn(
-        _reply("d3", text=text), STATE_LINK, SESSION, {"E2"}, benchmark.pack
+        _reply("d3", text=text),
+        STATE_LINK,
+        SESSION,
+        {"E2"},
+        frozenset(),
+        benchmark.pack,
     )
 
     assert accepted == AcceptedTurn("customer", text, ("d3",))
@@ -314,8 +336,119 @@ def test_an_off_turn_citation_is_found_before_a_form_not_verbatim(
     reply = _reply("d1", "d2", text="It has a $5 fee.")
 
     assert check_turn(
-        reply, STATE_D1, SESSION, frozenset({"E1"}), benchmark.pack
+        reply, STATE_D1, SESSION, frozenset({"E1"}), frozenset(), benchmark.pack
     ) == Rejection(RenderingFailure.DISCLOSURE_OFF_TURN, ("d2",))
+
+
+@pytest.mark.parametrize(
+    ("turn", "cited", "text", "stated", "runs"),
+    [
+        pytest.param(
+            STATE_D5,
+            ("d5",),
+            "It was $22.52: the bill payment of 22 dollars and 52 pence.",
+            frozenset(),
+            ("22", "52"),
+            id="value-reformatted-on-a-later-mention",
+        ),
+        pytest.param(
+            STATE_D4,
+            ("d4",),
+            "The card that ends in 3307 is due on the 15th.",
+            frozenset(),
+            ("3307",),
+            id="anchor-part-reworded",
+        ),
+        pytest.param(
+            STATE_D4,
+            ("d4",),
+            "It is due on the 15th, or the 18th of next week.",
+            frozenset(),
+            ("18",),
+            id="number-added-to-the-facts",
+        ),
+        pytest.param(
+            ACK,
+            (),
+            "Noted, $5.00 a month.",
+            frozenset(),
+            ("5", "00"),
+            id="value-no-turn-has-stated",
+        ),
+    ],
+)
+def test_a_number_outside_every_form_the_turn_may_say_is_not_verbatim(
+    benchmark: Benchmark,
+    turn: PlannedTurn,
+    cited: tuple[str, ...],
+    text: str,
+    stated: frozenset[str],
+    runs: tuple[str, ...],
+) -> None:
+    reply = _reply(*cited, text=text)
+
+    assert check_turn(
+        reply, turn, SESSION, frozenset({"E3"}), stated, benchmark.pack
+    ) == Rejection(
+        RenderingFailure.VALUE_NOT_VERBATIM, runs, stray_numbers=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("turn", "cited", "text", "stated"),
+    [
+        pytest.param(
+            STATE_D4,
+            ("d4",),
+            "The card ending 3307 is due on the 15th.",
+            frozenset(),
+            id="anchor-part-verbatim",
+        ),
+        pytest.param(
+            ACK,
+            (),
+            "Noted, $5.00 a month.",
+            frozenset({"d1"}),
+            id="value-an-earlier-turn-stated",
+        ),
+        pytest.param(
+            ACK,
+            (),
+            "Noted: case 15967, on the account ending 4471.",
+            frozenset({"d3"}),
+            id="anchor-parts-of-a-link-an-earlier-turn-stated",
+        ),
+        pytest.param(
+            STATE_D5,
+            ("d5",),
+            "It was $22.52, so twenty-two dollars and change.",
+            frozenset(),
+            id="number-spelled-out",
+        ),
+    ],
+)
+def test_a_number_inside_a_form_the_turn_may_say_is_accepted(
+    benchmark: Benchmark,
+    turn: PlannedTurn,
+    cited: tuple[str, ...],
+    text: str,
+    stated: frozenset[str],
+) -> None:
+    reply = _reply(*cited, text=text)
+
+    assert check_turn(
+        reply, turn, SESSION, frozenset({"E3"}), stated, benchmark.pack
+    ) == AcceptedTurn(turn.speaker, text, cited)
+
+
+def test_a_form_missing_is_found_before_a_stray_number(
+    benchmark: Benchmark,
+) -> None:
+    reply = _reply("d1", text="That account has a $5 fee, since the 18th.")
+
+    assert check_turn(
+        reply, STATE_D1, SESSION, frozenset({"E1"}), frozenset(), benchmark.pack
+    ) == Rejection(RenderingFailure.VALUE_NOT_VERBATIM, ("$5.00",))
 
 
 def test_a_speaker_s_repeated_opening_is_flagged_with_its_openings() -> None:
