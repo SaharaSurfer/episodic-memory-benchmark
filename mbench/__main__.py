@@ -3,9 +3,11 @@ from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from mbench import challenge_report
+from mbench.batch_directory import batch_file
 from mbench.build_pass import CompleteAlready, write_batch
 from mbench.config import (
     CELL_AXES,
@@ -19,7 +21,12 @@ from mbench.core.llm_client.client import LlmClient
 from mbench.core.llm_client.real_client import RealClient
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.packs.spec import LoadedPack
-from mbench.pass_run import PassStoppedError, TaskInterruptedError, Workers
+from mbench.pass_run import (
+    PassStoppedError,
+    TaskInterruptedError,
+    Workers,
+    refusing,
+)
 from mbench.render_pass import render_batch
 from mbench.rendering.turn_loop import Broker
 from mbench.scenario.catalogue import Scenario, catalogue, render
@@ -32,7 +39,7 @@ from mbench.startup import (
     BenchmarkLoadError,
     start_benchmark,
 )
-from mbench.task import BatchParameters
+from mbench.task import BatchParameters, TaskPlace
 from mbench.task_builder import build_batch
 
 DEFAULT_SEEDS = 10
@@ -182,6 +189,15 @@ def _render(benchmark: Benchmark, options: Namespace) -> int:
     batch: Path = options.batch
     recordings: Path = options.recordings
 
+    try:
+        cells = (
+            None
+            if options.cell is None
+            else _cells(options.cell, benchmark.config.grid)
+        )
+    except CellError as error:
+        return _fail(str(error))
+
     # Refused before a client is built, as the pass refuses before a call.
     if recordings.exists() and not recordings.is_dir():
         return _fail(f"{recordings}: is not a directory")
@@ -193,11 +209,12 @@ def _render(benchmark: Benchmark, options: Namespace) -> int:
     )
 
     try:
+        places = _chosen_places(batch, cells, options.tasks)
         with _threads(options.jobs) as workers:
             summary = render_batch(
                 benchmark,
                 batch,
-                places=None,
+                places=places,
                 renderer=Broker(benchmark.config.broker),
                 client=client,
                 workers=workers,
@@ -220,6 +237,33 @@ def _render(benchmark: Benchmark, options: Namespace) -> int:
     )
 
     return 0
+
+
+def _chosen_places(
+    batch: Path, cells: Sequence[Cell] | None, tasks: int | None
+) -> list[TaskPlace] | None:
+    """The places the options choose, or None for every one of the batch."""
+
+    if cells is None and tasks is None:
+        return None
+
+    with refusing(batch):
+        found = batch_file(batch)
+    # The pass refuses a directory holding no batch before it reads a place.
+    if found is None:
+        return []
+
+    # A place the batch doesn't hold is refused by the pass, so a cell not in
+    # it, or a count above the batch's, is named rather than left out.
+    batch_parameters = found.parameters
+    chosen = replace(
+        batch_parameters,
+        cells=batch_parameters.cells if cells is None else tuple(cells),
+        tasks_per_cell=batch_parameters.tasks_per_cell
+        if tasks is None
+        else tasks,
+    )
+    return [place for place, _ in chosen.tasks()]
 
 
 def real_client() -> LlmClient:
@@ -409,6 +453,16 @@ def _parser() -> ArgumentParser:
             " a missing recording is an error naming its cassette"
         ),
     )
+    _cell_option(render_parser, "render", "every cell of the batch")
+    render_parser.add_argument(
+        "--tasks",
+        type=_positive,
+        metavar="K",
+        help=(
+            "render only the first K tasks of each chosen cell; a later run"
+            " without it renders the rest (default: every task)"
+        ),
+    )
     render_parser.add_argument(
         "--jobs",
         type=_positive,
@@ -426,17 +480,7 @@ def _parser() -> ArgumentParser:
 def _cell_options(parser: ArgumentParser) -> None:
     """Add the options naming a batch: its cells, tasks, seed and config."""
 
-    parser.add_argument(
-        "--cell",
-        type=_assignments,
-        action="append",
-        metavar="AXIS=LEVEL[,AXIS=LEVEL...]",
-        help=(
-            "a cell to build, repeatable; an axis not named takes the grid's"
-            f" first level (axes: {', '.join(CELL_AXES)}; default: the grid's"
-            " first cell at each status)"
-        ),
-    )
+    _cell_option(parser, "build", "the grid's first cell at each status")
     parser.add_argument(
         "--tasks",
         type=_positive,
@@ -450,6 +494,22 @@ def _cell_options(parser: ArgumentParser) -> None:
         help=f"the seed the task seeds fork from (default {DEFAULT_SEED})",
     )
     _config_option(parser)
+
+
+def _cell_option(parser: ArgumentParser, verb: str, default: str) -> None:
+    """Add the repeatable option naming a cell to work on."""
+
+    parser.add_argument(
+        "--cell",
+        type=_assignments,
+        action="append",
+        metavar="AXIS=LEVEL[,AXIS=LEVEL...]",
+        help=(
+            f"a cell to {verb}, repeatable; an axis not named takes the"
+            f" grid's first level (axes: {', '.join(CELL_AXES)}; default:"
+            f" {default})"
+        ),
+    )
 
 
 def _config_option(parser: ArgumentParser) -> None:

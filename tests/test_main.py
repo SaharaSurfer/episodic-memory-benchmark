@@ -6,19 +6,21 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import redirect_stdout
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NoReturn
 
 import pytest
 
 from mbench import __main__ as command
-from mbench.batch_directory import list_batch
+from mbench.batch_directory import Pass, is_done, list_batch
 from mbench.build_pass import BuildSummary, CompleteAlready
+from mbench.challenge.spec import Status
 from mbench.checked_rebuild import checked_rebuild
 from mbench.config import load_config
+from mbench.core.llm_client.client import LlmResponse
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.pass_run import (
     BatchRefusedError,
@@ -844,8 +846,12 @@ def test_strict_on_a_copy_with_the_first_store_gives_the_same_bytes(
             ["render", "--batch", "b", "--recordings", "s", "--jobs", "0"],
             "needs a whole number of 1 or more: '0'",
         ),
+        (
+            ["render", "--batch", "b", "--recordings", "s", "--tasks", "0"],
+            "needs a whole number of 1 or more: '0'",
+        ),
     ],
-    ids=["no batch", "no recordings", "no jobs"],
+    ids=["no batch", "no recordings", "no jobs", "no tasks"],
 )
 def test_render_usage_errors(
     capsys: pytest.CaptureFixture[str], args: list[str], message: str
@@ -954,3 +960,205 @@ def test_render_refuses_a_batch_whose_build_is_unfinished(
         f"\nerror: {batch}: holds tasks without a build marker:"
         " task 8-1-latest-0-answerable-0 index 1; resume the build first\n"
     )
+
+
+# A batch of two cells, two tasks each, for the options choosing what is
+# rendered.
+TWO_CELLS = [
+    "--cell",
+    "status=answerable",
+    "--cell",
+    "status=conflicting",
+    "--tasks",
+    "2",
+    "--seed",
+    "7",
+]
+CONFLICTING_CELL = replace(
+    SIMPLEST, spec=replace(SIMPLEST.spec, status=Status.CONFLICTING)
+)
+
+
+@dataclass(frozen=True)
+class TwoCells:
+    """A built batch of two cells, and its config."""
+
+    config: Path
+    built: Path
+
+
+@pytest.fixture(scope="module")
+def two_cells(tmp_path_factory: pytest.TempPathFactory) -> TwoCells:
+    """Two cells of two tasks each, built by the command."""
+
+    root = tmp_path_factory.mktemp("two-cells")
+    config, built = write_config(root), root / "built"
+    build = ["build", *TWO_CELLS, "--config", str(config)]
+    assert command.main([*build, "--out", str(built)]) == 0
+
+    return TwoCells(config=config, built=built)
+
+
+def _passing_script(
+    config: Path, batch: Path, places: Sequence[TaskPlace]
+) -> list[LlmResponse]:
+    """A passing response for every turn of the places' tasks, in order."""
+
+    benchmark = start_benchmark(config)
+    per_turn = benchmark.config.broker.disclosures_per_turn
+    script: list[LlmResponse] = []
+    for place in places:
+        task = checked_rebuild(benchmark, batch, place)
+        render_input = RenderInput(
+            merged_log=task.merged_log,
+            pack=benchmark.pack,
+            scenario_seed=task.parameters.key.seed,
+        )
+        script.extend(passing_script(render_input, per_turn))
+
+    return script
+
+
+def _render_on_script(
+    config: Path,
+    batch: Path,
+    store: Path,
+    places: Sequence[TaskPlace],
+    *options: str,
+) -> tuple[int, str]:
+    """Render with a fake answering exactly the places' tasks, in order."""
+
+    script = _passing_script(config, batch, places)
+    out = io.StringIO()
+    with (
+        pytest.MonkeyPatch.context() as patch,
+        in_order(script) as respond,
+        redirect_stdout(out),
+    ):
+        patch.setattr(command, "real_client", lambda: FakeClient(respond))
+        status = command.main(_render(config, batch, store, *options))
+
+    return status, out.getvalue()
+
+
+def _rendered(batch: Path) -> set[TaskPlace]:
+    """The batch's places marked rendered."""
+
+    parameters = BatchParameters(
+        batch_seed=7, cells=(SIMPLEST, CONFLICTING_CELL), tasks_per_cell=2
+    )
+    return {
+        place
+        for place, _ in parameters.tasks()
+        if is_done(batch, place, Pass.RENDER)
+    }
+
+
+def test_a_cell_option_renders_only_that_cells_tasks(
+    two_cells: TwoCells, tmp_path: Path
+) -> None:
+    batch = Path(shutil.copytree(two_cells.built, tmp_path / "batch"))
+    chosen = [TaskPlace(CONFLICTING_CELL, index) for index in range(2)]
+
+    status, out = _render_on_script(
+        two_cells.config,
+        batch,
+        tmp_path / "store",
+        chosen,
+        "--cell",
+        "status=conflicting",
+    )
+
+    assert status == 0
+    assert out == (
+        f"Rendered 2 tasks, 0 render-failed, 0 done already, 0 unfilled,"
+        f" in {batch}\n"
+    )
+    assert _rendered(batch) == set(chosen)
+
+
+def test_a_task_count_renders_the_first_tasks_of_each_cell_and_a_rerun_the_rest(
+    two_cells: TwoCells, tmp_path: Path
+) -> None:
+    batch = Path(shutil.copytree(two_cells.built, tmp_path / "batch"))
+    store = tmp_path / "store"
+    firsts = [TaskPlace(cell, 0) for cell in (SIMPLEST, CONFLICTING_CELL)]
+    seconds = [TaskPlace(cell, 1) for cell in (SIMPLEST, CONFLICTING_CELL)]
+
+    status, _ = _render_on_script(
+        two_cells.config, batch, store, firsts, "--tasks", "1"
+    )
+
+    assert status == 0
+    assert _rendered(batch) == set(firsts)
+
+    # The script holds the second tasks' turns only, so a first task
+    # rendered again would run it out.
+    status, out = _render_on_script(two_cells.config, batch, store, seconds)
+
+    assert status == 0
+    assert out == (
+        f"Rendered 2 tasks, 0 render-failed, 2 done already, 0 unfilled,"
+        f" in {batch}\n"
+    )
+    assert _rendered(batch) == {*firsts, *seconds}
+
+
+def test_a_cell_off_the_grid_is_refused_by_render_as_by_build(
+    two_cells: TwoCells,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(command, "real_client", _not_built)
+
+    status = command.main(
+        _render(
+            two_cells.config,
+            two_cells.built,
+            tmp_path / "store",
+            "--cell",
+            "versions=3",
+        )
+    )
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        "error: versions needs one of the levels 1, 2, 4: '3'"
+    )
+
+
+def test_a_place_not_of_the_batch_is_refused_naming_every_one(
+    two_cells: TwoCells,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    batch = Path(shutil.copytree(two_cells.built, tmp_path / "batch"))
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
+
+    status = command.main(
+        _render(
+            two_cells.config,
+            batch,
+            tmp_path / "store",
+            "--cell",
+            "status=absent",
+            "--cell",
+            "status=answerable",
+            "--tasks",
+            "3",
+        )
+    )
+
+    assert status == 1
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        f"error: {batch}: can't render"
+        " task 8-1-latest-0-absent-0 index 0, which is not of the batch;"
+        " task 8-1-latest-0-absent-0 index 1, which is not of the batch;"
+        " task 8-1-latest-0-absent-0 index 2, which is not of the batch;"
+        " task 8-1-latest-0-answerable-0 index 2, which is not of the batch"
+    )
+    assert _rendered(batch) == set()
