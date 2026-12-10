@@ -376,14 +376,17 @@ def test_a_rejected_reply_is_retried_with_its_reason_and_recorded(
     assert rendering.retries == (_turn_retry(reason),)
 
 
-def test_a_turn_may_repeat_the_numbers_an_earlier_turn_stated(
+def test_a_speaker_may_repeat_the_numbers_it_stated_earlier(
     built: dict[str, Task], benchmark: Benchmark, broker: Renderer
 ) -> None:
     input = _input(built["answerable"], benchmark)
-    # The ack after the first stating turn, saying its anchor and its rate.
-    ack = json.dumps({"text": "Noted: ending 3511, at 0.36%.", "cited": []})
+    # The first session's fee, said by the speaker of its first stating
+    # turn with that turn's anchor and rate: a speaker's own values are
+    # neither stray numbers nor echoes.
+    text = "Its fee: $5.00, on ending 3511 at 0.36%."
+    state = json.dumps({"text": text, "cited": ["d6"]})
     script = script_at(
-        input, benchmark.config.broker.disclosures_per_turn, (0, 2), [ack]
+        input, benchmark.config.broker.disclosures_per_turn, (0, 3), [state]
     )
 
     with in_order(script) as respond:
@@ -391,7 +394,7 @@ def test_a_turn_may_repeat_the_numbers_an_earlier_turn_stated(
 
     assert isinstance(rendering, Rendered)
     assert rendering.retries == ()
-    assert "operator: Noted: ending 3511, at 0.36%." in rendering.sessions[0]
+    assert f"customer: {text}" in rendering.sessions[0]
 
 
 def test_a_turn_out_of_regenerations_renders_its_session_again_from_the_start(
@@ -535,6 +538,15 @@ def test_with_both_caps_at_0_one_bad_reply_leaves_the_task_render_failed(
             "it opens like one of your earlier turns. Your earlier openings:"
             ' "so b checking...". Open this turn in a new way.',
             id="opening",
+        ),
+        pytest.param(
+            # The ack after the first stating turn, repeating its rate.
+            (0, 2),
+            json.dumps({"text": "Noted, 0.36% it is.", "cited": []}),
+            SoftFailure.VALUE_ECHOED,
+            'it repeats "0.36%", which an earlier turn already said. Say only'
+            " what this turn is for: don't repeat a value already given.",
+            id="echoed",
         ),
     ],
 )

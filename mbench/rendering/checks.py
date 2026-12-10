@@ -1,6 +1,6 @@
 import json
 import re
-from collections.abc import Sequence, Set
+from collections.abc import Iterable, Sequence, Set
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -107,31 +107,76 @@ def named_after(
 
 
 def soft_check(
-    accepted: AcceptedTurn, kind: TurnKind, earlier: Sequence[AcceptedTurn]
+    accepted: AcceptedTurn,
+    turn: PlannedTurn,
+    earlier: Sequence[AcceptedTurn],
+    session: SessionView,
 ) -> SoftRejection | None:
     """The first soft check the accepted turn fails, or None."""
 
     # `earlier` holds the session's turns accepted before this one.
     openings = tuple(
         dict.fromkeys(
-            _opening(turn.text)
-            for turn in earlier
-            if turn.speaker == accepted.speaker
+            _opening(prior.text)
+            for prior in earlier
+            if prior.speaker == accepted.speaker
         )
     )
 
     if _opening(accepted.text) in openings:
         return SoftRejection(SoftFailure.OPENING_REPEATED, openings)
 
-    if kind is not TurnKind.STATE:
-        return None
-    if "?" in accepted.text:
-        return SoftRejection(SoftFailure.FACT_ASKED, ())
-    hedge = _HEDGE.search(accepted.text)
-    if hedge is not None:
-        return SoftRejection(SoftFailure.FACT_HEDGED, (hedge.group(),))
+    if turn.kind is TurnKind.STATE:
+        if "?" in accepted.text:
+            return SoftRejection(SoftFailure.FACT_ASKED, ())
+        hedge = _HEDGE.search(accepted.text)
+        if hedge is not None:
+            return SoftRejection(SoftFailure.FACT_HEDGED, (hedge.group(),))
+
+    echoed = _echoed(accepted, turn, earlier, session)
+    if echoed:
+        return SoftRejection(SoftFailure.VALUE_ECHOED, echoed)
 
     return None
+
+
+def _echoed(
+    accepted: AcceptedTurn,
+    turn: PlannedTurn,
+    earlier: Sequence[AcceptedTurn],
+    session: SessionView,
+) -> tuple[str, ...]:
+    """The other speaker's earlier values the turn repeats, in label order."""
+
+    # A conflict's turns name both its figures by design.
+    if turn.kind in (TurnKind.NOTICE, TurnKind.UNRESOLVED):
+        return ()
+    by_other = {
+        label
+        for prior in earlier
+        if prior.speaker != accepted.speaker
+        for label in prior.cited
+    }
+    # Naming a thing again is not an echo, nor saying what this turn's own
+    # facts may say.
+    exempt = {
+        part
+        for disclosure in session.disclosures
+        for part in _anchor_parts(disclosure)
+    }
+    exempt.update(_sayable_for(turn.labels, session))
+
+    echoed = (
+        disclosure.said
+        for disclosure in session.disclosures
+        if disclosure.label in by_other
+        and disclosure.label not in turn.labels
+        and disclosure.said is not None
+        and disclosure.said not in exempt
+        and _has_word(accepted.text, disclosure.said)
+    )
+
+    return tuple(dict.fromkeys(echoed))
 
 
 def _read_turn(
@@ -209,11 +254,9 @@ def _stray_numbers(
 ) -> tuple[str, ...]:
     """The text's runs of digits outside every form the labels may say."""
 
-    by_label = _by_label(session)
     covered = [
         span
-        for label in labels
-        for form in _sayable(by_label[label])
+        for form in _sayable_for(labels, session)
         for span in _spans(text, form)
     ]
 
@@ -229,14 +272,29 @@ def _stray_numbers(
     return tuple(dict.fromkeys(runs))
 
 
+def _sayable_for(labels: Iterable[str], session: SessionView) -> list[str]:
+    """The forms a turn may say for the session's disclosures of the labels."""
+
+    by_label = _by_label(session)
+
+    return [form for label in labels for form in _sayable(by_label[label])]
+
+
 def _sayable(disclosure: DisclosureView) -> tuple[str, ...]:
     """The forms a turn may say for the disclosure: its value and anchors."""
 
-    target = disclosure.target
     said = () if disclosure.said is None else (disclosure.said,)
+
+    return (*said, *_anchor_parts(disclosure))
+
+
+def _anchor_parts(disclosure: DisclosureView) -> tuple[str, ...]:
+    """The anchor parts of the disclosure's entity and of a link's target."""
+
+    target = disclosure.target
     targets = () if target is None else target.anchor_parts
 
-    return (*said, *disclosure.entity.anchor_parts, *targets)
+    return (*disclosure.entity.anchor_parts, *targets)
 
 
 def _forms(disclosure: DisclosureView) -> tuple[str, ...]:
@@ -288,6 +346,16 @@ def _spans(text: str, form: str) -> list[tuple[int, int]]:
         )
 
     return spans
+
+
+def _has_word(text: str, form: str) -> bool:
+    """Whether the text holds the form with no letter or digit beside it."""
+
+    return any(
+        (start == 0 or not text[start - 1].isalnum())
+        and (end == len(text) or not text[end].isalnum())
+        for start, end in _spans(text, form)
+    )
 
 
 def _variants(form: str) -> set[str]:

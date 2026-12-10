@@ -12,6 +12,8 @@ Your previous attempt was rejected:
 {%- elif reason == "opening_repeated" %} it opens like one of your earlier turns. Your earlier openings:
 {%- for opening in detail %} "{{ opening }}..."{% if not loop.last %};{% endif %}{% endfor %}. Open this turn in a new way.
 {%- elif reason == "fact_asked" %} it asks a question, and this turn tells. Say each fact as a plain statement, with no question in the turn.
+{%- elif reason == "value_echoed" %} it repeats
+{%- for value in detail %} "{{ value }}"{% if not loop.last %},{% endif %}{% endfor %}, which an earlier turn already said. Say only what this turn is for: don't repeat a value already given.
 {%- elif reason == "fact_hedged" %} it sounds unsure of a fact ("{{ detail[0] }}"). Say each fact plainly, as someone who knows it for sure.
 {#- A reason with no sentence would send an empty one: the unfilled slot
     raises instead. #}

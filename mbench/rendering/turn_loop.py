@@ -172,7 +172,7 @@ class Broker:
                 # Out of soft retries, a reply that passes is taken as it
                 # reads.
                 soft = (
-                    soft_check(checked, turn.kind, earlier)
+                    soft_check(checked, turn, earlier, session)
                     if soft_left
                     else None
                 )

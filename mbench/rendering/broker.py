@@ -28,3 +28,6 @@ class SoftFailure(StrEnum):
     FACT_HEDGED = auto()
     # A state turn holds a question mark.
     FACT_ASKED = auto()
+    # The turn repeats a value the other speaker stated earlier in the
+    # session, as a whole word, though the fact isn't this turn's.
+    VALUE_ECHOED = auto()

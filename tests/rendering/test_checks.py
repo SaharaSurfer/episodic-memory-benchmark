@@ -73,6 +73,22 @@ SESSION = SessionView(
             OPENING,
             False,
         ),
+        DisclosureView(
+            "d6",
+            CARD_ACCOUNT,
+            "hasPurchaseRate",
+            "0.19%",
+            None,
+            OPENING,
+            False,
+        ),
+        DisclosureView(
+            "d7", CARD_ACCOUNT, "hasStatus", "pending", None, OPENING, False
+        ),
+        # A rider: its value is its entity's anchor part.
+        DisclosureView(
+            "d8", ACCOUNT, "hasNumber", "ending 4471", None, OPENING, False
+        ),
     ),
 )
 ACK = PlannedTurn("operator", TurnKind.ACK, ())
@@ -83,6 +99,12 @@ STATE_LINK = PlannedTurn("customer", TurnKind.STATE, ("d3",))
 STATE_D4 = PlannedTurn("customer", TurnKind.STATE, ("d4",))
 STATE_D5 = PlannedTurn("customer", TurnKind.STATE, ("d5",))
 RAISE = PlannedTurn("operator", TurnKind.RAISE, ("d1",))
+
+
+def _planned(kind: TurnKind, *labels: str) -> PlannedTurn:
+    """A planned turn of the customer's, of the kind and labels given."""
+
+    return PlannedTurn("customer", kind, labels)
 
 
 def _reply(*cited: str, text: str = "Right, about that.") -> str:
@@ -460,7 +482,9 @@ def test_a_speaker_s_repeated_opening_is_flagged_with_its_openings() -> None:
     )
     turn = AcceptedTurn("customer", "HI -- I'D LIKE to know more.", ())
 
-    assert soft_check(turn, TurnKind.ACK, earlier) == SoftRejection(
+    assert soft_check(
+        turn, _planned(TurnKind.ACK), earlier, SESSION
+    ) == SoftRejection(
         SoftFailure.OPENING_REPEATED, ("hi i'd like", "thanks it has")
     )
 
@@ -469,7 +493,7 @@ def test_the_other_speaker_s_opening_is_not_repeated() -> None:
     earlier = (AcceptedTurn("operator", "Sure, I can help.", ()),)
     turn = AcceptedTurn("customer", "Sure, I can wait.", ())
 
-    assert soft_check(turn, TurnKind.ACK, earlier) is None
+    assert soft_check(turn, _planned(TurnKind.ACK), earlier, SESSION) is None
 
 
 @pytest.mark.parametrize(
@@ -517,21 +541,133 @@ def test_a_stating_turn_reads_as_a_fact(
 ) -> None:
     turn = AcceptedTurn("customer", text, ())
 
-    assert soft_check(turn, kind, ()) == expected
+    assert soft_check(turn, _planned(kind), (), SESSION) == expected
 
 
 def test_a_question_is_flagged_before_a_hedge() -> None:
     turn = AcceptedTurn("customer", "I think it's $15.00?", ())
 
-    assert soft_check(turn, TurnKind.STATE, ()) == SoftRejection(
-        SoftFailure.FACT_ASKED, ()
-    )
+    assert soft_check(
+        turn, _planned(TurnKind.STATE), (), SESSION
+    ) == SoftRejection(SoftFailure.FACT_ASKED, ())
 
 
 def test_a_repeated_opening_is_flagged_before_a_hedge() -> None:
     earlier = (AcceptedTurn("customer", "I think so, yes.", ()),)
     turn = AcceptedTurn("customer", "I think so: it's $15.00.", ())
 
-    assert soft_check(turn, TurnKind.STATE, earlier) == SoftRejection(
-        SoftFailure.OPENING_REPEATED, ("i think so",)
+    assert soft_check(
+        turn, _planned(TurnKind.STATE), earlier, SESSION
+    ) == SoftRejection(SoftFailure.OPENING_REPEATED, ("i think so",))
+
+
+# The operator stated the card's rate, status and fee and the savings
+# account's number earlier in the session.
+OPERATOR_STATED = (
+    AcceptedTurn("operator", "Its fee is $22.52.", ("d5",)),
+    AcceptedTurn("operator", "It is pending at 0.19%.", ("d6", "d7")),
+    AcceptedTurn("operator", "That is the account ending 4471.", ("d8",)),
+)
+
+
+@pytest.mark.parametrize(
+    ("turn", "text", "echoed"),
+    [
+        pytest.param(
+            _planned(TurnKind.STATE, "d4"),
+            "It is due on the 15th, 0.19% for that one.",
+            ("0.19%",),
+            id="state-repeats-another-fact-s-value",
+        ),
+        pytest.param(
+            _planned(TurnKind.ACK),
+            "Noted on that pending payment.",
+            ("pending",),
+            id="value-word-used-as-a-reference",
+        ),
+        pytest.param(
+            _planned(TurnKind.ACK),
+            "So 0.19% then, after $22.52.",
+            ("$22.52", "0.19%"),
+            id="values-in-label-order",
+        ),
+        pytest.param(
+            _planned(TurnKind.ACK),
+            "Pending, then.",
+            ("pending",),
+            id="first-letter-s-case-swapped",
+        ),
+    ],
+)
+def test_a_value_the_other_speaker_stated_is_echoed(
+    turn: PlannedTurn, text: str, echoed: tuple[str, ...]
+) -> None:
+    accepted = AcceptedTurn("customer", text, turn.labels)
+
+    assert soft_check(accepted, turn, OPERATOR_STATED, SESSION) == (
+        SoftRejection(SoftFailure.VALUE_ECHOED, echoed)
     )
+
+
+@pytest.mark.parametrize(
+    ("turn", "text"),
+    [
+        pytest.param(
+            _planned(TurnKind.NOTICE, "d6"),
+            "Hold on, 0.19% and $22.52 don't match.",
+            id="notice-names-both-figures",
+        ),
+        pytest.param(
+            _planned(TurnKind.UNRESOLVED, "d6"),
+            "I can't say if 0.19% or $22.52 is right.",
+            id="unresolved-names-both-figures",
+        ),
+        pytest.param(
+            _planned(TurnKind.ACK),
+            "Thanks, the account ending 4471 then.",
+            id="value-is-an-anchor-part",
+        ),
+        pytest.param(
+            _planned(TurnKind.ACK),
+            "It moved pendingly.",
+            id="value-inside-a-longer-word",
+        ),
+        pytest.param(
+            _planned(TurnKind.STATE, "d6"),
+            "Its rate is 0.19%.",
+            id="value-planned-for-this-turn",
+        ),
+    ],
+)
+def test_a_value_not_the_other_speaker_s_to_echo_is_nothing(
+    turn: PlannedTurn, text: str
+) -> None:
+    accepted = AcceptedTurn("customer", text, turn.labels)
+
+    assert soft_check(accepted, turn, OPERATOR_STATED, SESSION) is None
+
+
+def test_a_value_repeated_by_the_speaker_who_stated_it_is_nothing() -> None:
+    turn = AcceptedTurn("operator", "To repeat, 0.19% and pending.", ())
+
+    assert (
+        soft_check(
+            turn,
+            ACK,
+            OPERATOR_STATED,
+            SESSION,
+        )
+        is None
+    )
+
+
+def test_a_repeated_opening_is_flagged_before_an_echo() -> None:
+    earlier = (
+        *OPERATOR_STATED,
+        AcceptedTurn("customer", "Noted, thanks for that.", ()),
+    )
+    turn = AcceptedTurn("customer", "Noted, thanks for the 0.19%.", ())
+
+    assert soft_check(
+        turn, _planned(TurnKind.ACK), earlier, SESSION
+    ) == SoftRejection(SoftFailure.OPENING_REPEATED, ("noted thanks for",))
