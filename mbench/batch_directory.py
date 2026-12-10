@@ -23,7 +23,7 @@ from mbench.core.regeneration_log import (
     Stage,
 )
 from mbench.questions.formulation import formulate
-from mbench.rendering.broker import RenderingFailure
+from mbench.rendering.broker import RenderingFailure, SoftFailure
 from mbench.rendering.graph_twin import graph_twin
 from mbench.saved_task import (
     Comparison,
@@ -72,6 +72,7 @@ _REASONS: Mapping[str, type[Enum]] = {
         TargetFailure,
         RedrawReason,
         RenderingFailure,
+        SoftFailure,
     )
 }
 

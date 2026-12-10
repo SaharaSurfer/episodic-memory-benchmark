@@ -6,6 +6,11 @@ Your previous attempt was rejected:
 {%- elif reason == "value_not_verbatim" %} the turn does not contain
 {%- for form in detail %} "{{ form }}"{% if not loop.last %},{% endif %}{% endfor %} exactly as given.
 {%- elif reason == "disclosure_unsaid" %} it did not state {{ detail | join(", ") }}, which this turn must state.
+{#- The soft reasons': the turn passed the checks but reads badly. #}
+{%- elif reason == "opening_repeated" %} it opens like one of your earlier turns. Your earlier openings:
+{%- for opening in detail %} "{{ opening }}..."{% if not loop.last %};{% endif %}{% endfor %}. Open this turn in a new way.
+{%- elif reason == "fact_asked" %} it asks a question, and this turn tells. Say each fact as a plain statement, with no question in the turn.
+{%- elif reason == "fact_hedged" %} it sounds unsure of a fact ("{{ detail[0] }}"). Say each fact plainly, as someone who knows it for sure.
 {#- A reason with no sentence would send an empty one: the unfilled slot
     raises instead. #}
 {%- else %}{{ no_sentence_for_the_reason }}

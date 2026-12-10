@@ -13,7 +13,7 @@ from mbench.core.llm_client.client import (
 )
 from mbench.packs.spec import LoadedPack, Persona, SourceKind, Wording
 from mbench.rendering.broker_view import DisclosureView, SessionView
-from mbench.rendering.checks import Rejection
+from mbench.rendering.checks import Rejection, SoftRejection
 from mbench.rendering.planner import (
     PlannedTurn,
     TurnKind,
@@ -208,12 +208,16 @@ class TurnRequests:
         )
 
     def retry(
-        self, first: LlmRequest, reply: str, rejection: Rejection
+        self,
+        first: LlmRequest,
+        reply: str,
+        rejection: Rejection | SoftRejection,
     ) -> LlmRequest:
         """The turn's first request, then the rejected reply and why."""
 
         # Built from the first request, so only the last rejected reply is
-        # shown, never the ones before it.
+        # shown, never the ones before it. A soft rejection is asked again
+        # the same way, with its own sentence.
         feedback = self._retry.render(
             reason=rejection.reason.value, detail=rejection.detail
         )

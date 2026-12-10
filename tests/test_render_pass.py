@@ -7,7 +7,7 @@ import shutil
 import threading
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import fields, is_dataclass
+from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any, get_args, get_type_hints
 
@@ -33,6 +33,7 @@ from mbench.core.regeneration_log import (
     Level,
     Outcome,
     RegenerationRecord,
+    Retry,
     Stage,
 )
 from mbench.packs.spec import LoadedPack
@@ -43,7 +44,7 @@ from mbench.pass_run import (
     Workers,
 )
 from mbench.render_pass import RenderSummary, render_batch
-from mbench.rendering.broker import RenderingFailure
+from mbench.rendering.broker import RenderingFailure, SoftFailure
 from mbench.rendering.renderer import Rendered, RenderInput
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
@@ -465,6 +466,47 @@ def test_a_rendered_tasks_retries_are_saved_in_its_render_report(
                 "changes_content": False,
             }
         ]
+
+
+def test_a_soft_record_reads_back_from_its_render_report_as_a_soft_reason(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    soft = Retry(
+        Stage.RENDERING,
+        Level.TURN,
+        SoftFailure.FACT_HEDGED,
+        Outcome.SUCCEEDED,
+        changes_content=False,
+    )
+    stub = StubRenderer(benchmark.config.broker)
+
+    def soft_retrying(input: RenderInput, client: LlmClient) -> Rendered:
+        """The stub's rendering, one of its turns asked for again softly."""
+
+        return replace(stub(input, client), retries=(soft,))
+
+    render_batch(
+        benchmark,
+        batch,
+        [TaskPlace(SIMPLEST, 0)],
+        soft_retrying,
+        RecordingClient(FakeClient(echo), store),
+    )
+
+    report = json.loads((batch / _render_report(FILLED[0])).read_text())
+    (written,) = report["regeneration"]
+    assert written["reason"] == {
+        "enumeration": "SoftFailure",
+        "value": "fact_hedged",
+    }
+    (read,) = [
+        record
+        for record in read_regeneration_log(batch).records
+        if record.stage is Stage.RENDERING
+    ]
+    assert read == RegenerationRecord.of(TaskPlace(SIMPLEST, 0), soft)
+    # A member of another enumeration sharing the value would pass the above.
+    assert type(read.reason) is SoftFailure
 
 
 def test_the_retrying_stubs_repeat_is_a_second_attempt_on_the_cassette(

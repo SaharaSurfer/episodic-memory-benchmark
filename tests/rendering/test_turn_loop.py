@@ -13,10 +13,10 @@ from mbench.core.llm_client.client import (
 )
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
-from mbench.rendering.broker import RenderingFailure
-from mbench.rendering.broker_view import broker_view
+from mbench.rendering.broker import RenderingFailure, SoftFailure
+from mbench.rendering.broker_view import SessionView, broker_view
 from mbench.rendering.personas import session_personas
-from mbench.rendering.planner import plan_session
+from mbench.rendering.planner import PlannedTurn, plan_session
 from mbench.rendering.prompt import SaidTurn, TurnRequests
 from mbench.rendering.renderer import (
     Rendered,
@@ -39,7 +39,10 @@ from tests.rendering.scripts import (
     passing_reply,
     passing_script,
     passing_text,
+    reply_of,
+    script_at,
     script_with,
+    scripted,
 )
 
 LABEL = re.compile(r"\bd\d+\b")
@@ -49,6 +52,11 @@ LABEL = re.compile(r"\bd\d+\b")
 FIRST_STATE = (0, 1)
 FIRST_STATE_TEXT = "So, checking, ending 3511, active, Premier Checking, 0.36%."
 FIRST_STATE_LABELS = ["d2", "d3", "d1", "d4", "d5"]
+# The first stating turn said unsure: it passes the checks, not the soft ones.
+HEDGED_TEXT = (
+    "I think it's checking, ending 3511, active, Premier Checking, 0.36%."
+)
+HEDGED = json.dumps({"text": HEDGED_TEXT, "cited": FIRST_STATE_LABELS})
 
 
 @pytest.fixture(scope="module")
@@ -76,8 +84,8 @@ def test_a_built_task_renders_each_session_as_its_planned_speakers_lines(
     for session, text in zip(views, rendering.sessions, strict=True):
         plan = plan_session(session, input.pack, per_turn)
         lines = text.split("\n")
-        for turn, line in zip(plan, lines, strict=True):
-            assert line == f"{turn.speaker}: {passing_text(turn, session)}"
+        for at, (turn, line) in enumerate(zip(plan, lines, strict=True)):
+            assert line == f"{turn.speaker}: {passing_text(turn, session, at)}"
             assert not LABEL.search(line)
 
 
@@ -111,8 +119,10 @@ def test_each_request_shows_exactly_the_turns_accepted_before_it(
                     pack=input.pack,
                     personas=personas,
                     transcript=tuple(
-                        SaidTurn(said.speaker, passing_text(said, session))
-                        for said in plan[:at]
+                        SaidTurn(
+                            said.speaker, passing_text(said, session, said_at)
+                        )
+                        for said_at, said in enumerate(plan[:at])
                     ),
                 )
             )
@@ -131,7 +141,7 @@ def test_a_client_error_reaches_the_caller_as_it_was_raised(
 
     with pytest.raises(LlmClientError) as raised:
         with in_order(
-            [answered(passing_reply(first, session)), error]
+            [answered(passing_reply(first, session, 0)), error]
         ) as respond:
             broker(input, FakeClient(respond))
 
@@ -454,6 +464,193 @@ def test_with_both_caps_at_0_one_bad_reply_leaves_the_task_render_failed(
     assert rendering == RenderFailed(
         retries=(_turn_retry(RenderingFailure.MALFORMED_TURN, Outcome.FAILED),),
         models=(ECHO_MODEL,),
+    )
+
+
+@pytest.mark.parametrize(
+    ("at", "reply", "reason", "why"),
+    [
+        pytest.param(
+            FIRST_STATE,
+            HEDGED,
+            SoftFailure.FACT_HEDGED,
+            'it sounds unsure of a fact ("I think"). Say each fact plainly,'
+            " as someone who knows it for sure.",
+            id="hedged",
+        ),
+        pytest.param(
+            FIRST_STATE,
+            json.dumps(
+                {
+                    "text": FIRST_STATE_TEXT.removesuffix(".") + "?",
+                    "cited": FIRST_STATE_LABELS,
+                }
+            ),
+            SoftFailure.FACT_ASKED,
+            "it asks a question, and this turn tells. Say each fact as a"
+            " plain statement, with no question in the turn.",
+            id="asked",
+        ),
+        pytest.param(
+            # The first session's fee, said by the speaker of its first
+            # stating turn, opening as that turn's passing text does.
+            (0, 3),
+            json.dumps(
+                {"text": "So b checking, it is $5.00.", "cited": ["d6"]}
+            ),
+            SoftFailure.OPENING_REPEATED,
+            "it opens like one of your earlier turns. Your earlier openings:"
+            ' "so b checking...". Open this turn in a new way.',
+            id="opening",
+        ),
+    ],
+)
+def test_a_reply_reading_badly_is_retried_with_its_soft_reason_and_recorded(
+    at: tuple[int, int],
+    reply: str,
+    reason: SoftFailure,
+    why: str,
+    built: dict[str, Task],
+    benchmark: Benchmark,
+    broker: Renderer,
+) -> None:
+    input = _input(built["answerable"], benchmark)
+    script = script_with(
+        input, benchmark.config.broker.disclosures_per_turn, at, [reply]
+    )
+
+    with in_order(script) as respond:
+        fake = FakeClient(respond)
+        rendering = broker(input, fake)
+
+    assert isinstance(rendering, Rendered)
+    (retried,) = [call for call in fake.calls if len(call.messages) > 2]
+    assert retried.messages[-2:] == (
+        Message(Role.ASSISTANT, reply),
+        Message(
+            Role.USER,
+            f"Your previous attempt was rejected: {why} Write the turn again,"
+            " following every rule.",
+        ),
+    )
+    assert rendering.retries == (_soft_retry(reason),)
+
+
+def test_a_turn_out_of_soft_retries_is_accepted_as_it_reads(
+    built: dict[str, Task], benchmark: Benchmark
+) -> None:
+    input = _input(built["answerable"], benchmark)
+    settings = replace(benchmark.config.broker, soft_retries=2)
+    script = script_at(
+        input, settings.disclosures_per_turn, FIRST_STATE, [HEDGED] * 3
+    )
+
+    with in_order(script) as respond:
+        rendering = Broker(settings)(input, FakeClient(respond))
+
+    assert isinstance(rendering, Rendered)
+    assert rendering.retries == (
+        _soft_retry(SoftFailure.FACT_HEDGED, Outcome.FAILED),
+        _soft_retry(SoftFailure.FACT_HEDGED),
+    )
+    line = rendering.sessions[0].split("\n")[FIRST_STATE[1]]
+    assert line.endswith(f": {HEDGED_TEXT}")
+
+
+def test_soft_failures_on_every_turn_spend_no_attempt_and_fail_no_task(
+    built: dict[str, Task], benchmark: Benchmark
+) -> None:
+    input = _input(built["answerable"], benchmark)
+    # No hard attempt to spare: a soft retry that spent one would fail.
+    settings = replace(
+        benchmark.config.broker,
+        turn_regenerations=0,
+        session_rerenders=0,
+        soft_retries=2,
+    )
+    opened: set[tuple[int, str]] = set()
+
+    def same_opening(
+        at: tuple[int, int], turn: PlannedTurn, session: SessionView
+    ) -> list[str]:
+        """Every turn opening alike: each speaker's later turns repeat it."""
+
+        text = f"Same as ever, {passing_text(turn, session, at[1])}"
+        speaker = (at[0], turn.speaker)
+        first = speaker not in opened
+        opened.add(speaker)
+
+        return [reply_of(turn, text)] * (1 if first else 3)
+
+    script = scripted(input, settings.disclosures_per_turn, same_opening)
+
+    with in_order(script) as respond:
+        rendering = Broker(settings)(input, FakeClient(respond))
+
+    assert isinstance(rendering, Rendered)
+    # Two records for each of the 154 turns after its speaker's first in a
+    # session.
+    assert (
+        rendering.retries
+        == (
+            _soft_retry(SoftFailure.OPENING_REPEATED, Outcome.FAILED),
+            _soft_retry(SoftFailure.OPENING_REPEATED),
+        )
+        * 154
+    )
+
+
+def test_a_hard_failure_after_a_soft_retry_spends_an_attempt(
+    built: dict[str, Task], benchmark: Benchmark
+) -> None:
+    input = _input(built["answerable"], benchmark)
+    settings = replace(
+        benchmark.config.broker,
+        turn_regenerations=0,
+        session_rerenders=0,
+        soft_retries=2,
+    )
+    script = failed_render(
+        input, settings.disclosures_per_turn, FIRST_STATE, [HEDGED, "not a"]
+    )
+
+    with in_order(script) as respond:
+        rendering = Broker(settings)(input, FakeClient(respond))
+
+    assert rendering == RenderFailed(
+        retries=(
+            _soft_retry(SoftFailure.FACT_HEDGED, Outcome.FAILED),
+            _turn_retry(RenderingFailure.MALFORMED_TURN, Outcome.FAILED),
+        ),
+        models=(ECHO_MODEL,),
+    )
+
+
+def test_with_soft_retries_at_0_a_reply_reading_badly_is_accepted(
+    built: dict[str, Task], benchmark: Benchmark
+) -> None:
+    input = _input(built["answerable"], benchmark)
+    settings = replace(benchmark.config.broker, soft_retries=0)
+    script = script_at(
+        input, settings.disclosures_per_turn, FIRST_STATE, [HEDGED]
+    )
+
+    with in_order(script) as respond:
+        rendering = Broker(settings)(input, FakeClient(respond))
+
+    assert isinstance(rendering, Rendered)
+    assert rendering.retries == ()
+    line = rendering.sessions[0].split("\n")[FIRST_STATE[1]]
+    assert line.endswith(f": {HEDGED_TEXT}")
+
+
+def _soft_retry(
+    reason: SoftFailure, outcome: Outcome = Outcome.SUCCEEDED
+) -> Retry:
+    """A turn asked for again for how it reads, which changes only wording."""
+
+    return Retry(
+        Stage.RENDERING, Level.TURN, reason, outcome, changes_content=False
     )
 
 
