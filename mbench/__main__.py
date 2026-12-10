@@ -1,6 +1,8 @@
 import sys
 from argparse import ArgumentParser, ArgumentTypeError, Namespace
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 from mbench import challenge_report
@@ -13,8 +15,13 @@ from mbench.config import (
     Tiers,
     UnknownLevel,
 )
+from mbench.core.llm_client.client import LlmClient
+from mbench.core.llm_client.real_client import RealClient
+from mbench.core.llm_client.recording import RecordingClient
 from mbench.packs.spec import LoadedPack
-from mbench.pass_run import PassStoppedError, TaskInterruptedError
+from mbench.pass_run import PassStoppedError, TaskInterruptedError, Workers
+from mbench.render_pass import render_batch
+from mbench.rendering.turn_loop import Broker
 from mbench.scenario.catalogue import Scenario, catalogue, render
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate
@@ -36,6 +43,7 @@ DEFAULT_JOBS = 1
 CATALOGUE = "catalogue"
 CHALLENGE = "challenge"
 BUILD = "build"
+RENDER = "render"
 
 FAILED = 1
 # The shell's status for a command stopped by Ctrl-C (128 + SIGINT).
@@ -61,6 +69,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _challenge(benchmark, options)
     if options.subcommand == BUILD:
         return _build(benchmark, options)
+    if options.subcommand == RENDER:
+        return _render(benchmark, options)
 
     return _catalogue(benchmark, options)
 
@@ -72,7 +82,8 @@ def _with_subcommand(argv: Sequence[str] | None) -> list[str]:
 
     # The command took no subcommand before the challenge one, so its
     # invocations still run; only a named subcommand or help passes as is.
-    if args[:1] in ([CATALOGUE], [CHALLENGE], [BUILD], ["-h"], ["--help"]):
+    named = [CATALOGUE], [CHALLENGE], [BUILD], [RENDER], ["-h"], ["--help"]
+    if args[:1] in named:
         return args
 
     return [CATALOGUE, *args]
@@ -165,6 +176,72 @@ def _build(benchmark: Benchmark, options: Namespace) -> int:
     return 0
 
 
+def _render(benchmark: Benchmark, options: Namespace) -> int:
+    """Render a built batch's tasks to their dialogues; the exit status."""
+
+    batch: Path = options.batch
+    recordings: Path = options.recordings
+
+    # Refused before a client is built, as the pass refuses before a call.
+    if recordings.exists() and not recordings.is_dir():
+        return _fail(f"{recordings}: is not a directory")
+
+    # Strict replay builds no real client, so a release rebuilds with no key
+    # and no call: a missing recording is an error naming its cassette.
+    client = RecordingClient(
+        None if options.strict else real_client(), recordings
+    )
+
+    try:
+        with _threads(options.jobs) as workers:
+            summary = render_batch(
+                benchmark,
+                batch,
+                places=None,
+                renderer=Broker(benchmark.config.broker),
+                client=client,
+                workers=workers,
+            )
+    except PassStoppedError as error:
+        return _fail(str(error))
+    # A run takes every task not marked rendered, so a rerun is the resume.
+    except TaskInterruptedError as interrupt:
+        return _fail(
+            f"{interrupt}; the tasks before it stay rendered in {batch}, and"
+            " a rerun renders the rest",
+            status=INTERRUPTED,
+        )
+
+    print(
+        f"Rendered {len(summary.rendered)} tasks,"
+        f" {len(summary.render_failed)} render-failed,"
+        f" {len(summary.skipped)} done already,"
+        f" {len(summary.unfilled)} unfilled, in {batch}"
+    )
+
+    return 0
+
+
+def real_client() -> LlmClient:
+    """The client that calls the provider; a test puts a fake in its place."""
+
+    return RealClient()
+
+
+@contextmanager
+def _threads(jobs: int) -> Iterator[Workers | None]:
+    """Workers of that many threads, or none to run in this one."""
+
+    if jobs == 1:
+        yield None
+        return
+
+    # Threads, not processes: the jobs wait on calls, and they share the one
+    # recording client, which keeps no cassette open twice.
+    with ThreadPoolExecutor(jobs) as pool:
+        yield Workers(pool, jobs)
+
+
 def _cells(
     options: Sequence[Mapping[str, str]] | None, grid: Grid
 ) -> list[Cell]:
@@ -228,8 +305,9 @@ def _parser() -> ArgumentParser:
     parser = ArgumentParser(
         prog="python -m mbench",
         description=(
-            "Measure the benchmark config's pack, or build a batch of tasks"
-            f" and save it. With no subcommand, runs {CATALOGUE}."
+            "Measure the benchmark config's pack, build a batch of tasks and"
+            " save it, or render a saved batch. With no subcommand, runs"
+            f" {CATALOGUE}."
         ),
     )
     subcommands = parser.add_subparsers(dest="subcommand", required=True)
@@ -297,6 +375,50 @@ def _parser() -> ArgumentParser:
             f" same for any number (default {DEFAULT_JOBS}, in this process)"
         ),
     )
+
+    render_parser = subcommands.add_parser(
+        RENDER,
+        description=(
+            "Render each task of a built batch to its dialogue, answering"
+            " every LLM call from the recording store and recording each new"
+            " one there. Takes every task not yet rendered."
+        ),
+    )
+    render_parser.add_argument(
+        "--batch",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help="the directory of a complete batch, as build saved it",
+    )
+    render_parser.add_argument(
+        "--recordings",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help=(
+            "the recording store: a directory kept outside the repository,"
+            " made on the first call if missing"
+        ),
+    )
+    render_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help=(
+            "strict replay: answer every call from the store and make none;"
+            " a missing recording is an error naming its cassette"
+        ),
+    )
+    render_parser.add_argument(
+        "--jobs",
+        type=_positive,
+        default=DEFAULT_JOBS,
+        help=(
+            "how many threads render tasks at once"
+            f" (default {DEFAULT_JOBS}, in this thread)"
+        ),
+    )
+    _config_option(render_parser)
 
     return parser
 

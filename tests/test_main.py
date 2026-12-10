@@ -1,10 +1,14 @@
 import ast
+import io
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import time
 from collections.abc import Callable
+from contextlib import redirect_stdout
+from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
@@ -13,6 +17,7 @@ import pytest
 from mbench import __main__ as command
 from mbench.batch_directory import list_batch
 from mbench.build_pass import BuildSummary, CompleteAlready
+from mbench.checked_rebuild import checked_rebuild
 from mbench.config import load_config
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.pass_run import (
@@ -21,6 +26,7 @@ from mbench.pass_run import (
     TaskFailedError,
     TaskInterruptedError,
 )
+from mbench.rendering.renderer import RenderInput
 from mbench.startup import (
     COMMITTED_CONFIG,
     Benchmark,
@@ -31,7 +37,9 @@ from mbench.task import BatchParameters, TaskParameters, TaskPlace
 from mbench.task_builder import Task, UnfilledTask
 from tests.batches import SIMPLEST
 from tests.benchmark_config import FINANCE_LINE, write_config
+from tests.core.llm_client.fake_client import FakeClient, in_order, no_call
 from tests.directory import files
+from tests.rendering.scripts import passing_script
 
 # Runs the command with every open for writing recorded, wherever it points,
 # and lists them on standard error once the command is done. Bytecode is off,
@@ -648,3 +656,301 @@ def test_the_resume_help_says_a_release_is_built_from_clean(
     out = " ".join(capsys.readouterr().out.split())
     assert "--resume" in out
     assert "a release is built from clean" in out
+
+
+# The render command's batch: two tasks of the simplest cell, all filled.
+RENDER_ARGS = ["--cell", "status=answerable", "--tasks", "2", "--seed", "7"]
+RENDER_PLACES = tuple(TaskPlace(SIMPLEST, index) for index in range(2))
+# The cassette of its first task: that task's seed, the render pass, render 0.
+FIRST_CASSETTE = "1729320189073344576/render/0"
+
+
+@dataclass(frozen=True)
+class FirstRender:
+    """A built batch, and a copy of it rendered once on the fake client."""
+
+    config: Path
+    built: Path
+    batch: Path
+    store: Path
+    status: int
+    out: str
+
+
+def _not_built() -> NoReturn:
+    """Fail the test: the command should have built no real client."""
+
+    raise AssertionError("a real client was built")
+
+
+def _render(config: Path, batch: Path, store: Path, *options: str) -> list[str]:
+    """The render command's arguments over the batch and the store."""
+
+    return [
+        "render",
+        "--config",
+        str(config),
+        "--batch",
+        str(batch),
+        "--recordings",
+        str(store),
+        *options,
+    ]
+
+
+@pytest.fixture(scope="module")
+def first_render(tmp_path_factory: pytest.TempPathFactory) -> FirstRender:
+    """Two tasks built by the command, then rendered by it once."""
+
+    root = tmp_path_factory.mktemp("render")
+    config, built = write_config(root), root / "built"
+    build = ["build", *RENDER_ARGS, "--config", str(config)]
+    assert command.main([*build, "--out", str(built)]) == 0
+
+    benchmark = start_benchmark(config)
+    rebuilt = [
+        checked_rebuild(benchmark, built, place) for place in RENDER_PLACES
+    ]
+    per_turn = benchmark.config.broker.disclosures_per_turn
+    script = [
+        response
+        for task in rebuilt
+        for response in passing_script(
+            RenderInput(
+                merged_log=task.merged_log,
+                pack=benchmark.pack,
+                scenario_seed=task.parameters.key.seed,
+            ),
+            per_turn,
+        )
+    ]
+
+    batch = Path(shutil.copytree(built, root / "batch"))
+    store = root / "store"
+    out = io.StringIO()
+    with (
+        pytest.MonkeyPatch.context() as patch,
+        in_order(script) as respond,
+        redirect_stdout(out),
+    ):
+        patch.setattr(command, "real_client", lambda: FakeClient(respond))
+        status = command.main(_render(config, batch, store))
+
+    return FirstRender(
+        config=config,
+        built=built,
+        batch=batch,
+        store=store,
+        status=status,
+        out=out.getvalue(),
+    )
+
+
+def test_render_gives_every_task_its_dialogue_and_its_marker(
+    first_render: FirstRender,
+) -> None:
+    batch = first_render.batch
+
+    assert first_render.status == 0
+    assert first_render.out == (
+        f"Rendered 2 tasks, 0 render-failed, 0 done already, 0 unfilled,"
+        f" in {batch}\n"
+    )
+    for index in range(2):
+        task = batch / "tasks/8-1-latest-0-answerable-0" / str(index)
+        assert (task / "dialogue.jsonl").read_text()
+        assert (task / ".render.done").exists()
+
+
+def test_a_second_render_takes_nothing_and_calls_nothing(
+    first_render: FirstRender,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    batch = Path(shutil.copytree(first_render.batch, tmp_path / "batch"))
+    store = Path(shutil.copytree(first_render.store, tmp_path / "store"))
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
+
+    status = command.main(_render(first_render.config, batch, store))
+
+    assert status == 0
+    assert capsys.readouterr().out == (
+        f"Rendered 0 tasks, 0 render-failed, 2 done already, 0 unfilled,"
+        f" in {batch}\n"
+    )
+    assert files(batch) == files(first_render.batch)
+    assert files(store) == files(first_render.store)
+
+
+def test_strict_on_a_fresh_store_names_the_cassette_and_builds_no_client(
+    first_render: FirstRender,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    batch = Path(shutil.copytree(first_render.built, tmp_path / "batch"))
+    store = tmp_path / "store"
+    monkeypatch.setattr(command, "real_client", _not_built)
+
+    status = command.main(
+        _render(first_render.config, batch, store, "--strict")
+    )
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    line = captured.err.splitlines()[-1]
+    assert line.startswith(
+        "error: task 8-1-latest-0-answerable-0 index 0: MissingRecordingError:"
+    )
+    assert f"cassette {FIRST_CASSETTE!r}" in line
+    # Strict replay writes nothing to the store, not even its directory.
+    assert not store.exists()
+
+
+@pytest.mark.parametrize("jobs", ["1", "2"])
+def test_strict_on_a_copy_with_the_first_store_gives_the_same_bytes(
+    first_render: FirstRender,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    jobs: str,
+) -> None:
+    batch = Path(shutil.copytree(first_render.built, tmp_path / "batch"))
+    store = Path(shutil.copytree(first_render.store, tmp_path / "store"))
+    monkeypatch.setattr(command, "real_client", _not_built)
+
+    status = command.main(
+        _render(first_render.config, batch, store, "--strict", "--jobs", jobs)
+    )
+
+    assert status == 0
+    assert files(batch) == files(first_render.batch)
+    assert files(store) == files(first_render.store)
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (
+            ["render", "--recordings", "store"],
+            "the following arguments are required: --batch",
+        ),
+        (
+            ["render", "--batch", "batch"],
+            "the following arguments are required: --recordings",
+        ),
+        (
+            ["render", "--batch", "b", "--recordings", "s", "--jobs", "0"],
+            "needs a whole number of 1 or more: '0'",
+        ),
+    ],
+    ids=["no batch", "no recordings", "no jobs"],
+)
+def test_render_usage_errors(
+    capsys: pytest.CaptureFixture[str], args: list[str], message: str
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        command.main(args)
+
+    assert raised.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_render_refuses_a_directory_holding_no_batch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config, batch = write_config(tmp_path), tmp_path / "batch"
+    batch.mkdir()
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
+
+    status = command.main(_render(config, batch, tmp_path / "store"))
+
+    assert status == 1
+    assert capsys.readouterr().err.endswith(
+        f"\nerror: {batch}: holds no batch\n"
+    )
+
+
+def test_render_refuses_a_recording_store_that_is_not_a_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config, store = write_config(tmp_path), tmp_path / "store"
+    store.write_text("mine")
+    monkeypatch.setattr(command, "real_client", _not_built)
+
+    status = command.main(_render(config, tmp_path / "batch", store))
+
+    assert status == 1
+    assert capsys.readouterr().err.endswith(
+        f"\nerror: {store}: is not a directory\n"
+    )
+    assert store.read_text() == "mine"
+
+
+def test_render_stopped_says_why_in_one_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = write_config(tmp_path)
+    error = TaskFailedError(TaskPlace(SIMPLEST, 1), RuntimeError("no reply"))
+    monkeypatch.setattr(command, "render_batch", _raising(error))
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
+
+    status = command.main(_render(config, tmp_path / "b", tmp_path / "s"))
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.endswith(
+        "\nerror: task 8-1-latest-0-answerable-0 index 1:"
+        " RuntimeError: no reply\n"
+    )
+
+
+def test_render_interrupted_says_a_rerun_renders_the_rest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config, batch = write_config(tmp_path), tmp_path / "batch"
+    interrupt = TaskInterruptedError(TaskPlace(SIMPLEST, 1))
+    monkeypatch.setattr(command, "render_batch", _raising(interrupt))
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
+
+    status = command.main(_render(config, batch, tmp_path / "store"))
+
+    assert status == 130
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        "error: task 8-1-latest-0-answerable-0 index 1: interrupted; the"
+        f" tasks before it stay rendered in {batch}, and a rerun renders the"
+        " rest"
+    )
+
+
+def test_render_refuses_a_batch_whose_build_is_unfinished(
+    first_render: FirstRender,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    batch = Path(shutil.copytree(first_render.built, tmp_path / "batch"))
+    (batch / "tasks/8-1-latest-0-answerable-0/1/.build.done").unlink()
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
+
+    status = command.main(
+        _render(first_render.config, batch, tmp_path / "store")
+    )
+
+    assert status == 1
+    assert capsys.readouterr().err.endswith(
+        f"\nerror: {batch}: holds tasks without a build marker:"
+        " task 8-1-latest-0-answerable-0 index 1; resume the build first\n"
+    )
