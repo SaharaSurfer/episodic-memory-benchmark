@@ -6,6 +6,8 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from mbench import challenge_report
 from mbench.batch_directory import batch_file
 from mbench.build_pass import CompleteAlready, write_batch
@@ -18,7 +20,11 @@ from mbench.config import (
     UnknownLevel,
 )
 from mbench.core.llm_client.client import LlmClient
-from mbench.core.llm_client.real_client import RealClient
+from mbench.core.llm_client.real_client import (
+    MissingApiKeyError,
+    RealClient,
+    api_key,
+)
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.packs.spec import LoadedPack
 from mbench.pass_run import (
@@ -56,6 +62,10 @@ FAILED = 1
 # The shell's status for a command stopped by Ctrl-C (128 + SIGINT).
 INTERRUPTED = 130
 
+# Read from the working directory, where the command is run: dotenv's own
+# search starts beside this file, or in the working directory under a tracer.
+DOTENV = Path(".env")
+
 
 class CellError(ValueError):
     """A cell option naming no cell of the config's grid."""
@@ -64,6 +74,8 @@ class CellError(ValueError):
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the subcommand the arguments name; the exit status."""
 
+    # Before anything is built; a variable already in the environment wins.
+    load_dotenv(DOTENV)
     options = _parser().parse_args(_with_subcommand(argv))
     config_path: Path = options.config
 
@@ -197,6 +209,17 @@ def _render(benchmark: Benchmark, options: Namespace) -> int:
         )
     except CellError as error:
         return _fail(str(error))
+
+    # Checked here, not in the client a test replaces, and before any
+    # refusal, so a run without the key stops before its first task.
+    if not options.strict:
+        try:
+            api_key()
+        except MissingApiKeyError as error:
+            return _fail(
+                f"{error}; set it in the environment or in {DOTENV} in the"
+                " working directory, or replay with --strict"
+            )
 
     # Refused before a client is built, as the pass refuses before a call.
     if recordings.exists() and not recordings.is_dir():

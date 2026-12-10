@@ -43,6 +43,21 @@ class MissingApiKeyError(Exception):
     """A real client built with no API key in the environment."""
 
 
+def api_key() -> str:
+    """OpenRouter's API key from the environment, or the missing-key error."""
+
+    # Called only where a real client is wanted, so strict replay needs no
+    # key. The error names the variable and never a value.
+    key = os.environ.get(API_KEY_VARIABLE, "")
+    if not key:
+        raise MissingApiKeyError(
+            f"{API_KEY_VARIABLE} is unset or empty:"
+            " a real client needs OpenRouter's API key"
+        )
+
+    return key
+
+
 class RealClient:
     """The client that calls OpenRouter, through its SDK."""
 
@@ -57,14 +72,7 @@ class RealClient:
     ) -> None:
         """Read the key from the environment; send through the transport."""
 
-        # Read here alone, so strict replay, which builds no real client,
-        # needs no key.
-        key = os.environ.get(API_KEY_VARIABLE, "")
-        if not key:
-            raise MissingApiKeyError(
-                f"{API_KEY_VARIABLE} is unset or empty:"
-                " a real client needs OpenRouter's API key"
-            )
+        key = api_key()
 
         # Kept, not just its `chat`: the SDK drops its HTTP client once it is
         # garbage. Without retries, a test's failed call fails at once.

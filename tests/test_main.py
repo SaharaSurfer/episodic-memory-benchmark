@@ -6,7 +6,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import redirect_stdout
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -20,7 +20,8 @@ from mbench.build_pass import BuildSummary, CompleteAlready
 from mbench.challenge.spec import Status
 from mbench.checked_rebuild import checked_rebuild
 from mbench.config import load_config
-from mbench.core.llm_client.client import LlmResponse
+from mbench.core.llm_client.client import LlmClient, LlmResponse
+from mbench.core.llm_client.real_client import API_KEY_VARIABLE
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.pass_run import (
     BatchRefusedError,
@@ -77,6 +78,25 @@ RUNS = {
         "Challenge report: 2 tasks in 1 cells",
     ),
 }
+
+
+# The key a run in default mode finds, though no test builds the real client.
+STAND_IN_KEY = "stand-in-key"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def away_from_the_repository_dotenv(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[None]:
+    """Commands run from an empty directory, with a stand-in key set."""
+
+    # The command reads `.env` in the working directory, so a test run from
+    # the repository would read the author's own key. Module-scoped, so that
+    # the module's fixtures run their commands under it too.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(tmp_path_factory.mktemp("working-directory"))
+        patch.setenv(API_KEY_VARIABLE, STAND_IN_KEY)
+        yield
 
 
 def _python(
@@ -1162,3 +1182,103 @@ def test_a_place_not_of_the_batch_is_refused_naming_every_one(
         " task 8-1-latest-0-answerable-0 index 2, which is not of the batch"
     )
     assert _rendered(batch) == set()
+
+
+def _without_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unset the key, so that whatever sets it later is undone too."""
+
+    # Set first, so that the undo removes a key the command loads from `.env`.
+    monkeypatch.setenv(API_KEY_VARIABLE, STAND_IN_KEY)
+    monkeypatch.delenv(API_KEY_VARIABLE)
+
+
+def test_render_with_no_key_fails_before_any_task_naming_the_variable(
+    first_render: FirstRender,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    batch = Path(shutil.copytree(first_render.built, tmp_path / "batch"))
+    store = tmp_path / "store"
+    _without_the_key(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(command, "real_client", _not_built)
+
+    status = command.main(_render(first_render.config, batch, store))
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        f"error: {API_KEY_VARIABLE} is unset or empty: a real client needs"
+        " OpenRouter's API key; set it in the environment or in .env in the"
+        " working directory, or replay with --strict"
+    )
+    assert files(batch) == files(first_render.built)
+    assert not store.exists()
+
+
+def test_an_empty_key_in_the_environment_wins_and_its_dotenv_value_is_not_said(
+    first_render: FirstRender,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    batch = Path(shutil.copytree(first_render.built, tmp_path / "batch"))
+    (tmp_path / ".env").write_text(f"{API_KEY_VARIABLE}=sk-or-secret-value\n")
+    monkeypatch.setenv(API_KEY_VARIABLE, "")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(command, "real_client", _not_built)
+
+    status = command.main(
+        _render(first_render.config, batch, tmp_path / "store")
+    )
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert API_KEY_VARIABLE in captured.err
+    assert "secret" not in captured.out + captured.err
+    assert files(batch) == files(first_render.built)
+
+
+def test_a_key_only_in_dotenv_gets_the_run_past_the_check(
+    first_render: FirstRender,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch = Path(shutil.copytree(first_render.batch, tmp_path / "batch"))
+    store = Path(shutil.copytree(first_render.store, tmp_path / "store"))
+    (tmp_path / ".env").write_text(f"{API_KEY_VARIABLE}=from-dotenv\n")
+    _without_the_key(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    keys_seen: list[str | None] = []
+
+    def fake_client() -> LlmClient:
+        keys_seen.append(os.environ.get(API_KEY_VARIABLE))
+        return FakeClient(no_call)
+
+    monkeypatch.setattr(command, "real_client", fake_client)
+
+    status = command.main(_render(first_render.config, batch, store))
+
+    assert status == 0
+    assert keys_seen == ["from-dotenv"]
+
+
+def test_strict_with_no_key_runs(
+    first_render: FirstRender,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    batch = Path(shutil.copytree(first_render.built, tmp_path / "batch"))
+    store = Path(shutil.copytree(first_render.store, tmp_path / "store"))
+    _without_the_key(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(command, "real_client", _not_built)
+
+    status = command.main(
+        _render(first_render.config, batch, store, "--strict")
+    )
+
+    assert status == 0
+    assert files(batch) == files(first_render.batch)
