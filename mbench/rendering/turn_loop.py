@@ -1,20 +1,24 @@
-from collections.abc import Sequence
+from collections.abc import Mapping
+from functools import partial
 
 from mbench.config import BrokerSettings
-from mbench.core.llm_client.client import LlmClient, LlmRequest
-from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
-from mbench.packs.spec import LoadedPack
-from mbench.rendering.broker import RenderingFailure, SoftFailure
-from mbench.rendering.broker_view import SessionView, broker_view
-from mbench.rendering.checks import (
-    Rejection,
-    SoftRejection,
-    check_turn,
-    soft_check,
-)
+from mbench.core.llm_client.client import LlmClient, LlmRequest, LlmResponse
+from mbench.core.regeneration_log import Retry
+from mbench.packs.spec import LoadedPack, Persona
+from mbench.rendering.broker import RenderingFailure
+from mbench.rendering.checks import Rejection, check_turn, soft_check
 from mbench.rendering.dialogue_twin import session_text
+from mbench.rendering.ladder import (
+    Climbed,
+    Passed,
+    Previous,
+    Rejected,
+    Verdict,
+    climb_turn,
+    rerender_session,
+)
 from mbench.rendering.personas import session_personas
-from mbench.rendering.planner import Plan, PlannedTurn, plan_session
+from mbench.rendering.planner import Plan, PlannedTurn, planned_sessions
 from mbench.rendering.prompt import TurnRequests
 from mbench.rendering.renderer import (
     Rendered,
@@ -37,86 +41,50 @@ class Broker:
     def __call__(self, input: RenderInput, client: LlmClient) -> Rendering:
         """The task's sessions in order, or its failure at the first to fail."""
 
-        log = input.merged_log
+        noted = _ModelsNoted(client)
         sessions: list[str] = []
-        retries: list[Retry] = []
-        models: set[str] = set()
-        # The view lists the sessions in index order, as the table sorts.
-        for index, session in zip(
-            sorted(log.sessions), broker_view(log, input.pack), strict=True
+        retries: tuple[Retry, ...] = ()
+        for index, plan in planned_sessions(
+            input, self._settings.disclosures_per_turn
         ):
-            text = self._session(input, index, session, client, retries, models)
+            personas = session_personas(input.pack, input.scenario_seed, index)
+            climbed = rerender_session(
+                partial(self._render, plan, personas, input.pack, noted),
+                rerenders=self._settings.session_rerenders,
+            )
+            retries += climbed.retries
             # Later sessions are not rendered: the task is already failed.
-            if isinstance(text, RenderingFailure):
-                return RenderFailed(
-                    retries=tuple(retries), models=tuple(sorted(models))
-                )
-            sessions.append(text)
+            # A failure is a string too, so it is the type tested.
+            if isinstance(climbed.result, RenderingFailure):
+                return RenderFailed(retries=retries, models=noted.served)
+            sessions.append(climbed.result)
 
         return Rendered(
-            sessions=tuple(sessions),
-            retries=tuple(retries),
-            models=tuple(sorted(models)),
+            sessions=tuple(sessions), retries=retries, models=noted.served
         )
-
-    def _session(
-        self,
-        input: RenderInput,
-        index: int,
-        session: SessionView,
-        client: LlmClient,
-        retries: list[Retry],
-        models: set[str],
-    ) -> str | RenderingFailure:
-        """The session's text, rendered again on a failure up to the cap."""
-
-        rendered = self._render(input, index, session, client, retries, models)
-        for _ in range(self._settings.session_rerenders):
-            # A failure is a string too, so it is the type tested.
-            if not isinstance(rendered, RenderingFailure):
-                return rendered
-            failure = rendered
-
-            rerendered: list[Retry] = []
-            rendered = self._render(
-                input, index, session, client, rerendered, models
-            )
-            # The re-render's record precedes the re-render's own records,
-            # and it succeeds when the render it asks for does.
-            succeeded = not isinstance(rendered, RenderingFailure)
-            retries.append(_session_retry(failure, succeeded=succeeded))
-            retries.extend(rerendered)
-
-        return rendered
 
     def _render(
         self,
-        input: RenderInput,
-        index: int,
-        session: SessionView,
+        plan: Plan,
+        personas: Mapping[str, Persona],
+        pack: LoadedPack,
         client: LlmClient,
-        retries: list[Retry],
-        models: set[str],
-    ) -> str | RenderingFailure:
+    ) -> Climbed[str | RenderingFailure]:
         """One render of the session from its first turn, or why it failed."""
 
-        pack = input.pack
-        personas = session_personas(pack, input.scenario_seed, index)
-        plan = plan_session(session, pack, self._settings.disclosures_per_turn)
-
         so_far = SessionSoFar()
+        retries: tuple[Retry, ...] = ()
         for turn in plan.turns:
-            request = self._requests.request(
+            first = self._requests.request(
                 turn, plan=plan, pack=pack, personas=personas, so_far=so_far
             )
-            accepted = self._turn(
-                request, turn, plan, so_far, pack, client, retries, models
-            )
-            if isinstance(accepted, RenderingFailure):
-                return accepted
-            so_far = so_far.accept(accepted, turn)
+            climbed = self._turn(first, turn, plan, so_far, pack, client)
+            retries += climbed.retries
+            if isinstance(climbed.result, RenderingFailure):
+                return Climbed(climbed.result, retries)
+            so_far = so_far.accept(climbed.result, turn)
 
-        return session_text(so_far.transcript)
+        return Climbed(session_text(so_far.transcript), retries)
 
     def _turn(
         self,
@@ -126,75 +94,53 @@ class Broker:
         so_far: SessionSoFar,
         pack: LoadedPack,
         client: LlmClient,
-        retries: list[Retry],
-        models: set[str],
-    ) -> AcceptedTurn | RenderingFailure:
-        """The turn's first accepted reply, or its last hard failure."""
+    ) -> Climbed[AcceptedTurn | RenderingFailure]:
+        """The turn climbed: its request, the checks, its retry request."""
 
-        asked_again: list[RenderingFailure | SoftFailure] = []
-        hard_failures: list[RenderingFailure] = []
-        soft_left = self._settings.soft_retries
-        request = first
-        # A soft retry spends no attempt, so only the hard failures count.
-        while len(hard_failures) < 1 + self._settings.turn_regenerations:
+        def attempt(previous: Previous | None) -> Verdict:
+            """The checks' verdict on a reply to the request or its retry."""
+
+            request = (
+                first
+                if previous is None
+                else self._requests.retry(first, *previous)
+            )
             # A client error is not the turn's failure: it raises through.
-            response = client.complete(request)
-            models.add(response.model)
+            text = client.complete(request).text
 
-            checked = check_turn(response.text, turn, plan, so_far, pack)
-            rejection: Rejection | SoftRejection
+            checked = check_turn(text, turn, plan, so_far, pack)
             if isinstance(checked, Rejection):
-                rejection = checked
-                hard_failures.append(checked.reason)
-            else:
-                # Out of soft retries, a reply that passes is taken as it
-                # reads.
-                soft = (
-                    soft_check(checked, turn, so_far, plan)
-                    if soft_left
-                    else None
-                )
-                if soft is None:
-                    retries.extend(_turn_retries(asked_again, accepted=True))
-                    return checked
-                rejection = soft
-                soft_left -= 1
-            asked_again.append(rejection.reason)
-            request = self._requests.retry(first, response.text, rejection)
+                return Rejected(text, checked)
+            return Passed(
+                checked, soft_check(checked, turn, so_far, plan), text
+            )
 
-        retries.extend(_turn_retries(asked_again, accepted=False))
-
-        return hard_failures[-1]
-
-
-def _turn_retries(
-    asked_again: Sequence[RenderingFailure | SoftFailure], *, accepted: bool
-) -> list[Retry]:
-    """A record per reply a turn asked for again, accepted at the end or not."""
-
-    # A retry succeeds when the attempt it asks for is accepted, so at most
-    # the last one does.
-    return [
-        Retry(
-            Stage.RENDERING,
-            Level.TURN,
-            reason,
-            Outcome.SUCCEEDED
-            if accepted and at == len(asked_again) - 1
-            else Outcome.FAILED,
-            changes_content=False,
+        return climb_turn(
+            attempt,
+            regenerations=self._settings.turn_regenerations,
+            soft_retries=self._settings.soft_retries,
         )
-        for at, reason in enumerate(asked_again)
-    ]
 
 
-def _session_retry(reason: RenderingFailure, *, succeeded: bool) -> Retry:
-    """The record of a session rendered again for its failed turn's reason."""
+class _ModelsNoted:
+    """A client noting the model that served each of its responses."""
 
-    return Retry(
-        Stage.RENDERING,
-        Level.SESSION,
-        reason,
-        Outcome.SUCCEEDED if succeeded else Outcome.FAILED,
-        changes_content=False,
-    )
+    def __init__(self, client: LlmClient) -> None:
+        """Answer through the client, no model noted yet."""
+
+        self._client = client
+        self._served: set[str] = set()
+
+    def complete(self, request: LlmRequest) -> LlmResponse:
+        """The client's response, its model noted."""
+
+        response = self._client.complete(request)
+        self._served.add(response.model)
+
+        return response
+
+    @property
+    def served(self) -> tuple[str, ...]:
+        """The distinct models that served the calls so far, sorted."""
+
+        return tuple(sorted(self._served))

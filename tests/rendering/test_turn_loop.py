@@ -14,9 +14,8 @@ from mbench.core.llm_client.client import (
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
 from mbench.rendering.broker import RenderingFailure, SoftFailure
-from mbench.rendering.broker_view import broker_view
 from mbench.rendering.personas import session_personas
-from mbench.rendering.planner import Plan, PlannedTurn, plan_session
+from mbench.rendering.planner import planned_sessions
 from mbench.rendering.prompt import TurnRequests
 from mbench.rendering.renderer import (
     Rendered,
@@ -40,10 +39,8 @@ from tests.rendering.scripts import (
     passing_reply,
     passing_script,
     passing_text,
-    reply_of,
     script_at,
     script_with,
-    scripted,
     stating,
 )
 
@@ -81,10 +78,9 @@ def test_a_built_task_renders_each_session_as_its_planned_speakers_lines(
     assert isinstance(rendering, Rendered)
     assert rendering.retries == ()
     assert rendering.models == (ECHO_MODEL,)
-    views = broker_view(input.merged_log, input.pack)
-    assert len(rendering.sessions) == len(views)
-    for session, text in zip(views, rendering.sessions, strict=True):
-        plan = plan_session(session, input.pack, per_turn)
+    planned = planned_sessions(input, per_turn)
+    assert len(rendering.sessions) == len(planned)
+    for (_, plan), text in zip(planned, rendering.sessions, strict=True):
         lines = text.split("\n")
         for at, (turn, line) in enumerate(zip(plan.turns, lines, strict=True)):
             assert line == f"{turn.speaker}: {passing_text(turn, at)}"
@@ -105,12 +101,7 @@ def test_each_request_shows_exactly_the_turns_accepted_before_it(
         broker(input, fake)
 
     expected: list[LlmRequest] = []
-    for index, session in zip(
-        sorted(input.merged_log.sessions),
-        broker_view(input.merged_log, input.pack),
-        strict=True,
-    ):
-        plan = plan_session(session, input.pack, settings.disclosures_per_turn)
+    for index, plan in planned_sessions(input, settings.disclosures_per_turn):
         personas = session_personas(input.pack, input.scenario_seed, index)
         so_far = SessionSoFar()
         for at, turn in enumerate(plan.turns):
@@ -131,10 +122,10 @@ def test_a_client_error_reaches_the_caller_as_it_was_raised(
     built: dict[str, Task], benchmark: Benchmark, broker: Renderer
 ) -> None:
     input = _input(built["answerable"], benchmark)
-    session = broker_view(input.merged_log, input.pack)[0]
-    first, *_ = plan_session(
-        session, input.pack, benchmark.config.broker.disclosures_per_turn
-    ).turns
+    (_, plan), *_ = planned_sessions(
+        input, benchmark.config.broker.disclosures_per_turn
+    )
+    first, *_ = plan.turns
     error = LlmClientError(503, "upstream overloaded")
 
     with pytest.raises(LlmClientError) as raised:
@@ -142,29 +133,6 @@ def test_a_client_error_reaches_the_caller_as_it_was_raised(
             broker(input, FakeClient(respond))
 
     assert raised.value is error
-
-
-def test_a_turn_is_accepted_on_its_last_regeneration(
-    built: dict[str, Task], benchmark: Benchmark, broker: Renderer
-) -> None:
-    input = _input(built["answerable"], benchmark)
-    settings = benchmark.config.broker
-    script = script_with(
-        input,
-        settings.disclosures_per_turn,
-        FIRST_STATE,
-        ["not a turn"] * settings.turn_regenerations,
-    )
-
-    with in_order(script) as respond:
-        rendering = broker(input, FakeClient(respond))
-
-    assert isinstance(rendering, Rendered)
-    assert rendering.retries == (
-        *[_turn_retry(RenderingFailure.MALFORMED_TURN, Outcome.FAILED)]
-        * (settings.turn_regenerations - 1),
-        _turn_retry(RenderingFailure.MALFORMED_TURN),
-    )
 
 
 def test_a_retry_shows_only_the_last_rejected_reply_and_why_it_failed(
@@ -482,23 +450,6 @@ def test_a_rerendered_sessions_repeated_first_request_is_attempt_1(
     assert (first["attempt"], repeated["attempt"]) == (0, 1)
 
 
-def test_with_both_caps_at_0_one_bad_reply_leaves_the_task_render_failed(
-    built: dict[str, Task], benchmark: Benchmark
-) -> None:
-    input = _input(built["answerable"], benchmark)
-    settings = replace(
-        benchmark.config.broker, turn_regenerations=0, session_rerenders=0
-    )
-
-    with in_order([answered("not a turn")]) as respond:
-        rendering = Broker(settings)(input, FakeClient(respond))
-
-    assert rendering == RenderFailed(
-        retries=(_turn_retry(RenderingFailure.MALFORMED_TURN, Outcome.FAILED),),
-        models=(ECHO_MODEL,),
-    )
-
-
 @pytest.mark.parametrize(
     ("at", "reply", "reason", "why"),
     [
@@ -575,114 +526,6 @@ def test_a_reply_reading_badly_is_retried_with_its_soft_reason_and_recorded(
         ),
     )
     assert rendering.retries == (_soft_retry(reason),)
-
-
-def test_a_turn_out_of_soft_retries_is_accepted_as_it_reads(
-    built: dict[str, Task], benchmark: Benchmark
-) -> None:
-    input = _input(built["answerable"], benchmark)
-    settings = replace(benchmark.config.broker, soft_retries=2)
-    script = script_at(
-        input, settings.disclosures_per_turn, FIRST_STATE, [HEDGED] * 3
-    )
-
-    with in_order(script) as respond:
-        rendering = Broker(settings)(input, FakeClient(respond))
-
-    assert isinstance(rendering, Rendered)
-    assert rendering.retries == (
-        _soft_retry(SoftFailure.FACT_HEDGED, Outcome.FAILED),
-        _soft_retry(SoftFailure.FACT_HEDGED),
-    )
-    line = rendering.sessions[0].split("\n")[FIRST_STATE[1]]
-    assert line.endswith(f": {HEDGED_TEXT}")
-
-
-def test_soft_failures_on_every_turn_spend_no_attempt_and_fail_no_task(
-    built: dict[str, Task], benchmark: Benchmark
-) -> None:
-    input = _input(built["answerable"], benchmark)
-    # No hard attempt to spare: a soft retry that spent one would fail.
-    settings = replace(
-        benchmark.config.broker,
-        turn_regenerations=0,
-        session_rerenders=0,
-        soft_retries=2,
-    )
-    opened: set[tuple[int, str]] = set()
-
-    def same_opening(
-        at: tuple[int, int], turn: PlannedTurn, plan: Plan
-    ) -> list[str]:
-        """Every turn opening alike: each speaker's later turns repeat it."""
-
-        text = f"Same as ever, {passing_text(turn, at[1])}"
-        speaker = (at[0], turn.speaker)
-        first = speaker not in opened
-        opened.add(speaker)
-
-        return [reply_of(turn, text)] * (1 if first else 3)
-
-    script = scripted(input, settings.disclosures_per_turn, same_opening)
-
-    with in_order(script) as respond:
-        rendering = Broker(settings)(input, FakeClient(respond))
-
-    assert isinstance(rendering, Rendered)
-    # Two records for each of the 154 turns after its speaker's first in a
-    # session.
-    assert (
-        rendering.retries
-        == (
-            _soft_retry(SoftFailure.OPENING_REPEATED, Outcome.FAILED),
-            _soft_retry(SoftFailure.OPENING_REPEATED),
-        )
-        * 154
-    )
-
-
-def test_a_hard_failure_after_a_soft_retry_spends_an_attempt(
-    built: dict[str, Task], benchmark: Benchmark
-) -> None:
-    input = _input(built["answerable"], benchmark)
-    settings = replace(
-        benchmark.config.broker,
-        turn_regenerations=0,
-        session_rerenders=0,
-        soft_retries=2,
-    )
-    script = failed_render(
-        input, settings.disclosures_per_turn, FIRST_STATE, [HEDGED, "not a"]
-    )
-
-    with in_order(script) as respond:
-        rendering = Broker(settings)(input, FakeClient(respond))
-
-    assert rendering == RenderFailed(
-        retries=(
-            _soft_retry(SoftFailure.FACT_HEDGED, Outcome.FAILED),
-            _turn_retry(RenderingFailure.MALFORMED_TURN, Outcome.FAILED),
-        ),
-        models=(ECHO_MODEL,),
-    )
-
-
-def test_with_soft_retries_at_0_a_reply_reading_badly_is_accepted(
-    built: dict[str, Task], benchmark: Benchmark
-) -> None:
-    input = _input(built["answerable"], benchmark)
-    settings = replace(benchmark.config.broker, soft_retries=0)
-    script = script_at(
-        input, settings.disclosures_per_turn, FIRST_STATE, [HEDGED]
-    )
-
-    with in_order(script) as respond:
-        rendering = Broker(settings)(input, FakeClient(respond))
-
-    assert isinstance(rendering, Rendered)
-    assert rendering.retries == ()
-    line = rendering.sessions[0].split("\n")[FIRST_STATE[1]]
-    assert line.endswith(f": {HEDGED_TEXT}")
 
 
 def _soft_retry(

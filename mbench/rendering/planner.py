@@ -11,7 +11,9 @@ from mbench.rendering.broker_view import (
     DisclosureView,
     EntityView,
     SessionView,
+    broker_view,
 )
+from mbench.rendering.renderer import RenderInput
 
 
 class TurnKind(StrEnum):
@@ -119,6 +121,21 @@ def plan_session(
     check_plan(plan)
 
     return plan
+
+
+def planned_sessions(
+    input: RenderInput, disclosures_per_turn: int
+) -> tuple[tuple[int, Plan], ...]:
+    """Each session of the task's log by its index, planned, in order."""
+
+    log = input.merged_log
+    # The view lists the sessions in index order, as the table sorts.
+    return tuple(
+        (index, plan_session(session, input.pack, disclosures_per_turn))
+        for index, session in zip(
+            sorted(log.sessions), broker_view(log, input.pack), strict=True
+        )
+    )
 
 
 def check_plan(plan: Plan) -> None:

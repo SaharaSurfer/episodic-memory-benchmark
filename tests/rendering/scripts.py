@@ -3,15 +3,14 @@ from collections.abc import Callable, Sequence
 from string import ascii_lowercase
 
 from mbench.core.llm_client.client import LlmResponse
-from mbench.rendering.broker_view import broker_view
-from mbench.rendering.planner import Plan, PlannedTurn, plan_session
+from mbench.rendering.planner import PlannedTurn, planned_sessions
 from mbench.rendering.renderer import RenderInput
 from mbench.rendering.session_so_far import AcceptedTurn
 from tests.core.llm_client.fake_client import answered
 
-# The replies for one planned turn, given the turn's (session, turn) place,
-# the turn and its plan.
-Replies = Callable[[tuple[int, int], PlannedTurn, Plan], Sequence[str]]
+# The replies for one planned turn, given the turn's (session, turn) place
+# and the turn.
+Replies = Callable[[tuple[int, int], PlannedTurn], Sequence[str]]
 
 
 def passing_text(turn: PlannedTurn, at: int) -> str:
@@ -66,9 +65,7 @@ def script_with(
 ) -> list[LlmResponse]:
     """The passing script, the bad replies said first at (session, turn)."""
 
-    def replies(
-        place: tuple[int, int], turn: PlannedTurn, plan: Plan
-    ) -> list[str]:
+    def replies(place: tuple[int, int], turn: PlannedTurn) -> list[str]:
         """The bad replies at their place, then the turn's passing one."""
 
         passing = passing_reply(turn, place[1])
@@ -86,9 +83,7 @@ def script_at(
 ) -> list[LlmResponse]:
     """The passing script, the replies at (session, turn) for its own."""
 
-    def replacing(
-        place: tuple[int, int], turn: PlannedTurn, plan: Plan
-    ) -> Sequence[str]:
+    def replacing(place: tuple[int, int], turn: PlannedTurn) -> Sequence[str]:
         """The replies at their place; elsewhere the turn's passing reply."""
 
         if place == at:
@@ -104,14 +99,12 @@ def scripted(
     """Every planned turn's replies for the task, in order."""
 
     script: list[LlmResponse] = []
-    for session_at, session in enumerate(
-        broker_view(input.merged_log, input.pack)
-    ):
-        plan = plan_session(session, input.pack, disclosures_per_turn)
+    planned = planned_sessions(input, disclosures_per_turn)
+    for session_at, (_, plan) in enumerate(planned):
         for turn_at, turn in enumerate(plan.turns):
             script.extend(
                 answered(reply)
-                for reply in replies((session_at, turn_at), turn, plan)
+                for reply in replies((session_at, turn_at), turn)
             )
 
     return script
@@ -125,8 +118,7 @@ def failed_render(
 ) -> list[LlmResponse]:
     """One render of a session failing at (session, turn): passing, then bad."""
 
-    session = broker_view(input.merged_log, input.pack)[at[0]]
-    plan = plan_session(session, input.pack, disclosures_per_turn)
+    _, plan = planned_sessions(input, disclosures_per_turn)[at[0]]
 
     return [
         *(
