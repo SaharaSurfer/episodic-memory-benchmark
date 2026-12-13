@@ -61,28 +61,10 @@ class Retry:
 
 @dataclass(frozen=True)
 class RegenerationRecord[Task]:
-    """One retry or rebuild: where it happened, why, and what it gave."""
+    """One retry or rebuild: the task it happened in, why, and what it gave."""
 
     task: Task
-    stage: Stage
-    level: Level
-    # As a Retry's fields.
-    reason: Enum
-    outcome: Outcome
-    changes_content: bool
-
-    @classmethod
-    def of(cls, task: Task, retry: Retry) -> "RegenerationRecord[Task]":
-        """The record of a retry, stamped with the task it happened in."""
-
-        return cls(
-            task=task,
-            stage=retry.stage,
-            level=retry.level,
-            reason=retry.reason,
-            outcome=retry.outcome,
-            changes_content=retry.changes_content,
-        )
+    retry: Retry
 
 
 class RegenerationLog[Task]:
@@ -100,13 +82,14 @@ class RegenerationLog[Task]:
 
         # Members of two StrEnums with one value are equal and hash alike, so
         # counting would merge them; the caller's bug is raised, not hidden.
-        key = (record.stage, record.level, record.reason)
-        known = self._reason_types.setdefault(key, type(record.reason))
-        if known is not type(record.reason):
+        retry = record.retry
+        key = (retry.stage, retry.level, retry.reason)
+        known = self._reason_types.setdefault(key, type(retry.reason))
+        if known is not type(retry.reason):
             raise ValueError(
-                f"{record.reason.value} at {record.stage} {record.level} is "
+                f"{retry.reason.value} at {retry.stage} {retry.level} is "
                 f"already a {known.__name__}, not a "
-                f"{type(record.reason).__name__}"
+                f"{type(retry.reason).__name__}"
             )
 
         self._records.append(record)
@@ -120,11 +103,14 @@ class RegenerationLog[Task]:
     def count_by_stage_and_level(self) -> Counter[tuple[Stage, Level]]:
         """How many records each stage wrote at each level."""
 
-        return Counter((r.stage, r.level) for r in self._records)
+        return Counter((r.retry.stage, r.retry.level) for r in self._records)
 
     def count_by_stage_level_and_reason(
         self,
     ) -> Counter[tuple[Stage, Level, Enum]]:
         """How many records each stage wrote at each level for each reason."""
 
-        return Counter((r.stage, r.level, r.reason) for r in self._records)
+        return Counter(
+            (r.retry.stage, r.retry.level, r.retry.reason)
+            for r in self._records
+        )

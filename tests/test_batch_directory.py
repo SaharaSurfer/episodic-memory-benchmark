@@ -1278,6 +1278,7 @@ def test_every_task_filled_or_not_has_a_report_per_backbone_draw(
         ("8-2-latest-0-answerable-0", 1): 5,
     }
 
+    retries: list[dict[str, Any]] = []
     for (cell, index), count in draws.items():
         report = _report(batch, cell, index)
         assert list(report) == ["draws", "regeneration"]
@@ -1286,6 +1287,14 @@ def test_every_task_filled_or_not_has_a_report_per_backbone_draw(
             assert list(draw) == ["generation", "construction"]
             assert list(draw["generation"])[:2] == ["key", "sessions"]
             assert list(draw["construction"])[:2] == ["candidates", "refusals"]
+            retries.extend(draw["construction"]["retries"])
+
+    # A retry's reason is any stage's, so it is written with its
+    # enumeration's name, as a regeneration record's is.
+    assert retries
+    assert all(
+        list(retry["reason"]) == ["enumeration", "value"] for retry in retries
+    )
 
 
 def test_a_task_that_redrew_has_a_report_entry_per_draw(
@@ -1400,12 +1409,12 @@ def _reason_forms(
 
     return [
         (
-            record.stage.value,
-            record.level.value,
-            type(record.reason).__name__,
-            record.reason.value,
-            record.outcome.value,
-            record.changes_content,
+            record.retry.stage.value,
+            record.retry.level.value,
+            type(record.retry.reason).__name__,
+            record.retry.reason.value,
+            record.retry.outcome.value,
+            record.retry.changes_content,
         )
         for record in records
     ]
@@ -1523,18 +1532,11 @@ def test_the_regeneration_log_reads_back_equal_to_one_built_in_memory(
     read = read_regeneration_log(batch).records
 
     # Each redrawing task drew the committed config's cap of 5.
-    assert [record.reason for record in read].count(
+    assert [record.retry.reason for record in read].count(
         RedrawReason.NO_CANDIDATE_LEFT
     ) == 8
     assert read == tuple(
-        RegenerationRecord(
-            task=places[record.task],
-            stage=record.stage,
-            level=record.level,
-            reason=record.reason,
-            outcome=record.outcome,
-            changes_content=record.changes_content,
-        )
+        RegenerationRecord(places[record.task], record.retry)
         for record in built.records
     )
     # Equal members of two enumerations sharing a value would pass the above.
@@ -1621,11 +1623,13 @@ def test_a_reason_of_no_known_enumeration_is_refused_when_written(
 ) -> None:
     record = RegenerationRecord(
         task.parameters,
-        Stage.CHALLENGE_CONSTRUCTION,
-        Level.SESSION,
-        _Colour.RED,
-        Outcome.FAILED,
-        changes_content=True,
+        Retry(
+            Stage.CHALLENGE_CONSTRUCTION,
+            Level.SESSION,
+            _Colour.RED,
+            Outcome.FAILED,
+            changes_content=True,
+        ),
     )
 
     with pytest.raises(TypeError, match="for reason _Colour"):

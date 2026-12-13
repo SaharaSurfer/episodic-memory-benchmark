@@ -398,7 +398,14 @@ class _Failure(StrEnum):
 class _Reasoned:
     """A dataclass holding a member of any enumeration."""
 
-    reason: Enum = field(metadata={"named": True})
+    reason: Enum
+
+
+@dataclass(frozen=True)
+class _Coloured:
+    """A dataclass holding a member of one enumeration."""
+
+    colour: _Colour
 
 
 # The enumerations a reason is read through, by name.
@@ -424,6 +431,15 @@ def test_two_enumerations_sharing_a_value_read_back_apart() -> None:
         {"reason": {"enumeration": "_Failure", "value": "too_close"}},
     ]
     assert [type(reason) for reason in read] == [_Refusal, _Failure]
+
+
+def test_a_bare_enum_field_is_written_named_and_a_concrete_one_is_not() -> None:
+    # A bare Enum field can't be read back without its enumeration's name; a
+    # concrete one's type already says it.
+    assert written_form(_Reasoned(_Colour.RED)) == {
+        "reason": {"enumeration": "_Colour", "value": "red"}
+    }
+    assert written_form(_Coloured(_Colour.RED)) == {"colour": "red"}
 
 
 def test_a_member_of_an_enumeration_not_in_the_table_is_refused() -> None:

@@ -43,19 +43,23 @@ def test_a_rendered_tasks_records_are_its_retries_stamped_with_the_task() -> (
     assert regeneration_records("task 3", rendered) == (
         RegenerationRecord(
             task="task 3",
-            stage=Stage.RENDERING,
-            level=Level.TURN,
-            reason=RenderingFailure.MALFORMED_TURN,
-            outcome=Outcome.SUCCEEDED,
-            changes_content=False,
+            retry=Retry(
+                stage=Stage.RENDERING,
+                level=Level.TURN,
+                reason=RenderingFailure.MALFORMED_TURN,
+                outcome=Outcome.SUCCEEDED,
+                changes_content=False,
+            ),
         ),
         RegenerationRecord(
             task="task 3",
-            stage=Stage.RENDERING,
-            level=Level.SESSION,
-            reason=RenderingFailure.VALUE_NOT_VERBATIM,
-            outcome=Outcome.FAILED,
-            changes_content=False,
+            retry=Retry(
+                stage=Stage.RENDERING,
+                level=Level.SESSION,
+                reason=RenderingFailure.VALUE_NOT_VERBATIM,
+                outcome=Outcome.FAILED,
+                changes_content=False,
+            ),
         ),
     )
 
@@ -74,27 +78,33 @@ def test_a_render_failed_task_ends_on_a_task_record_of_the_last_reason() -> (
     assert regeneration_records("task 3", failed) == (
         RegenerationRecord(
             task="task 3",
-            stage=Stage.RENDERING,
-            level=Level.TURN,
-            reason=RenderingFailure.MALFORMED_TURN,
-            outcome=Outcome.SUCCEEDED,
-            changes_content=False,
+            retry=Retry(
+                stage=Stage.RENDERING,
+                level=Level.TURN,
+                reason=RenderingFailure.MALFORMED_TURN,
+                outcome=Outcome.SUCCEEDED,
+                changes_content=False,
+            ),
         ),
         RegenerationRecord(
             task="task 3",
-            stage=Stage.RENDERING,
-            level=Level.SESSION,
-            reason=RenderingFailure.VALUE_NOT_VERBATIM,
-            outcome=Outcome.FAILED,
-            changes_content=False,
+            retry=Retry(
+                stage=Stage.RENDERING,
+                level=Level.SESSION,
+                reason=RenderingFailure.VALUE_NOT_VERBATIM,
+                outcome=Outcome.FAILED,
+                changes_content=False,
+            ),
         ),
         RegenerationRecord(
             task="task 3",
-            stage=Stage.RENDERING,
-            level=Level.TASK,
-            reason=RenderingFailure.VALUE_NOT_VERBATIM,
-            outcome=Outcome.FAILED,
-            changes_content=True,
+            retry=Retry(
+                stage=Stage.RENDERING,
+                level=Level.TASK,
+                reason=RenderingFailure.VALUE_NOT_VERBATIM,
+                outcome=Outcome.FAILED,
+                changes_content=True,
+            ),
         ),
     )
 

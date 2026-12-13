@@ -21,6 +21,7 @@ from mbench.core.regeneration_log import (
     Level,
     Outcome,
     RegenerationRecord,
+    Retry,
     Stage,
 )
 from mbench.render_pass import RenderSummary, render_batch
@@ -239,11 +240,13 @@ def _logged(
 
     return RegenerationRecord(
         task=place,
-        stage=Stage.RENDERING,
-        level=level,
-        reason=reason,
-        outcome=outcome,
-        changes_content=changes,
+        retry=Retry(
+            stage=Stage.RENDERING,
+            level=level,
+            reason=reason,
+            outcome=outcome,
+            changes_content=changes,
+        ),
     )
 
 
@@ -389,8 +392,8 @@ def test_the_log_holds_each_tasks_build_records_then_its_render_records(
     read = read_regeneration_log(rendered.batch).records
     assert read == tuple(expected)
     # Equal members of two enumerations sharing a value would pass the above.
-    assert [type(record.reason) for record in read] == [
-        type(record.reason) for record in expected
+    assert [type(record.retry.reason) for record in read] == [
+        type(record.retry.reason) for record in expected
     ]
 
 

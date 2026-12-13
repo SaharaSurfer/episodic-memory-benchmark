@@ -17,6 +17,7 @@ from mbench.core.regeneration_log import (
     Outcome,
     RegenerationLog,
     RegenerationRecord,
+    Retry,
     Stage,
 )
 from mbench.packs.spec import LoadedPack
@@ -117,7 +118,7 @@ def build_task(
         # The draw's construction retries happened before it was judged,
         # so they come before its backbone record.
         for retry in outcome.report.retries:
-            regeneration_log.add(RegenerationRecord.of(parameters, retry))
+            regeneration_log.add(RegenerationRecord(parameters, retry))
         if draw > 0:
             regeneration_log.add(_redraw_record(parameters, built))
 
@@ -164,8 +165,7 @@ def _redraw_record(
 ) -> RegenerationRecord[TaskParameters]:
     """The regeneration-log record of one backbone drawn after the first."""
 
-    return RegenerationRecord(
-        task=parameters,
+    retry = Retry(
         stage=Stage.TASK_BUILDER,
         level=Level.BACKBONE,
         reason=RedrawReason.NO_CANDIDATE_LEFT,
@@ -173,3 +173,5 @@ def _redraw_record(
         # A new backbone changes everything the task holds.
         changes_content=True,
     )
+
+    return RegenerationRecord(parameters, retry)

@@ -114,11 +114,13 @@ def _redraw(
 ) -> RegenerationRecord[TaskParameters]:
     return RegenerationRecord(
         task=task,
-        stage=Stage.TASK_BUILDER,
-        level=Level.BACKBONE,
-        reason=RedrawReason.NO_CANDIDATE_LEFT,
-        outcome=outcome,
-        changes_content=True,
+        retry=Retry(
+            stage=Stage.TASK_BUILDER,
+            level=Level.BACKBONE,
+            reason=RedrawReason.NO_CANDIDATE_LEFT,
+            outcome=outcome,
+            changes_content=True,
+        ),
     )
 
 
@@ -335,11 +337,13 @@ def test_construction_records_in_the_log_are_ignored() -> None:
     log.add(
         RegenerationRecord(
             task=OTHER,
-            stage=Stage.CHALLENGE_CONSTRUCTION,
-            level=Level.TARGET,
-            reason=TargetFailure.PLACEMENT_FAILED,
-            outcome=Outcome.SUCCEEDED,
-            changes_content=True,
+            retry=Retry(
+                stage=Stage.CHALLENGE_CONSTRUCTION,
+                level=Level.TARGET,
+                reason=TargetFailure.PLACEMENT_FAILED,
+                outcome=Outcome.SUCCEEDED,
+                changes_content=True,
+            ),
         )
     )
 
@@ -395,7 +399,9 @@ def test_each_levels_total_matches_the_regeneration_logs_records(
     )
 
     logged = {
-        level: sum(record.level == level for record in regeneration_log.records)
+        level: sum(
+            record.retry.level == level for record in regeneration_log.records
+        )
         for level in BUILD_LADDER
     }
     reported = {

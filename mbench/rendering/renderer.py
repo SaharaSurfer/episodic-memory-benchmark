@@ -68,22 +68,20 @@ def regeneration_records[T](
     """What the task's rendering adds to the regeneration log, in order."""
 
     # Stamped with the task, as the build stamps its own records.
-    records = [
-        RegenerationRecord.of(task, retry) for retry in rendering.retries
-    ]
+    records = [RegenerationRecord(task, retry) for retry in rendering.retries]
 
     # The task keeps its build and has no dialogue; its leaving the dataset
     # is selection, so it is logged as a record that changes content.
     if isinstance(rendering, RenderFailed):
-        records.append(
-            RegenerationRecord(
-                task=task,
-                stage=Stage.RENDERING,
-                level=Level.TASK,
-                reason=rendering.retries[-1].reason,
-                outcome=Outcome.FAILED,
-                changes_content=True,
-            )
+        # Every field named rather than carried over from the last retry,
+        # so a field a retry gains is decided for this record too.
+        given_up = Retry(
+            stage=Stage.RENDERING,
+            level=Level.TASK,
+            reason=rendering.retries[-1].reason,
+            outcome=Outcome.FAILED,
+            changes_content=True,
         )
+        records.append(RegenerationRecord(task, given_up))
 
     return tuple(records)

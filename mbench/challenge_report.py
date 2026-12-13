@@ -146,7 +146,8 @@ def _redraws(
     }
 
     for record in regeneration_log.records:
-        if (record.stage, record.level) != (Stage.TASK_BUILDER, Level.BACKBONE):
+        retry = record.retry
+        if (retry.stage, retry.level) != (Stage.TASK_BUILDER, Level.BACKBONE):
             continue
 
         # A redraw of a task the batch doesn't hold would be counted where
@@ -177,7 +178,7 @@ def _block(
     for report in draws:
         refusals.update(report.refusals)
         placement_refusals.update(report.placement_refusals)
-    outcomes = Counter(record.outcome for record in redraws)
+    outcomes = Counter(record.retry.outcome for record in redraws)
 
     return CellBlock(
         tasks=len(tasks),
@@ -248,11 +249,10 @@ def _ladder(
 
     # Challenge construction's retries never reach the backbone level, which
     # only the task builder's redraws do.
-    for report in draws:
-        for retry in report.retries:
-            ladder[retry.level][retry.reason] += 1
-    for record in redraws:
-        ladder[record.level][record.reason] += 1
+    retries = [retry for report in draws for retry in report.retries]
+    retries.extend(record.retry for record in redraws)
+    for retry in retries:
+        ladder[retry.level][retry.reason] += 1
 
     return dict(ladder)
 

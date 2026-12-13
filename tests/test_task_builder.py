@@ -143,11 +143,13 @@ def test_a_redraw_writes_one_record_that_changes_content() -> None:
 
     (record,) = log.records
     assert record.task == PARAMETERS
-    assert record.stage is Stage.TASK_BUILDER
-    assert record.level is Level.BACKBONE
-    assert record.reason is RedrawReason.NO_CANDIDATE_LEFT
-    assert record.outcome is Outcome.SUCCEEDED
-    assert record.changes_content
+    assert record.retry == Retry(
+        stage=Stage.TASK_BUILDER,
+        level=Level.BACKBONE,
+        reason=RedrawReason.NO_CANDIDATE_LEFT,
+        outcome=Outcome.SUCCEEDED,
+        changes_content=True,
+    )
 
 
 def test_a_task_never_given_a_candidate_is_unfilled_at_the_cap() -> None:
@@ -162,8 +164,8 @@ def test_a_task_never_given_a_candidate_is_unfilled_at_the_cap() -> None:
     assert all(draw.construction.stratum is None for draw in task.draws)
     # The first draw is no retry; each one after it is, and fails.
     assert len(log.records) == CAP - 1
-    assert all(record.outcome is Outcome.FAILED for record in log.records)
-    assert all(record.changes_content for record in log.records)
+    assert all(record.retry.outcome is Outcome.FAILED for record in log.records)
+    assert all(record.retry.changes_content for record in log.records)
 
 
 def test_the_cap_is_the_configs() -> None:
@@ -376,7 +378,7 @@ def test_a_draws_retries_are_written_with_the_task_before_its_redraw() -> None:
 
     *written, redraw = log.records
     assert written == [
-        RegenerationRecord.of(PARAMETERS, retry)
+        RegenerationRecord(PARAMETERS, retry)
         for retry in first_draw + second_draw
     ]
-    assert redraw.stage is Stage.TASK_BUILDER
+    assert redraw.retry.stage is Stage.TASK_BUILDER

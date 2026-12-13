@@ -862,7 +862,7 @@ def test_the_log_after_a_redone_build_holds_no_render_record_of_its_task(
     def rendering_of_the_redone(record: RegenerationRecord[TaskPlace]) -> bool:
         """Whether the record is one the redone task's render logged."""
 
-        return record.task == REDONE and record.stage == Stage.RENDERING
+        return record.task == REDONE and record.retry.stage == Stage.RENDERING
 
     # The retrying stub logged one for it, so there was one to remove.
     assert any(map(rendering_of_the_redone, redone.rendered_log))
@@ -936,8 +936,9 @@ def test_a_batch_built_in_several_jobs_reads_back_equal_to_one_in_memory(
         assert saved.target_spec == task.challenge.target_spec
         assert saved.evaluation_key == task.challenge.evaluation_key
     read = read_regeneration_log(in_four_jobs).records
-    assert [(record.task.cell, record.reason) for record in read] == [
-        (record.task.cell, record.reason) for record in regeneration_log.records
+    assert [(record.task.cell, record.retry.reason) for record in read] == [
+        (record.task.cell, record.retry.reason)
+        for record in regeneration_log.records
     ]
     assert list_batch(benchmark, in_four_jobs).complete
 

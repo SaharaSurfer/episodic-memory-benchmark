@@ -16,11 +16,9 @@ from mbench.challenge.construction import (
 )
 from mbench.config import CELL_AXES, Cell
 from mbench.core.regeneration_log import (
-    Level,
-    Outcome,
     RegenerationLog,
     RegenerationRecord,
-    Stage,
+    Retry,
 )
 from mbench.questions.formulation import formulate
 from mbench.rendering.broker import RenderingFailure, SoftFailure
@@ -105,15 +103,12 @@ class SavedTaskError(ValueError):
 class _RecordLine:
     """A regeneration record as written, its task by its place."""
 
-    # Written at the record's level, so a line names its cell and index.
+    # Its own type rather than a RegenerationRecord[TaskPlace]: the record's
+    # task is a type variable, which no field can mark inline. Both are
+    # written at the line's level, so a line names its cell and index and
+    # then the retry, its reason with its enumeration's name.
     place: TaskPlace = field(metadata={"inline": True})
-    stage: Stage
-    level: Level
-    # Of any enumeration, so it is written with its enumeration's name and
-    # read through `_REASONS`.
-    reason: Enum = field(metadata={"named": True})
-    outcome: Outcome
-    changes_content: bool
+    retry: Retry = field(metadata={"inline": True})
 
     @classmethod
     def of(
@@ -121,27 +116,13 @@ class _RecordLine:
     ) -> "_RecordLine":
         """The line of a task's record, the task at that place."""
 
-        return cls(
-            place=place,
-            stage=record.stage,
-            level=record.level,
-            reason=record.reason,
-            outcome=record.outcome,
-            changes_content=record.changes_content,
-        )
+        return cls(place, record.retry)
 
     @property
     def record(self) -> RegenerationRecord[TaskPlace]:
         """The record the line gives, its task by place."""
 
-        return RegenerationRecord(
-            task=self.place,
-            stage=self.stage,
-            level=self.level,
-            reason=self.reason,
-            outcome=self.outcome,
-            changes_content=self.changes_content,
-        )
+        return RegenerationRecord(self.place, self.retry)
 
 
 @dataclass(frozen=True)
@@ -721,7 +702,7 @@ def _record_line(
 
     if record.task != parameters:
         raise ValueError(f"a record of another task: {record.task}")
-    reasons = type(record.reason)
+    reasons = type(record.retry.reason)
     # Refused when written, so a batch never holds a line it can't read.
     if _REASONS.get(reasons.__name__) is not reasons:
         raise TypeError(f"no written form for reason {reasons.__name__}")

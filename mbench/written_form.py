@@ -70,8 +70,9 @@ class _Field(NamedTuple):
     hint: Any
     # Whether its fields are written at the level of the object holding it.
     inline: bool
-    # Whether its member is written with its enumeration's name: two
-    # enumerations may share a value, which alone can't say whose it is.
+    # Whether its member is written with its enumeration's name: declared
+    # as any enumeration's, its value alone can't be read back, since two
+    # enumerations may share one.
     named: bool
 
 
@@ -492,7 +493,7 @@ def _fields_of(cls: type) -> tuple[_Field, ...]:
             field.name,
             hints[field.name],
             inline=bool(field.metadata.get("inline")),
-            named=bool(field.metadata.get("named")),
+            named=hints[field.name] is Enum,
         )
         for field in fields(cls)
         if field.init

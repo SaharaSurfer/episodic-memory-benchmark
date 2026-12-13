@@ -39,12 +39,7 @@ def _record(
     outcome: Outcome = Outcome.SUCCEEDED,
 ) -> RegenerationRecord[str]:
     return RegenerationRecord(
-        task=task,
-        stage=stage,
-        level=level,
-        reason=reason,
-        outcome=outcome,
-        changes_content=True,
+        task, Retry(stage, level, reason, outcome, changes_content=True)
     )
 
 
@@ -134,22 +129,3 @@ def test_one_value_in_two_enumerations_is_counted_apart_at_two_levels() -> None:
             Filter.NO_LEGAL_SESSION,
         ): 1,
     }
-
-
-def test_a_retry_stamped_with_a_task_is_the_record_of_its_fields() -> None:
-    retry = Retry(
-        stage=Stage.CHALLENGE_CONSTRUCTION,
-        level=Level.TARGET,
-        reason=Refusal.DOWNSTREAM_REPLAY,
-        outcome=Outcome.FAILED,
-        changes_content=True,
-    )
-
-    assert RegenerationRecord.of("task-3", retry) == RegenerationRecord(
-        task="task-3",
-        stage=Stage.CHALLENGE_CONSTRUCTION,
-        level=Level.TARGET,
-        reason=Refusal.DOWNSTREAM_REPLAY,
-        outcome=Outcome.FAILED,
-        changes_content=True,
-    )

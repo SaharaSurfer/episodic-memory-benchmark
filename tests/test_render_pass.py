@@ -502,11 +502,11 @@ def test_a_soft_record_reads_back_from_its_render_report_as_a_soft_reason(
     (read,) = [
         record
         for record in read_regeneration_log(batch).records
-        if record.stage is Stage.RENDERING
+        if record.retry.stage is Stage.RENDERING
     ]
-    assert read == RegenerationRecord.of(TaskPlace(SIMPLEST, 0), soft)
+    assert read == RegenerationRecord(TaskPlace(SIMPLEST, 0), soft)
     # A member of another enumeration sharing the value would pass the above.
-    assert type(read.reason) is SoftFailure
+    assert type(read.retry.reason) is SoftFailure
 
 
 def test_the_retrying_stubs_repeat_is_a_second_attempt_on_the_cassette(
@@ -556,19 +556,21 @@ def test_the_log_holds_each_tasks_build_records_then_its_render_records(
         if place in rendered:
             expected.append(
                 RegenerationRecord(
-                    task=place,
-                    stage=Stage.RENDERING,
-                    level=Level.TURN,
-                    reason=RenderingFailure.MALFORMED_TURN,
-                    outcome=Outcome.SUCCEEDED,
-                    changes_content=False,
+                    place,
+                    Retry(
+                        stage=Stage.RENDERING,
+                        level=Level.TURN,
+                        reason=RenderingFailure.MALFORMED_TURN,
+                        outcome=Outcome.SUCCEEDED,
+                        changes_content=False,
+                    ),
                 )
             )
     read = read_regeneration_log(batch).records
     assert read == tuple(expected)
     # Equal members of two enumerations sharing a value would pass the above.
-    assert [type(record.reason) for record in read] == [
-        type(record.reason) for record in expected
+    assert [type(record.retry.reason) for record in read] == [
+        type(record.retry.reason) for record in expected
     ]
 
 
