@@ -1,4 +1,4 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -20,6 +20,7 @@ from mbench.rendering.planner import (
     TurnKind,
     double_disclosures,
 )
+from mbench.rendering.session_so_far import SessionSoFar
 
 # Every text the broker sends, as core text: each pack word comes in
 # through a slot.
@@ -38,14 +39,6 @@ TURN_SCHEMA = ResponseSchema(
         "additionalProperties": False,
     },
 )
-
-
-@dataclass(frozen=True)
-class SaidTurn:
-    """A turn accepted earlier in the session, as the transcript shows it."""
-
-    speaker: str
-    text: str
 
 
 @dataclass(frozen=True)
@@ -151,7 +144,7 @@ class TurnRequests:
         plan: Plan,
         pack: LoadedPack,
         personas: Mapping[str, Persona],
-        transcript: Sequence[SaidTurn],
+        so_far: SessionSoFar,
     ) -> LlmRequest:
         """The turn's call: its speaker's system message, then its task."""
 
@@ -183,7 +176,7 @@ class TurnRequests:
             occasion=pack.occasion,
             introducer=_introducer(plan),
             raiser=_raiser(plan),
-            transcript=transcript,
+            transcript=so_far.transcript,
             speaker=speaker.id,
             asks=speaker.asks,
             kind=turn.kind,

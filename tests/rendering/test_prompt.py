@@ -20,13 +20,14 @@ from mbench.rendering.checks import HEDGES
 from mbench.rendering.planner import Plan, PlannedTurn, TurnKind, plan_session
 from mbench.rendering.prompt import (
     TEMPLATES,
-    SaidTurn,
     TurnRequests,
     prompt_templates,
 )
+from mbench.rendering.session_so_far import SessionSoFar
 from mbench.startup import Benchmark
 from mbench.task_builder import Task
 from tests.rendering.built_tasks import PLACES
+from tests.rendering.scripts import stating
 from tests.testpack.pack import LOADED_PACK
 
 SETTINGS = BrokerSettings(
@@ -772,17 +773,12 @@ def _request(
 ) -> LlmRequest:
     """The turn's request, with the turns before it said as placeholders."""
 
-    before = plan.turns[: plan.turns.index(turn)]
+    so_far = SessionSoFar()
+    for index, said in enumerate(plan.turns[: plan.turns.index(turn)]):
+        so_far = so_far.accept(stating(said, f"Turn {index}."), said)
 
     return requests.request(
-        turn,
-        plan=plan,
-        pack=pack,
-        personas=PERSONAS,
-        transcript=tuple(
-            SaidTurn(said.speaker, f"Turn {index}.")
-            for index, said in enumerate(before)
-        ),
+        turn, plan=plan, pack=pack, personas=PERSONAS, so_far=so_far
     )
 
 

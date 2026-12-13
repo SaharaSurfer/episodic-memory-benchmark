@@ -1,27 +1,16 @@
 import json
 import re
-from collections.abc import Sequence, Set
 from dataclasses import dataclass
 from pathlib import Path
 
 from mbench.packs.spec import LoadedPack
 from mbench.rendering.broker import RenderingFailure, SoftFailure
 from mbench.rendering.planner import Plan, PlannedTurn, TurnKind
+from mbench.rendering.session_so_far import AcceptedTurn, SessionSoFar
 
 # One phrase per line, each matched case-insensitively from the start of a
 # word: "confirm" also flags "confirmed".
 HEDGES = Path(__file__).with_name("hedges.txt")
-
-
-@dataclass(frozen=True)
-class AcceptedTurn:
-    """A reply that passed the per-turn checks, as the session keeps it."""
-
-    speaker: str
-    # Stripped of surrounding whitespace, nothing else.
-    text: str
-    # The labels the reply cited, repeats removed, in their first order.
-    cited: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -51,14 +40,11 @@ def check_turn(
     reply: str,
     turn: PlannedTurn,
     plan: Plan,
-    named: Set[str],
-    stated: Set[str],
+    so_far: SessionSoFar,
     pack: LoadedPack,
 ) -> AcceptedTurn | Rejection:
     """The reply as the planned turn, or the first check it fails."""
 
-    # `named` holds the handles of the entities earlier turns of the session
-    # have named, and `stated` the labels they cited.
     accepted = _read_turn(reply, turn.speaker, pack)
     if accepted is None:
         return Rejection(RenderingFailure.MALFORMED_TURN, ())
@@ -70,11 +56,11 @@ def check_turn(
     if rejection is not None:
         return rejection
 
-    missing = _missing_forms(accepted, turn, named)
+    missing = _missing_forms(accepted, turn, so_far)
     if missing:
         return Rejection(RenderingFailure.VALUE_NOT_VERBATIM, missing)
 
-    stray = _stray_numbers(accepted.text, turn, stated, plan)
+    stray = _stray_numbers(accepted.text, turn, so_far)
     if stray:
         return Rejection(
             RenderingFailure.VALUE_NOT_VERBATIM, stray, stray_numbers=True
@@ -87,36 +73,19 @@ def check_turn(
     return accepted
 
 
-def named_after(
-    accepted: AcceptedTurn, turn: PlannedTurn, named: Set[str]
-) -> frozenset[str]:
-    """The handles of the entities named once the accepted turn is said."""
-
-    # An accepted turn cites only what it states.
-    targets = {
-        target.handle
-        for disclosure in turn.stated
-        if disclosure.label in accepted.cited
-        and (target := disclosure.target) is not None
-    }
-
-    return frozenset(named) | turn.entities.keys() | targets
-
-
 def soft_check(
     accepted: AcceptedTurn,
     turn: PlannedTurn,
-    earlier: Sequence[AcceptedTurn],
+    so_far: SessionSoFar,
     plan: Plan,
 ) -> SoftRejection | None:
     """The first soft check the accepted turn fails, or None."""
 
-    # `earlier` holds the session's turns accepted before this one.
     openings = tuple(
         dict.fromkeys(
-            _opening(prior.text)
-            for prior in earlier
-            if prior.speaker == accepted.speaker
+            _opening(said.accepted.text)
+            for said in so_far.turns
+            if said.accepted.speaker == accepted.speaker
         )
     )
 
@@ -130,7 +99,7 @@ def soft_check(
         if hedge is not None:
             return SoftRejection(SoftFailure.FACT_HEDGED, (hedge.group(),))
 
-    echoed = _echoed(accepted, turn, earlier, plan)
+    echoed = _echoed(accepted, turn, so_far, plan)
     if echoed:
         return SoftRejection(SoftFailure.VALUE_ECHOED, echoed)
 
@@ -140,31 +109,33 @@ def soft_check(
 def _echoed(
     accepted: AcceptedTurn,
     turn: PlannedTurn,
-    earlier: Sequence[AcceptedTurn],
+    so_far: SessionSoFar,
     plan: Plan,
 ) -> tuple[str, ...]:
-    """The other speaker's earlier values the turn repeats, in label order."""
+    """The other speaker's earlier values the turn repeats, in stated order."""
 
     # A conflict's turns name both its figures by design.
     if turn.kind in (TurnKind.NOTICE, TurnKind.UNRESOLVED):
         return ()
-    by_other = {
-        label
-        for prior in earlier
-        if prior.speaker != accepted.speaker
-        for label in prior.cited
-    }
+    by_other = (
+        disclosure
+        for said in so_far.turns
+        if said.accepted.speaker != accepted.speaker
+        for disclosure in said.stated
+    )
     # Naming a thing again is not an echo, nor saying what this turn's own
     # facts may say.
-    disclosures = plan.session.disclosures
-    exempt = {part for disclosure in disclosures for part in disclosure.anchors}
+    exempt = {
+        part
+        for disclosure in plan.session.disclosures
+        for part in disclosure.anchors
+    }
     exempt.update(turn.sayable)
 
     echoed = (
         disclosure.said
-        for disclosure in disclosures
-        if disclosure.label in by_other
-        and disclosure not in turn.disclosures
+        for disclosure in by_other
+        if disclosure not in turn.disclosures
         and disclosure.said is not None
         and disclosure.said not in exempt
         and _has_word(accepted.text, disclosure.said)
@@ -223,7 +194,7 @@ def _stray_citation(
 
 
 def _missing_forms(
-    accepted: AcceptedTurn, turn: PlannedTurn, named: Set[str]
+    accepted: AcceptedTurn, turn: PlannedTurn, so_far: SessionSoFar
 ) -> tuple[str, ...]:
     """The forms the turn must contain verbatim but doesn't, in order."""
 
@@ -234,6 +205,7 @@ def _missing_forms(
     forms = [
         form for label in accepted.cited for form in stated[label].verbatim
     ]
+    named = so_far.named
     # An entity's first naming in the session is by its anchor, cited or not,
     # so a later turn can refer to it briefly.
     for handle, entity in turn.entities.items():
@@ -246,19 +218,15 @@ def _missing_forms(
 
 
 def _stray_numbers(
-    text: str, turn: PlannedTurn, stated: Set[str], plan: Plan
+    text: str, turn: PlannedTurn, so_far: SessionSoFar
 ) -> tuple[str, ...]:
     """The text's runs of digits outside every form the turn may say."""
 
-    # The turn may say its own forms and those of the labels stated before.
+    # The turn may say its own forms and those of the disclosures stated
+    # before.
     sayable = [
         *turn.sayable,
-        *(
-            form
-            for disclosure in plan.session.disclosures
-            if disclosure.label in stated
-            for form in disclosure.sayable
-        ),
+        *(form for disclosure in so_far.stated for form in disclosure.sayable),
     ]
     covered = [span for form in sayable for span in _spans(text, form)]
 

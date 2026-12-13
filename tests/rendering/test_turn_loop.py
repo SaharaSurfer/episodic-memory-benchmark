@@ -17,13 +17,14 @@ from mbench.rendering.broker import RenderingFailure, SoftFailure
 from mbench.rendering.broker_view import broker_view
 from mbench.rendering.personas import session_personas
 from mbench.rendering.planner import Plan, PlannedTurn, plan_session
-from mbench.rendering.prompt import SaidTurn, TurnRequests
+from mbench.rendering.prompt import TurnRequests
 from mbench.rendering.renderer import (
     Rendered,
     Renderer,
     RenderFailed,
     RenderInput,
 )
+from mbench.rendering.session_so_far import SessionSoFar
 from mbench.rendering.turn_loop import Broker
 from mbench.startup import Benchmark
 from mbench.task_builder import Task
@@ -43,6 +44,7 @@ from tests.rendering.scripts import (
     script_at,
     script_with,
     scripted,
+    stating,
 )
 
 LABEL = re.compile(r"\bd\d+\b")
@@ -110,6 +112,7 @@ def test_each_request_shows_exactly_the_turns_accepted_before_it(
     ):
         plan = plan_session(session, input.pack, settings.disclosures_per_turn)
         personas = session_personas(input.pack, input.scenario_seed, index)
+        so_far = SessionSoFar()
         for at, turn in enumerate(plan.turns):
             expected.append(
                 requests.request(
@@ -117,12 +120,10 @@ def test_each_request_shows_exactly_the_turns_accepted_before_it(
                     plan=plan,
                     pack=input.pack,
                     personas=personas,
-                    transcript=tuple(
-                        SaidTurn(said.speaker, passing_text(said, said_at))
-                        for said_at, said in enumerate(plan.turns[:at])
-                    ),
+                    so_far=so_far,
                 )
             )
+            so_far = so_far.accept(stating(turn, passing_text(turn, at)), turn)
     assert fake.calls == expected
 
 

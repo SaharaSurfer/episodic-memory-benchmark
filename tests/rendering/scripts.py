@@ -6,6 +6,7 @@ from mbench.core.llm_client.client import LlmResponse
 from mbench.rendering.broker_view import broker_view
 from mbench.rendering.planner import Plan, PlannedTurn, plan_session
 from mbench.rendering.renderer import RenderInput
+from mbench.rendering.session_so_far import AcceptedTurn
 from tests.core.llm_client.fake_client import answered
 
 # The replies for one planned turn, given the turn's (session, turn) place,
@@ -39,6 +40,14 @@ def reply_of(turn: PlannedTurn, text: str) -> str:
     cited = [disclosure.label for disclosure in turn.stated]
 
     return json.dumps({"text": text, "cited": cited})
+
+
+def stating(turn: PlannedTurn, text: str) -> AcceptedTurn:
+    """The turn accepted as the text, citing what it states."""
+
+    cited = tuple(disclosure.label for disclosure in turn.stated)
+
+    return AcceptedTurn(turn.speaker, text, cited)
 
 
 def passing_script(

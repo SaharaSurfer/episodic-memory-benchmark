@@ -1,4 +1,4 @@
-from collections.abc import Sequence, Set
+from collections.abc import Sequence
 
 from mbench.config import BrokerSettings
 from mbench.core.llm_client.client import LlmClient, LlmRequest
@@ -7,23 +7,22 @@ from mbench.packs.spec import LoadedPack
 from mbench.rendering.broker import RenderingFailure, SoftFailure
 from mbench.rendering.broker_view import SessionView, broker_view
 from mbench.rendering.checks import (
-    AcceptedTurn,
     Rejection,
     SoftRejection,
     check_turn,
-    named_after,
     soft_check,
 )
 from mbench.rendering.dialogue_twin import session_text
 from mbench.rendering.personas import session_personas
 from mbench.rendering.planner import Plan, PlannedTurn, plan_session
-from mbench.rendering.prompt import SaidTurn, TurnRequests
+from mbench.rendering.prompt import TurnRequests
 from mbench.rendering.renderer import (
     Rendered,
     RenderFailed,
     Rendering,
     RenderInput,
 )
+from mbench.rendering.session_so_far import AcceptedTurn, SessionSoFar
 
 
 class Broker:
@@ -105,41 +104,26 @@ class Broker:
         personas = session_personas(pack, input.scenario_seed, index)
         plan = plan_session(session, pack, self._settings.disclosures_per_turn)
 
-        said: list[AcceptedTurn] = []
-        named: frozenset[str] = frozenset()
+        so_far = SessionSoFar()
         for turn in plan.turns:
             request = self._requests.request(
-                turn,
-                plan=plan,
-                pack=pack,
-                personas=personas,
-                transcript=tuple(SaidTurn(t.speaker, t.text) for t in said),
+                turn, plan=plan, pack=pack, personas=personas, so_far=so_far
             )
             accepted = self._turn(
-                request,
-                turn,
-                plan,
-                named,
-                said,
-                pack,
-                client,
-                retries,
-                models,
+                request, turn, plan, so_far, pack, client, retries, models
             )
             if isinstance(accepted, RenderingFailure):
                 return accepted
-            named = named_after(accepted, turn, named)
-            said.append(accepted)
+            so_far = so_far.accept(accepted, turn)
 
-        return session_text((turn.speaker, turn.text) for turn in said)
+        return session_text(so_far.transcript)
 
     def _turn(
         self,
         first: LlmRequest,
         turn: PlannedTurn,
         plan: Plan,
-        named: Set[str],
-        earlier: Sequence[AcceptedTurn],
+        so_far: SessionSoFar,
         pack: LoadedPack,
         client: LlmClient,
         retries: list[Retry],
@@ -147,12 +131,9 @@ class Broker:
     ) -> AcceptedTurn | RenderingFailure:
         """The turn's first accepted reply, or its last hard failure."""
 
-        # `named` holds the handles of the entities named earlier in the
-        # session, and `earlier` the turns it has accepted.
         asked_again: list[RenderingFailure | SoftFailure] = []
         hard_failures: list[RenderingFailure] = []
         soft_left = self._settings.soft_retries
-        stated = {label for prior in earlier for label in prior.cited}
         request = first
         # A soft retry spends no attempt, so only the hard failures count.
         while len(hard_failures) < 1 + self._settings.turn_regenerations:
@@ -160,7 +141,7 @@ class Broker:
             response = client.complete(request)
             models.add(response.model)
 
-            checked = check_turn(response.text, turn, plan, named, stated, pack)
+            checked = check_turn(response.text, turn, plan, so_far, pack)
             rejection: Rejection | SoftRejection
             if isinstance(checked, Rejection):
                 rejection = checked
@@ -169,7 +150,7 @@ class Broker:
                 # Out of soft retries, a reply that passes is taken as it
                 # reads.
                 soft = (
-                    soft_check(checked, turn, earlier, plan)
+                    soft_check(checked, turn, so_far, plan)
                     if soft_left
                     else None
                 )
