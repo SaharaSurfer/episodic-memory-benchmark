@@ -7,7 +7,7 @@ from mbench.core.regeneration_log import (
     Retry,
     Stage,
 )
-from mbench.rendering.broker import RenderingFailure
+from mbench.rendering.checks import RenderingFailure
 from mbench.rendering.renderer import (
     Rendered,
     RenderFailed,

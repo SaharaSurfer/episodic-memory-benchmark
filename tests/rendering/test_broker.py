@@ -13,7 +13,8 @@ from mbench.core.llm_client.client import (
 )
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
-from mbench.rendering.broker import RenderingFailure, SoftFailure
+from mbench.rendering.broker import Broker
+from mbench.rendering.checks import RenderingFailure, SoftFailure
 from mbench.rendering.personas import session_personas
 from mbench.rendering.planner import planned_sessions
 from mbench.rendering.prompt import TurnRequests
@@ -24,7 +25,6 @@ from mbench.rendering.renderer import (
     RenderInput,
 )
 from mbench.rendering.session_so_far import SessionSoFar
-from mbench.rendering.turn_loop import Broker
 from mbench.startup import Benchmark
 from mbench.task_builder import Task
 from tests.core.llm_client.fake_client import (

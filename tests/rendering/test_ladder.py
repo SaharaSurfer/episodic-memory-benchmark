@@ -3,8 +3,12 @@ from collections.abc import Callable
 import pytest
 
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
-from mbench.rendering.broker import RenderingFailure, SoftFailure
-from mbench.rendering.checks import Rejection, SoftRejection
+from mbench.rendering.checks import (
+    Rejection,
+    RenderingFailure,
+    SoftFailure,
+    SoftRejection,
+)
 from mbench.rendering.ladder import (
     Climbed,
     Passed,

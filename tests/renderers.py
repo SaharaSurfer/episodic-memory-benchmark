@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from mbench.config import BrokerSettings
 from mbench.core.llm_client.client import LlmClient, LlmRequest, Message, Role
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
-from mbench.rendering.broker import RenderingFailure
+from mbench.rendering.checks import RenderingFailure
 from mbench.rendering.renderer import Rendered, RenderFailed, RenderInput
 
 # The retry the retrying stub returns: its first session's turn said again.

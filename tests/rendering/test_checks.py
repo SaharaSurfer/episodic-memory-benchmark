@@ -1,7 +1,6 @@
 import pytest
 
 from mbench.packs.spec import SourceKind
-from mbench.rendering.broker import RenderingFailure, SoftFailure
 from mbench.rendering.broker_view import (
     DisclosureView,
     EntityView,
@@ -10,6 +9,8 @@ from mbench.rendering.broker_view import (
 )
 from mbench.rendering.checks import (
     Rejection,
+    RenderingFailure,
+    SoftFailure,
     SoftRejection,
     check_turn,
     soft_check,

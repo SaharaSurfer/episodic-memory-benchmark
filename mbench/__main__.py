@@ -34,7 +34,7 @@ from mbench.pass_run import (
     refusing,
 )
 from mbench.render_pass import render_batch
-from mbench.rendering.turn_loop import Broker
+from mbench.rendering.broker import Broker
 from mbench.scenario.catalogue import Scenario, catalogue, render
 from mbench.scenario.choosers import Uniform
 from mbench.scenario.generate import generate

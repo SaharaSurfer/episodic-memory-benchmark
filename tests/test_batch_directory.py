@@ -60,7 +60,7 @@ from mbench.packs.finance.world import (
     TRANSACTION,
 )
 from mbench.packs.spec import Direction, LoadedPack
-from mbench.rendering.broker import RenderingFailure
+from mbench.rendering.checks import RenderingFailure
 from mbench.saved_task import (
     Agreement,
     Comparison,

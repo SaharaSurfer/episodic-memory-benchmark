@@ -9,7 +9,6 @@ from jinja2 import UndefinedError
 from mbench.config import BrokerSettings
 from mbench.core.llm_client.client import LlmRequest, ResponseSchema, Role
 from mbench.packs.spec import LoadedPack, Persona, SourceKind
-from mbench.rendering.broker import RenderingFailure, SoftFailure
 from mbench.rendering.broker_view import (
     DisclosureView,
     EntityView,
@@ -17,7 +16,13 @@ from mbench.rendering.broker_view import (
     SessionView,
     broker_view,
 )
-from mbench.rendering.checks import HEDGES, Rejection, SoftRejection
+from mbench.rendering.checks import (
+    HEDGES,
+    Rejection,
+    RenderingFailure,
+    SoftFailure,
+    SoftRejection,
+)
 from mbench.rendering.planner import Plan, PlannedTurn, TurnKind, plan_session
 from mbench.rendering.prompt import (
     TEMPLATES,

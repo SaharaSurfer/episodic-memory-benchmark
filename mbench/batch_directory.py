@@ -21,7 +21,7 @@ from mbench.core.regeneration_log import (
     Retry,
 )
 from mbench.questions.formulation import formulate
-from mbench.rendering.broker import RenderingFailure, SoftFailure
+from mbench.rendering.checks import RenderingFailure, SoftFailure
 from mbench.rendering.graph_twin import graph_twin
 from mbench.saved_task import (
     Comparison,

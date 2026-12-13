@@ -25,11 +25,11 @@ from mbench.core.regeneration_log import (
     Stage,
 )
 from mbench.render_pass import RenderSummary, render_batch
-from mbench.rendering.broker import RenderingFailure, SoftFailure
+from mbench.rendering.broker import Broker
 from mbench.rendering.broker_view import broker_view
+from mbench.rendering.checks import RenderingFailure, SoftFailure
 from mbench.rendering.planner import PlannedTurn, TurnKind, planned_sessions
 from mbench.rendering.renderer import RenderInput
-from mbench.rendering.turn_loop import Broker
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
 from tests.batches import SIMPLEST

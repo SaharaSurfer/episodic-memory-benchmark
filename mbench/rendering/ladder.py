@@ -2,8 +2,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
-from mbench.rendering.broker import RenderingFailure, SoftFailure
-from mbench.rendering.checks import Rejection, SoftRejection
+from mbench.rendering.checks import (
+    Rejection,
+    RenderingFailure,
+    SoftFailure,
+    SoftRejection,
+)
 from mbench.rendering.session_so_far import AcceptedTurn
 
 
