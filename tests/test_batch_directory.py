@@ -12,6 +12,7 @@ from typing import Any, cast
 import pytest
 
 from mbench.batch_directory import (
+    _REASONS,
     ListedTask,
     Pass,
     SavedTaskError,
@@ -1678,6 +1679,30 @@ def test_a_rendering_record_of_every_level_and_reason_reads_back_equal(
             retry.level is Level.TASK,
         )
         for retry in retries
+    ]
+
+
+@pytest.mark.parametrize(
+    "reasons", _REASONS.values(), ids=lambda reasons: reasons.__name__
+)
+def test_every_listed_reason_reads_back_equal(
+    benchmark: Benchmark, tmp_path: Path, reasons: type[Enum]
+) -> None:
+    # One enumeration a batch: the log refuses two sharing a value at one
+    # stage and level. Neither stage nor level bears on reading a reason.
+    retries = tuple(_retry(reason, Level.SESSION) for reason in reasons)
+    write_batch(
+        benchmark,
+        BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
+        tmp_path,
+        construction=_retrying(*retries),
+    )
+
+    read = read_regeneration_log(tmp_path).records
+
+    # By enumeration too: a member equals another's of its value.
+    assert [(type(record.retry.reason), record.retry) for record in read] == [
+        (reasons, retry) for retry in retries
     ]
 
 
