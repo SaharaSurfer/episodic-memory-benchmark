@@ -16,7 +16,7 @@ from mbench.rendering.checks import (
 )
 from mbench.rendering.dialogue_twin import session_text
 from mbench.rendering.personas import session_personas
-from mbench.rendering.planner import PlannedTurn, plan_session
+from mbench.rendering.planner import Plan, PlannedTurn, plan_session
 from mbench.rendering.prompt import SaidTurn, TurnRequests
 from mbench.rendering.renderer import (
     Rendered,
@@ -107,10 +107,9 @@ class Broker:
 
         said: list[AcceptedTurn] = []
         named: frozenset[str] = frozenset()
-        for turn in plan:
+        for turn in plan.turns:
             request = self._requests.request(
                 turn,
-                session=session,
                 plan=plan,
                 pack=pack,
                 personas=personas,
@@ -119,7 +118,7 @@ class Broker:
             accepted = self._turn(
                 request,
                 turn,
-                session,
+                plan,
                 named,
                 said,
                 pack,
@@ -129,7 +128,7 @@ class Broker:
             )
             if isinstance(accepted, RenderingFailure):
                 return accepted
-            named = named_after(accepted, turn, session, named)
+            named = named_after(accepted, turn, named)
             said.append(accepted)
 
         return session_text((turn.speaker, turn.text) for turn in said)
@@ -138,7 +137,7 @@ class Broker:
         self,
         first: LlmRequest,
         turn: PlannedTurn,
-        session: SessionView,
+        plan: Plan,
         named: Set[str],
         earlier: Sequence[AcceptedTurn],
         pack: LoadedPack,
@@ -161,9 +160,7 @@ class Broker:
             response = client.complete(request)
             models.add(response.model)
 
-            checked = check_turn(
-                response.text, turn, session, named, stated, pack
-            )
+            checked = check_turn(response.text, turn, plan, named, stated, pack)
             rejection: Rejection | SoftRejection
             if isinstance(checked, Rejection):
                 rejection = checked
@@ -172,7 +169,7 @@ class Broker:
                 # Out of soft retries, a reply that passes is taken as it
                 # reads.
                 soft = (
-                    soft_check(checked, turn, earlier, session)
+                    soft_check(checked, turn, earlier, plan)
                     if soft_left
                     else None
                 )

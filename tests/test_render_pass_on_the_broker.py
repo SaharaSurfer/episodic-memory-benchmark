@@ -25,8 +25,8 @@ from mbench.core.regeneration_log import (
 )
 from mbench.render_pass import RenderSummary, render_batch
 from mbench.rendering.broker import RenderingFailure, SoftFailure
-from mbench.rendering.broker_view import SessionView, broker_view
-from mbench.rendering.planner import PlannedTurn, TurnKind, plan_session
+from mbench.rendering.broker_view import broker_view
+from mbench.rendering.planner import Plan, PlannedTurn, TurnKind, plan_session
 from mbench.rendering.renderer import RenderInput
 from mbench.rendering.turn_loop import Broker
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
@@ -164,20 +164,22 @@ def _rejected_then_hedged(
     first = broker_view(input.merged_log, input.pack)[0]
     stating = next(
         at
-        for at, turn in enumerate(plan_session(first, input.pack, per_turn))
+        for at, turn in enumerate(
+            plan_session(first, input.pack, per_turn).turns
+        )
         if turn.kind is TurnKind.STATE
     )
 
     def replies(
-        place: tuple[int, int], turn: PlannedTurn, session: SessionView
+        place: tuple[int, int], turn: PlannedTurn, plan: Plan
     ) -> Sequence[str]:
         """Not a turn, then unsure, then passing; elsewhere passing alone."""
 
-        passing = passing_reply(turn, session, place[1])
+        passing = passing_reply(turn, place[1])
         if place != (0, stating):
             return [passing]
 
-        text = passing_text(turn, session, place[1])
+        text = passing_text(turn, place[1])
         return [NOT_A_TURN, reply_of(turn, f"I think {text}"), passing]
 
     return scripted(input, per_turn, replies)

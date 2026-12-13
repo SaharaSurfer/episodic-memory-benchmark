@@ -1,5 +1,6 @@
 import itertools
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum, auto
 from typing import NoReturn
@@ -18,9 +19,9 @@ class TurnKind(StrEnum):
 
     # A speaker drawn per session greets and gives its persona's name.
     INTRO = auto()
-    # Asks about its labels' disclosures, as its topic, stating none of them.
+    # Asks about its disclosures, as its topic, stating none of them.
     RAISE = auto()
-    # States its labels' disclosures.
+    # States its disclosures.
     STATE = auto()
     # The owner's speaker notices that a conflict's two values differ.
     NOTICE = auto()
@@ -43,13 +44,9 @@ class PlannedTurn:
     # The id of the speaker who says it.
     speaker: str
     kind: TurnKind
-    # The disclosures it must state, by their labels in the session: its
-    # riders first, then the rest. A raise carries the labels and riders of
-    # the turn it asks about, as its topic, and states none of them.
-    labels: tuple[str, ...]
-    # Those of its labels that are riders, stated by naming their entity (a
-    # raise names none).
-    riders: tuple[str, ...] = ()
+    # Its disclosures, riders first, then the rest. A state states them; a
+    # raise carries those of the turn it asks about, as its topic.
+    disclosures: tuple[DisclosureView, ...] = ()
     # What a conflict's acknowledgement is about: the relation's noun phrase
     # over the entity's mention. None for any other turn.
     about: str | None = None
@@ -64,32 +61,74 @@ class PlannedTurn:
     # by saying why the starter got in touch.
     purpose_first: bool = False
 
+    @property
+    def stated(self) -> tuple[DisclosureView, ...]:
+        """The disclosures the turn states: a state's, none for any other."""
+
+        return self.disclosures if self.kind is TurnKind.STATE else ()
+
+    @property
+    def riders(self) -> tuple[DisclosureView, ...]:
+        """Its riders, said by naming their entity in full."""
+
+        return tuple(
+            disclosure for disclosure in self.disclosures if disclosure.rider
+        )
+
+    @property
+    def entities(self) -> Mapping[str, EntityView]:
+        """The entities a raise or state is about, by handle, in order."""
+
+        if self.kind not in (TurnKind.RAISE, TurnKind.STATE):
+            return {}
+
+        return {
+            disclosure.entity.handle: disclosure.entity
+            for disclosure in self.disclosures
+        }
+
+    @property
+    def sayable(self) -> tuple[str, ...]:
+        """The forms the turn may say: its disclosures', each once."""
+
+        return tuple(
+            dict.fromkeys(
+                form
+                for disclosure in self.disclosures
+                for form in disclosure.sayable
+            )
+        )
+
+
+@dataclass(frozen=True)
+class Plan:
+    """A session's planned turns, with the session they are of."""
+
+    session: SessionView
+    turns: tuple[PlannedTurn, ...]
+
 
 def plan_session(
     session: SessionView, pack: LoadedPack, disclosures_per_turn: int
-) -> tuple[PlannedTurn, ...]:
+) -> Plan:
     """The session's turns, alternating, framed by intros and a goodbye."""
 
-    turns = _mark_brief(
-        _plan_turns(session, pack, disclosures_per_turn), session
-    )
-    plan = _mark_lead(_mark_purpose(turns, pack), session)
+    turns = _mark_brief(_plan_turns(session, pack, disclosures_per_turn))
+    plan = Plan(session, _mark_lead(_mark_purpose(turns, pack)))
 
-    check_plan(plan, session)
+    check_plan(plan)
 
     return plan
 
 
-def check_plan(plan: tuple[PlannedTurn, ...], session: SessionView) -> None:
+def check_plan(plan: Plan) -> None:
     """Raise unless each label is stated once, speakers alternate, done, bye."""
 
     # The planner's rules make every plan pass, so a failure is a bug in them,
     # never the LLM's: it is raised, not logged as a rendering failure.
+    session, turns = plan.session, plan.turns
     stated = Counter(
-        label
-        for turn in plan
-        if turn.kind is TurnKind.STATE
-        for label in turn.labels
+        disclosure.label for turn in turns for disclosure in turn.stated
     )
     for disclosure in session.disclosures:
         count = stated.pop(disclosure.label, 0)
@@ -100,14 +139,14 @@ def check_plan(plan: tuple[PlannedTurn, ...], session: SessionView) -> None:
     for label in stated:
         _raise_bug(session, f"{label} is stated but isn't the session's")
 
-    for index, (before, after) in enumerate(itertools.pairwise(plan)):
+    for index, (before, after) in enumerate(itertools.pairwise(turns)):
         if before.speaker == after.speaker:
             _raise_bug(
                 session,
                 f"{after.speaker} has turns {index} and {index + 1} in a row",
             )
 
-    ending = tuple(turn.kind for turn in plan[-2:])
+    ending = tuple(turn.kind for turn in turns[-2:])
     if ending != (TurnKind.DONE, TurnKind.BYE):
         _raise_bug(session, f"it ends {', '.join(ending)}, not done, bye")
 
@@ -171,7 +210,7 @@ def _plan_turns(
 
     # A persona drawn per session is new to the other speaker each time.
     turns = [
-        PlannedTurn(speaker.id, TurnKind.INTRO, ())
+        PlannedTurn(speaker.id, TurnKind.INTRO)
         for speaker in pack.speakers.values()
         if speaker.draw is Draw.PER_SESSION
     ]
@@ -184,10 +223,7 @@ def _plan_turns(
         state = PlannedTurn(
             speaker=_stater(unit, is_double, pack),
             kind=TurnKind.STATE,
-            labels=tuple(disclosure.label for disclosure in stating),
-            riders=tuple(
-                disclosure.label for disclosure in stating if disclosure.rider
-            ),
+            disclosures=tuple(stating),
         )
 
         # Whoever acted brings the topic up when someone else states it, so
@@ -211,8 +247,8 @@ def _plan_turns(
     starter = pack.started_by
     if starter is None:
         raise ValueError("the pack names no speaker who started the session")
-    turns.append(PlannedTurn(starter, TurnKind.DONE, ()))
-    turns.append(PlannedTurn(_other(starter, pack), TurnKind.BYE, ()))
+    turns.append(PlannedTurn(starter, TurnKind.DONE))
+    turns.append(PlannedTurn(_other(starter, pack), TurnKind.BYE))
 
     return _alternate(turns, pack)
 
@@ -235,21 +271,17 @@ def _alternate(
                 and pack.speakers[listener].asks
             ):
                 alternating.append(
-                    PlannedTurn(listener, TurnKind.RAISE, turn.labels)
+                    PlannedTurn(listener, TurnKind.RAISE, turn.disclosures)
                 )
             else:
-                alternating.append(PlannedTurn(listener, TurnKind.ACK, ()))
+                alternating.append(PlannedTurn(listener, TurnKind.ACK))
         alternating.append(turn)
 
     return tuple(alternating)
 
 
-def _mark_brief(
-    turns: tuple[PlannedTurn, ...], session: SessionView
-) -> tuple[PlannedTurn, ...]:
+def _mark_brief(turns: tuple[PlannedTurn, ...]) -> tuple[PlannedTurn, ...]:
     """The turns, those that go on about the entity just named marked brief."""
-
-    entity_of = _entity_of(session)
 
     marked = []
     # The entities the last state was about, kept across a raise or an ack,
@@ -257,7 +289,7 @@ def _mark_brief(
     stated: set[EntityView] = set()
     asked: set[EntityView] = set()
     for turn in turns:
-        entities = {entity_of[label] for label in turn.labels}
+        entities = set(turn.entities.values())
         # A turn about several entities has no one mention to shorten, though
         # every unit is of one entity today. A rider is stated by naming its
         # entity in full.
@@ -300,19 +332,15 @@ def _mark_purpose(
     return (*turns[:first], turn, *turns[first + 1 :])
 
 
-def _mark_lead(
-    turns: tuple[PlannedTurn, ...], session: SessionView
-) -> tuple[PlannedTurn, ...]:
+def _mark_lead(turns: tuple[PlannedTurn, ...]) -> tuple[PlannedTurn, ...]:
     """The turns, each state about an entity nobody brought up marked lead."""
 
-    entity_of = _entity_of(session)
-
     marked = []
-    # The entities of the last turn that had labels, and the turn just before.
+    # The entities of the last turn about any, and the turn just before.
     talked: set[EntityView] = set()
     before: PlannedTurn | None = None
     for turn in turns:
-        entities = {entity_of[label] for label in turn.labels}
+        entities = set(turn.entities.values())
         # A raise has brought the topic up already.
         if (
             turn.kind is TurnKind.STATE
@@ -322,20 +350,11 @@ def _mark_lead(
             turn = replace(turn, lead=True)
         marked.append(turn)
 
-        if turn.labels:
+        if entities:
             talked = entities
         before = turn
 
     return tuple(marked)
-
-
-def _entity_of(session: SessionView) -> dict[str, EntityView]:
-    """Each disclosure's entity, by its label in the session."""
-
-    return {
-        disclosure.label: disclosure.entity
-        for disclosure in session.disclosures
-    }
 
 
 def double_disclosures(
@@ -382,10 +401,8 @@ def _acknowledgement(
     noticer = _speaker_of(pack.owner, pack)
 
     return (
-        PlannedTurn(noticer, TurnKind.NOTICE, (), about=about),
-        PlannedTurn(
-            _other(noticer, pack), TurnKind.UNRESOLVED, (), about=about
-        ),
+        PlannedTurn(noticer, TurnKind.NOTICE, about=about),
+        PlannedTurn(_other(noticer, pack), TurnKind.UNRESOLVED, about=about),
     )
 
 

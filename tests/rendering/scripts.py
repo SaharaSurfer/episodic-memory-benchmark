@@ -3,52 +3,40 @@ from collections.abc import Callable, Sequence
 from string import ascii_lowercase
 
 from mbench.core.llm_client.client import LlmResponse
-from mbench.rendering.broker_view import SessionView, broker_view
-from mbench.rendering.planner import PlannedTurn, TurnKind, plan_session
+from mbench.rendering.broker_view import broker_view
+from mbench.rendering.planner import Plan, PlannedTurn, plan_session
 from mbench.rendering.renderer import RenderInput
 from tests.core.llm_client.fake_client import answered
 
 # The replies for one planned turn, given the turn's (session, turn) place,
-# the turn and its session.
-Replies = Callable[[tuple[int, int], PlannedTurn, SessionView], Sequence[str]]
+# the turn and its plan.
+Replies = Callable[[tuple[int, int], PlannedTurn, Plan], Sequence[str]]
 
 
-def passing_text(turn: PlannedTurn, session: SessionView, at: int) -> str:
+def passing_text(turn: PlannedTurn, at: int) -> str:
     """A turn's text holding every form the checks may require of it."""
 
     # `at` is the turn's place in its session's plan: it gives the turn an
-    # opening of its own, so the soft checks pass it too.
-    by_label = {d.label: d for d in session.disclosures}
-    forms: list[str] = []
-    for label in turn.labels:
-        disclosure = by_label[label]
-        # Each entity's anchor, whether or not it is its first naming.
-        forms.extend(disclosure.entity.anchor_parts)
-        if turn.kind is not TurnKind.STATE:
-            continue
-        if disclosure.target is not None:
-            forms.extend(disclosure.target.anchor_parts)
-        else:
-            assert disclosure.said is not None
-            forms.append(disclosure.said)
-
+    # opening of its own, so the soft checks pass it too. What the turn may
+    # say holds what it must, whatever was named before, and every number
+    # in it is one it may say.
     opening = f"So {_word(at)},"
-    if not forms:
+    if not turn.sayable:
         return f"{opening} a {turn.kind} turn."
 
-    return f"{opening} {', '.join(dict.fromkeys(forms))}."
+    return f"{opening} {', '.join(turn.sayable)}."
 
 
-def passing_reply(turn: PlannedTurn, session: SessionView, at: int) -> str:
+def passing_reply(turn: PlannedTurn, at: int) -> str:
     """A reply the checks accept: the passing text, citing what it states."""
 
-    return reply_of(turn, passing_text(turn, session, at))
+    return reply_of(turn, passing_text(turn, at))
 
 
 def reply_of(turn: PlannedTurn, text: str) -> str:
     """A reply of the text, citing what the turn states."""
 
-    cited = turn.labels if turn.kind is TurnKind.STATE else ()
+    cited = [disclosure.label for disclosure in turn.stated]
 
     return json.dumps({"text": text, "cited": cited})
 
@@ -70,11 +58,11 @@ def script_with(
     """The passing script, the bad replies said first at (session, turn)."""
 
     def replies(
-        place: tuple[int, int], turn: PlannedTurn, session: SessionView
+        place: tuple[int, int], turn: PlannedTurn, plan: Plan
     ) -> list[str]:
         """The bad replies at their place, then the turn's passing one."""
 
-        passing = passing_reply(turn, session, place[1])
+        passing = passing_reply(turn, place[1])
 
         return [*bad, passing] if place == at else [passing]
 
@@ -90,13 +78,13 @@ def script_at(
     """The passing script, the replies at (session, turn) for its own."""
 
     def replacing(
-        place: tuple[int, int], turn: PlannedTurn, session: SessionView
+        place: tuple[int, int], turn: PlannedTurn, plan: Plan
     ) -> Sequence[str]:
         """The replies at their place; elsewhere the turn's passing reply."""
 
         if place == at:
             return replies
-        return [passing_reply(turn, session, place[1])]
+        return [passing_reply(turn, place[1])]
 
     return scripted(input, disclosures_per_turn, replacing)
 
@@ -111,10 +99,10 @@ def scripted(
         broker_view(input.merged_log, input.pack)
     ):
         plan = plan_session(session, input.pack, disclosures_per_turn)
-        for turn_at, turn in enumerate(plan):
+        for turn_at, turn in enumerate(plan.turns):
             script.extend(
                 answered(reply)
-                for reply in replies((session_at, turn_at), turn, session)
+                for reply in replies((session_at, turn_at), turn, plan)
             )
 
     return script
@@ -133,8 +121,8 @@ def failed_render(
 
     return [
         *(
-            answered(passing_reply(turn, session, turn_at))
-            for turn_at, turn in enumerate(plan[: at[1]])
+            answered(passing_reply(turn, turn_at))
+            for turn_at, turn in enumerate(plan.turns[: at[1]])
         ),
         *(answered(reply) for reply in bad),
     ]

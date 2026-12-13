@@ -17,7 +17,7 @@ from mbench.rendering.broker_view import (
     broker_view,
 )
 from mbench.rendering.checks import HEDGES
-from mbench.rendering.planner import PlannedTurn, TurnKind, plan_session
+from mbench.rendering.planner import Plan, PlannedTurn, TurnKind, plan_session
 from mbench.rendering.prompt import (
     TEMPLATES,
     SaidTurn,
@@ -141,7 +141,7 @@ BANK_FEE_TOLD = replace(
 )
 
 # The operator's turn stating FEE_AND_RATE, none of its marks set.
-FEE_STATE = PlannedTurn("operator", TurnKind.STATE, ("d1", "d2"))
+FEE_STATE = PlannedTurn("operator", TurnKind.STATE, FEE_AND_RATE.disclosures)
 
 # The account named by its two anchor parts, then its fee.
 RIDERS_AND_FEE = SessionView(
@@ -236,26 +236,25 @@ def test_a_built_state_turn_ends_with_a_line_per_label(
 ) -> None:
     pack = benchmark.pack
     rendered = 0
-    for session, plan, turn in _turns((built[name],), pack):
+    for plan, turn in _turns((built[name],), pack):
         if turn.kind is not TurnKind.STATE:
             continue
-        by_label = {d.label: d for d in session.disclosures}
-        user = _request(requests, turn, session, plan, pack).messages[1]
+        user = _request(requests, turn, plan, pack).messages[1]
 
-        # The riders' one naming line and a line per other label come just
-        # before the line that says each fact is told.
+        # The riders' one naming line and a line per other disclosure come
+        # just before the line that says each fact is told.
         lines = user.content.splitlines()
         told = lines.index(TOLD_LINE.strip())
-        facts = [label for label in turn.labels if label not in turn.riders]
-        lines = lines[told - len(facts) - bool(turn.riders) : told]
-        if turn.riders:
+        riders = turn.riders
+        facts = [each for each in turn.disclosures if not each.rider]
+        lines = lines[told - len(facts) - bool(riders) : told]
+        if riders:
             naming = lines.pop(0)
-            assert naming.startswith(f"- {', '.join(turn.riders)}: ")
-            mention = by_label[turn.riders[0]].entity.mention
-            assert f'"{mention}"' in naming
-        for label, line in zip(facts, lines, strict=True):
-            disclosure = by_label[label]
-            assert line.startswith(f"- {label}: ")
+            labels = ", ".join(rider.label for rider in riders)
+            assert naming.startswith(f"- {labels}: ")
+            assert f'"{riders[0].entity.mention}"' in naming
+        for disclosure, line in zip(facts, lines, strict=True):
+            assert line.startswith(f"- {disclosure.label}: ")
             if disclosure.target is None:
                 assert f'"{disclosure.said}"' in line
             else:
@@ -278,9 +277,9 @@ def test_a_speaker_has_one_system_message_in_a_session(
     pack = benchmark.pack
     systems: dict[tuple[str, str, str], list[str]] = {}
     for name, task in built.items():
-        for session, plan, turn in _turns((task,), pack):
-            request = _request(requests, turn, session, plan, pack)
-            key = (name, session.label, turn.speaker)
+        for plan, turn in _turns((task,), pack):
+            request = _request(requests, turn, plan, pack)
+            key = (name, plan.session.label, turn.speaker)
             systems.setdefault(key, []).append(request.messages[0].content)
 
     assert max(len(each) for each in systems.values()) > 1
@@ -300,9 +299,11 @@ def test_a_frame_says_you_when_the_speakers_side_acted(
     benchmark: Benchmark,
     requests: TurnRequests,
 ) -> None:
-    turn = PlannedTurn(speaker, TurnKind.STATE, ("d1", "d2"))
+    turn = PlannedTurn(speaker, TurnKind.STATE, _of(FEE_AND_RATE, "d1", "d2"))
 
-    request = _request(requests, turn, FEE_AND_RATE, (turn,), benchmark.pack)
+    request = _request(
+        requests, turn, Plan(FEE_AND_RATE, (turn,)), benchmark.pack
+    )
 
     assert request.messages[1].content.endswith(
         "every one of them:\n"
@@ -338,9 +339,11 @@ def test_riders_are_said_by_one_naming_line_first(
     benchmark: Benchmark,
     requests: TurnRequests,
 ) -> None:
-    turn = PlannedTurn("operator", TurnKind.STATE, labels, riders=("d1", "d2"))
+    turn = PlannedTurn("operator", TurnKind.STATE, _of(RIDERS_AND_FEE, *labels))
 
-    request = _request(requests, turn, RIDERS_AND_FEE, (turn,), benchmark.pack)
+    request = _request(
+        requests, turn, Plan(RIDERS_AND_FEE, (turn,)), benchmark.pack
+    )
 
     assert request.messages[1].content.endswith(
         "every one of them:\n" + facts + TOLD_LINE
@@ -350,10 +353,10 @@ def test_riders_are_said_by_one_naming_line_first(
 def test_a_link_line_names_its_target_by_each_anchor_part(
     benchmark: Benchmark, requests: TurnRequests
 ) -> None:
-    turn = PlannedTurn("customer", TurnKind.STATE, ("d4",))
+    turn = PlannedTurn("customer", TurnKind.STATE, _of(RIDER_DOUBLE_LINK, "d4"))
 
     request = _request(
-        requests, turn, RIDER_DOUBLE_LINK, (turn,), benchmark.pack
+        requests, turn, Plan(RIDER_DOUBLE_LINK, (turn,)), benchmark.pack
     )
 
     assert request.messages[1].content.endswith(
@@ -381,9 +384,9 @@ def test_a_pair_says_what_each_source_says(
     requests: TurnRequests,
 ) -> None:
     session = _fee_pair("$7.00", second)
-    turn = PlannedTurn("operator", TurnKind.STATE, ("d1", "d2"))
+    turn = PlannedTurn("operator", TurnKind.STATE, _of(session, "d1", "d2"))
 
-    request = _request(requests, turn, session, (turn,), benchmark.pack)
+    request = _request(requests, turn, Plan(session, (turn,)), benchmark.pack)
 
     frame = (
         " [What happened: you (the bank) changed the monthly fee on the"
@@ -430,9 +433,9 @@ def test_a_link_pair_says_its_sources_after_naming_the_target(
             ),
         ),
     )
-    turn = PlannedTurn("customer", TurnKind.STATE, ("d1", "d2"))
+    turn = PlannedTurn("customer", TurnKind.STATE, _of(session, "d1", "d2"))
 
-    request = _request(requests, turn, session, (turn,), benchmark.pack)
+    request = _request(requests, turn, Plan(session, (turn,)), benchmark.pack)
 
     line = (
         "the debit card ending 3307 is linked to the savings account ending"
@@ -465,10 +468,8 @@ def test_only_a_session_with_a_conflict_has_its_rule(
     plan = plan_session(session, pack, SETTINGS.disclosures_per_turn)
 
     systems = {
-        turn.speaker: _request(requests, turn, session, plan, pack)
-        .messages[0]
-        .content
-        for turn in plan
+        turn.speaker: _request(requests, turn, plan, pack).messages[0].content
+        for turn in plan.turns
     }
 
     assert set(systems) == {"customer", "operator"}
@@ -504,9 +505,9 @@ def test_a_conflict_s_turns_name_what_it_is_about_and_no_value(
     pack = benchmark.pack
     session = _fee_pair("$7.00", "statement")
     plan = plan_session(session, pack, SETTINGS.disclosures_per_turn)
-    turn = next(turn for turn in plan if turn.kind is kind)
+    turn = next(turn for turn in plan.turns if turn.kind is kind)
 
-    user = _request(requests, turn, session, plan, pack).messages[1].content
+    user = _request(requests, turn, plan, pack).messages[1].content
 
     assert _task(user) == task
     assert "$5.00" not in user
@@ -524,9 +525,13 @@ def test_no_template_or_hedge_holds_a_pack_word(benchmark: Benchmark) -> None:
 def test_the_request_carries_the_brokers_values_and_the_turn_schema(
     benchmark: Benchmark, requests: TurnRequests
 ) -> None:
-    turn = PlannedTurn("operator", TurnKind.STATE, ("d1", "d2"))
+    turn = PlannedTurn(
+        "operator", TurnKind.STATE, _of(FEE_AND_RATE, "d1", "d2")
+    )
 
-    request = _request(requests, turn, FEE_AND_RATE, (turn,), benchmark.pack)
+    request = _request(
+        requests, turn, Plan(FEE_AND_RATE, (turn,)), benchmark.pack
+    )
 
     assert (request.model, request.provider, request.sampling) == (
         "lab/model-1",
@@ -556,8 +561,8 @@ def test_every_turn_kind_of_a_built_session_renders(
 ) -> None:
     pack = benchmark.pack
     kinds = set()
-    for session, plan, turn in _turns(built.values(), pack):
-        request = _request(requests, turn, session, plan, pack)
+    for plan, turn in _turns(built.values(), pack):
+        request = _request(requests, turn, plan, pack)
         assert _task(request.messages[1].content)
         kinds.add(turn.kind)
 
@@ -569,19 +574,16 @@ def test_a_raise_names_its_topic_by_no_value_and_no_label(
 ) -> None:
     pack = benchmark.pack
     raised = 0
-    for session, plan, turn in _turns(built.values(), pack):
+    for plan, turn in _turns(built.values(), pack):
         if turn.kind is not TurnKind.RAISE:
             continue
-        by_label = {d.label: d for d in session.disclosures}
-        task = _task(
-            _request(requests, turn, session, plan, pack).messages[1].content
-        )
+        task = _task(_request(requests, turn, plan, pack).messages[1].content)
 
         # A rider's value is its entity's mention, which names the topic.
-        for label in turn.labels:
-            said = by_label[label].said
-            assert by_label[label].rider or said is None or said not in task
-        assert not _words(task) & set(turn.labels)
+        for disclosure in turn.disclosures:
+            said = disclosure.said
+            assert disclosure.rider or said is None or said not in task
+        assert not _words(task) & {each.label for each in turn.disclosures}
         raised += 1
 
     assert raised > 0
@@ -591,11 +593,13 @@ def test_a_raise_names_each_thing_once(
     benchmark: Benchmark, requests: TurnRequests
 ) -> None:
     turn = PlannedTurn(
-        "customer", TurnKind.RAISE, ("d1", "d2", "d3", "d4"), riders=("d1",)
+        "customer",
+        TurnKind.RAISE,
+        _of(RIDER_DOUBLE_LINK, "d1", "d2", "d3", "d4"),
     )
 
     request = _request(
-        requests, turn, RIDER_DOUBLE_LINK, (turn,), benchmark.pack
+        requests, turn, Plan(RIDER_DOUBLE_LINK, (turn,)), benchmark.pack
     )
 
     assert request.messages[1].content.endswith(
@@ -612,15 +616,11 @@ def test_a_raise_by_a_speaker_who_doesn_t_ask_brings_its_topic_up(
 ) -> None:
     pack = benchmark.pack
     plan = plan_session(BANK_FEE_TOLD, pack, SETTINGS.disclosures_per_turn)
-    raise_ = next(turn for turn in plan if turn.kind is TurnKind.RAISE)
+    raise_ = next(turn for turn in plan.turns if turn.kind is TurnKind.RAISE)
     assert raise_.speaker == "operator"
     assert not pack.speakers[raise_.speaker].asks
 
-    task = _task(
-        _request(requests, raise_, BANK_FEE_TOLD, plan, pack)
-        .messages[1]
-        .content
-    )
+    task = _task(_request(requests, raise_, plan, pack).messages[1].content)
 
     assert task == (
         "Bring up the monthly fee on the savings account ending 4471 as the"
@@ -636,11 +636,9 @@ def test_an_ack_shows_it_was_heard_with_no_thanks(
 ) -> None:
     pack = benchmark.pack
     plan = plan_session(BANK_FEE_TOLD, pack, SETTINGS.disclosures_per_turn)
-    ack = next(turn for turn in plan if turn.kind is TurnKind.ACK)
+    ack = next(turn for turn in plan.turns if turn.kind is TurnKind.ACK)
 
-    task = _task(
-        _request(requests, ack, BANK_FEE_TOLD, plan, pack).messages[1].content
-    )
+    task = _task(_request(requests, ack, plan, pack).messages[1].content)
 
     assert task == (
         "Show in a few words that you heard it, the way a listener does, and"
@@ -663,7 +661,9 @@ def test_a_marked_turn_ends_with_its_marks_line(
     benchmark: Benchmark,
     requests: TurnRequests,
 ) -> None:
-    request = _request(requests, turn, FEE_AND_RATE, (turn,), benchmark.pack)
+    request = _request(
+        requests, turn, Plan(FEE_AND_RATE, (turn,)), benchmark.pack
+    )
 
     content = request.messages[1].content
     assert content.endswith(
@@ -679,12 +679,14 @@ def test_a_raise_marked_twice_ends_with_both_lines_in_order(
     turn = PlannedTurn(
         "customer",
         TurnKind.RAISE,
-        ("d2",),
+        _of(FEE_AND_RATE, "d2"),
         brief=ACCOUNT.mention,
         purpose_first=True,
     )
 
-    request = _request(requests, turn, FEE_AND_RATE, (turn,), benchmark.pack)
+    request = _request(
+        requests, turn, Plan(FEE_AND_RATE, (turn,)), benchmark.pack
+    )
 
     assert request.messages[1].content.endswith(
         '"cited" stays empty in this turn.\n'
@@ -699,7 +701,7 @@ def test_an_unmarked_turn_has_no_marks_line(
     benchmark: Benchmark, requests: TurnRequests
 ) -> None:
     request = _request(
-        requests, FEE_STATE, FEE_AND_RATE, (FEE_STATE,), benchmark.pack
+        requests, FEE_STATE, Plan(FEE_AND_RATE, (FEE_STATE,)), benchmark.pack
     )
 
     assert request.messages[1].content.endswith(
@@ -712,9 +714,9 @@ def test_the_occasion_comes_after_the_date_and_before_the_opener(
 ) -> None:
     pack = benchmark.pack
     assert pack.occasion is not None
-    turn = PlannedTurn("customer", TurnKind.STATE, ("d2",))
+    turn = PlannedTurn("customer", TurnKind.STATE, _of(FEE_AND_RATE, "d2"))
 
-    request = _request(requests, turn, FEE_AND_RATE, (turn,), pack)
+    request = _request(requests, turn, Plan(FEE_AND_RATE, (turn,)), pack)
 
     assert request.messages[1].content.startswith(
         f"Conversation on 3 March 2024. {pack.occasion} The customer raises"
@@ -727,8 +729,8 @@ def test_every_user_message_holds_the_occasion_once(
 ) -> None:
     pack = benchmark.pack
     assert pack.occasion is not None
-    for session, plan, turn in _turns(built.values(), pack):
-        user = _request(requests, turn, session, plan, pack).messages[1]
+    for plan, turn in _turns(built.values(), pack):
+        user = _request(requests, turn, plan, pack).messages[1]
         assert user.content.count(pack.occasion) == 1
 
 
@@ -738,11 +740,11 @@ def test_a_session_s_turns_differ_only_from_the_transcript_on(
     pack = benchmark.pack
     heads: dict[tuple[str, str], set[str]] = {}
     for name, task in built.items():
-        for session, plan, turn in _turns((task,), pack):
-            user = _request(requests, turn, session, plan, pack).messages[1]
+        for plan, turn in _turns((task,), pack):
+            user = _request(requests, turn, plan, pack).messages[1]
             head, transcript, _ = user.content.partition("Conversation so far:")
             assert transcript
-            heads.setdefault((name, session.label), set()).add(head)
+            heads.setdefault((name, plan.session.label), set()).add(head)
 
     assert all(len(each) == 1 for each in heads.values())
 
@@ -766,19 +768,14 @@ def _core_texts() -> list[Path]:
 
 
 def _request(
-    requests: TurnRequests,
-    turn: PlannedTurn,
-    session: SessionView,
-    plan: tuple[PlannedTurn, ...],
-    pack: LoadedPack,
+    requests: TurnRequests, turn: PlannedTurn, plan: Plan, pack: LoadedPack
 ) -> LlmRequest:
     """The turn's request, with the turns before it said as placeholders."""
 
-    before = plan[: plan.index(turn)]
+    before = plan.turns[: plan.turns.index(turn)]
 
     return requests.request(
         turn,
-        session=session,
         plan=plan,
         pack=pack,
         personas=PERSONAS,
@@ -811,14 +808,24 @@ def _fee_pair(second: str, source: str) -> SessionView:
 
 def _turns(
     tasks: Iterable[Task], pack: LoadedPack
-) -> Iterator[tuple[SessionView, tuple[PlannedTurn, ...], PlannedTurn]]:
-    """Each planned turn of the tasks, with its session and plan."""
+) -> Iterator[tuple[Plan, PlannedTurn]]:
+    """Each planned turn of the tasks, with its plan."""
 
     for task in tasks:
         for session in broker_view(task.challenge.merged_log, pack):
             plan = plan_session(session, pack, SETTINGS.disclosures_per_turn)
-            for turn in plan:
-                yield session, plan, turn
+            for turn in plan.turns:
+                yield plan, turn
+
+
+def _of(session: SessionView, *labels: str) -> tuple[DisclosureView, ...]:
+    """The session's disclosures of the labels, in the order given."""
+
+    by_label = {
+        disclosure.label: disclosure for disclosure in session.disclosures
+    }
+
+    return tuple(by_label[label] for label in labels)
 
 
 def _task(user: str) -> str:

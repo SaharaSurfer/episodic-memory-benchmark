@@ -55,6 +55,33 @@ class DisclosureView:
     # naming the entity rather than as a fact of its own.
     rider: bool
 
+    @property
+    def verbatim(self) -> tuple[str, ...]:
+        """What a turn citing the disclosure must contain verbatim."""
+
+        if self.target is not None:
+            return self.target.anchor_parts
+        # Only a link's said form is None, and a link has a target.
+        assert self.said is not None
+
+        return (self.said,)
+
+    @property
+    def anchors(self) -> tuple[str, ...]:
+        """The anchor parts of its entity and of a link's target."""
+
+        targets = () if self.target is None else self.target.anchor_parts
+
+        return (*self.entity.anchor_parts, *targets)
+
+    @property
+    def sayable(self) -> tuple[str, ...]:
+        """The forms a turn may say for it: its value and anchors."""
+
+        said = () if self.said is None else (self.said,)
+
+        return (*said, *self.anchors)
+
 
 @dataclass(frozen=True)
 class SessionView:

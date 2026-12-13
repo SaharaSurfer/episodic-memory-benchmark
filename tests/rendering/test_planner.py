@@ -11,6 +11,7 @@ from mbench.rendering.broker_view import (
     broker_view,
 )
 from mbench.rendering.planner import (
+    Plan,
     PlannedTurn,
     TurnKind,
     check_plan,
@@ -61,11 +62,11 @@ def test_a_unit_holds_at_most_disclosures_per_turn(
     session = _session(*[(ACCOUNT, OPENING)] * 4)
 
     assert _body(plan_session(session, quiet, 3)) == (
-        PlannedTurn("customer", TurnKind.STATE, ("d1", "d2", "d3")),
+        PlannedTurn("customer", TurnKind.STATE, _of(session, "d1", "d2", "d3")),
         PlannedTurn(
             "customer",
             TurnKind.STATE,
-            ("d4",),
+            _of(session, "d4"),
             brief="the savings account ending 4471",
         ),
     )
@@ -96,12 +97,12 @@ def test_a_change_of_frame_or_entity_starts_a_unit(
     session = _session((ACCOUNT, OPENING), (entity, frame))
 
     assert [
-        turn.labels
-        for turn in plan_session(session, quiet, 3)
+        turn.disclosures
+        for turn in plan_session(session, quiet, 3).turns
         if turn.kind is TurnKind.STATE
     ] == [
-        ("d1",),
-        ("d2",),
+        _of(session, "d1"),
+        _of(session, "d2"),
     ]
 
 
@@ -116,23 +117,23 @@ def test_a_speaker_states_its_own_and_a_document_falls_to_its_initiator(
     )
 
     assert _body(plan_session(session, quiet, 3)) == (
-        PlannedTurn("customer", TurnKind.STATE, ("d1",)),
+        PlannedTurn("customer", TurnKind.STATE, _of(session, "d1")),
         PlannedTurn(
             "operator",
             TurnKind.STATE,
-            ("d2",),
+            _of(session, "d2"),
             brief="the savings account ending 4471",
         ),
         PlannedTurn(
             "operator",
             TurnKind.STATE,
-            ("d3",),
+            _of(session, "d3"),
             brief="the savings account ending 4471",
         ),
         PlannedTurn(
             "customer",
             TurnKind.STATE,
-            ("d4",),
+            _of(session, "d4"),
             brief="the savings account ending 4471",
         ),
     )
@@ -156,8 +157,7 @@ def test_riders_join_their_entity_s_first_unit_outside_the_count(
         PlannedTurn(
             "customer",
             TurnKind.STATE,
-            ("d2", "d4", "d1", "d3", "d5"),
-            riders=("d2", "d4"),
+            _of(session, "d2", "d4", "d1", "d3", "d5"),
         ),
     )
 
@@ -171,13 +171,12 @@ def test_a_rider_is_held_back_for_the_first_unit_only(
         PlannedTurn(
             "customer",
             TurnKind.STATE,
-            ("d5", "d1", "d2", "d3"),
-            riders=("d5",),
+            _of(session, "d5", "d1", "d2", "d3"),
         ),
         PlannedTurn(
             "customer",
             TurnKind.STATE,
-            ("d4",),
+            _of(session, "d4"),
             brief="the savings account ending 4471",
         ),
     )
@@ -196,14 +195,13 @@ def test_riders_with_nothing_else_to_ride_are_one_unit_at_the_first_rider(
     )
 
     assert _body(plan_session(session, quiet, 2)) == (
-        PlannedTurn("customer", TurnKind.STATE, ("d1",)),
+        PlannedTurn("customer", TurnKind.STATE, _of(session, "d1")),
         PlannedTurn(
             "customer",
             TurnKind.STATE,
-            ("d2", "d3", "d5"),
-            riders=("d2", "d3", "d5"),
+            _of(session, "d2", "d3", "d5"),
         ),
-        PlannedTurn("customer", TurnKind.STATE, ("d4",)),
+        PlannedTurn("customer", TurnKind.STATE, _of(session, "d4")),
     )
 
 
@@ -219,10 +217,10 @@ def test_a_conflict_is_one_state_turn_then_notice_and_unresolved(
     about = "the monthly fee on the savings account ending 4471"
 
     assert _body(plan_session(session, quiet, 3)) == (
-        PlannedTurn("operator", TurnKind.STATE, ("d1", "d3")),
-        PlannedTurn("customer", TurnKind.NOTICE, (), about=about),
-        PlannedTurn("operator", TurnKind.UNRESOLVED, (), about=about),
-        PlannedTurn("operator", TurnKind.STATE, ("d2",)),
+        PlannedTurn("operator", TurnKind.STATE, _of(session, "d1", "d3")),
+        PlannedTurn("customer", TurnKind.NOTICE, about=about),
+        PlannedTurn("operator", TurnKind.UNRESOLVED, about=about),
+        PlannedTurn("operator", TurnKind.STATE, _of(session, "d2")),
     )
 
 
@@ -236,11 +234,11 @@ def test_an_agreeing_pair_is_one_turn_by_its_first_speaker_source(
     )
 
     assert _body(plan_session(session, quiet, 3)) == (
-        PlannedTurn("operator", TurnKind.RAISE, ("d1", "d2")),
+        PlannedTurn("operator", TurnKind.RAISE, _of(session, "d1", "d2")),
         PlannedTurn(
             "customer",
             TurnKind.STATE,
-            ("d1", "d2"),
+            _of(session, "d1", "d2"),
             brief="the savings account ending 4471",
         ),
     )
@@ -253,10 +251,12 @@ def test_a_pair_joins_no_unit_and_none_joins_it(
         *[(ACCOUNT, OPENING)] * 4, fees={"d2": "$5.00", "d3": "$5.00"}
     )
 
-    assert [turn.labels for turn in _body(plan_session(session, quiet, 3))] == [
-        ("d1",),
-        ("d2", "d3"),
-        ("d4",),
+    assert [
+        turn.disclosures for turn in _body(plan_session(session, quiet, 3))
+    ] == [
+        _of(session, "d1"),
+        _of(session, "d2", "d3"),
+        _of(session, "d4"),
     ]
 
 
@@ -270,9 +270,7 @@ def test_a_pair_takes_its_entity_s_riders_when_it_is_the_first_unit(
     )
 
     assert _body(plan_session(session, quiet, 3)) == (
-        PlannedTurn(
-            "customer", TurnKind.STATE, ("d1", "d2", "d3"), riders=("d1",)
-        ),
+        PlannedTurn("customer", TurnKind.STATE, _of(session, "d1", "d2", "d3")),
     )
 
 
@@ -293,17 +291,17 @@ def test_a_write_and_a_later_read_of_one_pair_are_not_a_pair(
     )
 
     assert _body(plan_session(session, quiet, 3)) == (
-        PlannedTurn("operator", TurnKind.STATE, ("d1",)),
+        PlannedTurn("operator", TurnKind.STATE, _of(session, "d1")),
         PlannedTurn(
             "customer",
             TurnKind.RAISE,
-            ("d2",),
+            _of(session, "d2"),
             brief="the savings account ending 4471",
         ),
         PlannedTurn(
             "operator",
             TurnKind.STATE,
-            ("d2",),
+            _of(session, "d2"),
             brief="the savings account ending 4471",
         ),
     )
@@ -317,8 +315,8 @@ def test_a_raise_by_the_initiator_s_speaker_carries_the_unit_s_riders(
     )
 
     assert _body(plan_session(session, benchmark.pack, 3)) == (
-        PlannedTurn("customer", TurnKind.RAISE, ("d1", "d2"), riders=("d1",)),
-        PlannedTurn("operator", TurnKind.STATE, ("d1", "d2"), riders=("d1",)),
+        PlannedTurn("customer", TurnKind.RAISE, _of(session, "d1", "d2")),
+        PlannedTurn("operator", TurnKind.STATE, _of(session, "d1", "d2")),
     )
 
 
@@ -329,24 +327,24 @@ def test_a_raise_is_once_per_run_of_one_entity_and_initiator(
     session = _session((ACCOUNT, told), (ACCOUNT, told), (CARD, told))
 
     assert _body(plan_session(session, quiet, 1)) == (
-        PlannedTurn("customer", TurnKind.RAISE, ("d1",)),
+        PlannedTurn("customer", TurnKind.RAISE, _of(session, "d1")),
         PlannedTurn(
             "operator",
             TurnKind.STATE,
-            ("d1",),
+            _of(session, "d1"),
             brief="the savings account ending 4471",
         ),
         PlannedTurn(
             "operator",
             TurnKind.STATE,
-            ("d2",),
+            _of(session, "d2"),
             brief="the savings account ending 4471",
         ),
-        PlannedTurn("customer", TurnKind.RAISE, ("d3",)),
+        PlannedTurn("customer", TurnKind.RAISE, _of(session, "d3")),
         PlannedTurn(
             "operator",
             TurnKind.STATE,
-            ("d3",),
+            _of(session, "d3"),
             brief="the debit card ending 8203",
         ),
     )
@@ -357,9 +355,9 @@ def test_a_finance_session_opens_with_the_operator_s_intro_alone(
 ) -> None:
     plan = plan_session(_session((ACCOUNT, OPENING)), benchmark.pack, 3)
 
-    assert plan[0] == PlannedTurn("operator", TurnKind.INTRO, ())
-    assert [turn for turn in plan if turn.kind is TurnKind.INTRO] == [
-        PlannedTurn("operator", TurnKind.INTRO, ())
+    assert plan.turns[0] == PlannedTurn("operator", TurnKind.INTRO)
+    assert [turn for turn in plan.turns if turn.kind is TurnKind.INTRO] == [
+        PlannedTurn("operator", TurnKind.INTRO)
     ]
 
 
@@ -368,9 +366,9 @@ def test_intros_follow_the_pack_s_speaker_order(benchmark: Benchmark) -> None:
 
     plan = plan_session(_session((ACCOUNT, OPENING)), pack, 3)
 
-    assert plan[:2] == (
-        PlannedTurn("customer", TurnKind.INTRO, ()),
-        PlannedTurn("operator", TurnKind.INTRO, ()),
+    assert plan.turns[:2] == (
+        PlannedTurn("customer", TurnKind.INTRO),
+        PlannedTurn("operator", TurnKind.INTRO),
     )
 
 
@@ -381,7 +379,7 @@ def test_a_pack_with_no_speaker_drawn_per_session_has_no_intro(
 
     plan = plan_session(_session((ACCOUNT, OPENING)), pack, 3)
 
-    assert all(turn.kind is not TurnKind.INTRO for turn in plan)
+    assert all(turn.kind is not TurnKind.INTRO for turn in plan.turns)
 
 
 def test_the_starter_says_done_and_the_other_says_bye(
@@ -393,9 +391,9 @@ def test_the_starter_says_done_and_the_other_says_bye(
 
     # The customer states the one unit, so the operator's first turn after
     # its intro is its done, which says why too.
-    assert plan[-2:] == (
-        PlannedTurn("operator", TurnKind.DONE, (), purpose_first=True),
-        PlannedTurn("customer", TurnKind.BYE, ()),
+    assert plan.turns[-2:] == (
+        PlannedTurn("operator", TurnKind.DONE, purpose_first=True),
+        PlannedTurn("customer", TurnKind.BYE),
     )
 
 
@@ -414,29 +412,31 @@ def test_a_speaker_that_asks_raises_between_two_state_turns_of_the_other(
         (ACCOUNT, replace(LETTER, action_type="CLOSE_DEPOSIT_ACCOUNT")),
     )
 
-    assert plan_session(session, benchmark.pack, 3) == (
-        PlannedTurn("operator", TurnKind.INTRO, ()),
-        PlannedTurn("customer", TurnKind.RAISE, ("d1",), purpose_first=True),
+    assert plan_session(session, benchmark.pack, 3).turns == (
+        PlannedTurn("operator", TurnKind.INTRO),
+        PlannedTurn(
+            "customer", TurnKind.RAISE, _of(session, "d1"), purpose_first=True
+        ),
         PlannedTurn(
             "operator",
             TurnKind.STATE,
-            ("d1",),
+            _of(session, "d1"),
             brief="the savings account ending 4471",
         ),
         PlannedTurn(
             "customer",
             TurnKind.RAISE,
-            ("d2",),
+            _of(session, "d2"),
             brief="the savings account ending 4471",
         ),
         PlannedTurn(
             "operator",
             TurnKind.STATE,
-            ("d2",),
+            _of(session, "d2"),
             brief="the savings account ending 4471",
         ),
-        PlannedTurn("customer", TurnKind.DONE, ()),
-        PlannedTurn("operator", TurnKind.BYE, ()),
+        PlannedTurn("customer", TurnKind.DONE),
+        PlannedTurn("operator", TurnKind.BYE),
     )
 
 
@@ -448,25 +448,25 @@ def test_a_speaker_that_doesn_t_ask_acknowledges_between_two_of_the_other(
         (ACCOUNT, replace(OPENING, action_type="CLOSE_DEPOSIT_ACCOUNT")),
     )
 
-    assert plan_session(session, benchmark.pack, 3) == (
-        PlannedTurn("operator", TurnKind.INTRO, ()),
+    assert plan_session(session, benchmark.pack, 3).turns == (
+        PlannedTurn("operator", TurnKind.INTRO),
         PlannedTurn(
             "customer",
             TurnKind.STATE,
-            ("d1",),
+            _of(session, "d1"),
             lead=True,
             purpose_first=True,
         ),
-        PlannedTurn("operator", TurnKind.ACK, ()),
+        PlannedTurn("operator", TurnKind.ACK),
         PlannedTurn(
             "customer",
             TurnKind.STATE,
-            ("d2",),
+            _of(session, "d2"),
             brief="the savings account ending 4471",
         ),
-        PlannedTurn("operator", TurnKind.ACK, ()),
-        PlannedTurn("customer", TurnKind.DONE, ()),
-        PlannedTurn("operator", TurnKind.BYE, ()),
+        PlannedTurn("operator", TurnKind.ACK),
+        PlannedTurn("customer", TurnKind.DONE),
+        PlannedTurn("operator", TurnKind.BYE),
     )
 
 
@@ -485,10 +485,10 @@ def test_a_state_turn_with_a_rider_is_acknowledged_never_raised(
 
     plan = plan_session(session, pack, 3)
 
-    rider = plan.index(
-        PlannedTurn(stater, TurnKind.STATE, ("d2",), riders=("d2",), lead=True)
+    rider = plan.turns.index(
+        PlannedTurn(stater, TurnKind.STATE, _of(session, "d2"), lead=True)
     )
-    assert plan[rider - 1] == PlannedTurn(listener, TurnKind.ACK, ())
+    assert plan.turns[rider - 1] == PlannedTurn(listener, TurnKind.ACK)
 
 
 def test_the_customer_s_ack_after_the_operator_opens_says_why(
@@ -496,12 +496,12 @@ def test_the_customer_s_ack_after_the_operator_opens_says_why(
 ) -> None:
     session = _session((ACCOUNT, LETTER))
 
-    assert plan_session(session, quiet, 3) == (
-        PlannedTurn("operator", TurnKind.INTRO, ()),
-        PlannedTurn("customer", TurnKind.PURPOSE, ()),
-        PlannedTurn("operator", TurnKind.STATE, ("d1",), lead=True),
-        PlannedTurn("customer", TurnKind.DONE, ()),
-        PlannedTurn("operator", TurnKind.BYE, ()),
+    assert plan_session(session, quiet, 3).turns == (
+        PlannedTurn("operator", TurnKind.INTRO),
+        PlannedTurn("customer", TurnKind.PURPOSE),
+        PlannedTurn("operator", TurnKind.STATE, _of(session, "d1"), lead=True),
+        PlannedTurn("customer", TurnKind.DONE),
+        PlannedTurn("operator", TurnKind.BYE),
     )
 
 
@@ -512,10 +512,16 @@ def test_the_customer_s_first_state_begins_by_saying_why(
 
     plan = plan_session(session, benchmark.pack, 3)
 
-    assert plan[1] == PlannedTurn(
-        "customer", TurnKind.STATE, ("d1",), lead=True, purpose_first=True
+    assert plan.turns[1] == PlannedTurn(
+        "customer",
+        TurnKind.STATE,
+        _of(session, "d1"),
+        lead=True,
+        purpose_first=True,
     )
-    assert [turn for turn in plan if turn.purpose_first] == [plan[1]]
+    assert [turn for turn in plan.turns if turn.purpose_first] == [
+        plan.turns[1]
+    ]
 
 
 @pytest.mark.parametrize(
@@ -555,15 +561,20 @@ def test_a_state_about_an_entity_nobody_brought_up_is_marked_lead(
 ) -> None:
     pack = _asking(benchmark.pack, asking)
 
-    plan = plan_session(_session(*said), pack, 3)
+    session = _session(*said)
+
+    plan = plan_session(session, pack, 3)
 
     second = next(
         index
-        for index, turn in enumerate(plan)
-        if turn.kind is TurnKind.STATE and turn.labels == ("d2",)
+        for index, turn in enumerate(plan.turns)
+        if turn.kind is TurnKind.STATE
+        and turn.disclosures == _of(session, "d2")
     )
-    assert plan[second - 1].kind is (TurnKind.RAISE if asking else TurnKind.ACK)
-    assert plan[second].lead is lead
+    assert plan.turns[second - 1].kind is (
+        TurnKind.RAISE if asking else TurnKind.ACK
+    )
+    assert plan.turns[second].lead is lead
 
 
 @pytest.mark.parametrize("name", list(PLACES))
@@ -603,49 +614,55 @@ def test_every_finance_plan_ends_done_by_the_customer_then_bye(
     ):
         plan = plan_session(session, benchmark.pack, count)
 
-        assert plan[-2:] == (
-            PlannedTurn("customer", TurnKind.DONE, ()),
-            PlannedTurn("operator", TurnKind.BYE, ()),
+        assert plan.turns[-2:] == (
+            PlannedTurn("customer", TurnKind.DONE),
+            PlannedTurn("operator", TurnKind.BYE),
         )
 
 
-_INTRO = PlannedTurn("operator", TurnKind.INTRO, ())
-_ACK = PlannedTurn("operator", TurnKind.ACK, ())
-_DONE = PlannedTurn("customer", TurnKind.DONE, ())
-_BYE = PlannedTurn("operator", TurnKind.BYE, ())
+_INTRO = PlannedTurn("operator", TurnKind.INTRO)
+_ACK = PlannedTurn("operator", TurnKind.ACK)
+_DONE = PlannedTurn("customer", TurnKind.DONE)
+_BYE = PlannedTurn("operator", TurnKind.BYE)
+
+# A body turn of a tampered plan: its speaker, kind and labels.
+_Tampered = tuple[str, TurnKind, tuple[str, ...]]
 
 
 @pytest.mark.parametrize(
     ("body", "fault"),
     [
         pytest.param(
-            (PlannedTurn("customer", TurnKind.STATE, ("d1",)), _ACK),
+            (
+                ("customer", TurnKind.STATE, ("d1",)),
+                ("operator", TurnKind.ACK, ()),
+            ),
             "the plan of S-01 is wrong: d2 is in no state turn",
             id="a label dropped",
         ),
         pytest.param(
             (
-                PlannedTurn("customer", TurnKind.STATE, ("d1", "d2")),
-                PlannedTurn("operator", TurnKind.STATE, ("d2",)),
-                PlannedTurn("customer", TurnKind.ACK, ()),
-                _ACK,
+                ("customer", TurnKind.STATE, ("d1", "d2")),
+                ("operator", TurnKind.STATE, ("d2",)),
+                ("customer", TurnKind.ACK, ()),
+                ("operator", TurnKind.ACK, ()),
             ),
             "the plan of S-01 is wrong: d2 is in 2 state turns",
             id="a label stated twice",
         ),
         pytest.param(
             (
-                PlannedTurn("customer", TurnKind.STATE, ("d1", "d2", "d9")),
-                _ACK,
+                ("customer", TurnKind.STATE, ("d1", "d2", "d9")),
+                ("operator", TurnKind.ACK, ()),
             ),
             "the plan of S-01 is wrong: d9 is stated but isn't the session's",
             id="a label not the session's",
         ),
         pytest.param(
             (
-                PlannedTurn("customer", TurnKind.STATE, ("d1",)),
-                PlannedTurn("customer", TurnKind.STATE, ("d2",)),
-                _ACK,
+                ("customer", TurnKind.STATE, ("d1",)),
+                ("customer", TurnKind.STATE, ("d2",)),
+                ("operator", TurnKind.ACK, ()),
             ),
             "the plan of S-01 is wrong: customer has turns 1 and 2 in a row",
             id="one speaker twice in a row",
@@ -653,19 +670,25 @@ _BYE = PlannedTurn("operator", TurnKind.BYE, ())
     ],
 )
 def test_a_tampered_plan_fails_the_check_naming_the_fault(
-    body: tuple[PlannedTurn, ...], fault: str
+    body: tuple[_Tampered, ...], fault: str
 ) -> None:
     session = _session((ACCOUNT, OPENING), (ACCOUNT, OPENING))
+    # Its d1 and d2 are the session's, and its d9 is of no turn of it.
+    wider = _session(*[(ACCOUNT, OPENING)] * 9)
+    turns = tuple(
+        PlannedTurn(speaker, kind, _of(wider, *labels))
+        for speaker, kind, labels in body
+    )
 
     with pytest.raises(AssertionError, match=fault):
-        check_plan((_INTRO, *body, _DONE, _BYE), session)
+        check_plan(Plan(session, (_INTRO, *turns, _DONE, _BYE)))
 
 
 def test_a_plan_that_doesn_t_end_done_then_bye_fails_the_check() -> None:
     session = _session((ACCOUNT, OPENING))
-    plan = (
+    turns = (
         _INTRO,
-        PlannedTurn("customer", TurnKind.STATE, ("d1",)),
+        PlannedTurn("customer", TurnKind.STATE, _of(session, "d1")),
         _ACK,
         _DONE,
     )
@@ -674,7 +697,7 @@ def test_a_plan_that_doesn_t_end_done_then_bye_fails_the_check() -> None:
         AssertionError,
         match="the plan of S-01 is wrong: it ends ack, done, not done, bye",
     ):
-        check_plan(plan, session)
+        check_plan(Plan(session, turns))
 
 
 # The kinds of turn outside a plan's body: those that open and close every
@@ -689,8 +712,8 @@ _OUTSIDE_BODY = {
 }
 
 
-def _body(plan: tuple[PlannedTurn, ...]) -> tuple[PlannedTurn, ...]:
-    """The plan without its intros, its two closing turns and its acks.
+def _body(plan: Plan) -> tuple[PlannedTurn, ...]:
+    """The plan's turns without its intros, its two closing turns and acks.
 
     Its turns lose their `lead` and `purpose_first` marks, which the tests
     of the flow check on whole plans.
@@ -698,9 +721,19 @@ def _body(plan: tuple[PlannedTurn, ...]) -> tuple[PlannedTurn, ...]:
 
     return tuple(
         replace(turn, lead=False, purpose_first=False)
-        for turn in plan
+        for turn in plan.turns
         if turn.kind not in _OUTSIDE_BODY
     )
+
+
+def _of(session: SessionView, *labels: str) -> tuple[DisclosureView, ...]:
+    """The session's disclosures of the labels, in the order given."""
+
+    by_label = {
+        disclosure.label: disclosure for disclosure in session.disclosures
+    }
+
+    return tuple(by_label[label] for label in labels)
 
 
 def _asking(pack: LoadedPack, asks: bool) -> LoadedPack:

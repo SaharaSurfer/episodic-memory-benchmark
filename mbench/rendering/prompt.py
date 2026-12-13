@@ -12,9 +12,10 @@ from mbench.core.llm_client.client import (
     Role,
 )
 from mbench.packs.spec import LoadedPack, Persona, SourceKind, Wording
-from mbench.rendering.broker_view import DisclosureView, SessionView
+from mbench.rendering.broker_view import DisclosureView
 from mbench.rendering.checks import Rejection, SoftRejection
 from mbench.rendering.planner import (
+    Plan,
     PlannedTurn,
     TurnKind,
     double_disclosures,
@@ -147,8 +148,7 @@ class TurnRequests:
         self,
         turn: PlannedTurn,
         *,
-        session: SessionView,
-        plan: Sequence[PlannedTurn],
+        plan: Plan,
         pack: LoadedPack,
         personas: Mapping[str, Persona],
         transcript: Sequence[SaidTurn],
@@ -175,22 +175,22 @@ class TurnRequests:
             examples=pack.wording.render_examples,
             # A conflict's acknowledgement is planned exactly when the
             # session holds one.
-            conflict=any(each.kind is TurnKind.NOTICE for each in plan),
+            conflict=any(each.kind is TurnKind.NOTICE for each in plan.turns),
         )
 
         user = self._user.render(
-            date=session.date,
+            date=plan.session.date,
             occasion=pack.occasion,
             introducer=_introducer(plan),
-            raiser=_raiser(plan, session),
+            raiser=_raiser(plan),
             transcript=transcript,
             speaker=speaker.id,
             asks=speaker.asks,
             kind=turn.kind,
-            naming=_naming(turn, session),
-            facts=_fact_lines(turn, session, pack),
+            naming=_naming(turn),
+            facts=_fact_lines(turn, plan, pack),
             about=turn.about,
-            topics=_topics(turn, session, pack),
+            topics=_topics(turn, pack),
             brief=turn.brief,
             lead=turn.lead,
             purpose_first=turn.purpose_first,
@@ -235,30 +235,29 @@ class TurnRequests:
         )
 
 
-def _introducer(plan: Sequence[PlannedTurn]) -> str | None:
+def _introducer(plan: Plan) -> str | None:
     """The speaker who greets first, None for a session with no intro."""
 
     return next(
-        (turn.speaker for turn in plan if turn.kind is TurnKind.INTRO), None
+        (turn.speaker for turn in plan.turns if turn.kind is TurnKind.INTRO),
+        None,
     )
 
 
-def _raiser(plan: Sequence[PlannedTurn], session: SessionView) -> str:
+def _raiser(plan: Plan) -> str:
     """The speaker of the session's first turn about a disclosure."""
 
     # Read from the plan, not the first disclosure's initiator, so the
     # opener names who speaks first about it: a listener's raise comes
     # before the stater's turn when the stater spoke just before.
-    for turn in plan:
-        if turn.labels:
+    for turn in plan.turns:
+        if turn.disclosures:
             return turn.speaker
 
-    raise ValueError(f"the plan of {session.label} raises no topic")
+    raise ValueError(f"the plan of {plan.session.label} raises no topic")
 
 
-def _topics(
-    turn: PlannedTurn, session: SessionView, pack: LoadedPack
-) -> tuple[Topic, ...]:
+def _topics(turn: PlannedTurn, pack: LoadedPack) -> tuple[Topic, ...]:
     """What a raise asks about, each thing once; none for another kind."""
 
     if turn.kind is not TurnKind.RAISE:
@@ -266,13 +265,9 @@ def _topics(
 
     assert pack.wording is not None
     wording = pack.wording
-    by_label = {
-        disclosure.label: disclosure for disclosure in session.disclosures
-    }
 
     topics: dict[Topic, None] = {}
-    for label in turn.labels:
-        disclosure = by_label[label]
+    for disclosure in turn.disclosures:
         entity = disclosure.entity
         if disclosure.rider:
             topic = Topic(entity.mention, link=None, holder=None)
@@ -293,37 +288,30 @@ def _topics(
     return tuple(topics)
 
 
-def _naming(turn: PlannedTurn, session: SessionView) -> Naming | None:
+def _naming(turn: PlannedTurn) -> Naming | None:
     """A state turn's riders, said by naming their entity; None for none."""
 
-    if turn.kind is not TurnKind.STATE or not turn.riders:
+    riders = turn.riders
+    if turn.kind is not TurnKind.STATE or not riders:
         return None
 
-    by_label = {
-        disclosure.label: disclosure for disclosure in session.disclosures
-    }
-
-    return Naming(turn.riders, by_label[turn.riders[0]].entity.mention)
+    return Naming(
+        tuple(rider.label for rider in riders), riders[0].entity.mention
+    )
 
 
 def _fact_lines(
-    turn: PlannedTurn, session: SessionView, pack: LoadedPack
+    turn: PlannedTurn, plan: Plan, pack: LoadedPack
 ) -> tuple[FactLine, ...]:
-    """The fact lines of a state turn's labels, except its riders."""
+    """The fact lines of a state turn's disclosures, except its riders."""
 
-    if turn.kind is not TurnKind.STATE:
-        return ()
-
-    by_label = {
-        disclosure.label: disclosure for disclosure in session.disclosures
-    }
-    doubles = double_disclosures(session)
+    doubles = double_disclosures(plan.session)
     represents = pack.speakers[turn.speaker].represents
 
     return tuple(
-        _fact_line(by_label[label], doubles.get(label), represents, pack)
-        for label in turn.labels
-        if label not in turn.riders
+        _fact_line(disclosure, doubles.get(disclosure.label), represents, pack)
+        for disclosure in turn.stated
+        if not disclosure.rider
     )
 
 

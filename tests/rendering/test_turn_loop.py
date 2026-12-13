@@ -14,9 +14,9 @@ from mbench.core.llm_client.client import (
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.core.regeneration_log import Level, Outcome, Retry, Stage
 from mbench.rendering.broker import RenderingFailure, SoftFailure
-from mbench.rendering.broker_view import SessionView, broker_view
+from mbench.rendering.broker_view import broker_view
 from mbench.rendering.personas import session_personas
-from mbench.rendering.planner import PlannedTurn, plan_session
+from mbench.rendering.planner import Plan, PlannedTurn, plan_session
 from mbench.rendering.prompt import SaidTurn, TurnRequests
 from mbench.rendering.renderer import (
     Rendered,
@@ -84,8 +84,8 @@ def test_a_built_task_renders_each_session_as_its_planned_speakers_lines(
     for session, text in zip(views, rendering.sessions, strict=True):
         plan = plan_session(session, input.pack, per_turn)
         lines = text.split("\n")
-        for at, (turn, line) in enumerate(zip(plan, lines, strict=True)):
-            assert line == f"{turn.speaker}: {passing_text(turn, session, at)}"
+        for at, (turn, line) in enumerate(zip(plan.turns, lines, strict=True)):
+            assert line == f"{turn.speaker}: {passing_text(turn, at)}"
             assert not LABEL.search(line)
 
 
@@ -110,19 +110,16 @@ def test_each_request_shows_exactly_the_turns_accepted_before_it(
     ):
         plan = plan_session(session, input.pack, settings.disclosures_per_turn)
         personas = session_personas(input.pack, input.scenario_seed, index)
-        for at, turn in enumerate(plan):
+        for at, turn in enumerate(plan.turns):
             expected.append(
                 requests.request(
                     turn,
-                    session=session,
                     plan=plan,
                     pack=input.pack,
                     personas=personas,
                     transcript=tuple(
-                        SaidTurn(
-                            said.speaker, passing_text(said, session, said_at)
-                        )
-                        for said_at, said in enumerate(plan[:at])
+                        SaidTurn(said.speaker, passing_text(said, said_at))
+                        for said_at, said in enumerate(plan.turns[:at])
                     ),
                 )
             )
@@ -136,13 +133,11 @@ def test_a_client_error_reaches_the_caller_as_it_was_raised(
     session = broker_view(input.merged_log, input.pack)[0]
     first, *_ = plan_session(
         session, input.pack, benchmark.config.broker.disclosures_per_turn
-    )
+    ).turns
     error = LlmClientError(503, "upstream overloaded")
 
     with pytest.raises(LlmClientError) as raised:
-        with in_order(
-            [answered(passing_reply(first, session, 0)), error]
-        ) as respond:
+        with in_order([answered(passing_reply(first, 0)), error]) as respond:
             broker(input, FakeClient(respond))
 
     assert raised.value is error
@@ -616,11 +611,11 @@ def test_soft_failures_on_every_turn_spend_no_attempt_and_fail_no_task(
     opened: set[tuple[int, str]] = set()
 
     def same_opening(
-        at: tuple[int, int], turn: PlannedTurn, session: SessionView
+        at: tuple[int, int], turn: PlannedTurn, plan: Plan
     ) -> list[str]:
         """Every turn opening alike: each speaker's later turns repeat it."""
 
-        text = f"Same as ever, {passing_text(turn, session, at[1])}"
+        text = f"Same as ever, {passing_text(turn, at[1])}"
         speaker = (at[0], turn.speaker)
         first = speaker not in opened
         opened.add(speaker)

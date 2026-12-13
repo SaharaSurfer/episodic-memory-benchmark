@@ -1,13 +1,12 @@
 import json
 import re
-from collections.abc import Iterable, Sequence, Set
+from collections.abc import Sequence, Set
 from dataclasses import dataclass
 from pathlib import Path
 
 from mbench.packs.spec import LoadedPack
 from mbench.rendering.broker import RenderingFailure, SoftFailure
-from mbench.rendering.broker_view import DisclosureView, EntityView, SessionView
-from mbench.rendering.planner import PlannedTurn, TurnKind
+from mbench.rendering.planner import Plan, PlannedTurn, TurnKind
 
 # One phrase per line, each matched case-insensitively from the start of a
 # word: "confirm" also flags "confirmed".
@@ -51,7 +50,7 @@ class SoftRejection:
 def check_turn(
     reply: str,
     turn: PlannedTurn,
-    session: SessionView,
+    plan: Plan,
     named: Set[str],
     stated: Set[str],
     pack: LoadedPack,
@@ -64,18 +63,18 @@ def check_turn(
     if accepted is None:
         return Rejection(RenderingFailure.MALFORMED_TURN, ())
 
-    # A raise carries its topic's labels but states none of them, so only a
-    # state has labels it may, and must, cite.
-    to_state = turn.labels if turn.kind is TurnKind.STATE else ()
-    rejection = _stray_citation(accepted.cited, to_state, session)
+    # A raise carries its topic's disclosures but states none of them, so
+    # only a state has labels it may, and must, cite.
+    to_state = tuple(disclosure.label for disclosure in turn.stated)
+    rejection = _stray_citation(accepted.cited, to_state, plan)
     if rejection is not None:
         return rejection
 
-    missing = _missing_forms(accepted, turn, session, named)
+    missing = _missing_forms(accepted, turn, named)
     if missing:
         return Rejection(RenderingFailure.VALUE_NOT_VERBATIM, missing)
 
-    stray = _stray_numbers(accepted.text, {*turn.labels, *stated}, session)
+    stray = _stray_numbers(accepted.text, turn, stated, plan)
     if stray:
         return Rejection(
             RenderingFailure.VALUE_NOT_VERBATIM, stray, stray_numbers=True
@@ -89,28 +88,26 @@ def check_turn(
 
 
 def named_after(
-    accepted: AcceptedTurn,
-    turn: PlannedTurn,
-    session: SessionView,
-    named: Set[str],
+    accepted: AcceptedTurn, turn: PlannedTurn, named: Set[str]
 ) -> frozenset[str]:
     """The handles of the entities named once the accepted turn is said."""
 
-    by_label = _by_label(session)
+    # An accepted turn cites only what it states.
     targets = {
         target.handle
-        for label in accepted.cited
-        if (target := by_label[label].target) is not None
+        for disclosure in turn.stated
+        if disclosure.label in accepted.cited
+        and (target := disclosure.target) is not None
     }
 
-    return frozenset(named) | _about(turn, session).keys() | targets
+    return frozenset(named) | turn.entities.keys() | targets
 
 
 def soft_check(
     accepted: AcceptedTurn,
     turn: PlannedTurn,
     earlier: Sequence[AcceptedTurn],
-    session: SessionView,
+    plan: Plan,
 ) -> SoftRejection | None:
     """The first soft check the accepted turn fails, or None."""
 
@@ -133,7 +130,7 @@ def soft_check(
         if hedge is not None:
             return SoftRejection(SoftFailure.FACT_HEDGED, (hedge.group(),))
 
-    echoed = _echoed(accepted, turn, earlier, session)
+    echoed = _echoed(accepted, turn, earlier, plan)
     if echoed:
         return SoftRejection(SoftFailure.VALUE_ECHOED, echoed)
 
@@ -144,7 +141,7 @@ def _echoed(
     accepted: AcceptedTurn,
     turn: PlannedTurn,
     earlier: Sequence[AcceptedTurn],
-    session: SessionView,
+    plan: Plan,
 ) -> tuple[str, ...]:
     """The other speaker's earlier values the turn repeats, in label order."""
 
@@ -159,18 +156,15 @@ def _echoed(
     }
     # Naming a thing again is not an echo, nor saying what this turn's own
     # facts may say.
-    exempt = {
-        part
-        for disclosure in session.disclosures
-        for part in _anchor_parts(disclosure)
-    }
-    exempt.update(_sayable_for(turn.labels, session))
+    disclosures = plan.session.disclosures
+    exempt = {part for disclosure in disclosures for part in disclosure.anchors}
+    exempt.update(turn.sayable)
 
     echoed = (
         disclosure.said
-        for disclosure in session.disclosures
+        for disclosure in disclosures
         if disclosure.label in by_other
-        and disclosure.label not in turn.labels
+        and disclosure not in turn.disclosures
         and disclosure.said is not None
         and disclosure.said not in exempt
         and _has_word(accepted.text, disclosure.said)
@@ -210,11 +204,13 @@ def _read_turn(
 
 
 def _stray_citation(
-    cited: tuple[str, ...], to_state: tuple[str, ...], session: SessionView
+    cited: tuple[str, ...], to_state: tuple[str, ...], plan: Plan
 ) -> Rejection | None:
     """Why a cited label isn't the turn's to cite, or None if all are."""
 
-    session_labels = {disclosure.label for disclosure in session.disclosures}
+    session_labels = {
+        disclosure.label for disclosure in plan.session.disclosures
+    }
     foreign = tuple(label for label in cited if label not in session_labels)
     if foreign:
         return Rejection(RenderingFailure.FOREIGN_CITATION, foreign)
@@ -227,20 +223,20 @@ def _stray_citation(
 
 
 def _missing_forms(
-    accepted: AcceptedTurn,
-    turn: PlannedTurn,
-    session: SessionView,
-    named: Set[str],
+    accepted: AcceptedTurn, turn: PlannedTurn, named: Set[str]
 ) -> tuple[str, ...]:
     """The forms the turn must contain verbatim but doesn't, in order."""
 
-    by_label = _by_label(session)
+    # Keyed on what the reply cites, not on all the turn states, so a fact
+    # left uncited is reported as unsaid rather than as forms missing. The
+    # citation check has already kept every cited label to the turn's own.
+    stated = {disclosure.label: disclosure for disclosure in turn.stated}
     forms = [
-        form for label in accepted.cited for form in _forms(by_label[label])
+        form for label in accepted.cited for form in stated[label].verbatim
     ]
     # An entity's first naming in the session is by its anchor, cited or not,
     # so a later turn can refer to it briefly.
-    for handle, entity in _about(turn, session).items():
+    for handle, entity in turn.entities.items():
         if handle not in named:
             forms.extend(entity.anchor_parts)
 
@@ -250,15 +246,21 @@ def _missing_forms(
 
 
 def _stray_numbers(
-    text: str, labels: Set[str], session: SessionView
+    text: str, turn: PlannedTurn, stated: Set[str], plan: Plan
 ) -> tuple[str, ...]:
-    """The text's runs of digits outside every form the labels may say."""
+    """The text's runs of digits outside every form the turn may say."""
 
-    covered = [
-        span
-        for form in _sayable_for(labels, session)
-        for span in _spans(text, form)
+    # The turn may say its own forms and those of the labels stated before.
+    sayable = [
+        *turn.sayable,
+        *(
+            form
+            for disclosure in plan.session.disclosures
+            if disclosure.label in stated
+            for form in disclosure.sayable
+        ),
     ]
+    covered = [span for form in sayable for span in _spans(text, form)]
 
     # A number spelled out in words has no digits, so it is not checked.
     runs = (
@@ -270,61 +272,6 @@ def _stray_numbers(
     )
 
     return tuple(dict.fromkeys(runs))
-
-
-def _sayable_for(labels: Iterable[str], session: SessionView) -> list[str]:
-    """The forms a turn may say for the session's disclosures of the labels."""
-
-    by_label = _by_label(session)
-
-    return [form for label in labels for form in _sayable(by_label[label])]
-
-
-def _sayable(disclosure: DisclosureView) -> tuple[str, ...]:
-    """The forms a turn may say for the disclosure: its value and anchors."""
-
-    said = () if disclosure.said is None else (disclosure.said,)
-
-    return (*said, *_anchor_parts(disclosure))
-
-
-def _anchor_parts(disclosure: DisclosureView) -> tuple[str, ...]:
-    """The anchor parts of the disclosure's entity and of a link's target."""
-
-    target = disclosure.target
-    targets = () if target is None else target.anchor_parts
-
-    return (*disclosure.entity.anchor_parts, *targets)
-
-
-def _forms(disclosure: DisclosureView) -> tuple[str, ...]:
-    """What a turn citing the disclosure must contain verbatim."""
-
-    if disclosure.target is not None:
-        return disclosure.target.anchor_parts
-    # Only a link's said form is None, and a link has a target.
-    assert disclosure.said is not None
-
-    return (disclosure.said,)
-
-
-def _about(turn: PlannedTurn, session: SessionView) -> dict[str, EntityView]:
-    """The entities a raise or state is about, by handle, in label order."""
-
-    if turn.kind not in (TurnKind.RAISE, TurnKind.STATE):
-        return {}
-    by_label = _by_label(session)
-
-    return {
-        by_label[label].entity.handle: by_label[label].entity
-        for label in turn.labels
-    }
-
-
-def _by_label(session: SessionView) -> dict[str, DisclosureView]:
-    """The session's disclosures by their labels."""
-
-    return {disclosure.label: disclosure for disclosure in session.disclosures}
 
 
 def _has(text: str, form: str) -> bool:
