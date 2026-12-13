@@ -475,8 +475,8 @@ def write_task(
 
     _write_whole(path, _json_text(written_form(saved)))
     if isinstance(task, Task):
-        # Saved so a reader can hand a model the twin without the generator;
-        # never read back, since a rebuild gives G_noisy itself.
+        # Read back to compose a model's context, so a reader needs no
+        # generator; never rebuilt from, since a rebuild gives G_noisy itself.
         challenge = task.challenge
         twin = graph_twin(challenge.g_noisy, challenge.merged_log.sessions)
         _write_whole(_graph_path(batch, place), "".join(twin.lines))

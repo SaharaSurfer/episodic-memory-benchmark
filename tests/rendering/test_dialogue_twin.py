@@ -4,7 +4,11 @@ import json
 import pytest
 
 from mbench.core.records.log import SessionRow
-from mbench.rendering.dialogue_twin import dialogue_lines, session_header
+from mbench.rendering.dialogue_twin import (
+    dialogue_lines,
+    fits_a_line,
+    session_header,
+)
 
 
 def test_a_sessions_header_is_its_label_and_said_date() -> None:
@@ -43,3 +47,27 @@ def test_turns_for_another_number_of_sessions_are_refused() -> None:
 
     with pytest.raises(ValueError, match="2 sessions rendered for a log of 1"):
         dialogue_lines(sessions, ("A: one", "A: two"))
+
+
+def test_a_text_of_one_line_fits_a_line() -> None:
+    assert fits_a_line("Fine, the rent went up.", ("A", "B"))
+
+
+@pytest.mark.parametrize("boundary", ["\n", "\r", "\u2028"])
+def test_a_text_with_a_line_boundary_inside_does_not_fit_a_line(
+    boundary: str,
+) -> None:
+    assert not fits_a_line(f"Fine{boundary}the rent went up.", ("A", "B"))
+
+
+@pytest.mark.parametrize(
+    "text", ["A: hello", "B: hello", "A  : hello", "B   :hello"]
+)
+def test_a_text_opening_with_a_speaker_and_a_colon_does_not_fit_a_line(
+    text: str,
+) -> None:
+    assert not fits_a_line(text, ("A", "B"))
+
+
+def test_a_speaker_id_after_the_start_fits_a_line() -> None:
+    assert fits_a_line("Ask B: she knows.", ("A", "B"))

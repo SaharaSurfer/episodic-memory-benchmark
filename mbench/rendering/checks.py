@@ -5,6 +5,7 @@ from enum import StrEnum, auto
 from pathlib import Path
 
 from mbench.packs.spec import LoadedPack
+from mbench.rendering.dialogue_twin import fits_a_line
 from mbench.rendering.planner import Plan, PlannedTurn, TurnKind
 from mbench.rendering.session_so_far import AcceptedTurn, SessionSoFar
 
@@ -196,11 +197,7 @@ def _read_turn(
         return None
 
     text = text.strip()
-    # Any line boundary splitlines knows, not just "\n", would split the
-    # turn's line in the dialogue twin.
-    if text.splitlines() != [text]:
-        return None
-    if _opens_with_speaker(pack).match(text):
+    if not fits_a_line(text, pack.speakers):
         return None
     if not any(character.isalpha() for character in text):
         return None
@@ -311,14 +308,6 @@ def _variants(form: str) -> set[str]:
     """The form as written and with its first letter's case swapped."""
 
     return {form, form[:1].swapcase() + form[1:]}
-
-
-def _opens_with_speaker(pack: LoadedPack) -> re.Pattern[str]:
-    """A speaker id and a colon at a text's start, as a twin line opens."""
-
-    ids = "|".join(re.escape(speaker) for speaker in pack.speakers)
-
-    return re.compile(rf"(?:{ids}) *:")
 
 
 def _opening(text: str) -> str:

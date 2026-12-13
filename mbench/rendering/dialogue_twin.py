@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import Iterable, Mapping, Sequence
 
 from mbench.core.records.log import SessionRow
@@ -18,6 +19,20 @@ def session_text(turns: Iterable[tuple[str, str]]) -> str:
     """A session's accepted turns, one line each opened by its speaker's id."""
 
     return "\n".join(f"{speaker}: {text}" for speaker, text in turns)
+
+
+def fits_a_line(text: str, speakers: Iterable[str]) -> bool:
+    """Whether the text can stand as a turn's line, after its speaker's id."""
+
+    # Any line boundary splitlines knows, not just "\n", would split the
+    # turn's line.
+    if text.splitlines() != [text]:
+        return False
+
+    # A speaker's id and a colon at the start would read as another turn.
+    ids = "|".join(re.escape(speaker) for speaker in speakers)
+
+    return re.match(rf"(?:{ids}) *:", text) is None
 
 
 def dialogue_lines(
