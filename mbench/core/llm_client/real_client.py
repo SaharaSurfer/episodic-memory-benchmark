@@ -98,15 +98,15 @@ class RealClient:
         """The response OpenRouter gives the request, or the client error."""
 
         try:
-            result = self._chat.send(**call_arguments(request))
+            result = self._chat.send(**_call_arguments(request))
         except (
             OpenRouterError,
             NoResponseError,
             httpx.RequestError,
         ) as error:
-            failure = client_error_of(error)
+            failure = _client_error_of(error)
         else:
-            return response_of(request, result)
+            return _response_of(request, result)
 
         # Raised outside the handler, so no SDK error is chained to it: one
         # holds the request, the key's header among it, and a transport
@@ -114,7 +114,7 @@ class RealClient:
         raise failure
 
 
-def client_error_of(error: _SdkError) -> LlmClientError:
+def _client_error_of(error: _SdkError) -> LlmClientError:
     """The client error a failed call's SDK or transport error becomes."""
 
     if isinstance(error, OpenRouterError):
@@ -124,7 +124,7 @@ def client_error_of(error: _SdkError) -> LlmClientError:
     return LlmClientError("connection", type(error).__name__)
 
 
-def call_arguments(request: LlmRequest) -> dict[str, Any]:
+def _call_arguments(request: LlmRequest) -> dict[str, Any]:
     """The arguments the SDK's chat call is given for the request."""
 
     # Only the pinned provider: with fallbacks off, the response's provider
@@ -160,7 +160,7 @@ def call_arguments(request: LlmRequest) -> dict[str, Any]:
     }
 
 
-def response_of(request: LlmRequest, result: ChatResult) -> LlmResponse:
+def _response_of(request: LlmRequest, result: ChatResult) -> LlmResponse:
     """The response the SDK's result to the request gives."""
 
     content = result.choices[0].message.content

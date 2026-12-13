@@ -3,8 +3,6 @@ from typing import Any
 
 import httpx
 import pytest
-from openrouter.components import ChatResult
-from openrouter.errors import NoResponseError
 
 from mbench.core.llm_client.client import (
     LlmClientError,
@@ -20,9 +18,6 @@ from mbench.core.llm_client.real_client import (
     TIMEOUT_MS,
     MissingApiKeyError,
     RealClient,
-    call_arguments,
-    client_error_of,
-    response_of,
 )
 
 # Shaped like a real key, so a leak of it can't pass for anything else.
@@ -55,8 +50,12 @@ TURN = LlmRequest(
 )
 
 
-def _result(usage: dict[str, Any] | None) -> ChatResult:
-    form: dict[str, Any] = {
+# Only what the SDK requires of a 200's body, a second choice aside: it
+# refuses one without `system_fingerprint`, though a null one passes.
+def _completion(
+    content: Any = '{"text": "Hi."}', usage: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
         "id": "gen-1",
         "created": 1765000000,
         "model": "vendor/model-20261201",
@@ -66,7 +65,7 @@ def _result(usage: dict[str, Any] | None) -> ChatResult:
             {
                 "index": 0,
                 "finish_reason": "stop",
-                "message": {"role": "assistant", "content": '{"text": "Hi."}'},
+                "message": {"role": "assistant", "content": content},
             },
             # Never read: only the first choice is the response's text.
             {
@@ -77,28 +76,64 @@ def _result(usage: dict[str, Any] | None) -> ChatResult:
         ],
     }
     if usage is not None:
-        form["usage"] = usage
+        body["usage"] = usage
 
-    return ChatResult.model_validate(form)
+    return body
 
 
+def _client_answering(
+    *responses: httpx.Response, retrying: bool = False
+) -> tuple[RealClient, list[httpx.Request]]:
+    """A client answered by the responses in turn, and the requests it sent."""
+
+    seen: list[httpx.Request] = []
+    pending = list(responses)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return pending.pop(0)
+
+    transport = httpx.MockTransport(answer)
+    return RealClient(transport=transport, retrying=retrying), seen
+
+
+@pytest.fixture
+def api_key_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", SENTINEL_KEY)
+
+
+def _sent_body(request: LlmRequest) -> Any:
+    """The JSON body the request goes out as, after checking where it goes."""
+
+    client, seen = _client_answering(httpx.Response(200, json=_completion()))
+    client.complete(request)
+
+    [sent] = seen
+    assert (sent.method, sent.url.path) == ("POST", "/api/v1/chat/completions")
+    # As JSON, not as bytes: the SDK orders our keys its own way.
+    return json.loads(sent.content)
+
+
+@pytest.mark.usefixtures("api_key_set")
 def test_a_request_without_a_schema_pins_its_provider_and_asks_no_format() -> (
     None
 ):
-    assert call_arguments(GREETING) == {
+    assert _sent_body(GREETING) == {
         "model": "vendor/model",
         "messages": [
             {"role": "system", "content": "Be brief."},
             {"role": "user", "content": "Café?"},
         ],
         "provider": {"only": ["host/fp8"], "allow_fallbacks": False},
+        "stream": False,
     }
 
 
+@pytest.mark.usefixtures("api_key_set")
 def test_a_request_with_a_schema_asks_it_strict_and_spreads_its_sampling() -> (
     None
 ):
-    assert call_arguments(TURN) == {
+    assert _sent_body(TURN) == {
         "model": "vendor/model",
         "messages": [{"role": "user", "content": "Say a turn."}],
         "provider": {
@@ -121,15 +156,8 @@ def test_a_request_with_a_schema_asks_it_strict_and_spreads_its_sampling() -> (
         "temperature": 1.3,
         "top_k": 40,
         "reasoning_effort": "low",
+        "stream": False,
     }
-
-
-# The request holds its schema read-only, and the SDK can't serialize a
-# read-only map: compared with ==, one would pass for a dict.
-def test_a_schema_reaches_the_call_as_plain_json() -> None:
-    response_format = call_arguments(TURN)["response_format"]
-
-    assert json.loads(json.dumps(response_format)) == response_format
 
 
 @pytest.mark.parametrize(
@@ -152,15 +180,75 @@ def test_a_schema_reaches_the_call_as_plain_json() -> None:
     ],
     ids=["with_cost", "without_cost", "without_usage"],
 )
+@pytest.mark.usefixtures("api_key_set")
 def test_a_result_gives_the_first_choice_the_served_model_and_the_usage(
     usage: dict[str, Any] | None, expected: Usage
 ) -> None:
-    assert response_of(TURN, _result(usage)) == LlmResponse(
+    client, _ = _client_answering(
+        httpx.Response(200, json=_completion(usage=usage))
+    )
+
+    assert client.complete(TURN) == LlmResponse(
         text='{"text": "Hi."}',
         model="vendor/model-20261201",
         provider="host/fp8",
         usage=expected,
     )
+
+
+# A null content is an empty answer, left for the caller to judge; a list of
+# parts is no answer this client can read.
+@pytest.mark.parametrize(
+    ("content", "outcome"),
+    [
+        (None, ""),
+        (
+            [{"type": "text", "text": "Hi."}],
+            TypeError("the first choice's content is not text"),
+        ),
+    ],
+    ids=["null", "parts"],
+)
+@pytest.mark.usefixtures("api_key_set")
+def test_a_content_that_is_not_a_string_is_empty_or_refused(
+    content: Any, outcome: str | TypeError
+) -> None:
+    client, _ = _client_answering(
+        httpx.Response(200, json=_completion(content=content))
+    )
+
+    if isinstance(outcome, TypeError):
+        with pytest.raises(TypeError, match=str(outcome)):
+            client.complete(GREETING)
+    else:
+        assert client.complete(GREETING).text == outcome
+
+
+# Valid JSON the SDK still refuses: the status and body are all there is.
+@pytest.mark.usefixtures("api_key_set")
+def test_a_success_the_sdk_cannot_read_raises_its_status_and_body() -> None:
+    client, _ = _client_answering(httpx.Response(200, json={"id": "gen-1"}))
+
+    with pytest.raises(LlmClientError) as raised:
+        client.complete(GREETING)
+
+    assert (raised.value.status, raised.value.body) == (200, '{"id":"gen-1"}')
+
+
+# `retry-after-ms` keeps the wait short; the SDK ignores a zero `Retry-After`
+# and backs off for its own second instead.
+@pytest.mark.usefixtures("api_key_set")
+def test_a_retrying_client_answers_after_an_unavailable_server_recovers() -> (
+    None
+):
+    client, seen = _client_answering(
+        httpx.Response(503, headers={"retry-after-ms": "1"}, json={}),
+        httpx.Response(200, json=_completion()),
+        retrying=True,
+    )
+
+    assert client.complete(GREETING).text == '{"text": "Hi."}'
+    assert len(seen) == 2
 
 
 def test_the_retries_cover_dropped_connections_and_passing_statuses() -> None:
@@ -208,15 +296,20 @@ def _texts_along_the_chain(error: BaseException) -> list[str]:
 
 # The transport's error quotes the key as a header dump would, so the test
 # fails if any part of that message reaches the client error.
+@pytest.mark.parametrize(
+    "kind",
+    [httpx.ConnectError, httpx.ReadTimeout],
+    ids=lambda kind: kind.__name__,
+)
+@pytest.mark.usefixtures("api_key_set")
 def test_a_dropped_call_raises_the_client_error_and_never_shows_the_key(
-    monkeypatch: pytest.MonkeyPatch,
+    kind: type[httpx.TransportError],
 ) -> None:
-    monkeypatch.setenv("OPENROUTER_API_KEY", SENTINEL_KEY)
     sent: list[str] = []
 
     def refuse(request: httpx.Request) -> httpx.Response:
         sent.append(request.headers["Authorization"])
-        raise httpx.ConnectError(f"refused, sent {dict(request.headers)}")
+        raise kind(f"refused, sent {dict(request.headers)}")
 
     client = RealClient(transport=httpx.MockTransport(refuse), retrying=False)
     with pytest.raises(LlmClientError) as raised:
@@ -226,7 +319,7 @@ def test_a_dropped_call_raises_the_client_error_and_never_shows_the_key(
     assert sent == [f"Bearer {SENTINEL_KEY}"]
     assert (raised.value.status, raised.value.body) == (
         "connection",
-        "ConnectError",
+        kind.__name__,
     )
     assert [
         text
@@ -235,11 +328,10 @@ def test_a_dropped_call_raises_the_client_error_and_never_shows_the_key(
     ] == []
 
 
-def test_a_refused_call_raises_its_status_and_body_and_never_shows_the_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("OPENROUTER_API_KEY", SENTINEL_KEY)
-
+@pytest.mark.usefixtures("api_key_set")
+def test_a_refused_call_gives_its_status_and_body_and_never_shows_the_key() -> (
+    None
+):
     def refuse(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             402,
@@ -267,20 +359,3 @@ def test_a_refused_call_raises_its_status_and_body_and_never_shows_the_key(
         for text in [*_texts_along_the_chain(error), repr(vars(error))]
         if SENTINEL_KEY in text or "req-77" in text
     ] == []
-
-
-@pytest.mark.parametrize(
-    ("sdk_error", "body"),
-    [
-        (NoResponseError(), "NoResponseError"),
-        (httpx.ReadTimeout("timed out"), "ReadTimeout"),
-    ],
-    ids=["no_response", "timeout"],
-)
-def test_an_error_without_a_response_is_a_connection_failure_named_by_its_kind(
-    sdk_error: NoResponseError | httpx.RequestError, body: str
-) -> None:
-    error = client_error_of(sdk_error)
-
-    assert (error.status, error.body) == ("connection", body)
-    assert str(error) == f"LLM call failed with connection: {body}"
