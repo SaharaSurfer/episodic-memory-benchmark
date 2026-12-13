@@ -1,9 +1,8 @@
 import pytest
 
-from mbench.core.regeneration_log import RegenerationLog
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import task_parameters
-from mbench.task_builder import Task, UnfilledTask, build_task
+from mbench.task_builder import Task, TaskBuilder, UnfilledTask
 from tests.rendering.built_tasks import BATCH_SEED, PLACES
 
 
@@ -20,10 +19,8 @@ def built(benchmark: Benchmark) -> dict[str, Task]:
 
     return {
         name: _filled(
-            build_task(
-                benchmark,
-                task_parameters(BATCH_SEED, place.cell, place.index),
-                RegenerationLog(),
+            TaskBuilder().build(
+                benchmark, task_parameters(BATCH_SEED, place.cell, place.index)
             )
         )
         for name, place in PLACES.items()

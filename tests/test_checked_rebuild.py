@@ -19,11 +19,10 @@ from mbench.checked_rebuild import (
 )
 from mbench.config import BenchmarkConfig
 from mbench.core.records.log import Log
-from mbench.core.regeneration_log import RegenerationLog
 from mbench.packs.spec import LoadedPack
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import TaskPlace, task_on
-from mbench.task_builder import Task, build_task
+from mbench.task_builder import Task, TaskBuilder
 from tests.batches import SIMPLEST, write_mixed_batch
 
 BATCH_SEED = 7
@@ -74,7 +73,7 @@ def test_a_matching_task_gives_its_parameters_and_merged_log(
     parameters = task_on(
         SIMPLEST, saved["ended_on_scenario_seed"], saved["task_seed"]
     )
-    task = build_task(benchmark, parameters, RegenerationLog(), draws=1)
+    task = TaskBuilder().build(benchmark, parameters, draws=1)
     assert isinstance(task, Task)
 
     assert checked_rebuild(benchmark, built, PLACE) == CheckedRebuild(
@@ -141,7 +140,10 @@ def test_a_saved_task_that_no_longer_builds_is_refused_saying_so(
 ) -> None:
     with pytest.raises(RebuildMismatchError) as raised:
         checked_rebuild(
-            benchmark, built, PLACE, construction=_refusing_every_task
+            benchmark,
+            built,
+            PLACE,
+            builder=TaskBuilder(construction=_refusing_every_task),
         )
 
     assert str(raised.value) == "the saved task no longer builds"

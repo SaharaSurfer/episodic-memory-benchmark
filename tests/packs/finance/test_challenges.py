@@ -11,7 +11,6 @@ from mbench.challenge.cue import CueForm
 from mbench.challenge.draw import DatedPosition
 from mbench.challenge.spec import Status
 from mbench.config import Cell, load_config
-from mbench.core.regeneration_log import RegenerationLog
 from mbench.packs.finance.world import (
     CARD_ACCOUNT,
     HAS_CORRESPONDING_ACCOUNT,
@@ -21,7 +20,7 @@ from mbench.packs.finance.world import (
 from mbench.packs.spec import Direction, LoadedPack
 from mbench.startup import COMMITTED_CONFIG, Benchmark
 from mbench.task import TaskParameters, task_parameters
-from mbench.task_builder import Task, build_task
+from mbench.task_builder import Task, TaskBuilder
 from tests.packs.finance.tasks import (
     BATCH_SEED,
     WORKED_EXAMPLE,
@@ -39,7 +38,7 @@ def benchmark(loaded: LoadedPack) -> Benchmark:
 def _built(benchmark: Benchmark, parameters: TaskParameters) -> Task:
     """The task the parameters build, failing if it is left unfilled."""
 
-    task = build_task(benchmark, parameters, RegenerationLog())
+    task = TaskBuilder().build(benchmark, parameters)
     assert isinstance(task, Task), task
 
     return task

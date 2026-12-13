@@ -13,13 +13,7 @@ from mbench.batch_directory import (
     remove_temporary_files,
     write_render,
 )
-from mbench.challenge.construction import construct_challenge
-from mbench.checked_rebuild import (
-    ChallengeConstruction,
-    ScenarioGeneration,
-    checked_rebuild,
-    generate_backbone,
-)
+from mbench.checked_rebuild import Rebuild, checked_rebuild
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.pass_run import (
     BatchRefusedError,
@@ -73,8 +67,7 @@ def render_batch(
     client: RecordingClient,
     workers: Workers | None = None,
     *,
-    generation: ScenarioGeneration = generate_backbone,
-    construction: ChallengeConstruction = construct_challenge,
+    rebuild: Rebuild = checked_rebuild,
 ) -> RenderSummary:
     """Render each place's task to its dialogue twin; what was rendered."""
 
@@ -85,9 +78,7 @@ def render_batch(
         chosen = _places_to_render(batch, parameters, places)
         remove_temporary_files(batch)
 
-    job = partial(
-        _render, benchmark, batch, renderer, client, generation, construction
-    )
+    job = partial(_render, benchmark, batch, renderer, client, rebuild)
     result = run_pass(batch, Pass.RENDER, chosen.places, job, workers)
 
     # Only once the run has returned: a run that raised leaves the log as
@@ -185,13 +176,12 @@ def _render(
     batch: Path,
     renderer: Renderer,
     client: RecordingClient,
-    generation: ScenarioGeneration,
-    construction: ChallengeConstruction,
+    rebuild: Rebuild,
     place: TaskPlace,
 ) -> bool:
     """Render the batch's task at that place, write its files; if rendered."""
 
-    rebuilt = checked_rebuild(benchmark, batch, place, generation, construction)
+    rebuilt = rebuild(benchmark, batch, place)
     parameters = rebuilt.parameters
 
     # Handed the merged log, never the challenge, so no renderer sees the

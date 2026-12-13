@@ -86,63 +86,88 @@ def generate_backbone(
     return base_log, report
 
 
-def build_task(
-    benchmark: Benchmark,
-    parameters: TaskParameters,
-    regeneration_log: RegenerationLog[TaskParameters],
-    generation: ScenarioGeneration = generate_backbone,
-    construction: ChallengeConstruction = construct_challenge,
-    draws: int | None = None,
-) -> Task | UnfilledTask:
-    """The task the parameters decide, or unfilled after that many draws."""
+@dataclass(frozen=True)
+class TaskBuilder:
+    """How a task is built: its scenario generation and challenge construction.
 
-    config, pack = benchmark.config, benchmark.pack
-    # A caller may ask for fewer draws than the config's; the caller, not
-    # this function, bounds how many it asks for.
-    cap = config.challenge.backbone_draws if draws is None else draws
-    if cap < 1:
-        raise ValueError(f"backbone draws need 1 or more, not {cap}")
-    drawn: list[BackboneDraw] = []
+    The defaults are production's; a test hands in its own to script either.
+    """
 
-    for draw in range(cap):
-        # Only the key reaches scenario generation and only the cell and task
-        # seed reach challenge construction, so neither sees the other's half.
-        key = _backbone_key(parameters, draw)
-        base_log, report = generation(key, pack, config.tiers)
-        outcome = construction(
-            base_log, pack, config, parameters.spec, parameters.task_seed
+    generation: ScenarioGeneration = generate_backbone
+    construction: ChallengeConstruction = construct_challenge
+
+    def build(
+        self,
+        benchmark: Benchmark,
+        parameters: TaskParameters,
+        draws: int | None = None,
+    ) -> Task | UnfilledTask:
+        """The task the parameters decide, or unfilled after that many draws."""
+
+        config, pack = benchmark.config, benchmark.pack
+        # A caller may ask for fewer draws than the config's; the caller, not
+        # this method, bounds how many it asks for.
+        cap = config.challenge.backbone_draws if draws is None else draws
+        if cap < 1:
+            raise ValueError(f"backbone draws need 1 or more, not {cap}")
+        drawn: list[BackboneDraw] = []
+
+        for draw in range(cap):
+            # Only the key reaches scenario generation and only the cell and
+            # task seed reach challenge construction, so neither sees the
+            # other's half.
+            key = _backbone_key(parameters, draw)
+            base_log, report = self.generation(key, pack, config.tiers)
+            outcome = self.construction(
+                base_log, pack, config, parameters.spec, parameters.task_seed
+            )
+            drawn.append(BackboneDraw(report, outcome.report))
+
+            if isinstance(outcome, Challenge):
+                return Task(parameters, base_log, outcome, tuple(drawn))
+
+        return UnfilledTask(parameters, tuple(drawn))
+
+
+def regeneration_records(
+    task: Task | UnfilledTask,
+) -> tuple[RegenerationRecord[TaskParameters], ...]:
+    """The task's regeneration records, in the order its build made them."""
+
+    parameters = task.parameters
+    last = len(task.draws) - 1
+    records: list[RegenerationRecord[TaskParameters]] = []
+
+    for number, draw in enumerate(task.draws):
+        # The draw's construction retries happened before it was judged, so
+        # they come before its backbone record.
+        records.extend(
+            RegenerationRecord(parameters, retry)
+            for retry in draw.construction.retries
         )
-        built = isinstance(outcome, Challenge)
-        drawn.append(BackboneDraw(report, outcome.report))
+        if number > 0:
+            # Only a filled task's last draw took the cell.
+            built = isinstance(task, Task) and number == last
+            records.append(_redraw_record(parameters, built))
 
-        # The draw's construction retries happened before it was judged,
-        # so they come before its backbone record.
-        for retry in outcome.report.retries:
-            regeneration_log.add(RegenerationRecord(parameters, retry))
-        if draw > 0:
-            regeneration_log.add(_redraw_record(parameters, built))
-
-        if isinstance(outcome, Challenge):
-            return Task(parameters, base_log, outcome, tuple(drawn))
-
-    return UnfilledTask(parameters, tuple(drawn))
+    return tuple(records)
 
 
 def build_batch(
     benchmark: Benchmark,
     batch: BatchParameters,
-    generation: ScenarioGeneration = generate_backbone,
-    construction: ChallengeConstruction = construct_challenge,
+    builder: TaskBuilder = TaskBuilder(),
 ) -> tuple[tuple[Task | UnfilledTask, ...], RegenerationLog[TaskParameters]]:
     """Each cell's tasks, cell by cell, and the batch's regeneration log."""
 
-    regeneration_log = RegenerationLog[TaskParameters]()
     tasks = tuple(
-        build_task(
-            benchmark, parameters, regeneration_log, generation, construction
-        )
-        for _, parameters in batch.tasks()
+        builder.build(benchmark, parameters) for _, parameters in batch.tasks()
     )
+
+    regeneration_log = RegenerationLog[TaskParameters]()
+    for task in tasks:
+        for record in regeneration_records(task):
+            regeneration_log.add(record)
 
     return tasks, regeneration_log
 

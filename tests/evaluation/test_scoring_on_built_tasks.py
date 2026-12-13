@@ -5,12 +5,11 @@ import pytest
 
 from mbench.challenge.construction import EvaluationKey
 from mbench.challenge.spec import Status
-from mbench.core.regeneration_log import RegenerationLog
 from mbench.core.values.rendering import session_label
 from mbench.evaluation.scoring import AnswerClass, ElementLabel, Score, score
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import task_parameters
-from mbench.task_builder import Task, build_task
+from mbench.task_builder import Task, TaskBuilder
 from tests.core.values.examples import answer_form
 from tests.rendering.built_tasks import BATCH_SEED, PLACES
 
@@ -26,10 +25,8 @@ def _key(benchmark: Benchmark, place: str) -> EvaluationKey:
     """The evaluation key of the task built at one of the named places."""
 
     built = PLACES[place]
-    task = build_task(
-        benchmark,
-        task_parameters(BATCH_SEED, built.cell, built.index),
-        RegenerationLog(),
+    task = TaskBuilder().build(
+        benchmark, task_parameters(BATCH_SEED, built.cell, built.index)
     )
     assert isinstance(task, Task)
 

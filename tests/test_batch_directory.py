@@ -47,7 +47,6 @@ from mbench.core.records.log import Log
 from mbench.core.regeneration_log import (
     Level,
     Outcome,
-    RegenerationLog,
     RegenerationRecord,
     Retry,
     Stage,
@@ -79,9 +78,10 @@ from mbench.task_builder import (
     ChallengeConstruction,
     RedrawReason,
     Task,
+    TaskBuilder,
     UnfilledTask,
     build_batch,
-    build_task,
+    regeneration_records,
 )
 from tests.batches import (
     ABSENT,
@@ -110,11 +110,7 @@ def task(benchmark: Benchmark) -> Task:
     """The simplest cell's task of index 1 in the batch."""
 
     return _built(
-        build_task(
-            benchmark,
-            task_parameters(BATCH_SEED, SIMPLEST, 1),
-            RegenerationLog(),
-        )
+        TaskBuilder().build(benchmark, task_parameters(BATCH_SEED, SIMPLEST, 1))
     )
 
 
@@ -183,12 +179,8 @@ def _rebuilt(
 ) -> Task | UnfilledTask:
     """The task the rebuild gives."""
 
-    return build_task(
-        benchmark,
-        rebuild.parameters,
-        RegenerationLog(),
-        construction=construction,
-        draws=rebuild.draws,
+    return TaskBuilder(construction=construction).build(
+        benchmark, rebuild.parameters, draws=rebuild.draws
     )
 
 
@@ -274,10 +266,8 @@ def dated(benchmark: Benchmark) -> dict[CueForm, Task]:
 
     return {
         form: _built(
-            build_task(
-                benchmark,
-                task_parameters(BATCH_SEED, cell, index),
-                RegenerationLog(),
+            TaskBuilder().build(
+                benchmark, task_parameters(BATCH_SEED, cell, index)
             )
         )
         for form, (cell, index) in CUE_FORMS.items()
@@ -438,10 +428,8 @@ def conflicting(benchmark: Benchmark) -> Task:
     """A conflicting task, built once for the module."""
 
     return _built(
-        build_task(
-            benchmark,
-            task_parameters(BATCH_SEED, *CONFLICTING),
-            RegenerationLog(),
+        TaskBuilder().build(
+            benchmark, task_parameters(BATCH_SEED, *CONFLICTING)
         )
     )
 
@@ -451,9 +439,7 @@ def absent(benchmark: Benchmark) -> Task:
     """An absent task, built once for the module."""
 
     return _built(
-        build_task(
-            benchmark, task_parameters(BATCH_SEED, *ABSENT), RegenerationLog()
-        )
+        TaskBuilder().build(benchmark, task_parameters(BATCH_SEED, *ABSENT))
     )
 
 
@@ -692,11 +678,8 @@ def _no_candidate(
 def unfilled(benchmark: Benchmark) -> UnfilledTask:
     """The simplest cell's task of index 1, which no backbone could take."""
 
-    outcome = build_task(
-        benchmark,
-        task_parameters(BATCH_SEED, SIMPLEST, 1),
-        RegenerationLog(),
-        construction=_no_candidate,
+    outcome = TaskBuilder(construction=_no_candidate).build(
+        benchmark, task_parameters(BATCH_SEED, SIMPLEST, 1)
     )
     assert isinstance(outcome, UnfilledTask)
 
@@ -775,7 +758,7 @@ def test_a_written_batch_reads_back_equal_to_one_built_in_memory(
     built, _ = build_batch(
         benchmark,
         BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
-        construction=refusing_one_cell,
+        builder=TaskBuilder(construction=refusing_one_cell),
     )
     places = [
         TaskPlace(SIMPLEST, 0),
@@ -1323,7 +1306,7 @@ def test_a_task_that_redrew_has_a_report_entry_per_draw(
         benchmark,
         BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
         tmp_path,
-        construction=refusing_first_draws,
+        builder=TaskBuilder(construction=refusing_first_draws),
     )
 
     saved = _filled(read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 0)))
@@ -1424,12 +1407,8 @@ def _reason_forms(
 def test_a_tasks_report_holds_its_regeneration_records_in_the_order_logged(
     benchmark: Benchmark, batch: Path
 ) -> None:
-    logged = RegenerationLog[Any]()
-    build_task(
-        benchmark,
-        task_parameters(BATCH_SEED, REFUSED, 0),
-        logged,
-        construction=refusing_one_cell,
+    task = TaskBuilder(construction=refusing_one_cell).build(
+        benchmark, task_parameters(BATCH_SEED, REFUSED, 0)
     )
 
     written = _report(batch, "8-2-latest-0-answerable-0", 0)["regeneration"]
@@ -1444,7 +1423,7 @@ def test_a_tasks_report_holds_its_regeneration_records_in_the_order_logged(
             entry["changes_content"],
         )
         for entry in written
-    ] == _reason_forms(logged.records)
+    ] == _reason_forms(regeneration_records(task))
     # The cap's last draw, after that draw's construction retries.
     assert written[-1] == {
         "cell": {
@@ -1522,7 +1501,7 @@ def test_the_regeneration_log_reads_back_equal_to_one_built_in_memory(
     _, built = build_batch(
         benchmark,
         BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
-        construction=refusing_one_cell,
+        builder=TaskBuilder(construction=refusing_one_cell),
     )
     places = {
         task_parameters(BATCH_SEED, cell, index): TaskPlace(cell, index)
@@ -1605,7 +1584,7 @@ def test_an_unknown_reason_is_refused_by_file_and_line(
         benchmark,
         BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
         tmp_path,
-        construction=_retrying(*_SHARING_A_VALUE),
+        builder=TaskBuilder(construction=_retrying(*_SHARING_A_VALUE)),
     )
     path = tmp_path / "reports" / "regeneration_log.jsonl"
     first, second = path.read_text(encoding="utf-8").splitlines()
@@ -1664,7 +1643,7 @@ def test_a_rendering_record_of_every_level_and_reason_reads_back_equal(
         benchmark,
         BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
         tmp_path,
-        construction=_retrying(*retries),
+        builder=TaskBuilder(construction=_retrying(*retries)),
     )
 
     read = read_regeneration_log(tmp_path).records
@@ -1695,7 +1674,7 @@ def test_every_listed_reason_reads_back_equal(
         benchmark,
         BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
         tmp_path,
-        construction=_retrying(*retries),
+        builder=TaskBuilder(construction=_retrying(*retries)),
     )
 
     read = read_regeneration_log(tmp_path).records
@@ -1719,10 +1698,8 @@ def test_a_task_asking_a_day_offset_reads_back_with_calendar_dates(
 ) -> None:
     place = TaskPlace(*EFFECTIVE_DATE_ASKED)
     task = _built(
-        build_task(
-            benchmark,
-            task_parameters(BATCH_SEED, *EFFECTIVE_DATE_ASKED),
-            RegenerationLog(),
+        TaskBuilder().build(
+            benchmark, task_parameters(BATCH_SEED, *EFFECTIVE_DATE_ASKED)
         )
     )
     write_task(benchmark, tmp_path, BATCH_SEED, place, task, ())

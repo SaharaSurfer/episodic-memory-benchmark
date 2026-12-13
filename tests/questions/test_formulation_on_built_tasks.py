@@ -7,11 +7,10 @@ import pytest
 from mbench.challenge.cue import CueForm, DatedCue
 from mbench.challenge.spec import Mode, Status
 from mbench.config import CueWeights
-from mbench.core.regeneration_log import RegenerationLog
 from mbench.questions.formulation import formulate
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import task_parameters
-from mbench.task_builder import Task, build_task
+from mbench.task_builder import Task, TaskBuilder
 from tests.batches import SIMPLEST
 
 
@@ -31,9 +30,7 @@ def test_a_latest_task_is_asked_about_the_pair_its_key_names(
     cell = replace(
         SIMPLEST, spec=replace(SIMPLEST.spec, status=status, hops=hops)
     )
-    task = build_task(
-        benchmark, task_parameters(batch_seed, cell, 0), RegenerationLog()
-    )
+    task = TaskBuilder().build(benchmark, task_parameters(batch_seed, cell, 0))
     assert isinstance(task, Task)
 
     question = formulate(task.challenge.target_spec, benchmark.pack)
@@ -61,9 +58,7 @@ def _dated_task(
 
     spec = replace(SIMPLEST.spec, versions=2, mode=Mode.DATED, status=status)
     cell = replace(SIMPLEST, spec=spec)
-    task = build_task(
-        benchmark, task_parameters(batch_seed, cell, 0), RegenerationLog()
-    )
+    task = TaskBuilder().build(benchmark, task_parameters(batch_seed, cell, 0))
     assert isinstance(task, Task)
 
     return task

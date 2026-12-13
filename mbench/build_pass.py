@@ -21,9 +21,7 @@ from mbench.batch_directory import (
     reopen_batch,
     write_task,
 )
-from mbench.challenge.construction import construct_challenge
 from mbench.config import BenchmarkConfig, Cell
-from mbench.core.regeneration_log import RegenerationLog
 from mbench.pass_run import (
     BatchRefusedError,
     RunResult,
@@ -33,19 +31,8 @@ from mbench.pass_run import (
     stopping,
 )
 from mbench.startup import Benchmark, reload_benchmark
-from mbench.task import (
-    BatchParameters,
-    TaskParameters,
-    TaskPlace,
-    task_parameters,
-)
-from mbench.task_builder import (
-    ChallengeConstruction,
-    ScenarioGeneration,
-    Task,
-    build_task,
-    generate_backbone,
-)
+from mbench.task import BatchParameters, TaskPlace, task_parameters
+from mbench.task_builder import Task, TaskBuilder, regeneration_records
 
 
 @dataclass(frozen=True)
@@ -68,8 +55,7 @@ def write_batch(
     benchmark: Benchmark,
     batch: BatchParameters,
     out: Path,
-    generation: ScenarioGeneration = generate_backbone,
-    construction: ChallengeConstruction = construct_challenge,
+    builder: TaskBuilder = TaskBuilder(),
     resume: bool = False,
     jobs: int = 1,
 ) -> BuildSummary | CompleteAlready:
@@ -100,17 +86,17 @@ def write_batch(
     # stay whole.
     places = [place for place, _ in batch.tasks()]
     job = partial(_build, out, batch.batch_seed)
-    builder = _Builder(benchmark, generation, construction)
+    process = _Builder(benchmark, builder)
     # A batch of no task has no worker to give a slot, so it runs as one job.
     result: RunResult[bool]
     if jobs == 1 or not places:
-        with _building(builder):
+        with _building(process):
             result = run_pass(out, Pass.BUILD, places, job, None)
-    # More jobs build in worker processes, each handed the callables, which
-    # must then pickle: the real ones do, a test's closure doesn't.
+    # More jobs build in worker processes, each handed the task builder,
+    # which must then pickle: the default does, a test's closure doesn't.
     else:
         size = min(jobs, len(places))
-        with _spawning_pool(size, builder.worker_start()) as pool:
+        with _spawning_pool(size, process.worker_start()) as pool:
             result = run_pass(out, Pass.BUILD, places, job, Workers(pool, size))
 
     with stopping(out):
@@ -146,15 +132,12 @@ class _Builder:
     """What a task is built with, but its place: one per process."""
 
     benchmark: Benchmark
-    generation: ScenarioGeneration
-    construction: ChallengeConstruction
+    builder: TaskBuilder
 
     def worker_start(self) -> "_WorkerStart":
         """What a worker starts from to build as this builder does."""
 
-        return _WorkerStart(
-            self.benchmark.config, self.generation, self.construction
-        )
+        return _WorkerStart(self.benchmark.config, self.builder)
 
 
 # The builder of the process the job runs in: set for one job's run, or as a
@@ -178,21 +161,14 @@ def _build(out: Path, seed: int, place: TaskPlace) -> bool:
     """Build the batch's task at that place and write its files; if filled."""
 
     assert _builder is not None, "a job in a process with no builder"
-    builder = _builder
+    benchmark = _builder.benchmark
 
-    # A log of its own, so the task's file holds the records it logged,
-    # whatever process built the tasks before it.
-    regeneration_log = RegenerationLog[TaskParameters]()
-    task = build_task(
-        builder.benchmark,
-        task_parameters(seed, place.cell, place.index),
-        regeneration_log,
-        builder.generation,
-        builder.construction,
+    task = _builder.builder.build(
+        benchmark, task_parameters(seed, place.cell, place.index)
     )
-    write_task(
-        builder.benchmark, out, seed, place, task, regeneration_log.records
-    )
+    # Derived from the task alone, so its file holds the records of its own
+    # build, whatever process built the tasks before it.
+    write_task(benchmark, out, seed, place, task, regeneration_records(task))
 
     return isinstance(task, Task)
 
@@ -202,8 +178,7 @@ class _WorkerStart:
     """What a worker process starts from: all of it pickles."""
 
     config: BenchmarkConfig
-    generation: ScenarioGeneration
-    construction: ChallengeConstruction
+    builder: TaskBuilder
 
 
 def _start_worker(start: _WorkerStart) -> None:
@@ -213,9 +188,7 @@ def _start_worker(start: _WorkerStart) -> None:
     # Ignored from its spawn on (see `_SpawningPool`); set again here, so a
     # worker ignores an interrupt however it was spawned.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    _builder = _Builder(
-        reload_benchmark(start.config), start.generation, start.construction
-    )
+    _builder = _Builder(reload_benchmark(start.config), start.builder)
 
 
 class _SpawningPool(ProcessPoolExecutor):

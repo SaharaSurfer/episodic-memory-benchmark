@@ -11,9 +11,6 @@ from mbench.challenge.construction import (
 from mbench.challenge.spec import ChallengeSpec
 from mbench.config import BenchmarkConfig
 from mbench.core.records.log import Log
-from mbench.core.regeneration_log import (
-    RegenerationLog,
-)
 from mbench.packs.spec import LoadedPack
 from mbench.saved_task import (
     Agreement,
@@ -33,8 +30,8 @@ from mbench.task import (
 from mbench.task_builder import (
     ChallengeConstruction,
     Task,
+    TaskBuilder,
     UnfilledTask,
-    build_task,
 )
 from mbench.written_form import written_form
 from tests.batches import (
@@ -57,11 +54,7 @@ def task(benchmark: Benchmark) -> Task:
     """The simplest cell's task of index 1 in the batch."""
 
     return _built(
-        build_task(
-            benchmark,
-            task_parameters(BATCH_SEED, SIMPLEST, 1),
-            RegenerationLog(),
-        )
+        TaskBuilder().build(benchmark, task_parameters(BATCH_SEED, SIMPLEST, 1))
     )
 
 
@@ -139,11 +132,8 @@ def redrawn(benchmark: Benchmark) -> SavedTask:
     """The simplest cell's task of index 0, its document after one redraw."""
 
     built = _built(
-        build_task(
-            benchmark,
-            task_parameters(BATCH_SEED, SIMPLEST, 0),
-            RegenerationLog(),
-            construction=_refusing_the_first(),
+        TaskBuilder(construction=_refusing_the_first()).build(
+            benchmark, task_parameters(BATCH_SEED, SIMPLEST, 0)
         )
     )
 
@@ -157,12 +147,8 @@ def _rebuilt(
 ) -> Task | UnfilledTask:
     """The task the rebuild gives."""
 
-    return build_task(
-        benchmark,
-        rebuild.parameters,
-        RegenerationLog(),
-        construction=construction,
-        draws=rebuild.draws,
+    return TaskBuilder(construction=construction).build(
+        benchmark, rebuild.parameters, draws=rebuild.draws
     )
 
 
@@ -312,11 +298,8 @@ def _no_candidate(
 def unfilled(benchmark: Benchmark) -> UnfilledTask:
     """The simplest cell's task of index 1, which no backbone could take."""
 
-    outcome = build_task(
-        benchmark,
-        task_parameters(BATCH_SEED, SIMPLEST, 1),
-        RegenerationLog(),
-        construction=_no_candidate,
+    outcome = TaskBuilder(construction=_no_candidate).build(
+        benchmark, task_parameters(BATCH_SEED, SIMPLEST, 1)
     )
     assert isinstance(outcome, UnfilledTask)
 

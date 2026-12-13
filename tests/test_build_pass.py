@@ -43,6 +43,7 @@ from mbench.task import (
 from mbench.task_builder import (
     ChallengeConstruction,
     Task,
+    TaskBuilder,
     UnfilledTask,
     build_batch,
 )
@@ -164,7 +165,7 @@ def test_a_batch_is_marked_partial_until_its_last_task_is_written(
         benchmark,
         BatchParameters(BATCH_SEED, (SIMPLEST,), 2),
         tmp_path,
-        construction=watching,
+        builder=TaskBuilder(construction=watching),
     )
 
     assert markers == [(True, False), (True, False)]
@@ -198,7 +199,7 @@ def test_a_directory_holding_anything_is_refused_before_writing(
             benchmark,
             BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
             tmp_path,
-            construction=_never_built,
+            builder=TaskBuilder(construction=_never_built),
         )
 
     assert sorted(tmp_path.rglob("*")) == before
@@ -215,7 +216,7 @@ def test_a_file_is_refused_as_a_batch_directory(
             benchmark,
             BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
             out,
-            construction=_never_built,
+            builder=TaskBuilder(construction=_never_built),
         )
 
     assert out.read_text() == "mine"
@@ -233,7 +234,7 @@ def test_an_out_directory_under_a_file_is_refused_naming_it(
             benchmark,
             BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
             out,
-            construction=_never_built,
+            builder=TaskBuilder(construction=_never_built),
         )
 
     assert str(raised.value) == f"{out}: Not a directory"
@@ -369,7 +370,7 @@ def stopped(
             benchmark,
             BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
             out,
-            construction=failing_on_the_third,
+            builder=TaskBuilder(construction=failing_on_the_third),
         )
 
     return Stopped(out, raised.value, tuple(built))
@@ -506,7 +507,7 @@ def resumed(
         benchmark,
         BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
         out,
-        construction=_recording(built),
+        builder=TaskBuilder(construction=_recording(built)),
         resume=True,
     )
 
@@ -602,7 +603,7 @@ def test_a_resume_of_another_batch_is_refused_saying_what_differs(
             benchmark,
             BatchParameters(seed, tuple(cells), tasks_per_cell),
             out,
-            construction=_never_built,
+            builder=TaskBuilder(construction=_never_built),
             resume=True,
         )
 
@@ -628,7 +629,7 @@ def test_a_resume_of_a_directory_with_no_batch_is_refused(
             benchmark,
             BatchParameters(BATCH_SEED, (SIMPLEST,), 1),
             out,
-            construction=_never_built,
+            builder=TaskBuilder(construction=_never_built),
             resume=True,
         )
 
@@ -649,7 +650,7 @@ def test_a_resume_of_a_batch_file_that_is_not_json_is_refused_by_name(
             benchmark,
             BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
             out,
-            construction=_never_built,
+            builder=TaskBuilder(construction=_never_built),
             resume=True,
         )
 
@@ -694,7 +695,7 @@ def test_a_resume_of_a_complete_batch_changes_nothing_and_says_so(
         benchmark,
         BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
         out,
-        construction=_never_built,
+        builder=TaskBuilder(construction=_never_built),
         resume=True,
     )
 
@@ -764,7 +765,7 @@ def test_a_reopened_batch_whose_build_fails_stays_partial_until_resumed(
             benchmark,
             BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
             unmarked,
-            construction=_failing,
+            builder=TaskBuilder(construction=_failing),
             resume=True,
         )
 
@@ -788,7 +789,7 @@ def test_a_resume_with_every_marker_but_no_whole_batch_file_closes_it(
         benchmark,
         BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
         out,
-        construction=_never_built,
+        builder=TaskBuilder(construction=_never_built),
         resume=True,
     )
 
@@ -815,7 +816,7 @@ def test_a_resume_of_another_batch_leaves_a_complete_one_unopened(
             benchmark,
             BatchParameters(8, (SIMPLEST, REFUSED), 2),
             unmarked,
-            construction=_never_built,
+            builder=TaskBuilder(construction=_never_built),
             resume=True,
         )
 

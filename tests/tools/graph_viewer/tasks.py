@@ -2,17 +2,16 @@ from dataclasses import replace
 
 from mbench.challenge.spec import Status
 from mbench.config import Cell
-from mbench.core.regeneration_log import RegenerationLog
 from mbench.startup import Benchmark
 from mbench.task import TaskParameters, task_parameters
-from mbench.task_builder import Task, build_task
+from mbench.task_builder import Task, TaskBuilder
 from tests.packs.finance.tasks import BATCH_SEED, WORKED_EXAMPLE
 
 
 def filled_task(benchmark: Benchmark, parameters: TaskParameters) -> Task:
     """The task the parameters build, failing if it is left unfilled."""
 
-    task = build_task(benchmark, parameters, RegenerationLog())
+    task = TaskBuilder().build(benchmark, parameters)
     assert isinstance(task, Task), task
 
     return task

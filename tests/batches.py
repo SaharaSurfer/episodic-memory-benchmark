@@ -13,6 +13,7 @@ from mbench.core.records.log import Log
 from mbench.packs.spec import LoadedPack
 from mbench.startup import Benchmark
 from mbench.task import BatchParameters
+from mbench.task_builder import TaskBuilder
 
 # The simplest cell: one version, asked with no time, no lures, no hop.
 SIMPLEST = Cell(
@@ -80,6 +81,6 @@ def write_mixed_batch(
         benchmark,
         BatchParameters(seed, (SIMPLEST, REFUSED), 2),
         out,
-        construction=refusing_one_cell,
+        builder=TaskBuilder(construction=refusing_one_cell),
         resume=resume,
     )

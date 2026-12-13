@@ -1,17 +1,13 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from mbench.batch_directory import compare, metadata
-from mbench.challenge.construction import construct_challenge
 from mbench.core.records.log import Log
-from mbench.core.regeneration_log import RegenerationLog
 from mbench.saved_task import Agreement, Comparison
 from mbench.startup import Benchmark
 from mbench.task import TaskParameters, TaskPlace
-from mbench.task_builder import ChallengeConstruction as ChallengeConstruction
-from mbench.task_builder import ScenarioGeneration as ScenarioGeneration
-from mbench.task_builder import Task, build_task
-from mbench.task_builder import generate_backbone as generate_backbone
+from mbench.task_builder import Task, TaskBuilder
 
 
 class RebuildMismatchError(ValueError):
@@ -52,25 +48,21 @@ class CheckedRebuild:
     merged_log: Log
 
 
+# A saved task's checked rebuild as a pass is handed it: the pass reaches
+# the task builder through this alone, so it never holds the key.
+type Rebuild = Callable[[Benchmark, Path, TaskPlace], CheckedRebuild]
+
+
 def checked_rebuild(
     benchmark: Benchmark,
     batch: Path,
     place: TaskPlace,
-    generation: ScenarioGeneration = generate_backbone,
-    construction: ChallengeConstruction = construct_challenge,
+    builder: TaskBuilder = TaskBuilder(),
 ) -> CheckedRebuild:
     """The batch's saved task at that place rebuilt quickly, if it matches."""
 
     rebuild = metadata(batch, place).quick_rebuild
-    # A throwaway log: the build's records are saved in its report already.
-    task = build_task(
-        benchmark,
-        rebuild.parameters,
-        RegenerationLog[TaskParameters](),
-        generation,
-        construction,
-        draws=rebuild.draws,
-    )
+    task = builder.build(benchmark, rebuild.parameters, draws=rebuild.draws)
 
     # Compared inside the batch directory, so only how the two agree and the
     # names of the fields reach here, never a value of the key.

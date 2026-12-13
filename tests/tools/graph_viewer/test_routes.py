@@ -4,7 +4,7 @@ import re
 import shutil
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -22,7 +22,6 @@ from mbench.challenge.construction import (
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, Cell, Grid
 from mbench.core.records.log import Log
-from mbench.core.regeneration_log import RegenerationLog
 from mbench.packs.finance.values import LastFour, ProductName
 from mbench.packs.spec import LoadedPack
 from mbench.saved_task import SavedTask, UnfilledSavedTask
@@ -31,10 +30,9 @@ from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskParameters, TaskPlace, task_on
 from mbench.task_builder import (
     ChallengeConstruction,
-    ScenarioGeneration,
     Task,
+    TaskBuilder,
     UnfilledTask,
-    build_task,
     generate_backbone,
 )
 from tests.batches import (
@@ -381,24 +379,30 @@ def _patch_build(
 
     built: list[tuple[TaskParameters, int]] = []
 
-    def build(
-        benchmark: Benchmark,
-        parameters: TaskParameters,
-        regeneration_log: RegenerationLog[TaskParameters],
-        generation: ScenarioGeneration,
-        draws: int,
-    ) -> Task | UnfilledTask:
-        built.append((parameters, draws))
-        return build_task(
-            benchmark,
-            parameters,
-            regeneration_log,
-            generation,
-            construction=construction(),
-            draws=draws,
-        )
+    @dataclass(frozen=True)
+    class Recording(TaskBuilder):
+        """The viewer's task builder, recording each build."""
 
-    monkeypatch.setattr(challenge, "build_task", build)
+        def build(
+            self,
+            benchmark: Benchmark,
+            parameters: TaskParameters,
+            draws: int | None = None,
+        ) -> Task | UnfilledTask:
+            """The build with a fresh construction, once recorded."""
+
+            assert draws is not None, "the viewer always says how many draws"
+            built.append((parameters, draws))
+            # A fresh construction each build, so one that refuses only its
+            # first backbone refuses it in every build; the viewer's timed
+            # generation is kept.
+            fresh = TaskBuilder(
+                generation=self.generation, construction=construction()
+            )
+            return fresh.build(benchmark, parameters, draws)
+
+    # The viewer's alone, so a test's own builds go unrecorded.
+    monkeypatch.setattr(challenge, "TaskBuilder", Recording)
 
     return built
 
@@ -458,7 +462,7 @@ def test_the_challenge_route_gives_the_export_of_the_cells_task(
     benchmark = viewer.benchmark
     cell = _smallest(viewer, spec)
     parameters = task_on(cell, SEED, 3)
-    task = build_task(benchmark, parameters, RegenerationLog(), draws=1)
+    task = TaskBuilder().build(benchmark, parameters, draws=1)
     assert isinstance(task, Task), "the cell needs a task its backbone fits"
     expected = challenge_export(
         task.challenge,
@@ -557,11 +561,8 @@ def test_an_unfilled_task_is_refused_with_its_refusals_by_reason(
     benchmark = viewer.benchmark
     cell = _smallest(viewer, HARD)
     draws = benchmark.config.challenge.backbone_draws
-    unfilled = build_task(
-        benchmark,
-        task_on(cell, DEFAULT_SEED, 2),
-        RegenerationLog(),
-        construction=_no_candidate,
+    unfilled = TaskBuilder(construction=_no_candidate).build(
+        benchmark, task_on(cell, DEFAULT_SEED, 2)
     )
     assert isinstance(unfilled, UnfilledTask)
     refusals: Counter[str] = Counter()
@@ -652,7 +653,7 @@ def test_the_viewer_builds_a_challenge_only_through_the_task_builder() -> None:
                 names.update(alias.name for alias in node.names)
 
     assert "construct_challenge" not in names
-    assert "build_task" in names
+    assert "TaskBuilder" in names
 
 
 @pytest.mark.parametrize("task_seed", [1, 2])
@@ -718,12 +719,8 @@ def test_with_draws_at_the_cap_a_misfit_backbone_is_redrawn(
     benchmark = viewer.benchmark
     cap = benchmark.config.challenge.backbone_draws
     cell = _smallest(viewer, EASY)
-    task = build_task(
-        benchmark,
-        task_on(cell, SEED, 1),
-        RegenerationLog(),
-        construction=_refusing_the_first_backbone(),
-        draws=cap,
+    task = TaskBuilder(construction=_refusing_the_first_backbone()).build(
+        benchmark, task_on(cell, SEED, 1), draws=cap
     )
     assert isinstance(task, Task) and len(task.draws) == 2, task
     redrawn = task.draws[-1].generation.key.seed
@@ -1004,7 +1001,7 @@ def test_a_task_that_redrew_its_backbone_is_rebuilt_in_one_draw_on_its_last(
         benchmark,
         BatchParameters(LISTED_SEED, (SIMPLEST,), 1),
         tmp_path,
-        construction=_refusing_the_first_backbone(),
+        builder=TaskBuilder(construction=_refusing_the_first_backbone()),
     )
     saved = _saved(viewer, tmp_path, SIMPLEST, 0)
     ended_on = _ended_on(saved)
@@ -1040,8 +1037,8 @@ def _resave(
 
     saved = read_task(benchmark, directory, TaskPlace(SIMPLEST, index))
     rebuild = saved.metadata.quick_rebuild
-    task = build_task(
-        benchmark, rebuild.parameters, RegenerationLog(), draws=rebuild.draws
+    task = TaskBuilder().build(
+        benchmark, rebuild.parameters, draws=rebuild.draws
     )
     assert isinstance(task, Task), task
     altered = replace(task, challenge=alter(task.challenge))
@@ -1203,12 +1200,8 @@ def test_a_saved_task_whose_rebuild_is_unfilled_no_longer_builds(
     benchmark = viewer.benchmark
     saved = _saved(viewer, listed, SIMPLEST, 0)
     parameters = task_on(SIMPLEST, _ended_on(saved), saved.metadata.task_seed)
-    unfilled = build_task(
-        benchmark,
-        parameters,
-        RegenerationLog(),
-        construction=_no_candidate,
-        draws=1,
+    unfilled = TaskBuilder(construction=_no_candidate).build(
+        benchmark, parameters, draws=1
     )
     assert isinstance(unfilled, UnfilledTask), unfilled
     _patch_build(monkeypatch, lambda: _no_candidate)

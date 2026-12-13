@@ -18,13 +18,12 @@ from mbench.challenge.spec import ChallengeSpec, Status
 from mbench.core.folds.graph import Pair
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import Disclosure, InitEvent, Link
-from mbench.core.regeneration_log import RegenerationLog
 from mbench.core.values.rendering import say
 from mbench.packs.spec import Direction, LoadedPack
 from mbench.saved_task import Comparands
 from mbench.startup import Benchmark
 from mbench.task import TaskParameters
-from mbench.task_builder import UnfilledTask, build_task, generate_backbone
+from mbench.task_builder import TaskBuilder, UnfilledTask, generate_backbone
 from tools.graph_viewer.export import (
     AbsenceRow,
     CellRow,
@@ -60,14 +59,10 @@ def task_export(
     # The viewer reaches challenge construction only through the task
     # builder, so its time is the build's less the backbones' within it.
     with stopwatch.step(Step.CHALLENGE, excluding=Step.BACKBONE):
-        task = build_task(
-            benchmark,
-            parameters,
-            # Nothing here reads the redraws, so their log is dropped.
-            RegenerationLog(),
-            stopwatch.timed(Step.BACKBONE, generate_backbone),
-            draws=draws,
+        builder = TaskBuilder(
+            generation=stopwatch.timed(Step.BACKBONE, generate_backbone)
         )
+        task = builder.build(benchmark, parameters, draws=draws)
 
     if isinstance(task, UnfilledTask):
         return task

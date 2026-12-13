@@ -16,7 +16,6 @@ from mbench.core.records.log import Log
 from mbench.core.regeneration_log import (
     Level,
     Outcome,
-    RegenerationLog,
     RegenerationRecord,
     Retry,
     Stage,
@@ -29,10 +28,11 @@ from mbench.task import BatchParameters, TaskParameters, task_parameters
 from mbench.task_builder import (
     RedrawReason,
     Task,
+    TaskBuilder,
     UnfilledTask,
     build_batch,
-    build_task,
     generate_backbone,
+    regeneration_records,
 )
 from tests.benchmark_config import SMALL
 from tests.challenge.writer import PACK, Writer
@@ -105,29 +105,30 @@ def _build(
     parameters: TaskParameters = PARAMETERS,
     benchmark: Benchmark = BENCHMARK,
     draws: int | None = None,
-) -> tuple[Task | UnfilledTask, RegenerationLog[TaskParameters]]:
-    log = RegenerationLog[TaskParameters]()
+) -> tuple[Task | UnfilledTask, tuple[RegenerationRecord[TaskParameters], ...]]:
+    builder = TaskBuilder(generation=generation)
+    task = builder.build(benchmark, parameters, draws=draws)
 
-    return build_task(benchmark, parameters, log, generation, draws=draws), log
+    return task, regeneration_records(task)
 
 
 def test_a_backbone_with_a_candidate_gives_a_task_on_its_first_draw() -> None:
     generation = ScriptedGeneration([_one_candidate()])
 
-    task, log = _build(generation)
+    task, records = _build(generation)
 
     assert isinstance(task, Task)
     assert task.parameters == PARAMETERS
     assert task.base_log == _one_candidate()
     assert len(task.draws) == 1
     assert generation.keys == [PARAMETERS.key]
-    assert log.records == ()
+    assert records == ()
 
 
 def test_no_candidate_left_draws_a_new_backbone_and_builds_on_it() -> None:
     generation = ScriptedGeneration([_no_candidate(), _one_candidate()])
 
-    task, log = _build(generation)
+    task, records = _build(generation)
 
     assert isinstance(task, Task)
     assert task.base_log == _one_candidate()
@@ -139,9 +140,9 @@ def test_no_candidate_left_draws_a_new_backbone_and_builds_on_it() -> None:
 def test_a_redraw_writes_one_record_that_changes_content() -> None:
     generation = ScriptedGeneration([_no_candidate(), _one_candidate()])
 
-    _, log = _build(generation)
+    _, records = _build(generation)
 
-    (record,) = log.records
+    (record,) = records
     assert record.task == PARAMETERS
     assert record.retry == Retry(
         stage=Stage.TASK_BUILDER,
@@ -155,7 +156,7 @@ def test_a_redraw_writes_one_record_that_changes_content() -> None:
 def test_a_task_never_given_a_candidate_is_unfilled_at_the_cap() -> None:
     generation = ScriptedGeneration([_no_candidate()])
 
-    task, log = _build(generation)
+    task, records = _build(generation)
 
     assert isinstance(task, UnfilledTask)
     assert task.parameters == PARAMETERS
@@ -163,9 +164,9 @@ def test_a_task_never_given_a_candidate_is_unfilled_at_the_cap() -> None:
     assert len(task.draws) == CAP
     assert all(draw.construction.stratum is None for draw in task.draws)
     # The first draw is no retry; each one after it is, and fails.
-    assert len(log.records) == CAP - 1
-    assert all(record.retry.outcome is Outcome.FAILED for record in log.records)
-    assert all(record.retry.changes_content for record in log.records)
+    assert len(records) == CAP - 1
+    assert all(record.retry.outcome is Outcome.FAILED for record in records)
+    assert all(record.retry.changes_content for record in records)
 
 
 def test_the_cap_is_the_configs() -> None:
@@ -184,12 +185,12 @@ def test_the_cap_is_the_configs() -> None:
 def test_a_task_with_no_candidate_stops_at_the_draws_asked(draws: int) -> None:
     generation = ScriptedGeneration([_no_candidate()])
 
-    task, log = _build(generation, draws=draws)
+    task, records = _build(generation, draws=draws)
 
     assert isinstance(task, UnfilledTask)
     assert len(task.draws) == draws
     # One record per redraw: every draw but the first.
-    assert len(log.records) == draws - 1
+    assert len(records) == draws - 1
 
 
 def test_no_draws_are_refused() -> None:
@@ -243,13 +244,7 @@ def test_equal_task_parameters_give_equal_tasks(
     parameters = TaskParameters(ScenarioKey(seed, 8), TWO_VERSIONS, task_seed)
 
     first, second = (
-        build_task(
-            UNIFORM_BENCHMARK,
-            parameters,
-            RegenerationLog[TaskParameters](),
-            generate_backbone,
-        )
-        for _ in range(2)
+        TaskBuilder().build(UNIFORM_BENCHMARK, parameters) for _ in range(2)
     )
 
     # Shows in the statistics how often the redraw path ran.
@@ -279,11 +274,8 @@ def test_a_task_is_built_on_a_real_backbone_once_the_first_fails() -> None:
         )
         return Log(first, {1: base_log.sessions[1]}), report
 
-    task = build_task(
-        UNIFORM_BENCHMARK,
-        parameters,
-        RegenerationLog[TaskParameters](),
-        first_cut_short,
+    task = TaskBuilder(generation=first_cut_short).build(
+        UNIFORM_BENCHMARK, parameters
     )
 
     assert isinstance(task, Task)
@@ -300,7 +292,7 @@ def test_a_batch_builds_each_cells_tasks_in_order() -> None:
     tasks, _ = build_batch(
         BENCHMARK,
         BatchParameters(7, (TWO_VERSIONS_CELL, ONE_VERSION_CELL), 2),
-        generation,
+        TaskBuilder(generation=generation),
     )
 
     assert [task.parameters for task in tasks] == [
@@ -317,7 +309,9 @@ def test_an_unfilled_task_does_not_stop_the_batch() -> None:
     )
 
     tasks, log = build_batch(
-        BENCHMARK, BatchParameters(7, (TWO_VERSIONS_CELL,), 3), generation
+        BENCHMARK,
+        BatchParameters(7, (TWO_VERSIONS_CELL,), 3),
+        TaskBuilder(generation=generation),
     )
 
     assert [type(task) for task in tasks] == [UnfilledTask, Task, Task]
@@ -367,18 +361,55 @@ class RetryingConstruction:
         return replace(outcome, report=report)
 
 
-def test_a_draws_retries_are_written_with_the_task_before_its_redraw() -> None:
-    generation = ScriptedGeneration([_no_candidate(), _one_candidate()])
+def _redraw(outcome: Outcome) -> RegenerationRecord[TaskParameters]:
+    return RegenerationRecord(
+        PARAMETERS,
+        Retry(
+            stage=Stage.TASK_BUILDER,
+            level=Level.BACKBONE,
+            reason=RedrawReason.NO_CANDIDATE_LEFT,
+            outcome=outcome,
+            changes_content=True,
+        ),
+    )
+
+
+def test_each_draws_retries_come_before_its_redraw() -> None:
+    generation = ScriptedGeneration(
+        [_no_candidate(), _no_candidate(), _one_candidate()]
+    )
     first_draw = (_retry(ScriptedReason.FIRST), _retry(ScriptedReason.SECOND))
     second_draw = (_retry(ScriptedReason.THIRD),)
+    third_draw = (_retry(ScriptedReason.FIRST),)
+    construction = RetryingConstruction([first_draw, second_draw, third_draw])
+    builder = TaskBuilder(generation, construction)
+
+    task = builder.build(BENCHMARK, PARAMETERS)
+
+    assert isinstance(task, Task)
+    # The first draw is no redraw; only the last, which took the cell,
+    # succeeded.
+    assert regeneration_records(task) == (
+        *(RegenerationRecord(PARAMETERS, retry) for retry in first_draw),
+        *(RegenerationRecord(PARAMETERS, retry) for retry in second_draw),
+        _redraw(Outcome.FAILED),
+        *(RegenerationRecord(PARAMETERS, retry) for retry in third_draw),
+        _redraw(Outcome.SUCCEEDED),
+    )
+
+
+def test_an_unfilled_tasks_retries_come_before_its_failed_redraws() -> None:
+    generation = ScriptedGeneration([_no_candidate()])
+    first_draw = (_retry(ScriptedReason.FIRST),)
+    second_draw = (_retry(ScriptedReason.SECOND),)
     construction = RetryingConstruction([first_draw, second_draw])
-    log = RegenerationLog[TaskParameters]()
+    builder = TaskBuilder(generation, construction)
 
-    build_task(BENCHMARK, PARAMETERS, log, generation, construction)
+    task = builder.build(BENCHMARK, PARAMETERS, draws=2)
 
-    *written, redraw = log.records
-    assert written == [
-        RegenerationRecord(PARAMETERS, retry)
-        for retry in first_draw + second_draw
-    ]
-    assert redraw.retry.stage is Stage.TASK_BUILDER
+    assert isinstance(task, UnfilledTask)
+    assert regeneration_records(task) == (
+        RegenerationRecord(PARAMETERS, first_draw[0]),
+        RegenerationRecord(PARAMETERS, second_draw[0]),
+        _redraw(Outcome.FAILED),
+    )

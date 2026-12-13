@@ -8,8 +8,9 @@ import threading
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import fields, is_dataclass, replace
+from functools import partial
 from pathlib import Path
-from typing import Any, get_args, get_type_hints
+from typing import Any, TypeAliasType, get_args, get_type_hints
 
 import pytest
 
@@ -48,6 +49,7 @@ from mbench.rendering.checks import RenderingFailure, SoftFailure
 from mbench.rendering.renderer import Rendered, RenderInput
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
+from mbench.task_builder import TaskBuilder
 from tests.batches import (
     DATED_HOP_LURES,
     REFUSED,
@@ -739,7 +741,10 @@ def test_a_saved_task_that_no_longer_builds_stops_the_pass_naming_it(
             None,
             counting,
             RecordingClient(FakeClient(echo), store),
-            construction=refusing_the_second,
+            rebuild=partial(
+                checked_rebuild.checked_rebuild,
+                builder=TaskBuilder(construction=refusing_the_second),
+            ),
         )
 
     assert str(raised.value) == (
@@ -1278,6 +1283,19 @@ def test_no_function_the_pass_imports_returns_the_key() -> None:
     for function in imported:
         returned = get_type_hints(function).get("return")
         assert not _named_types(returned, set()) & _BARRED, function.__name__
+
+    # The rebuild the pass is handed is called, not imported, so its alias
+    # is checked as a function is.
+    aliases = [
+        value
+        for value in vars(render_pass).values()
+        if isinstance(value, TypeAliasType)
+        and value.__module__ == checked_rebuild.__name__
+    ]
+    assert aliases == [checked_rebuild.Rebuild]
+    for alias in aliases:
+        *_, returned = get_args(alias.__value__)
+        assert not _named_types(returned, set()) & _BARRED, alias.__name__
 
 
 def test_the_pass_imports_nothing_from_the_task_builder() -> None:
