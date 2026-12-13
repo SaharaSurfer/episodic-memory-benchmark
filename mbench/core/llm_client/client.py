@@ -1,3 +1,4 @@
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum, auto
@@ -7,6 +8,69 @@ from mbench.core.records.frozen import freeze_fields
 
 # A sampling value a request sends, under the provider's name for it.
 type SamplingValue = int | float | str
+
+
+class _SamplingKind(StrEnum):
+    """The kind of value a sampling name takes."""
+
+    NUMBER = auto()
+    INTEGER = auto()
+    EFFORT = auto()
+
+
+# OpenRouter's request names, which its SDK mirrors, so they are known here
+# without the SDK. Anything else, such as a name that pins or sends the call,
+# is no sampling name; ranges are left to the provider, whose refusal is a
+# client error already.
+_SAMPLING_KINDS: Mapping[str, _SamplingKind] = {
+    "temperature": _SamplingKind.NUMBER,
+    "top_p": _SamplingKind.NUMBER,
+    "top_a": _SamplingKind.NUMBER,
+    "min_p": _SamplingKind.NUMBER,
+    "frequency_penalty": _SamplingKind.NUMBER,
+    "presence_penalty": _SamplingKind.NUMBER,
+    "repetition_penalty": _SamplingKind.NUMBER,
+    "top_k": _SamplingKind.INTEGER,
+    "seed": _SamplingKind.INTEGER,
+    "max_tokens": _SamplingKind.INTEGER,
+    "max_completion_tokens": _SamplingKind.INTEGER,
+    "reasoning_effort": _SamplingKind.EFFORT,
+}
+
+_REASONING_EFFORTS = (
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+
+
+def sampling_problem(name: str, value: object) -> str | None:
+    """What is wrong with sending the value under the name, if anything."""
+
+    kind = _SAMPLING_KINDS.get(name)
+    if kind is None:
+        names = ", ".join(sorted(_SAMPLING_KINDS))
+        return f"is not a sampling setting; one of {names}"
+
+    # A bool is an int to Python, but TOML's true is no number.
+    if kind is _SamplingKind.NUMBER:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return "needs a number"
+        # JSON has no infinity and no NaN, so a request can't carry them.
+        if not math.isfinite(value):
+            return "needs a finite number"
+    elif kind is _SamplingKind.INTEGER:
+        # The SDK would send 2.0 as 2 while the cassette recorded 2.0.
+        if isinstance(value, bool) or not isinstance(value, int):
+            return "needs an integer"
+    elif kind is _SamplingKind.EFFORT and value not in _REASONING_EFFORTS:
+        return f"needs one of {', '.join(_REASONING_EFFORTS)}"
+
+    return None
 
 
 class Role(StrEnum):

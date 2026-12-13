@@ -18,6 +18,7 @@ from mbench.challenge.spec import (
     Status,
     slots_needed,
 )
+from mbench.core.llm_client.client import SamplingValue, sampling_problem
 from mbench.core.records.frozen import freeze
 from mbench.packs.lookup import UnknownPack, check_pack_name
 
@@ -363,10 +364,6 @@ class ContextTexts:
             raise BadConfig("texts.format_note", "needs some text")
 
 
-# A value a request's sampling can send: TOML's numbers and strings.
-type SamplingValue = int | float | str
-
-
 @dataclass(frozen=True)
 class BrokerSettings:
     """What generates the dialogue, and the counts that shape and bound it."""
@@ -389,7 +386,7 @@ class BrokerSettings:
     soft_retries: int
 
     def __post_init__(self) -> None:
-        """Refuse an empty name, an unsendable value and a count too low."""
+        """Refuse an empty name, an unsendable sampling and a count too low."""
 
         for field, name in (
             ("broker.model", self.model),
@@ -398,13 +395,11 @@ class BrokerSettings:
             if not name.strip():
                 raise BadConfig(field, "needs some text")
 
-        # Keys aren't checked: which ones a provider takes is its knowledge.
-        for key, value in self.sampling.items():
-            field = f"broker.sampling.{key}"
-            if not _is_sampling_value(value):
-                raise BadConfig(field, "must be a number or a string")
-            if isinstance(value, float) and not math.isfinite(value):
-                raise BadConfig(field, "needs a finite number")
+        # Here, not at the first call, so a typo fails at load, replay too.
+        for name, value in self.sampling.items():
+            problem = sampling_problem(name, value)
+            if problem is not None:
+                raise BadConfig(f"broker.sampling.{name}", problem)
 
         if self.disclosures_per_turn < 1:
             raise BadConfig(
@@ -752,12 +747,6 @@ def _is_date(value: object) -> bool:
     return isinstance(value, datetime.date) and not isinstance(
         value, datetime.datetime
     )
-
-
-def _is_sampling_value(value: object) -> bool:
-    """Whether a TOML value is a number or a string, one a request can send."""
-
-    return _is_integer(value) or isinstance(value, (float, str))
 
 
 def _is_integer(value: object) -> bool:

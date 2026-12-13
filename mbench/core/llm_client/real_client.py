@@ -147,7 +147,8 @@ def _call_arguments(request: LlmRequest) -> dict[str, Any]:
             },
         }
 
-    # Sampling first, so no sampling name can replace what pins the call.
+    # The config refuses a sampling name that pins the call; sampling first
+    # all the same.
     return {
         **request.sampling,
         "model": request.model,

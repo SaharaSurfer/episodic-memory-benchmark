@@ -72,7 +72,7 @@ def _document(
     format_note: str | None = '"Read the blocks."',
     model: str | None = '"lab/model-1"',
     provider: str | None = '"host/fp8"',
-    sampling: str | None = '{ temperature = 1.3, stop = "END" }',
+    sampling: str | None = '{ temperature = 1.3, reasoning_effort = "low" }',
     disclosures_per_turn: str | None = "3",
     turn_regenerations: str | None = "3",
     session_rerenders: str | None = "2",
@@ -170,7 +170,7 @@ GOOD_TEXTS = ContextTexts(format_note="Read the blocks.")
 GOOD_BROKER = BrokerSettings(
     model="lab/model-1",
     provider="host/fp8",
-    sampling={"temperature": 1.3, "stop": "END"},
+    sampling={"temperature": 1.3, "reasoning_effort": "low"},
     disclosures_per_turn=3,
     turn_regenerations=3,
     session_rerenders=2,
@@ -616,15 +616,6 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         (_document(provider='["host"]'), "broker.provider"),
         (_document(sampling="1.3"), "broker.sampling"),
         (
-            _document(sampling='{ stop = ["END"] }'),
-            "broker.sampling.stop",
-        ),
-        (
-            _document(sampling="{ reasoning = { effort = 1 } }"),
-            "broker.sampling.reasoning",
-        ),
-        (_document(sampling="{ stream = true }"), "broker.sampling.stream"),
-        (
             _document(disclosures_per_turn="3.0"),
             "broker.disclosures_per_turn",
         ),
@@ -672,9 +663,6 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         "model_a_number",
         "provider_a_list",
         "sampling_not_a_table",
-        "sampling_value_a_list",
-        "sampling_value_a_table",
-        "sampling_value_a_bool",
         "disclosures_per_turn_a_float",
         "turn_regenerations_a_bool",
         "session_rerenders_text",
@@ -763,15 +751,78 @@ def test_an_empty_sampling_table_loads() -> None:
     assert parse_config(_document(sampling="{}")).broker.sampling == {}
 
 
-# Which keys a provider takes is its own knowledge, so none is refused.
-def test_any_sampling_key_loads_with_its_value() -> None:
-    sampling = '{ min_p = 0.05, seed = 7, verbosity = "low" }'
+# A whole number is a number too, as TOML writes `1` and `1.0` apart.
+def test_a_sampling_value_of_each_kind_loads() -> None:
+    sampling = (
+        '{ temperature = 1, min_p = 0.05, seed = 7, reasoning_effort = "max" }'
+    )
 
     assert parse_config(_document(sampling=sampling)).broker.sampling == {
+        "temperature": 1,
         "min_p": 0.05,
         "seed": 7,
-        "verbosity": "low",
+        "reasoning_effort": "max",
     }
+
+
+# Whatever is not on the table, a typo or a name that pins or sends the call.
+@pytest.mark.parametrize("name", ["temprature", "model", "server_url", "stop"])
+def test_a_name_that_is_not_a_sampling_setting_is_refused(name: str) -> None:
+    assert _refusal(_document(sampling=f"{{ {name} = 1 }}")) == (
+        f"broker.sampling.{name}: is not a sampling setting; one of "
+        "frequency_penalty, max_completion_tokens, max_tokens, min_p, "
+        "presence_penalty, reasoning_effort, repetition_penalty, seed, "
+        "temperature, top_a, top_k, top_p"
+    )
+
+
+@pytest.mark.parametrize(
+    ("sampling", "field", "problem"),
+    [
+        ('{ temperature = "hot" }', "temperature", "needs a number"),
+        ("{ top_p = true }", "top_p", "needs a number"),
+        (
+            "{ frequency_penalty = [0.5] }",
+            "frequency_penalty",
+            "needs a number",
+        ),
+        ("{ top_k = 1.5 }", "top_k", "needs an integer"),
+        ("{ seed = 2.0 }", "seed", "needs an integer"),
+        ('{ max_tokens = "5" }', "max_tokens", "needs an integer"),
+        (
+            "{ max_completion_tokens = false }",
+            "max_completion_tokens",
+            "needs an integer",
+        ),
+        (
+            '{ reasoning_effort = "bogus" }',
+            "reasoning_effort",
+            "needs one of none, minimal, low, medium, high, xhigh, max",
+        ),
+        (
+            "{ reasoning_effort = 1 }",
+            "reasoning_effort",
+            "needs one of none, minimal, low, medium, high, xhigh, max",
+        ),
+    ],
+    ids=[
+        "number_as_text",
+        "number_as_a_bool",
+        "number_as_a_list",
+        "integer_as_a_fraction",
+        "integer_as_a_whole_float",
+        "integer_as_text",
+        "integer_as_a_bool",
+        "effort_unknown",
+        "effort_a_number",
+    ],
+)
+def test_a_sampling_value_of_the_wrong_kind_is_refused(
+    sampling: str, field: str, problem: str
+) -> None:
+    assert _refusal(_document(sampling=sampling)) == (
+        f"broker.sampling.{field}: {problem}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -817,10 +868,10 @@ def test_a_broker_built_directly_is_checked_too() -> None:
     with pytest.raises(BadConfig) as refused:
         replace(
             GOOD_BROKER,
-            sampling={"stop": ["END"]},  # type: ignore[dict-item]
+            sampling={"temperature": ["1.3"]},  # type: ignore[dict-item]
         )
 
-    assert refused.value.field == "broker.sampling.stop"
+    assert refused.value.field == "broker.sampling.temperature"
 
 
 def test_the_sampling_values_cannot_be_changed_after_building() -> None:

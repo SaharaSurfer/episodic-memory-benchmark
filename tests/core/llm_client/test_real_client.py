@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -11,6 +12,7 @@ from mbench.core.llm_client.client import (
     Message,
     ResponseSchema,
     Role,
+    SamplingValue,
     Usage,
 )
 from mbench.core.llm_client.real_client import (
@@ -157,6 +159,44 @@ def test_a_request_with_a_schema_asks_it_strict_and_spreads_its_sampling() -> (
         "top_k": 40,
         "reasoning_effort": "low",
         "stream": False,
+    }
+
+
+# The config lets only these names through, so each must reach the wire as
+# written: a value the SDK coerced would differ from the one recorded.
+@pytest.mark.usefixtures("api_key_set")
+def test_every_sampling_name_is_sent_unchanged() -> None:
+    sampling: dict[str, SamplingValue] = {
+        "temperature": 1.3,
+        "top_p": 0.9,
+        "top_k": 40,
+        "top_a": 0.1,
+        "min_p": 0.05,
+        "frequency_penalty": 0.5,
+        "presence_penalty": -0.5,
+        "repetition_penalty": 1.1,
+        "seed": 7,
+        "max_tokens": 500,
+        "max_completion_tokens": 400,
+        "reasoning_effort": "xhigh",
+    }
+
+    body = _sent_body(replace(GREETING, sampling=sampling))
+
+    # Each value's type too, as 7 and 7.0 are equal to Python.
+    assert {name: (body[name], type(body[name])) for name in sampling} == {
+        "temperature": (1.3, float),
+        "top_p": (0.9, float),
+        "top_k": (40, int),
+        "top_a": (0.1, float),
+        "min_p": (0.05, float),
+        "frequency_penalty": (0.5, float),
+        "presence_penalty": (-0.5, float),
+        "repetition_penalty": (1.1, float),
+        "seed": (7, int),
+        "max_tokens": (500, int),
+        "max_completion_tokens": (400, int),
+        "reasoning_effort": ("xhigh", str),
     }
 
 
