@@ -20,6 +20,8 @@ from mbench.core.llm_client.recording import (
     CassetteOpenError,
     MissingRecordingError,
     RecordingClient,
+    RecordingStoreError,
+    cassette_file,
 )
 from tests.core.llm_client.fake_client import FakeClient, echo, no_call
 
@@ -97,7 +99,7 @@ def _sha256(text: str) -> str:
 
 
 def _cassette_path(store: Path) -> Path:
-    return store / f"{_sha256(LABEL)}.jsonl"
+    return cassette_file(store, LABEL)
 
 
 def _cassette_lines(store: Path) -> list[dict[str, object]]:
@@ -426,6 +428,36 @@ def test_two_different_labels_are_open_at_once(tmp_path: Path) -> None:
     assert sorted(tmp_path.iterdir()) == sorted(
         [
             _cassette_path(tmp_path),
-            tmp_path / f"{_sha256('5678/render/0')}.jsonl",
+            cassette_file(tmp_path, "5678/render/0"),
         ]
     )
+
+
+def test_a_cassettes_file_is_named_by_its_labels_sha256(
+    tmp_path: Path,
+) -> None:
+    # Stores outlive the code that wrote them, so the naming is pinned.
+    assert cassette_file(tmp_path, LABEL) == (
+        tmp_path / f"{_sha256(LABEL)}.jsonl"
+    )
+
+
+def test_a_store_that_is_a_file_is_refused_and_left_as_it_was(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "store"
+    store.write_text("mine")
+
+    with pytest.raises(RecordingStoreError) as raised:
+        RecordingClient(FakeClient(no_call), store)
+
+    assert str(raised.value) == f"{store}: is not a directory"
+    assert store.read_text() == "mine"
+
+
+def test_a_store_not_yet_made_is_taken_and_not_made(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+
+    RecordingClient(FakeClient(no_call), store)
+
+    assert not store.exists()

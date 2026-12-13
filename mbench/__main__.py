@@ -3,13 +3,11 @@ from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 from mbench import challenge_report
-from mbench.batch_directory import batch_file
 from mbench.build_pass import CompleteAlready, write_batch
 from mbench.config import (
     CELL_AXES,
@@ -20,20 +18,18 @@ from mbench.config import (
     UnknownLevel,
 )
 from mbench.core.llm_client.client import LlmClient
-from mbench.core.llm_client.real_client import (
-    MissingApiKeyError,
-    RealClient,
-    api_key,
+from mbench.core.llm_client.real_client import MissingApiKeyError, RealClient
+from mbench.core.llm_client.recording import (
+    RecordingClient,
+    RecordingStoreError,
 )
-from mbench.core.llm_client.recording import RecordingClient
 from mbench.packs.spec import LoadedPack
 from mbench.pass_run import (
     PassStoppedError,
     TaskInterruptedError,
     Workers,
-    refusing,
 )
-from mbench.render_pass import render_batch
+from mbench.render_pass import CellsAndCount, render_batch
 from mbench.rendering.broker import Broker
 from mbench.scenario.catalogue import Scenario, catalogue, render
 from mbench.scenario.choosers import Uniform
@@ -45,7 +41,7 @@ from mbench.startup import (
     BenchmarkLoadError,
     start_benchmark,
 )
-from mbench.task import BatchParameters, TaskPlace
+from mbench.task import BatchParameters
 from mbench.task_builder import build_batch
 
 DEFAULT_SEEDS = 10
@@ -210,29 +206,28 @@ def _render(benchmark: Benchmark, options: Namespace) -> int:
     except CellError as error:
         return _fail(str(error))
 
-    # Checked here, not in the client a test replaces, and before any
-    # refusal, so a run without the key stops before its first task.
-    if not options.strict:
-        try:
-            api_key()
-        except MissingApiKeyError as error:
-            return _fail(
-                f"{error}; set it in the environment or in {DOTENV} in the"
-                " working directory, or replay with --strict"
-            )
+    # The key, then the store, before the batch is read, so a run without
+    # the key stops before its first task. Strict replay builds no real
+    # client, so a release rebuilds with no key and no call: a missing
+    # recording is an error naming its cassette.
+    try:
+        client = RecordingClient(
+            None if options.strict else real_client(), recordings
+        )
+    except MissingApiKeyError as error:
+        return _fail(
+            f"{error}; set it in the environment or in {DOTENV} in the"
+            " working directory, or replay with --strict"
+        )
+    except RecordingStoreError as error:
+        return _fail(str(error))
 
-    # Refused before a client is built, as the pass refuses before a call.
-    if recordings.exists() and not recordings.is_dir():
-        return _fail(f"{recordings}: is not a directory")
-
-    # Strict replay builds no real client, so a release rebuilds with no key
-    # and no call: a missing recording is an error naming its cassette.
-    client = RecordingClient(
-        None if options.strict else real_client(), recordings
-    )
+    places = None
+    if cells is not None or options.tasks is not None:
+        chosen = None if cells is None else tuple(cells)
+        places = CellsAndCount(chosen, options.tasks)
 
     try:
-        places = _chosen_places(batch, cells, options.tasks)
         with _threads(options.jobs) as workers:
             summary = render_batch(
                 benchmark,
@@ -260,33 +255,6 @@ def _render(benchmark: Benchmark, options: Namespace) -> int:
     )
 
     return 0
-
-
-def _chosen_places(
-    batch: Path, cells: Sequence[Cell] | None, tasks: int | None
-) -> list[TaskPlace] | None:
-    """The places the options choose, or None for every one of the batch."""
-
-    if cells is None and tasks is None:
-        return None
-
-    with refusing(batch):
-        found = batch_file(batch)
-    # The pass refuses a directory holding no batch before it reads a place.
-    if found is None:
-        return []
-
-    # A place the batch doesn't hold is refused by the pass, so a cell not in
-    # it, or a count above the batch's, is named rather than left out.
-    batch_parameters = found.parameters
-    chosen = replace(
-        batch_parameters,
-        cells=batch_parameters.cells if cells is None else tuple(cells),
-        tasks_per_cell=batch_parameters.tasks_per_cell
-        if tasks is None
-        else tasks,
-    )
-    return [place for place, _ in chosen.tasks()]
 
 
 def real_client() -> LlmClient:

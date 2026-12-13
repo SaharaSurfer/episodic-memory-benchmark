@@ -32,11 +32,26 @@ class BrokenCassetteError(Exception):
     """A cassette's file with a line before its last that isn't whole JSON."""
 
 
+class RecordingStoreError(Exception):
+    """A recording store that exists and is not a directory."""
+
+
+def cassette_file(store: Path, label: str) -> Path:
+    """The file in the store that holds the cassette the label names."""
+
+    return store / f"{_sha256(label)}.jsonl"
+
+
 class RecordingClient:
     """A client that answers from a store of recordings, calling on a miss."""
 
     def __init__(self, inner: LlmClient | None, store: Path) -> None:
         """Call the inner client on a miss, or raise if none; keep the store."""
+
+        # Refused before any cassette opens; a store not yet made is made by
+        # the first recording, so strict replay never makes it.
+        if store.exists() and not store.is_dir():
+            raise RecordingStoreError(f"{store}: is not a directory")
 
         # None is strict replay: a release is rebuilt from the store alone, so
         # no real client, and no key, need exist.
@@ -50,7 +65,7 @@ class RecordingClient:
     def cassette(self, label: str) -> Iterator[LlmClient]:
         """A client bound to the cassette the label names, while open."""
 
-        path = self._store / f"{_sha256(label)}.jsonl"
+        path = cassette_file(self._store, label)
         with self._open_lock:
             if label in self._open_labels:
                 raise CassetteOpenError(

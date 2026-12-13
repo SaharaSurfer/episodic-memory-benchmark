@@ -24,7 +24,7 @@ from mbench.core.regeneration_log import (
     Retry,
     Stage,
 )
-from mbench.render_pass import RenderSummary, render_batch
+from mbench.render_pass import RenderSummary, render_batch, render_input
 from mbench.rendering.broker import Broker
 from mbench.rendering.broker_view import broker_view
 from mbench.rendering.checks import RenderingFailure, SoftFailure
@@ -148,13 +148,7 @@ def rendered(
 def _input(benchmark: Benchmark, batch: Path, place: TaskPlace) -> RenderInput:
     """The task's input as the render pass builds it from the saved task."""
 
-    rebuilt = checked_rebuild(benchmark, batch, place)
-
-    return RenderInput(
-        merged_log=rebuilt.merged_log,
-        pack=benchmark.pack,
-        scenario_seed=rebuilt.parameters.key.seed,
-    )
+    return render_input(benchmark, checked_rebuild(benchmark, batch, place))
 
 
 def _rejected_then_hedged(

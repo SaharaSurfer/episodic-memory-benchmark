@@ -29,7 +29,7 @@ from mbench.pass_run import (
     TaskFailedError,
     TaskInterruptedError,
 )
-from mbench.rendering.renderer import RenderInput
+from mbench.render_pass import cassette_label, render_input
 from mbench.startup import (
     COMMITTED_CONFIG,
     Benchmark,
@@ -683,8 +683,6 @@ def test_the_resume_help_says_a_release_is_built_from_clean(
 # The render command's batch: two tasks of the simplest cell, all filled.
 RENDER_ARGS = ["--cell", "status=answerable", "--tasks", "2", "--seed", "7"]
 RENDER_PLACES = tuple(TaskPlace(SIMPLEST, index) for index in range(2))
-# The cassette of its first task: that task's seed, the render pass, render 0.
-FIRST_CASSETTE = "1729320189073344576/render/0"
 
 
 @dataclass(frozen=True)
@@ -738,11 +736,7 @@ def first_render(tmp_path_factory: pytest.TempPathFactory) -> FirstRender:
         response
         for task in rebuilt
         for response in passing_script(
-            RenderInput(
-                merged_log=task.merged_log,
-                pack=benchmark.pack,
-                scenario_seed=task.parameters.key.seed,
-            ),
+            render_input(benchmark, task),
             per_turn,
         )
     ]
@@ -826,7 +820,9 @@ def test_strict_on_a_fresh_store_names_the_cassette_and_builds_no_client(
     assert line.startswith(
         "error: task 8-1-latest-0-answerable-0 index 0: MissingRecordingError:"
     )
-    assert f"cassette {FIRST_CASSETTE!r}" in line
+    benchmark = start_benchmark(first_render.config)
+    first = checked_rebuild(benchmark, first_render.built, RENDER_PLACES[0])
+    assert f"cassette {cassette_label(benchmark, first.parameters)!r}" in line
     # Strict replay writes nothing to the store, not even its directory.
     assert not store.exists()
 
@@ -907,7 +903,7 @@ def test_render_refuses_a_recording_store_that_is_not_a_directory(
 ) -> None:
     config, store = write_config(tmp_path), tmp_path / "store"
     store.write_text("mine")
-    monkeypatch.setattr(command, "real_client", _not_built)
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
 
     status = command.main(_render(config, tmp_path / "batch", store))
 
@@ -1029,12 +1025,7 @@ def _passing_script(
     script: list[LlmResponse] = []
     for place in places:
         task = checked_rebuild(benchmark, batch, place)
-        render_input = RenderInput(
-            merged_log=task.merged_log,
-            pack=benchmark.pack,
-            scenario_seed=task.parameters.key.seed,
-        )
-        script.extend(passing_script(render_input, per_turn))
+        script.extend(passing_script(render_input(benchmark, task), per_turn))
 
     return script
 
@@ -1202,7 +1193,6 @@ def test_render_with_no_key_fails_before_any_task_naming_the_variable(
     store = tmp_path / "store"
     _without_the_key(monkeypatch)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(command, "real_client", _not_built)
 
     status = command.main(_render(first_render.config, batch, store))
 
@@ -1228,7 +1218,6 @@ def test_an_empty_key_in_the_environment_wins_and_its_dotenv_value_is_not_said(
     (tmp_path / ".env").write_text(f"{API_KEY_VARIABLE}=sk-or-secret-value\n")
     monkeypatch.setenv(API_KEY_VARIABLE, "")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(command, "real_client", _not_built)
 
     status = command.main(
         _render(first_render.config, batch, tmp_path / "store")

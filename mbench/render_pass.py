@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
@@ -13,7 +13,8 @@ from mbench.batch_directory import (
     remove_temporary_files,
     write_render,
 )
-from mbench.checked_rebuild import Rebuild, checked_rebuild
+from mbench.checked_rebuild import CheckedRebuild, Rebuild, checked_rebuild
+from mbench.config import Cell
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.pass_run import (
     BatchRefusedError,
@@ -30,11 +31,7 @@ from mbench.rendering.renderer import (
     regeneration_records,
 )
 from mbench.startup import Benchmark
-from mbench.task import BatchParameters, TaskPlace
-
-# The render number every cassette label holds: raising it would ask for a
-# fresh render without touching the recordings of this one.
-_RENDER_NUMBER = 0
+from mbench.task import BatchParameters, TaskParameters, TaskPlace
 
 
 @dataclass(frozen=True)
@@ -52,6 +49,16 @@ class RenderSummary:
 
 
 @dataclass(frozen=True)
+class CellsAndCount:
+    """The batch's tasks to render, as cells and a count of tasks in each."""
+
+    # None keeps the batch's own. A cell the batch doesn't hold, or a count
+    # above the batch's, chooses places it doesn't hold, which are refused.
+    cells: tuple[Cell, ...] | None
+    tasks_per_cell: int | None
+
+
+@dataclass(frozen=True)
 class _Chosen:
     """The places a render takes, and the unfilled ones it leaves out."""
 
@@ -62,7 +69,7 @@ class _Chosen:
 def render_batch(
     benchmark: Benchmark,
     batch: Path,
-    places: Sequence[TaskPlace] | None,
+    places: CellsAndCount | Sequence[TaskPlace] | None,
     renderer: Renderer,
     client: RecordingClient,
     workers: Workers | None = None,
@@ -75,7 +82,12 @@ def render_batch(
     # run that would stop.
     with refusing(batch):
         parameters = _complete_batch(batch)
-        chosen = _places_to_render(batch, parameters, places)
+        given = (
+            _places_of(parameters, places)
+            if isinstance(places, CellsAndCount)
+            else places
+        )
+        chosen = _places_to_render(batch, parameters, given)
         remove_temporary_files(batch)
 
     job = partial(_render, benchmark, batch, renderer, client, rebuild)
@@ -94,6 +106,29 @@ def render_batch(
         skipped=result.skipped,
         unfilled=chosen.unfilled,
     )
+
+
+def render_input(benchmark: Benchmark, rebuilt: CheckedRebuild) -> RenderInput:
+    """What a renderer is handed for the rebuilt task."""
+
+    # Handed the merged log, never the challenge, so no renderer sees the
+    # target, the origins or the key.
+    return RenderInput(
+        merged_log=rebuilt.merged_log,
+        pack=benchmark.pack,
+        scenario_seed=rebuilt.parameters.key.seed,
+    )
+
+
+def cassette_label(benchmark: Benchmark, parameters: TaskParameters) -> str:
+    """The label of the cassette the task of those parameters renders on."""
+
+    # The render number every label holds: raising it would ask for a fresh
+    # render without touching the recordings of this one. One for every
+    # task until the benchmark carries a number per task.
+    number = 0
+
+    return f"{parameters.task_seed}/render/{number}"
 
 
 def _complete_batch(batch: Path) -> BatchParameters:
@@ -125,6 +160,22 @@ def _complete_batch(batch: Path) -> BatchParameters:
         )
 
     return parameters
+
+
+def _places_of(
+    parameters: BatchParameters, choice: CellsAndCount
+) -> list[TaskPlace]:
+    """The places the cells and count choose, in or out of the batch."""
+
+    chosen = replace(
+        parameters,
+        cells=parameters.cells if choice.cells is None else choice.cells,
+        tasks_per_cell=parameters.tasks_per_cell
+        if choice.tasks_per_cell is None
+        else choice.tasks_per_cell,
+    )
+
+    return [place for place, _ in chosen.tasks()]
 
 
 def _places_to_render(
@@ -184,16 +235,9 @@ def _render(
     rebuilt = rebuild(benchmark, batch, place)
     parameters = rebuilt.parameters
 
-    # Handed the merged log, never the challenge, so no renderer sees the
-    # target, the origins or the key.
-    render_input = RenderInput(
-        merged_log=rebuilt.merged_log,
-        pack=benchmark.pack,
-        scenario_seed=parameters.key.seed,
-    )
-    label = f"{parameters.task_seed}/render/{_RENDER_NUMBER}"
+    label = cassette_label(benchmark, parameters)
     with client.cassette(label) as cassette:
-        rendering = renderer(render_input, cassette)
+        rendering = renderer(render_input(benchmark, rebuilt), cassette)
 
     # A failed render has no dialogue, so the run marks the task done with
     # its build kept and no run renders it again. A rendered one's lines are

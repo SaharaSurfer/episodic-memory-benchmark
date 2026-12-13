@@ -1,5 +1,4 @@
 import ast
-import hashlib
 import inspect
 import json
 import re
@@ -28,6 +27,7 @@ from mbench.core.llm_client.client import LlmClient
 from mbench.core.llm_client.recording import (
     MissingRecordingError,
     RecordingClient,
+    cassette_file,
 )
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import (
@@ -44,7 +44,12 @@ from mbench.pass_run import (
     TaskFailedError,
     Workers,
 )
-from mbench.render_pass import RenderSummary, render_batch
+from mbench.render_pass import (
+    CellsAndCount,
+    RenderSummary,
+    cassette_label,
+    render_batch,
+)
 from mbench.rendering.checks import RenderingFailure, SoftFailure
 from mbench.rendering.renderer import Rendered, RenderInput
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
@@ -186,18 +191,21 @@ def _render_files(batch: Path, task: str) -> list[Path]:
     return [batch / name for name in sorted(render_files(task))]
 
 
-def _label(batch: Path, task: str) -> str:
-    """The label of the cassette the task is rendered on."""
+def _label(benchmark: Benchmark, batch: Path, task: str) -> str:
+    """The label of the cassette the filled task is rendered on."""
 
-    return f"{_metadata(batch, task, 'task_seed')}/render/0"
+    place = TaskPlace(SIMPLEST, FILLED.index(task))
+    rebuilt = checked_rebuild.checked_rebuild(benchmark, batch, place)
+
+    return cassette_label(benchmark, rebuilt.parameters)
 
 
-def _cassette(store: Path, batch: Path, task: str) -> Path:
-    """The file of the task's cassette in the store."""
+def _cassette(
+    benchmark: Benchmark, store: Path, batch: Path, task: str
+) -> Path:
+    """The file of the filled task's cassette in the store."""
 
-    digest = hashlib.sha256(_label(batch, task).encode()).hexdigest()
-
-    return store / f"{digest}.jsonl"
+    return cassette_file(store, _label(benchmark, batch, task))
 
 
 def test_every_filled_task_is_rendered_and_no_unfilled_one(
@@ -357,7 +365,7 @@ def test_each_task_records_its_calls_on_its_own_cassette(
     _render_with_stub(benchmark, batch, store, fake)
 
     assert sorted(store.iterdir()) == sorted(
-        _cassette(store, batch, task) for task in FILLED
+        _cassette(benchmark, store, batch, task) for task in FILLED
     )
     # Two tasks of eight sessions, a call each.
     assert len(fake.calls) == 16
@@ -521,7 +529,7 @@ def test_the_retrying_stubs_repeat_is_a_second_attempt_on_the_cassette(
     # Two tasks of eight sessions, a call each and one repeated.
     assert len(fake.calls) == 18
     for task in FILLED:
-        cassette = _cassette(store, batch, task)
+        cassette = _cassette(benchmark, store, batch, task)
         lines = [json.loads(line) for line in cassette.read_text().splitlines()]
         attempts: dict[str, list[int]] = {}
         for line in lines:
@@ -928,6 +936,102 @@ def test_a_given_place_alone_is_rendered(
     assert len(counting.inputs) == 1
 
 
+def test_a_cell_chosen_alone_renders_its_tasks_and_leaves_none_out(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    summary = render_batch(
+        benchmark,
+        batch,
+        CellsAndCount(cells=(SIMPLEST,), tasks_per_cell=None),
+        Counting(benchmark),
+        RecordingClient(FakeClient(echo), store),
+    )
+
+    # The other cell's unfilled tasks were not chosen, so not left out.
+    assert summary == RenderSummary(
+        rendered=(TaskPlace(SIMPLEST, 0), TaskPlace(SIMPLEST, 1)),
+        render_failed=(),
+        skipped=(),
+        unfilled=(),
+    )
+
+
+def test_a_count_chosen_alone_renders_that_many_of_each_cell(
+    benchmark: Benchmark, four: Path, store: Path
+) -> None:
+    summary = render_batch(
+        benchmark,
+        four,
+        CellsAndCount(cells=None, tasks_per_cell=2),
+        Counting(benchmark),
+        RecordingClient(FakeClient(echo), store),
+    )
+
+    assert summary.rendered == (TaskPlace(SIMPLEST, 0), TaskPlace(SIMPLEST, 1))
+    for task in FOUR_FILLED[2:]:
+        _left_unrendered(four, task)
+
+
+def test_a_cell_and_a_count_chosen_render_that_many_of_the_cell(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    summary = render_batch(
+        benchmark,
+        batch,
+        CellsAndCount(cells=(SIMPLEST,), tasks_per_cell=1),
+        Counting(benchmark),
+        RecordingClient(FakeClient(echo), store),
+    )
+
+    assert summary.rendered == (TaskPlace(SIMPLEST, 0),)
+    _left_unrendered(batch, FILLED[1])
+
+
+def test_a_cell_not_of_the_batch_and_a_count_above_it_are_refused(
+    benchmark: Benchmark, batch: Path, store: Path
+) -> None:
+    before = files(batch)
+    counting = Counting(benchmark)
+
+    with pytest.raises(BatchRefusedError) as raised:
+        render_batch(
+            benchmark,
+            batch,
+            CellsAndCount(cells=(SIMPLEST, DATED_HOP_LURES), tasks_per_cell=3),
+            counting,
+            RecordingClient(FakeClient(echo), store),
+        )
+
+    assert str(raised.value) == (
+        f"{batch}: can't render"
+        " task 8-1-latest-0-answerable-0 index 2, which is not of the batch;"
+        " task 8-4-dated-2-answerable-1 index 0, which is not of the batch;"
+        " task 8-4-dated-2-answerable-1 index 1, which is not of the batch;"
+        " task 8-4-dated-2-answerable-1 index 2, which is not of the batch"
+    )
+    assert counting.inputs == []
+    assert files(batch) == before
+    assert not store.exists()
+
+
+def test_a_choice_of_cells_on_a_directory_with_no_batch_is_refused(
+    benchmark: Benchmark, tmp_path: Path, store: Path
+) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    with pytest.raises(BatchRefusedError) as raised:
+        render_batch(
+            benchmark,
+            empty,
+            CellsAndCount(cells=(SIMPLEST,), tasks_per_cell=1),
+            Counting(benchmark),
+            RecordingClient(FakeClient(echo), store),
+        )
+
+    assert str(raised.value) == f"{empty}: holds no batch"
+
+
 def test_two_given_places_are_rendered_in_batch_order_and_marked(
     benchmark: Benchmark, batch: Path, store: Path
 ) -> None:
@@ -976,7 +1080,7 @@ def test_a_strict_replay_missing_a_cassette_stops_naming_it_and_the_task(
     _render_with_stub(benchmark, batch, store, FakeClient(echo))
     _unrendered(batch, FILLED)
     rendered, missing = FILLED
-    _cassette(store, batch, missing).unlink()
+    _cassette(benchmark, store, batch, missing).unlink()
 
     with pytest.raises(TaskFailedError) as raised:
         _render_with_stub(benchmark, batch, store, None)
@@ -984,7 +1088,7 @@ def test_a_strict_replay_missing_a_cassette_stops_naming_it_and_the_task(
     assert isinstance(raised.value.cause, MissingRecordingError)
     assert str(raised.value).startswith(
         "task 8-1-latest-0-answerable-0 index 1: MissingRecordingError:"
-        f" strict replay: cassette {_label(batch, missing)!r}"
+        f" strict replay: cassette {_label(benchmark, batch, missing)!r}"
     )
     assert (batch / rendered / "dialogue.jsonl").is_file()
     assert (batch / rendered / ".render.done").is_file()
@@ -1039,15 +1143,18 @@ def test_a_client_error_stops_the_pass_and_a_later_run_calls_only_the_rest(
 
     error = _stopped_by_a_client_error(benchmark, batch, store, failed)
 
+    label = _label(benchmark, batch, failed)
     assert str(error) == (
         "task 8-1-latest-0-answerable-0 index 1: LlmClientError: LLM call"
-        f" failed with status 503 on cassette {_label(batch, failed)!r}:"
+        f" failed with status 503 on cassette {label!r}:"
         " upstream overloaded"
     )
     _left_unrendered(batch, failed)
     recorded = [
         json.loads(line)["request"]["messages"][0]["content"]
-        for line in _cassette(store, batch, failed).read_text().splitlines()
+        for line in _cassette(benchmark, store, batch, failed)
+        .read_text()
+        .splitlines()
     ]
     assert recorded == [f"backbone {seed} session 1"]
 
