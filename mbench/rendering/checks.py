@@ -22,7 +22,9 @@ class Rejection:
     # about; empty when it is about the reply as a whole.
     detail: tuple[str, ...]
     # Whether the detail holds runs of digits outside every form the turn
-    # may say, rather than forms missing from it.
+    # may say, rather than forms missing from it. Both are a value not
+    # written verbatim, so the flag picks the retry's sentence, not a
+    # reason of its own.
     stray_numbers: bool = False
 
 

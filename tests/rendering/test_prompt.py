@@ -9,6 +9,7 @@ from jinja2 import UndefinedError
 from mbench.config import BrokerSettings
 from mbench.core.llm_client.client import LlmRequest, ResponseSchema, Role
 from mbench.packs.spec import LoadedPack, Persona, SourceKind
+from mbench.rendering.broker import RenderingFailure, SoftFailure
 from mbench.rendering.broker_view import (
     DisclosureView,
     EntityView,
@@ -16,7 +17,7 @@ from mbench.rendering.broker_view import (
     SessionView,
     broker_view,
 )
-from mbench.rendering.checks import HEDGES
+from mbench.rendering.checks import HEDGES, Rejection, SoftRejection
 from mbench.rendering.planner import Plan, PlannedTurn, TurnKind, plan_session
 from mbench.rendering.prompt import (
     TEMPLATES,
@@ -758,6 +759,41 @@ def test_no_template_or_hedge_names_a_channel() -> None:
 
     for path in _core_texts():
         assert not channel.search(path.read_text()), path.name
+
+
+@pytest.mark.parametrize(
+    "rejection",
+    [
+        *(Rejection(reason, ("d1",)) for reason in RenderingFailure),
+        pytest.param(
+            Rejection(
+                RenderingFailure.VALUE_NOT_VERBATIM,
+                ("2019",),
+                stray_numbers=True,
+            ),
+            id="value_not_verbatim-stray",
+        ),
+        *(SoftRejection(reason, ("so I think",)) for reason in SoftFailure),
+    ],
+    ids=lambda rejection: rejection.reason.value,
+)
+def test_every_reason_has_its_sentence(
+    rejection: Rejection | SoftRejection,
+    benchmark: Benchmark,
+    requests: TurnRequests,
+) -> None:
+    first = _request(
+        requests, FEE_STATE, Plan(FEE_AND_RATE, (FEE_STATE,)), benchmark.pack
+    )
+
+    feedback = requests.retry(first, "{}", rejection).messages[-1].content
+
+    opening = "Your previous attempt was rejected: "
+    closing = " Write the turn again, following every rule."
+    assert feedback.startswith(opening)
+    assert feedback.endswith(closing)
+    # Sliced, not stripped: with no arm the two share one space.
+    assert feedback[len(opening) : -len(closing)].strip()
 
 
 def _core_texts() -> list[Path]:
