@@ -4,11 +4,11 @@ import os
 import re
 import shutil
 from collections.abc import Callable, Sequence
-from dataclasses import fields, replace
+from dataclasses import fields, is_dataclass, replace
 from decimal import Decimal
 from enum import Enum, StrEnum, auto
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, get_args, get_type_hints
 
 import pytest
 
@@ -25,7 +25,9 @@ from mbench.batch_directory import (
     metadata,
     not_done,
     read_dialogue_twin,
+    read_evaluation_key,
     read_graph_twin,
+    read_question,
     read_regeneration_log,
     read_task,
     remove_later,
@@ -42,6 +44,7 @@ from mbench.challenge.construction import (
     NoCandidateLeft,
     PlacementRefusal,
     Provenance,
+    TargetSpec,
     construct_challenge,
 )
 from mbench.challenge.cue import CueForm
@@ -64,6 +67,7 @@ from mbench.packs.finance.world import (
     TRANSACTION,
 )
 from mbench.packs.spec import Direction, LoadedPack
+from mbench.questions.formulation import FormulatedQuestion
 from mbench.rendering.checks import RenderingFailure
 from mbench.rendering.dialogue_twin import dialogue_lines
 from mbench.saved_task import (
@@ -1394,6 +1398,116 @@ def test_a_bad_metadata_field_is_refused_by_file_and_field(
         metadata(tmp_path, place)
 
     assert str(refusal.value).startswith(f"{path}: metadata.task_seed ")
+
+
+# The question file of the simplest cell's task of index 1, under the batch.
+_QUESTION = f"{_TASK}/question.json"
+
+
+def test_a_built_tasks_key_reads_back_equal_to_the_one_written(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    place = TaskPlace(SIMPLEST, 1)
+    write_task(benchmark, tmp_path, BATCH_SEED, place, task, ())
+
+    key = read_evaluation_key(benchmark, tmp_path, place)
+
+    assert key == task.challenge.evaluation_key
+    # Typed through the pack's value classes, not left as its written form.
+    assert key.gold == MonetaryAmount(Decimal("0.00"))
+
+
+def test_a_tasks_key_is_read_alone_whatever_its_target_spec(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    place = TaskPlace(SIMPLEST, 1)
+    path = write_task(benchmark, tmp_path, BATCH_SEED, place, task, ())
+    _rewritten(path, lambda document: document.update(target_spec="unreadable"))
+
+    assert (
+        read_evaluation_key(benchmark, tmp_path, place)
+        == task.challenge.evaluation_key
+    )
+
+
+def test_a_bad_key_field_is_refused_by_file_and_field(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    place = TaskPlace(SIMPLEST, 1)
+    path = write_task(benchmark, tmp_path, BATCH_SEED, place, task, ())
+    _rewritten(path, lambda document: document["evaluation_key"].pop("gold"))
+
+    with pytest.raises(SavedTaskError) as refusal:
+        read_evaluation_key(benchmark, tmp_path, place)
+
+    assert str(refusal.value).startswith(f"{path}: evaluation_key.gold ")
+
+
+def test_a_built_tasks_question_reads_back_as_written(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    place = TaskPlace(SIMPLEST, 1)
+    write_task(benchmark, tmp_path, BATCH_SEED, place, task, ())
+
+    question = read_question(tmp_path, place)
+
+    assert question == FormulatedQuestion(
+        "What is the monthly fee on the checking account ending 9552?",
+        AskedRelation("DEPOSIT_ACCOUNT", "hasMonthlyFee"),
+    )
+
+
+def test_a_bad_question_file_is_refused_by_file_and_field(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    place = TaskPlace(SIMPLEST, 1)
+    write_task(benchmark, tmp_path, BATCH_SEED, place, task, ())
+    path = tmp_path / _QUESTION
+    _rewritten(path, lambda document: document["asked"].pop("relation"))
+
+    with pytest.raises(SavedTaskError) as refusal:
+        read_question(tmp_path, place)
+
+    assert str(refusal.value).startswith(f"{path}: asked.relation ")
+
+
+def _types_within(hint: object, seen: set[object]) -> set[object]:
+    """Every type the hint can hold, through containers and dataclass fields."""
+
+    if hint in seen:
+        return seen
+    seen.add(hint)
+    for argument in get_args(hint):
+        _types_within(argument, seen)
+    if isinstance(hint, type) and is_dataclass(hint):
+        for field_hint in get_type_hints(hint).values():
+            _types_within(field_hint, seen)
+
+    return seen
+
+
+@pytest.mark.parametrize("reader", [read_evaluation_key, read_question])
+def test_neither_reader_returns_anything_that_holds_a_target_spec(
+    reader: Callable[..., object],
+) -> None:
+    returned = get_type_hints(reader)["return"]
+
+    assert TargetSpec not in _types_within(returned, set())
+
+
+def test_an_unfilled_task_has_no_key_and_no_question(
+    benchmark: Benchmark, unfilled: UnfilledTask, tmp_path: Path
+) -> None:
+    place = TaskPlace(SIMPLEST, 1)
+    path = write_task(benchmark, tmp_path, BATCH_SEED, place, unfilled, ())
+
+    with pytest.raises(SavedTaskError) as no_key:
+        read_evaluation_key(benchmark, tmp_path, place)
+    with pytest.raises(SavedTaskError) as no_question:
+        read_question(tmp_path, place)
+
+    assert str(no_key.value) == f"{path}: evaluation_key is missing"
+    assert str(no_question.value).startswith(f"{tmp_path / _QUESTION}: ")
 
 
 def test_a_rebuild_compared_with_its_untouched_saved_task_matches(

@@ -8,6 +8,7 @@ from typing import cast
 
 from mbench.challenge.construction import (
     DecoyFailure,
+    EvaluationKey,
     FarHolderFailure,
     LureUpdateFailure,
     NearEditFailure,
@@ -20,7 +21,8 @@ from mbench.core.regeneration_log import (
     RegenerationRecord,
     Retry,
 )
-from mbench.questions.formulation import formulate
+from mbench.core.values.protocol import ValueClass
+from mbench.questions.formulation import FormulatedQuestion, formulate
 from mbench.rendering.checks import RenderingFailure, SoftFailure
 from mbench.rendering.dialogue_twin import read_dialogue_line
 from mbench.rendering.graph_twin import graph_twin, read_block
@@ -540,17 +542,55 @@ def remove_later(batch: Path, place: TaskPlace, pass_: Pass) -> None:
 def metadata(batch: Path, place: TaskPlace) -> Metadata:
     """The metadata of the batch's saved task at that place, read alone."""
 
-    path = _task_path(batch, place)
-    document = _json_of(path)
-
     # Only the metadata is read, so a reader of it never holds the target
     # spec or the key.
-    if not isinstance(document, dict) or "metadata" not in document:
-        raise SavedTaskError(f"{path}: metadata is missing")
+    # Metadata holds no value, so it is read with no value classes.
+    return _task_field(_task_path(batch, place), "metadata", Metadata, {})
+
+
+def read_evaluation_key(
+    benchmark: Benchmark, batch: Path, place: TaskPlace
+) -> EvaluationKey:
+    """The key of the batch's saved task at that place, read alone."""
+
+    # Only the key is read, so evaluation never holds the target spec.
+    # An unfilled task's file holds no key, and is refused for it.
+    return _task_field(
+        _task_path(batch, place),
+        "evaluation_key",
+        EvaluationKey,
+        benchmark.pack.value_classes,
+    )
+
+
+def read_question(batch: Path, place: TaskPlace) -> FormulatedQuestion:
+    """The task's question, and the relation it asks on the type holding it."""
+
+    # An unfilled task has no question file, and is refused for it. A
+    # question holds words and names, no value, so it is read with no value
+    # classes.
+    path = _question_path(batch, place)
     try:
-        return read_form(document["metadata"], Metadata)
+        return read_form(_json_of(path), FormulatedQuestion)
     except FormError as error:
-        raise _refusal(path, error, "metadata") from error
+        raise _refusal(path, error) from error
+
+
+def _task_field[T](
+    path: Path,
+    name: str,
+    cls: type[T],
+    values: Mapping[str, type[ValueClass]],
+) -> T:
+    """One top-level field of a task's file, read alone as the type."""
+
+    document = _json_of(path)
+    if not isinstance(document, dict) or name not in document:
+        raise SavedTaskError(f"{path}: {name} is missing")
+    try:
+        return read_form(document[name], cls, values=values)
+    except FormError as error:
+        raise _refusal(path, error, name) from error
 
 
 def read_graph_twin(batch: Path, place: TaskPlace) -> SessionTexts:
