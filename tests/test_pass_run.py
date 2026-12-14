@@ -15,6 +15,7 @@ from mbench.pass_run import (
     TaskFailedError,
     TaskInterruptedError,
     Workers,
+    run_items,
     run_pass,
 )
 from mbench.task import TaskPlace
@@ -501,6 +502,47 @@ def test_a_spawned_process_pool_does_and_marks_each_place(
         "tasks/8-1-latest-0-answerable-0/1/.render.done": b"",
         "tasks/8-1-latest-0-answerable-0/2/.render.done": b"",
     }
+
+
+def test_the_loop_runs_over_any_items_with_the_callers_done_test_and_mark(
+    workers: Workers | None,
+) -> None:
+    done = {"b"}
+    ran: list[str] = []
+
+    def job(item: str) -> str:
+        ran.append(item)
+        if item == "d":
+            raise ValueError("no answer")
+        return item.upper()
+
+    with pytest.raises(TaskFailedError) as raised:
+        run_items(
+            ["a", "b", "c", "d", "e"],
+            lambda item: item in done,
+            done.add,
+            job,
+            workers,
+            lambda item: f"unit {item}",
+        )
+
+    assert raised.value.item == "d"
+    assert str(raised.value) == "unit d: ValueError: no answer"
+    assert ran == ["a", "c", "d"]
+    assert done == {"a", "b", "c"}
+
+    result = run_items(
+        ["a", "b", "c", "d", "e"],
+        lambda item: item in done,
+        done.add,
+        str.upper,
+        workers,
+        lambda item: f"unit {item}",
+    )
+
+    assert result == RunResult(
+        done=(("d", "D"), ("e", "E")), skipped=("a", "b", "c")
+    )
 
 
 def test_workers_with_no_slot_are_refused() -> None:

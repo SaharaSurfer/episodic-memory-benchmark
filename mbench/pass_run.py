@@ -24,48 +24,60 @@ class BatchRefusedError(PassStoppedError):
 
 
 # Both errors hand their parts to the base class, so each pickles whole.
+# Each names its item as the run's caller does; a pass's item is a place.
 class TaskFailedError(PassStoppedError):
-    """A task whose job raised; names it and the cause."""
+    """An item whose job raised; names it and the cause."""
 
-    def __init__(self, place: TaskPlace, cause: Exception) -> None:
-        """Hold the task's place and the error it raised."""
+    def __init__(self, item: object, name: str, cause: Exception) -> None:
+        """Hold the item, its name and the error its job raised."""
 
-        super().__init__(place, cause)
-        self.place = place
+        super().__init__(item, name, cause)
+        self.item = item
+        self.name = name
         self.cause = cause
 
-    def __str__(self) -> str:
-        """The task's name, then the error's type and message."""
+    @property
+    def place(self) -> object:
+        """The item, which for a pass is the task's place."""
 
-        return (
-            f"{place_name(self.place)}: {type(self.cause).__name__}:"
-            f" {self.cause}"
-        )
+        return self.item
+
+    def __str__(self) -> str:
+        """The item's name, then the error's type and message."""
+
+        return f"{self.name}: {type(self.cause).__name__}: {self.cause}"
 
 
 class TaskInterruptedError(KeyboardInterrupt):
-    """An interrupt that came while a task's job ran; names it."""
+    """An interrupt that came while an item's job ran; names it."""
 
-    def __init__(self, place: TaskPlace) -> None:
-        """Hold the place of the task the interrupt stopped."""
+    def __init__(self, item: object, name: str) -> None:
+        """Hold the item the interrupt stopped, and its name."""
 
-        super().__init__(place)
-        self.place = place
+        super().__init__(item, name)
+        self.item = item
+        self.name = name
+
+    @property
+    def place(self) -> object:
+        """The item, which for a pass is the task's place."""
+
+        return self.item
 
     def __str__(self) -> str:
-        """The task's name, and that it was interrupted."""
+        """The item's name, and that it was interrupted."""
 
-        return f"{place_name(self.place)}: interrupted"
+        return f"{self.name}: interrupted"
 
 
 @dataclass(frozen=True)
-class RunResult[T]:
-    """What a run did: each place done, with its job's value, and skipped."""
+class RunResult[I, T]:
+    """What a run did: each item done, with its job's value, and skipped."""
 
-    # Both in the order of the places the run was given.
-    done: tuple[tuple[TaskPlace, T], ...]
-    # Done for the pass already, so the run left them alone.
-    skipped: tuple[TaskPlace, ...]
+    # Both in the order of the items the run was given.
+    done: tuple[tuple[I, T], ...]
+    # Done already, so the run left them alone.
+    skipped: tuple[I, ...]
 
 
 def refusing(batch: Path) -> AbstractContextManager[None]:
@@ -119,19 +131,50 @@ def run_pass[T](
     places: Sequence[TaskPlace],
     job: Callable[[TaskPlace], T],
     workers: Workers | None,
-) -> RunResult[T]:
+) -> RunResult[TaskPlace, T]:
     """Run the job on each place not yet done for the pass, marking each."""
 
     # No job has started yet, so an interrupt here needs to name no place.
-    to_do = [place for place in places if not is_done(batch, place, pass_)]
-    skipped = tuple(place for place in places if place not in to_do)
+    pending = {place for place in places if not is_done(batch, place, pass_)}
     # A place done again asks for every later pass again, so what those
     # wrote goes before any job, which may raise, starts. A place this run
     # never reaches had its later passes' files stale already: the pass
     # before them isn't done for it.
     with refusing(batch):
-        for place in to_do:
-            remove_later(batch, place, pass_)
+        for place in places:
+            if place in pending:
+                remove_later(batch, place, pass_)
+
+    def mark(place: TaskPlace) -> None:
+        """Mark the place done for the pass, a file's error stopping it."""
+
+        with stopping(batch):
+            mark_done(batch, place, pass_)
+
+    # Done as the markers read before any removal.
+    return run_items(
+        places,
+        lambda place: place not in pending,
+        mark,
+        job,
+        workers,
+        place_name,
+    )
+
+
+def run_items[I, T](
+    items: Sequence[I],
+    is_item_done: Callable[[I], bool],
+    mark: Callable[[I], None],
+    job: Callable[[I], T],
+    workers: Workers | None,
+    name: Callable[[I], str],
+) -> RunResult[I, T]:
+    """Run the job on each item not yet done, marking each as it returns."""
+
+    # No job has started yet, so an interrupt here needs to name no item.
+    to_do = [item for item in items if not is_item_done(item)]
+    skipped = tuple(item for item in items if item not in to_do)
     # One job at a time goes through the same loop, so it keeps the same
     # rules wherever an interrupt lands.
     if workers is None:
@@ -145,15 +188,15 @@ def run_pass[T](
     interrupted = False
     started = 0
 
-    # A place is marked only once its job has returned, so every run resumes
-    # the last: a job that raises stays unmarked, and every place before the
+    # An item is marked only once its job has returned, so every run resumes
+    # the last: a job that raises stays unmarked, and every item before the
     # first not started is done.
     while True:
         # An interrupt only stops new jobs starting, wherever it lands: the
         # ones running finish and are marked. A future leaves `running` once
         # its outcome is kept, so one whose marking an interrupt cut short is
         # kept again the next time round. One that lands inside `submit`
-        # loses that future: its place counts as not started, and its job,
+        # loses that future: its item counts as not started, and its job,
         # if it runs, goes unmarked and is done again on a resume. A caller
         # whose executor must not be interrupted there makes it ignore the
         # interrupt.
@@ -163,7 +206,11 @@ def run_pass[T](
                 and started < len(to_do)
                 and not (stopped or interrupted)
             ):
-                future = workers.executor.submit(_run_job, job, to_do[started])
+                item = to_do[started]
+                # Named here, so a worker process needs no naming function.
+                future = workers.executor.submit(
+                    _run_job, job, item, name(item)
+                )
                 running[future] = started
                 started += 1
             if not running:
@@ -178,21 +225,21 @@ def run_pass[T](
                     # Not a job's error, such as a broken pool.
                     raise error
                 else:
-                    with stopping(batch):
-                        mark_done(batch, to_do[running[future]], pass_)
+                    mark(to_do[running[future]])
                     values[running[future]] = future.result()
                 del running[future]
         except KeyboardInterrupt:
             interrupted = True
 
-    # The first job to stop in batch order, whichever finished first, so the
-    # error is the one a single job would have raised.
+    # The first job to stop in the items' order, whichever finished first,
+    # so the error is the one a single job would have raised.
     if stopped:
         raise stopped[min(stopped)]
 
-    # An interrupt that came once every place had started stopped nothing.
+    # An interrupt that came once every item had started stopped nothing.
     if interrupted and started < len(to_do):
-        raise TaskInterruptedError(to_do[started])
+        item = to_do[started]
+        raise TaskInterruptedError(item, name(item))
 
     return RunResult(
         done=tuple((to_do[index], values[index]) for index in sorted(values)),
@@ -217,12 +264,12 @@ class _CallingThread(Executor):
         return future
 
 
-def _run_job[T](job: Callable[[TaskPlace], T], place: TaskPlace) -> T:
-    """Run the job on the place, its error or interrupt naming the place."""
+def _run_job[I, T](job: Callable[[I], T], item: I, name: str) -> T:
+    """Run the job on the item, its error or interrupt naming the item."""
 
     try:
-        return job(place)
+        return job(item)
     except Exception as error:
-        raise TaskFailedError(place, error) from error
+        raise TaskFailedError(item, name, error) from error
     except KeyboardInterrupt as interrupt:
-        raise TaskInterruptedError(place) from interrupt
+        raise TaskInterruptedError(item, name) from interrupt

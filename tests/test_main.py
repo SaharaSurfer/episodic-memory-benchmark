@@ -15,7 +15,7 @@ from typing import NoReturn
 import pytest
 
 from mbench import __main__ as command
-from mbench.batch_directory import Pass, is_done, list_batch
+from mbench.batch_directory import Pass, is_done, list_batch, place_name
 from mbench.build_pass import BuildSummary, CompleteAlready
 from mbench.challenge.spec import Status
 from mbench.checked_rebuild import checked_rebuild
@@ -82,6 +82,8 @@ RUNS = {
 
 # The key a run in default mode finds, though no test builds the real client.
 STAND_IN_KEY = "stand-in-key"
+# The task a stopped run's error names.
+SECOND = TaskPlace(SIMPLEST, 1)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -475,7 +477,7 @@ def test_build_resume_of_a_complete_batch_says_so(
         ),
         (
             TaskFailedError(
-                TaskPlace(SIMPLEST, 1), RuntimeError("no backbone")
+                SECOND, place_name(SECOND), RuntimeError("no backbone")
             ),
             "error: task 8-1-latest-0-answerable-0 index 1:"
             " RuntimeError: no backbone",
@@ -510,7 +512,7 @@ def test_build_interrupted_names_resume(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    interrupt = TaskInterruptedError(TaskPlace(SIMPLEST, 1))
+    interrupt = TaskInterruptedError(SECOND, place_name(SECOND))
     monkeypatch.setattr(command, "write_batch", _raising(interrupt))
 
     status, out = _build(tmp_path)
@@ -920,7 +922,9 @@ def test_render_stopped_says_why_in_one_line(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config = write_config(tmp_path)
-    error = TaskFailedError(TaskPlace(SIMPLEST, 1), RuntimeError("no reply"))
+    error = TaskFailedError(
+        SECOND, place_name(SECOND), RuntimeError("no reply")
+    )
     monkeypatch.setattr(command, "render_batch", _raising(error))
     monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
 
@@ -941,7 +945,7 @@ def test_render_interrupted_says_a_rerun_renders_the_rest(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     config, batch = write_config(tmp_path), tmp_path / "batch"
-    interrupt = TaskInterruptedError(TaskPlace(SIMPLEST, 1))
+    interrupt = TaskInterruptedError(SECOND, place_name(SECOND))
     monkeypatch.setattr(command, "render_batch", _raising(interrupt))
     monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
 

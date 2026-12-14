@@ -88,7 +88,7 @@ def write_batch(
     job = partial(_build, out, batch.batch_seed)
     process = _Builder(benchmark, builder)
     # A batch of no task has no worker to give a slot, so it runs as one job.
-    result: RunResult[bool]
+    result: RunResult[TaskPlace, bool]
     if jobs == 1 or not places:
         with _building(process):
             result = run_pass(out, Pass.BUILD, places, job, None)
@@ -110,7 +110,7 @@ def write_batch(
 
 
 def _summary(
-    out: Path, places: list[TaskPlace], result: RunResult[bool]
+    out: Path, places: list[TaskPlace], result: RunResult[TaskPlace, bool]
 ) -> BuildSummary:
     """What the build's run did, with the batch's unfilled tasks."""
 
