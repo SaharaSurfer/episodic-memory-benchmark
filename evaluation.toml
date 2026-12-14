@@ -82,3 +82,17 @@ path = "batch"
 request_bytes = 1_844_000
 input_price = 2
 output_price = 10
+
+# When the tuning rounds stop, read on each round's full-scope answers and
+# committed before the first paid call. A Subject is off the scale when its
+# accuracy on either twin is above `ceiling` or below `floor` (shares of the
+# answers). The Subjects separate when `big` beats each of `small` on the same
+# tasks, by a sign test at level `alpha`; `gap` is the difference in accuracy
+# points reported beside it. Each name is a listed Subject's.
+[stopping_rule]
+big = "sol"
+small = ["lightning", "qwen4-35b"]
+floor = 0.10
+ceiling = 0.90
+alpha = 0.05
+gap = 20

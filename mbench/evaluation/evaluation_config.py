@@ -6,7 +6,7 @@ from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from enum import StrEnum, auto
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from mbench.core.llm_client.client import (
     SAMPLING_NAMES,
@@ -147,13 +147,67 @@ class SubjectSettings:
 
 
 @dataclass(frozen=True)
-class EvaluationConfig:
-    """The Subjects a batch is evaluated on, in the order they are listed."""
+class StoppingRule:
+    """When the tuning rounds stop, written down before the first paid call."""
 
-    subjects: tuple[SubjectSettings, ...]
+    # The Subject that must beat each of `small` for the Subjects to separate.
+    big: str
+    small: tuple[str, ...]
+    # Shares of full-scope answers right: a Subject outside them is off the
+    # scale.
+    floor: float
+    ceiling: float
+    # The sign test's level for a separation.
+    alpha: float
+    # Accuracy points, reported beside the sign test.
+    gap: float
 
     def __post_init__(self) -> None:
-        """Refuse an empty list, and two Subjects with one name."""
+        """Refuse a repeated name, an empty `small`, and a bad threshold."""
+
+        if not self.small:
+            raise BadEvaluationConfig(
+                "stopping_rule.small", "needs one or more Subjects"
+            )
+
+        seen = set()
+        for name in self.small:
+            if name == self.big:
+                raise BadEvaluationConfig(
+                    "stopping_rule.small", f"{name!r} is stopping_rule.big too"
+                )
+            if name in seen:
+                raise BadEvaluationConfig(
+                    "stopping_rule.small", f"{name!r} is listed twice"
+                )
+            seen.add(name)
+
+        for field, value, problem_of in (
+            ("floor", self.floor, _share_problem),
+            ("ceiling", self.ceiling, _share_problem),
+            ("alpha", self.alpha, _alpha_problem),
+            ("gap", self.gap, _gap_problem),
+        ):
+            problem = problem_of(value)
+            if problem is not None:
+                raise BadEvaluationConfig(f"stopping_rule.{field}", problem)
+
+        if self.floor >= self.ceiling:
+            raise BadEvaluationConfig(
+                "stopping_rule.floor", "must be below stopping_rule.ceiling"
+            )
+
+
+@dataclass(frozen=True)
+class EvaluationConfig:
+    """The Subjects a batch is evaluated on, and when the tuning stops."""
+
+    # In the order they are listed.
+    subjects: tuple[SubjectSettings, ...]
+    stopping_rule: StoppingRule
+
+    def __post_init__(self) -> None:
+        """Refuse no Subjects, two of one name, and a rule naming no Subject."""
 
         if not self.subjects:
             raise BadEvaluationConfig("subjects", "needs one or more Subjects")
@@ -165,6 +219,15 @@ class EvaluationConfig:
                 raise BadEvaluationConfig(
                     "subjects.name", f"{name!r} names two Subjects"
                 )
+
+        rule = self.stopping_rule
+        for field, names in (("big", (rule.big,)), ("small", rule.small)):
+            for name in names:
+                if name not in counts:
+                    raise BadEvaluationConfig(
+                        f"stopping_rule.{field}",
+                        f"{name!r} names no listed Subject",
+                    )
 
 
 def load_evaluation_config(
@@ -179,7 +242,7 @@ def parse_evaluation_config(text: str) -> EvaluationConfig:
     """The evaluation config a TOML text states, checked."""
 
     document = tomllib.loads(text)
-    _only_known(document, "", {"subjects"})
+    _only_known(document, "", {"subjects", "stopping_rule"})
 
     tables = _value(document, "subjects")
     if not isinstance(tables, list) or not all(
@@ -187,7 +250,40 @@ def parse_evaluation_config(text: str) -> EvaluationConfig:
     ):
         raise BadEvaluationConfig("subjects", "must be a list of tables")
 
-    return EvaluationConfig(subjects=tuple(map(_subject, tables)))
+    subjects = tuple(map(_subject, tables))
+
+    return EvaluationConfig(
+        subjects=subjects,
+        stopping_rule=_stopping_rule(_table(document, "stopping_rule")),
+    )
+
+
+def _stopping_rule(table: Mapping[str, Any]) -> StoppingRule:
+    """The stopping rule its table states, checked."""
+
+    _only_known(
+        table,
+        "stopping_rule.",
+        {"big", "small", "floor", "ceiling", "alpha", "gap"},
+    )
+
+    small = _value(table, "stopping_rule.small")
+    if not isinstance(small, list) or not all(
+        isinstance(name, str) for name in small
+    ):
+        raise BadEvaluationConfig(
+            "stopping_rule.small", "must be a list of strings"
+        )
+
+    return StoppingRule(
+        big=_text(table, "stopping_rule.big"),
+        small=tuple(small),
+        # Their forms are checked by the rule.
+        floor=_value(table, "stopping_rule.floor"),
+        ceiling=_value(table, "stopping_rule.ceiling"),
+        alpha=_value(table, "stopping_rule.alpha"),
+        gap=_value(table, "stopping_rule.gap"),
+    )
 
 
 def _subject(table: Mapping[str, Any]) -> SubjectSettings:
@@ -266,15 +362,48 @@ def _request_bytes_problem(value: object) -> str | None:
 def _price_problem(value: object) -> str | None:
     """What is wrong with the value as a price, if anything."""
 
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-        or value < 0
-    ):
+    if not _is_number(value) or value < 0:
         return (
             "needs a finite number of dollars per million tokens, zero or more"
         )
+
+    return None
+
+
+def _is_number(value: object) -> TypeGuard[int | float]:
+    """Whether the value is a finite int or float, a boolean not counted."""
+
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+    )
+
+
+def _share_problem(value: object) -> str | None:
+    """What is wrong with the value as a share of answers, if anything."""
+
+    if not _is_number(value) or not 0 <= value <= 1:
+        return "needs a share between 0 and 1"
+
+    return None
+
+
+def _alpha_problem(value: object) -> str | None:
+    """What is wrong with the value as a test's level, if anything."""
+
+    # A level of 0 never rejects and one of 1 always does.
+    if not _is_number(value) or not 0 < value < 1:
+        return "needs a number between 0 and 1, both excluded"
+
+    return None
+
+
+def _gap_problem(value: object) -> str | None:
+    """What is wrong with the value as a gap in accuracy points, if anything."""
+
+    if not _is_number(value) or not 0 < value <= 100:
+        return "needs a number of points above 0, at most 100"
 
     return None
 
