@@ -11,9 +11,6 @@ pack = "finance"
 edges = [8, 16, 28, 44]
 mix = [1, 2, 1]
 
-[texts]
-format_note = "Read the blocks."
-
 [broker]
 model = "lab/model-1"
 provider = "host/fp8"

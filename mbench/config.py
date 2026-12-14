@@ -351,20 +351,6 @@ class ChallengeNumbers:
 
 
 @dataclass(frozen=True)
-class ContextTexts:
-    """The fixed texts a Subject's context holds besides the task's own."""
-
-    # Put before the graph twin's first block: how to read the blocks.
-    format_note: str
-
-    def __post_init__(self) -> None:
-        """Refuse a text that says nothing."""
-
-        if not self.format_note.strip():
-            raise BadConfig("texts.format_note", "needs some text")
-
-
-@dataclass(frozen=True)
 class BrokerSettings:
     """What generates the dialogue, and the counts that shape and bound it."""
 
@@ -456,13 +442,12 @@ class BrokerSettings:
 
 @dataclass(frozen=True)
 class BenchmarkConfig:
-    """The pack, tiers, grid, numbers, texts and broker of a batch."""
+    """The pack, tiers, grid, numbers and broker of a batch."""
 
     pack: str
     tiers: Tiers
     grid: Grid
     challenge: ChallengeNumbers
-    texts: ContextTexts
     broker: BrokerSettings
 
     def __post_init__(self) -> None:
@@ -495,9 +480,7 @@ def parse_config(text: str) -> BenchmarkConfig:
     """The benchmark config a TOML text states, checked."""
 
     document = tomllib.loads(text)
-    _only_known(
-        document, "", {"pack", "tiers", "grid", "challenge", "texts", "broker"}
-    )
+    _only_known(document, "", {"pack", "tiers", "grid", "challenge", "broker"})
 
     tiers = _table(document, "tiers", {"edges", "mix"})
     grid = _table(
@@ -527,7 +510,6 @@ def parse_config(text: str) -> BenchmarkConfig:
             "exact_cue_share",
         },
     )
-    texts = _table(document, "texts", {"format_note"})
     broker = _table(
         document,
         "broker",
@@ -572,7 +554,6 @@ def parse_config(text: str) -> BenchmarkConfig:
     coarse_cue_weight = _number(challenge, "challenge.coarse_cue_weight")
     exact_cue_weight = _number(challenge, "challenge.exact_cue_weight")
     exact_cue_share = _number(challenge, "challenge.exact_cue_share")
-    format_note = _text(texts, "texts.format_note")
     model = _text(broker, "broker.model")
     provider = _text(broker, "broker.provider")
     sampling = _inline_table(broker, "broker.sampling")
@@ -614,7 +595,6 @@ def parse_config(text: str) -> BenchmarkConfig:
                 exact_share=exact_cue_share,
             ),
         ),
-        texts=ContextTexts(format_note=format_note),
         broker=BrokerSettings(
             model=model,
             provider=provider,

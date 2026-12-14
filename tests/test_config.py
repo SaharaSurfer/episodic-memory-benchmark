@@ -14,7 +14,6 @@ from mbench.config import (
     BrokerSettings,
     Cell,
     ChallengeNumbers,
-    ContextTexts,
     CueWeights,
     DateRange,
     Grid,
@@ -29,23 +28,6 @@ COMMITTED = Path(__file__).resolve().parent.parent / "benchmark.toml"
 
 
 FIRST_DATE = "[2025-03-01, 2025-03-31]"
-
-# The graph twin's format note, word for word as the design doc words it.
-FORMAT_NOTE = (
-    "The memory below is a graph, written as one block per conversation,"
-    " oldest first. Each block is a JSON object: the conversation's `id` and"
-    " `date`, and the `edges` that conversation added. Each edge is"
-    ' `{"source": …, "relation": …, "target": …}`. A node is written in full'
-    ' wherever it appears: an entity as `{"type", "id"}`, a value as'
-    ' `{"id", "value"}`, a conversation as `{"id", "date"}`. A value node is'
-    " one value as stated in the conversation that added it; a value stated"
-    " later for the same entity and relation is a new node. The relation"
-    " `saidIn` means a value was stated again, unchanged, in that"
-    " conversation. Entity and value ids are internal labels: conversations"
-    " and questions name an entity by its values. Two values added for the"
-    " same entity and relation in one conversation were both stated there,"
-    " and neither replaces the other."
-)
 
 
 def _document(
@@ -69,7 +51,6 @@ def _document(
     coarse_cue_weight: str | None = "2",
     exact_cue_weight: str | None = "1",
     exact_cue_share: str | None = "0.2",
-    format_note: str | None = '"Read the blocks."',
     model: str | None = '"lab/model-1"',
     provider: str | None = '"host/fp8"',
     sampling: str | None = '{ temperature = 1.3, reasoning_effort = "low" }',
@@ -103,7 +84,6 @@ def _document(
         )
         if value is not None
     )
-    texts = "" if format_note is None else f"format_note = {format_note}\n"
     broker = "".join(
         f"{field} = {value}\n"
         for field, value in (
@@ -120,7 +100,6 @@ def _document(
     return (
         f"pack = {pack}\n"
         f"[tiers]\nedges = {edges}\nmix = {mix}\n"
-        f"[texts]\n{texts}"
         f"[broker]\n{broker}"
         f"[challenge]\n{challenge}"
         "[grid]\n"
@@ -166,7 +145,6 @@ GOOD_CHALLENGE = ChallengeNumbers(
     restarts=3,
     cue_weights=CueWeights(event=3, coarse=2, exact=1, exact_share=0.2),
 )
-GOOD_TEXTS = ContextTexts(format_note="Read the blocks.")
 GOOD_BROKER = BrokerSettings(
     model="lab/model-1",
     provider="host/fp8",
@@ -207,10 +185,6 @@ def test_the_committed_file_loads() -> None:
     assert isinstance(load_config(COMMITTED), BenchmarkConfig)
 
 
-def test_the_committed_format_note_is_written_out_word_for_word() -> None:
-    assert load_config(COMMITTED).texts.format_note == FORMAT_NOTE
-
-
 def test_the_committed_broker_names_its_model_sampling_and_counts() -> None:
     assert load_config(COMMITTED).broker == BrokerSettings(
         model="deepseek/deepseek-v4-flash",
@@ -229,7 +203,6 @@ def test_a_text_gives_its_config() -> None:
         tiers=Tiers(edges=(2, 5, 9), mix=(1, 3)),
         grid=GOOD_GRID,
         challenge=GOOD_CHALLENGE,
-        texts=GOOD_TEXTS,
         broker=GOOD_BROKER,
     )
 
@@ -284,7 +257,6 @@ def test_a_config_built_directly_is_checked_too() -> None:
             tiers=Tiers(edges=(2, 5, 9), mix=(1, 3)),
             grid=replace(GOOD_GRID, num_sessions=(6,)),
             challenge=GOOD_CHALLENGE,
-            texts=GOOD_TEXTS,
             broker=GOOD_BROKER,
         )
 
@@ -473,11 +445,6 @@ def test_one_task_per_cell_is_enough() -> None:
         (_document(coarse_cue_weight=None), "challenge.coarse_cue_weight"),
         (_document(exact_cue_weight=None), "challenge.exact_cue_weight"),
         (_document(exact_cue_share=None), "challenge.exact_cue_share"),
-        (_document(format_note=None), "texts.format_note"),
-        (
-            _document(format_note=None).replace("[texts]\n", ""),
-            "texts",
-        ),
         (_document(model=None), "broker.model"),
         (_document(provider=None), "broker.provider"),
         (_document(sampling=None), "broker.sampling"),
@@ -556,8 +523,6 @@ def test_one_task_per_cell_is_enough() -> None:
         "coarse_cue_weight",
         "exact_cue_weight",
         "exact_cue_share",
-        "format_note",
-        "texts",
         "model",
         "provider",
         "sampling",
@@ -611,7 +576,6 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         (_document(restarts="3.0"), "challenge.restarts"),
         (_document(coarse_cue_weight='"2"'), "challenge.coarse_cue_weight"),
         (_document(exact_cue_share="true"), "challenge.exact_cue_share"),
-        (_document(format_note="3"), "texts.format_note"),
         (_document(model="3"), "broker.model"),
         (_document(provider='["host"]'), "broker.provider"),
         (_document(sampling="1.3"), "broker.sampling"),
@@ -622,11 +586,6 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         (_document(turn_regenerations="true"), "broker.turn_regenerations"),
         (_document(session_rerenders='"2"'), "broker.session_rerenders"),
         (_document(soft_retries="2.0"), "broker.soft_retries"),
-        (
-            'texts = "Read the blocks."\n'
-            + _document(format_note=None).replace("[texts]\n", ""),
-            "texts",
-        ),
         (
             GOOD.replace(
                 "[tiers]\nedges = [2, 5, 9]\nmix = [1, 3]\n", "tiers = 3\n"
@@ -659,7 +618,6 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         "restarts_a_float",
         "coarse_cue_weight_text",
         "exact_cue_share_a_bool",
-        "format_note_a_number",
         "model_a_number",
         "provider_a_list",
         "sampling_not_a_table",
@@ -667,7 +625,6 @@ def test_a_missing_field_is_refused(text: str, field: str) -> None:
         "turn_regenerations_a_bool",
         "session_rerenders_text",
         "soft_retries_a_float",
-        "texts_not_a_table",
         "tiers_not_a_table",
         "grid_not_a_table",
     ],
@@ -687,8 +644,11 @@ def test_a_mistyped_field_is_refused(text: str, field: str) -> None:
             "challenge.seed",
         ),
         (
-            GOOD.replace("[texts]\n", '[texts]\nintro = "Read on."\n'),
-            "texts.intro",
+            GOOD.replace(
+                "[broker]\n",
+                '[texts]\nformat_note = "Read the blocks."\n[broker]\n',
+            ),
+            "texts",
         ),
         (
             GOOD.replace("[broker]\n", "[broker]\nretries = 3\n"),
@@ -700,30 +660,12 @@ def test_a_mistyped_field_is_refused(text: str, field: str) -> None:
         "in_tiers",
         "in_grid",
         "in_challenge",
-        "in_texts",
+        "a_texts_table",
         "in_broker",
     ],
 )
 def test_an_unknown_field_is_refused(text: str, field: str) -> None:
     assert _refusal(text) == f"{field}: unknown field"
-
-
-@pytest.mark.parametrize(
-    "note",
-    ['""', '" "', '"""\n\n\t\n"""'],
-    ids=["empty", "a_space", "blank_lines"],
-)
-def test_a_format_note_with_no_text_is_refused(note: str) -> None:
-    assert _refusal(_document(format_note=note)) == (
-        "texts.format_note: needs some text"
-    )
-
-
-def test_a_format_note_built_directly_is_checked_too() -> None:
-    with pytest.raises(BadConfig) as refused:
-        ContextTexts(format_note=" ")
-
-    assert refused.value.field == "texts.format_note"
 
 
 @pytest.mark.parametrize(
