@@ -1,3 +1,4 @@
+import math
 import re
 import tomllib
 from collections import Counter
@@ -7,6 +8,13 @@ from enum import StrEnum, auto
 from pathlib import Path
 from typing import Any
 
+from mbench.core.llm_client.client import (
+    SAMPLING_NAMES,
+    SamplingValue,
+    sampling_problem,
+)
+from mbench.core.records.frozen import freeze
+
 COMMITTED_EVALUATION_CONFIG = (
     Path(__file__).resolve().parents[2] / "evaluation.toml"
 )
@@ -14,6 +22,17 @@ COMMITTED_EVALUATION_CONFIG = (
 # A name goes into file names and cassette labels, so it can't be `.` or
 # `..` or hold a separator.
 _SLUG = re.compile(r"[a-z0-9][a-z0-9.-]*")
+
+# Sampling names the client could send but a Subject is never sent, each
+# with why.
+_NEVER_SENT = {
+    "reasoning_effort": "its reasoning effort is never set",
+    # A cap would be a value the card leaves unsaid.
+    "max_tokens": "no output cap is sent",
+    "max_completion_tokens": "no output cap is sent",
+}
+
+_SUBJECT_SAMPLING_NAMES = sorted(SAMPLING_NAMES - _NEVER_SENT.keys())
 
 
 class BadEvaluationConfig(ValueError):
@@ -35,25 +54,75 @@ class CallPath(StrEnum):
 
 @dataclass(frozen=True)
 class SubjectSettings:
-    """One Subject: the name it goes by, and the model and endpoint it is."""
+    """One Subject: its name, the model and endpoint, and what it is sent."""
 
     # Names the Subject's answer files and cassettes.
     name: str
     model: str
     # The one provider every call is served by, never a fallback.
     provider: str
+    # The model card's sampling values, recorded beside what is sent so a
+    # reader sees that the card won; never sent as such. Read-only once built.
+    card: Mapping[str, SamplingValue]
+    # The values each request carries, by the provider's names for them;
+    # none sends nothing. Read-only once built.
+    sampling: Mapping[str, SamplingValue]
     path: CallPath
 
     def __post_init__(self) -> None:
-        """Refuse a name that is no slug, and a blank model or provider."""
+        """Refuse a bad name, a blank text, and a value a table can't hold."""
 
         _check_name(self.name)
+        prefix = f"subjects.{self.name}."
 
         for field, text in (("model", self.model), ("provider", self.provider)):
             if not text.strip():
-                raise BadEvaluationConfig(
-                    f"subjects.{self.name}.{field}", "needs some text"
-                )
+                raise BadEvaluationConfig(f"{prefix}{field}", "needs some text")
+
+        for name, value in self.card.items():
+            problem = _card_problem(value)
+            if problem is not None:
+                raise BadEvaluationConfig(f"{prefix}card.{name}", problem)
+
+        # Here, not at the first call, so a typo fails at load, replay too.
+        for name, value in self.sampling.items():
+            problem = _subject_sampling_problem(name, value)
+            if problem is not None:
+                raise BadEvaluationConfig(f"{prefix}sampling.{name}", problem)
+
+        # Copies, so the caller's dicts can't change what the config says.
+        object.__setattr__(self, "card", freeze(self.card))
+        object.__setattr__(self, "sampling", freeze(self.sampling))
+
+    def __hash__(self) -> int:
+        """A hash over the values, as a read-only view of a dict has none."""
+
+        return hash(
+            (
+                self.name,
+                self.model,
+                self.provider,
+                frozenset(self.card.items()),
+                frozenset(self.sampling.items()),
+                self.path,
+            )
+        )
+
+    def __reduce__(self) -> tuple[object, ...]:
+        """Rebuild from plain dicts, as a read-only view can't be pickled."""
+
+        # Worker processes are handed the config, so it crosses a pickle.
+        return (
+            SubjectSettings,
+            (
+                self.name,
+                self.model,
+                self.provider,
+                dict(self.card),
+                dict(self.sampling),
+                self.path,
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -107,10 +176,14 @@ def _subject(table: Mapping[str, Any]) -> SubjectSettings:
     name = _text(table, "subjects.name")
     _check_name(name)
     prefix = f"subjects.{name}."
-    _only_known(table, prefix, {"name", "model", "provider", "path"})
+    _only_known(
+        table, prefix, {"name", "model", "provider", "card", "sampling", "path"}
+    )
 
     model = _text(table, f"{prefix}model")
     provider = _text(table, f"{prefix}provider")
+    card = _table(table, f"{prefix}card")
+    sampling = _table(table, f"{prefix}sampling")
     path = _text(table, f"{prefix}path")
 
     try:
@@ -121,8 +194,41 @@ def _subject(table: Mapping[str, Any]) -> SubjectSettings:
         ) from None
 
     return SubjectSettings(
-        name=name, model=model, provider=provider, path=call_path
+        name=name,
+        model=model,
+        provider=provider,
+        card=card,
+        sampling=sampling,
+        path=call_path,
     )
+
+
+def _card_problem(value: object) -> str | None:
+    """What is wrong with recording the value in a card, if anything."""
+
+    # A list or a table would leave the config unhashable, a NaN unequal to
+    # itself, and a boolean equal to 1.
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return "must be a string or a number"
+    if isinstance(value, float) and not math.isfinite(value):
+        return "needs a finite number"
+
+    return None
+
+
+def _subject_sampling_problem(name: str, value: object) -> str | None:
+    """What is wrong with sending a Subject the value under the name, if any."""
+
+    never = _NEVER_SENT.get(name)
+    if never is not None:
+        return f"is never sent to a Subject: {never}"
+
+    # The client's own refusal would list the names a Subject is never sent.
+    if name not in SAMPLING_NAMES:
+        names = ", ".join(_SUBJECT_SAMPLING_NAMES)
+        return f"is not a sampling setting a Subject is sent; one of {names}"
+
+    return sampling_problem(name, value)
 
 
 def _check_name(name: str) -> None:
@@ -153,6 +259,16 @@ def _value(table: Mapping[str, Any], field: str) -> Any:
         raise BadEvaluationConfig(field, "missing")
 
     return table[name]
+
+
+def _table(table: Mapping[str, Any], field: str) -> Mapping[str, Any]:
+    """A field holding a table, its values checked by whoever reads it."""
+
+    value = _value(table, field)
+    if not isinstance(value, dict):
+        raise BadEvaluationConfig(field, "must be a table")
+
+    return value
 
 
 def _text(table: Mapping[str, Any], field: str) -> str:

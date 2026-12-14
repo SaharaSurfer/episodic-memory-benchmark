@@ -37,6 +37,9 @@ _SAMPLING_KINDS: Mapping[str, _SamplingKind] = {
     "reasoning_effort": _SamplingKind.EFFORT,
 }
 
+# The names a request may carry, for a reader that allows only some of them.
+SAMPLING_NAMES = frozenset(_SAMPLING_KINDS)
+
 _REASONING_EFFORTS = (
     "none",
     "minimal",

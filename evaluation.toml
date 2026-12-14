@@ -4,39 +4,56 @@
 #
 # Each Subject: a short name (lowercase letters, digits, dots and hyphens;
 # it names the Subject's answer files and cassettes), the model id, the one
-# provider pinned to serve every call with no fallback, and the call path:
-# "sync" asks call by call, "batch" sends the requests as one batch at half
-# price.
+# provider pinned to serve every call with no fallback, the model card's
+# sampling values (`card`, recorded and never sent), the sampling values each
+# request carries (`sampling`), and the call path: "sync" asks call by call,
+# "batch" sends the requests as one batch at half price.
 #
-# The model ids and pins are placeholders until each Subject's model card
-# and endpoint are read by hand before the first paid run.
+# The card wins: `sampling` states the card's values, even where the
+# endpoint's defaults differ, and nothing for what the card leaves unsaid.
+# `reasoning_effort`, `max_tokens` and `max_completion_tokens` are never
+# sent: the effort is never set, and no output cap is sent.
+#
+# The model ids, pins, cards and sampling values are placeholders until each
+# Subject's model card and endpoint are read by hand before the first paid
+# run.
 
 [[subjects]]
 name = "lightning"
 model = "nvidia/nemotron-3.5-lightning"
 provider = "coreweave/bf16"
+card = {}
+sampling = {}
 path = "sync"
 
 [[subjects]]
 name = "qwen4-35b"
 model = "qwen/qwen4-35b-a3b"
 provider = "alibaba"
+card = {}
+sampling = {}
 path = "sync"
 
 [[subjects]]
 name = "qwen3.8-flash"
 model = "qwen/qwen3.8-flash"
 provider = "alibaba"
+card = {}
+sampling = {}
 path = "sync"
 
 [[subjects]]
 name = "luna"
 model = "openai/gpt-6-luna"
 provider = "openai"
+card = {}
+sampling = {}
 path = "batch"
 
 [[subjects]]
 name = "sol"
 model = "openai/gpt-6.2-sol"
 provider = "openai"
+card = {}
+sampling = {}
 path = "batch"
