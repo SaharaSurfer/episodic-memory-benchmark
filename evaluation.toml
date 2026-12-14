@@ -1,0 +1,42 @@
+# The Subjects a rendered batch is evaluated on, in the order reports list
+# them. Separate from benchmark.toml, so adding a Subject leaves the dataset
+# the same byte for byte.
+#
+# Each Subject: a short name (lowercase letters, digits, dots and hyphens;
+# it names the Subject's answer files and cassettes), the model id, the one
+# provider pinned to serve every call with no fallback, and the call path:
+# "sync" asks call by call, "batch" sends the requests as one batch at half
+# price.
+#
+# The model ids and pins are placeholders until each Subject's model card
+# and endpoint are read by hand before the first paid run.
+
+[[subjects]]
+name = "lightning"
+model = "nvidia/nemotron-3.5-lightning"
+provider = "coreweave/bf16"
+path = "sync"
+
+[[subjects]]
+name = "qwen4-35b"
+model = "qwen/qwen4-35b-a3b"
+provider = "alibaba"
+path = "sync"
+
+[[subjects]]
+name = "qwen3.8-flash"
+model = "qwen/qwen3.8-flash"
+provider = "alibaba"
+path = "sync"
+
+[[subjects]]
+name = "luna"
+model = "openai/gpt-6-luna"
+provider = "openai"
+path = "batch"
+
+[[subjects]]
+name = "sol"
+model = "openai/gpt-6.2-sol"
+provider = "openai"
+path = "batch"
