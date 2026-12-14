@@ -1,0 +1,1 @@
+The history below is written as one block per conversation, oldest first, each headed by the conversation's id and date.

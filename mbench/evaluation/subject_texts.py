@@ -16,11 +16,21 @@ class SubjectTexts:
     # Put before the graph twin's first block: how to read the blocks.
     format_note: str
 
+    # Put before the dialogue twin's first block: how the blocks are laid out.
+    intro: str
+
+    # Put after the question under every condition: the answer's form.
+    answer_instruction: str
+
 
 def load_subject_texts(folder: Path = TEXT_FOLDER) -> SubjectTexts:
     """The Subject-facing texts of a folder, each checked to say something."""
 
-    return SubjectTexts(format_note=_text(folder / "format_note.txt"))
+    return SubjectTexts(
+        format_note=_text(folder / "format_note.txt"),
+        intro=_text(folder / "intro.txt"),
+        answer_instruction=_text(folder / "answer_instruction.txt"),
+    )
 
 
 def _text(path: Path) -> str:
@@ -31,7 +41,7 @@ def _text(path: Path) -> str:
     except FileNotFoundError as error:
         raise SubjectTextError(f"{path}: missing") from error
 
-    # A blank text would send a Subject a context without its note.
+    # A blank text would send a Subject a context without that text.
     if not text:
         raise SubjectTextError(f"{path}: needs some text")
 

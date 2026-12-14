@@ -1,0 +1,1 @@
+Answer with one JSON object and nothing else, with exactly the keys `answer` and `sessions`. In `answer`, give the value the question asks for: null if the history doesn't contain it, or a list of the values if the history gives values that disagree and can't be decided between. In `sessions`, list the ids of the conversations your answer comes from.

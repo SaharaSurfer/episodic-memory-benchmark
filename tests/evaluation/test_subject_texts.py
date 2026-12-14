@@ -25,43 +25,100 @@ FORMAT_NOTE = (
     " and neither replaces the other."
 )
 
+# The dialogue twin's intro, word for word as the design doc words it.
+INTRO = (
+    "The history below is written as one block per conversation, oldest"
+    " first, each headed by the conversation's id and date."
+)
 
-def _folder(tmp_path: Path, format_note: str | None) -> Path:
-    # A text given as None has no file.
-    if format_note is not None:
-        (tmp_path / "format_note.txt").write_text(format_note, encoding="utf-8")
+FILE_NAMES = ["format_note.txt", "intro.txt", "answer_instruction.txt"]
+
+
+def _folder(tmp_path: Path, **texts: str | None) -> Path:
+    """A folder holding every text, filler unless given; None is no file."""
+
+    for name in FILE_NAMES:
+        text = texts.get(name, f"Some text for {name}.")
+        if text is not None:
+            (tmp_path / name).write_text(text, encoding="utf-8")
 
     return tmp_path
 
 
 def test_the_committed_format_note_is_written_out_word_for_word() -> None:
-    assert load_subject_texts() == SubjectTexts(format_note=FORMAT_NOTE)
+    assert load_subject_texts().format_note == FORMAT_NOTE
+
+
+def test_the_committed_intro_is_written_out_word_for_word() -> None:
+    assert load_subject_texts().intro == INTRO
+
+
+def test_the_committed_answer_instruction_names_no_status() -> None:
+    instruction = load_subject_texts().answer_instruction.lower()
+
+    # A status word would tell the Subject which status its task has.
+    for word in ["answerable", "conflicting", "absent"]:
+        assert word not in instruction
+
+
+def test_the_committed_answer_instruction_asks_for_one_object_of_two_keys() -> (
+    None
+):
+    instruction = load_subject_texts().answer_instruction
+
+    assert "one JSON object and nothing else" in instruction
+    assert "`answer`" in instruction
+    assert "`sessions`" in instruction
+
+
+def test_the_committed_answer_instruction_says_conversation() -> None:
+    # "Conversation" is the noun every Subject-facing text uses.
+    assert "conversation" in load_subject_texts().answer_instruction
+
+
+def test_each_text_is_read_from_its_own_file(tmp_path: Path) -> None:
+    folder = _folder(
+        tmp_path,
+        **{
+            "format_note.txt": "Read the graph.",
+            "intro.txt": "Read the history.",
+            "answer_instruction.txt": "Answer in JSON.",
+        },
+    )
+
+    assert load_subject_texts(folder) == SubjectTexts(
+        format_note="Read the graph.",
+        intro="Read the history.",
+        answer_instruction="Answer in JSON.",
+    )
 
 
 def test_a_text_is_its_file_without_the_space_around_it(tmp_path: Path) -> None:
-    folder = _folder(tmp_path, "\nRead the blocks:\n  one per line.\n\n")
+    folder = _folder(
+        tmp_path, **{"intro.txt": "\nRead the blocks:\n  one per line.\n\n"}
+    )
 
-    assert load_subject_texts(folder).format_note == (
-        "Read the blocks:\n  one per line."
+    assert (
+        load_subject_texts(folder).intro == "Read the blocks:\n  one per line."
     )
 
 
-def test_a_missing_file_is_refused_by_name(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", FILE_NAMES)
+def test_a_missing_file_is_refused_by_name(tmp_path: Path, name: str) -> None:
     with pytest.raises(SubjectTextError) as refused:
-        load_subject_texts(_folder(tmp_path, None))
+        load_subject_texts(_folder(tmp_path, **{name: None}))
 
-    assert str(refused.value) == f"{tmp_path / 'format_note.txt'}: missing"
+    assert str(refused.value) == f"{tmp_path / name}: missing"
 
 
+@pytest.mark.parametrize("name", FILE_NAMES)
 @pytest.mark.parametrize(
-    "note", ["", " ", "\n\n\t\n"], ids=["empty", "a_space", "blank_lines"]
+    "text", ["", " ", "\n\n\t\n"], ids=["empty", "a_space", "blank_lines"]
 )
 def test_a_file_with_no_text_is_refused_by_name(
-    tmp_path: Path, note: str
+    tmp_path: Path, name: str, text: str
 ) -> None:
     with pytest.raises(SubjectTextError) as refused:
-        load_subject_texts(_folder(tmp_path, note))
+        load_subject_texts(_folder(tmp_path, **{name: text}))
 
-    assert str(refused.value) == (
-        f"{tmp_path / 'format_note.txt'}: needs some text"
-    )
+    assert str(refused.value) == f"{tmp_path / name}: needs some text"
