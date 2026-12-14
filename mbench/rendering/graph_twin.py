@@ -1,12 +1,11 @@
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, cast
 
 from mbench.core.folds.dated_values import DatedValues
 from mbench.core.folds.graph import Edge, EdgeKind, Graph
-from mbench.core.records.frozen import freeze
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import SessionRow
 from mbench.core.values.rendering import said_date, session_label, twin_form
@@ -18,29 +17,8 @@ type _Json = dict[str, Any]
 class GraphTwin:
     """G_noisy written for a Subject: one block per session, in index order."""
 
-    # Each session's block by its index, in index order: one line, ended by
-    # its newline.
-    _blocks: Mapping[int, str]
-
-    @property
-    def lines(self) -> tuple[str, ...]:
-        """Every session's block, in index order."""
-
-        return tuple(self._blocks.values())
-
-    def lines_for(self, sessions: Iterable[int]) -> tuple[str, ...]:
-        """The blocks of the chosen sessions, in index order, as written."""
-
-        chosen = set(sessions)
-        absent = chosen - self._blocks.keys()
-        if absent:
-            raise ValueError(f"sessions {sorted(absent)} are not in the twin")
-
-        # Chosen from the written blocks, so a scope never writes a block
-        # differently from the full twin.
-        return tuple(
-            line for index, line in self._blocks.items() if index in chosen
-        )
+    # Every session's block, in index order: one line, ended by its newline.
+    lines: tuple[str, ...]
 
 
 def graph_twin(graph: Graph, sessions: Mapping[int, SessionRow]) -> GraphTwin:
@@ -101,15 +79,15 @@ def graph_twin(graph: Graph, sessions: Mapping[int, SessionRow]) -> GraphTwin:
 
         return {"source": source, "relation": relation, "target": target}
 
-    blocks = {}
-    for index in sorted(sessions):
-        block = {
+    def block(index: int) -> _Json:
+        """A session's block: its node and its edges, written whole."""
+
+        return {
             **session_node(index),
             "edges": [written_edge(edge) for edge in graph.block(index).edges],
         }
-        blocks[index] = _line(block)
 
-    return GraphTwin(freeze(blocks))
+    return GraphTwin(tuple(_line(block(index)) for index in sorted(sessions)))
 
 
 def _line(block: _Json) -> str:

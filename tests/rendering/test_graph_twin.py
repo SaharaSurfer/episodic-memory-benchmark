@@ -14,6 +14,7 @@ from mbench.core.values.protocol import ValueClass
 from mbench.packs.finance import values as finance
 from mbench.packs.spec import LoadedPack
 from mbench.rendering.graph_twin import GraphTwin, graph_twin
+from mbench.session_texts import SessionTexts
 from tests.core.records.handmade import OPEN_ACCOUNT, disclosure_of
 from tests.packs.finance.shapes import load_finance
 from tests.rendering.graph_twin_parser import (
@@ -602,39 +603,20 @@ def _three_session_twin() -> GraphTwin:
     return graph_twin(fold_trace(THREE_SESSIONS, LOADED_PACK), _dated(1, 2, 3))
 
 
-@pytest.mark.parametrize(
-    ("chosen", "labels"),
-    [
-        pytest.param([3, 1], ["S-01", "S-03"], id="some, out of order"),
-        pytest.param([2], ["S-02"], id="one"),
-        pytest.param([1, 2, 3], ["S-01", "S-02", "S-03"], id="every"),
-    ],
-)
-def test_the_lines_for_some_sessions_are_the_full_twins_in_index_order(
-    chosen: list[int], labels: list[str]
-) -> None:
-    twin = _three_session_twin()
+def _three_session_texts() -> SessionTexts:
+    """The three sessions' twin held as each session's block by its index."""
 
-    lines = twin.lines_for(chosen)
-
-    assert [json.loads(line)["id"] for line in lines] == labels
-    # Byte for byte the full twin's blocks: a scope rewrites none.
-    assert set(lines) <= set(twin.lines)
-
-
-def test_the_lines_for_a_session_not_in_the_twin_are_refused() -> None:
-    with pytest.raises(ValueError, match=r"sessions \[4\] are not in"):
-        _three_session_twin().lines_for([2, 4])
+    return SessionTexts(dict(enumerate(_three_session_twin().lines, start=1)))
 
 
 def test_an_oracle_block_writes_a_node_from_an_earlier_session_in_full() -> (
     None
 ):
-    twin = _three_session_twin()
+    texts = _three_session_texts()
 
-    oracle = twin.lines_for([3])
+    oracle = texts.texts_for([3])
     oracle_nodes = read_oracle_text(oracle, LOADED_PACK, THREE_DATES).written
-    full_nodes = read_oracle_text(twin.lines, LOADED_PACK, THREE_DATES).written
+    full_nodes = read_oracle_text(texts.texts, LOADED_PACK, THREE_DATES).written
 
     # The last four was first written in S-01, outside the chosen sessions,
     # and is written whole all the same.
@@ -653,7 +635,7 @@ def test_an_oracle_block_writes_a_node_from_an_earlier_session_in_full() -> (
 def test_an_oracle_text_leaves_a_node_from_an_earlier_session_unplaced() -> (
     None
 ):
-    lines = _three_session_twin().lines_for([2, 3])
+    lines = _three_session_texts().texts_for([2, 3])
 
     reading = read_oracle_text(lines, LOADED_PACK, THREE_DATES)
 
