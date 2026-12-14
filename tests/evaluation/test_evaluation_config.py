@@ -19,6 +19,9 @@ def _subject(
     path: str = '"sync"',
     card: str = "{ temperature = 0.6, top_p = 0.95 }",
     sampling: str = "{ temperature = 0.6, top_p = 0.95 }",
+    request_bytes: str = "400000",
+    input_price: str = "0.05",
+    output_price: str = "0.16",
     extra: str = "",
 ) -> str:
     return (
@@ -29,6 +32,9 @@ def _subject(
         f"card = {card}\n"
         f"sampling = {sampling}\n"
         f"path = {path}\n"
+        f"request_bytes = {request_bytes}\n"
+        f"input_price = {input_price}\n"
+        f"output_price = {output_price}\n"
         f"{extra}"
     )
 
@@ -40,6 +46,9 @@ GOOD = _subject() + _subject(
     card="{}",
     sampling="{}",
     path='"batch"',
+    request_bytes="1800000",
+    input_price="2",
+    output_price="10",
 )
 
 
@@ -62,6 +71,36 @@ def test_the_committed_file_names_five_subjects() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "request_bytes", ["0", "-1", "1.5", "1.0", "true", '"400000"']
+)
+def test_a_request_limit_that_is_no_positive_whole_number_is_refused(
+    request_bytes: str,
+) -> None:
+    assert _refusal(_subject(request_bytes=request_bytes)) == (
+        "subjects.small-1.request_bytes: needs a positive whole number"
+    )
+
+
+@pytest.mark.parametrize("field", ["input_price", "output_price"])
+@pytest.mark.parametrize("price", ["-0.01", "-1", "nan", "inf", "true", '"1"'])
+def test_a_price_that_is_no_number_of_zero_or_more_is_refused(
+    field: str, price: str
+) -> None:
+    assert _refusal(_subject(**{field: price})) == (
+        f"subjects.small-1.{field}: needs a finite number of dollars per"
+        " million tokens, zero or more"
+    )
+
+
+def test_a_price_may_be_zero() -> None:
+    (subject,) = parse_evaluation_config(
+        _subject(input_price="0", output_price="0")
+    ).subjects
+
+    assert (subject.input_price, subject.output_price) == (0, 0)
+
+
 def test_a_text_gives_its_subjects_in_order() -> None:
     assert parse_evaluation_config(GOOD) == EvaluationConfig(
         subjects=(
@@ -72,6 +111,9 @@ def test_a_text_gives_its_subjects_in_order() -> None:
                 card={"temperature": 0.6, "top_p": 0.95},
                 sampling={"temperature": 0.6, "top_p": 0.95},
                 path=CallPath.SYNC,
+                request_bytes=400_000,
+                input_price=0.05,
+                output_price=0.16,
             ),
             SubjectSettings(
                 name="big.2",
@@ -80,6 +122,9 @@ def test_a_text_gives_its_subjects_in_order() -> None:
                 card={},
                 sampling={},
                 path=CallPath.BATCH,
+                request_bytes=1_800_000,
+                input_price=2.0,
+                output_price=10.0,
             ),
         )
     )
@@ -275,6 +320,9 @@ def test_a_subject_s_tables_are_read_only_copies() -> None:
         card=card,
         sampling=sampling,
         path=CallPath.SYNC,
+        request_bytes=400_000,
+        input_price=0.05,
+        output_price=0.16,
     )
     card["temperature"] = 1.0
     sampling["temperature"] = 1.0

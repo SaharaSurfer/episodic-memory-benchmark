@@ -68,9 +68,15 @@ class SubjectSettings:
     # none sends nothing. Read-only once built.
     sampling: Mapping[str, SamplingValue]
     path: CallPath
+    # The largest request the Subject is sent: the UTF-8 size of the one user
+    # message, checked before any call is paid for.
+    request_bytes: int
+    # Dollars per million tokens at the pinned provider.
+    input_price: float
+    output_price: float
 
     def __post_init__(self) -> None:
-        """Refuse a bad name, a blank text, and a value a table can't hold."""
+        """Refuse a bad name, a blank text, and a value of the wrong form."""
 
         _check_name(self.name)
         prefix = f"subjects.{self.name}."
@@ -90,6 +96,15 @@ class SubjectSettings:
             if problem is not None:
                 raise BadEvaluationConfig(f"{prefix}sampling.{name}", problem)
 
+        for field, value, problem_of in (
+            ("request_bytes", self.request_bytes, _request_bytes_problem),
+            ("input_price", self.input_price, _price_problem),
+            ("output_price", self.output_price, _price_problem),
+        ):
+            problem = problem_of(value)
+            if problem is not None:
+                raise BadEvaluationConfig(f"{prefix}{field}", problem)
+
         # Copies, so the caller's dicts can't change what the config says.
         object.__setattr__(self, "card", freeze(self.card))
         object.__setattr__(self, "sampling", freeze(self.sampling))
@@ -105,6 +120,9 @@ class SubjectSettings:
                 frozenset(self.card.items()),
                 frozenset(self.sampling.items()),
                 self.path,
+                self.request_bytes,
+                self.input_price,
+                self.output_price,
             )
         )
 
@@ -121,6 +139,9 @@ class SubjectSettings:
                 dict(self.card),
                 dict(self.sampling),
                 self.path,
+                self.request_bytes,
+                self.input_price,
+                self.output_price,
             ),
         )
 
@@ -177,7 +198,19 @@ def _subject(table: Mapping[str, Any]) -> SubjectSettings:
     _check_name(name)
     prefix = f"subjects.{name}."
     _only_known(
-        table, prefix, {"name", "model", "provider", "card", "sampling", "path"}
+        table,
+        prefix,
+        {
+            "name",
+            "model",
+            "provider",
+            "card",
+            "sampling",
+            "path",
+            "request_bytes",
+            "input_price",
+            "output_price",
+        },
     )
 
     model = _text(table, f"{prefix}model")
@@ -200,6 +233,10 @@ def _subject(table: Mapping[str, Any]) -> SubjectSettings:
         card=card,
         sampling=sampling,
         path=call_path,
+        # Their forms are checked by the Subject, with the other values.
+        request_bytes=_value(table, f"{prefix}request_bytes"),
+        input_price=_value(table, f"{prefix}input_price"),
+        output_price=_value(table, f"{prefix}output_price"),
     )
 
 
@@ -212,6 +249,32 @@ def _card_problem(value: object) -> str | None:
         return "must be a string or a number"
     if isinstance(value, float) and not math.isfinite(value):
         return "needs a finite number"
+
+    return None
+
+
+def _request_bytes_problem(value: object) -> str | None:
+    """What is wrong with the value as a request limit, if anything."""
+
+    # A boolean is an int to Python, and a TOML `1.0` is no whole number.
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return "needs a positive whole number"
+
+    return None
+
+
+def _price_problem(value: object) -> str | None:
+    """What is wrong with the value as a price, if anything."""
+
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        return (
+            "needs a finite number of dollars per million tokens, zero or more"
+        )
 
     return None
 

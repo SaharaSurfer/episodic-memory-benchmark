@@ -14,9 +14,19 @@
 # `reasoning_effort`, `max_tokens` and `max_completion_tokens` are never
 # sent: the effort is never set, and no output cap is sent.
 #
+# `request_bytes` is the largest request the Subject is sent, in UTF-8 bytes
+# of the one user message; a larger one is refused before any call.
+# `input_price` and `output_price` are dollars per million tokens at the
+# pinned provider.
+#
 # The model ids, pins, cards and sampling values are placeholders until each
 # Subject's model card and endpoint are read by hand before the first paid
-# run.
+# run. So are the limits and prices. Each limit is the endpoint's window in
+# tokens, less 32,768 for the output and no more than its largest prompt, at
+# 2 bytes per token, until the first round's reported usage measures each
+# Subject's bytes per token. The prices are OpenRouter's sync prices for each
+# pin on 2026-12-15; the OpenAI pins charge more for a prompt over 272k
+# tokens.
 
 [[subjects]]
 name = "lightning"
@@ -25,6 +35,9 @@ provider = "coreweave/bf16"
 card = {}
 sampling = {}
 path = "sync"
+request_bytes = 458_752
+input_price = 0.05
+output_price = 0.16
 
 [[subjects]]
 name = "qwen4-35b"
@@ -33,6 +46,9 @@ provider = "alibaba"
 card = {}
 sampling = {}
 path = "sync"
+request_bytes = 2_031_616
+input_price = 0.06
+output_price = 0.36
 
 [[subjects]]
 name = "qwen3.8-flash"
@@ -41,6 +57,9 @@ provider = "alibaba"
 card = {}
 sampling = {}
 path = "sync"
+request_bytes = 1_934_464
+input_price = 0.15
+output_price = 0.47
 
 [[subjects]]
 name = "luna"
@@ -49,6 +68,9 @@ provider = "openai"
 card = {}
 sampling = {}
 path = "batch"
+request_bytes = 1_844_000
+input_price = 0.10
+output_price = 0.50
 
 [[subjects]]
 name = "sol"
@@ -57,3 +79,6 @@ provider = "openai"
 card = {}
 sampling = {}
 path = "batch"
+request_bytes = 1_844_000
+input_price = 2
+output_price = 10
