@@ -1,8 +1,10 @@
 import datetime
+import math
 import types
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 from enum import Enum
+from fractions import Fraction
 from functools import cache
 from typing import (
     Any,
@@ -22,7 +24,7 @@ from mbench.core.values.protocol import ValueClass
 from mbench.core.values.rendering import read_stored, stored_string
 
 # A JSON document as the standard library reads and writes it.
-type Json = None | bool | int | str | list[Json] | dict[str, Json]
+type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
 
 # A form that holds no value, or no member of a bare enumeration, is read
 # through no table.
@@ -89,6 +91,14 @@ def _form(value: object, hint: Any) -> Json:
         return _form(value.value, object)
     if value is None or isinstance(value, bool | int | str):
         return value
+    # JSON has no number that isn't finite.
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise TypeError(f"no written form for float {value!r}")
+        return value
+    # Exactly, which a float would not be; always in lowest terms.
+    if isinstance(value, Fraction):
+        return {"numerator": value.numerator, "denominator": value.denominator}
     if isinstance(value, datetime.date):
         return value.isoformat()
     # Before the value classes: a conflict has a tag too.
@@ -101,16 +111,9 @@ def _form(value: object, hint: Any) -> Json:
     # A class with a tag is a value class.
     if hasattr(type(value), "tag"):
         return _value_form(cast(ValueClass, value))
-    # Only values come in sets, written in an order of their own so the
-    # file is stable: by class tag, then payload.
+    # A set is written in an order of its own so the file is stable.
     if isinstance(value, frozenset):
-        if not all(
-            hasattr(type(item), "tag") and not isinstance(item, Contested)
-            for item in value
-        ):
-            raise TypeError("no written form for frozenset of non-values")
-        forms = [_value_form(cast(ValueClass, item)) for item in value]
-        return [form for form in sorted(forms, key=_by_tag_then_payload)]
+        return _set_form(value)
     if isinstance(value, tuple):
         return [
             _form(item, item_hint)
@@ -161,6 +164,26 @@ def _named_form(member: object) -> dict[str, Json]:
         "enumeration": type(member).__name__,
         "value": _form(member.value, object),
     }
+
+
+def _set_form(value: frozenset[object]) -> list[Json]:
+    """The set's members, values by class tag then payload, else in order."""
+
+    if all(
+        hasattr(type(item), "tag") and not isinstance(item, Contested)
+        for item in value
+    ):
+        forms = [_value_form(cast(ValueClass, item)) for item in value]
+        return [form for form in sorted(forms, key=_by_tag_then_payload)]
+
+    # Plain members, enumerations' by value, of one type that sorts: strings
+    # as strings and integers as numbers.
+    plain = [_form(item, object) for item in value]
+    for kind in (str, int):
+        if all(type(form) is kind for form in plain):
+            return sorted(cast(list[Any], plain))
+
+    raise TypeError("no written form for frozenset of mixed members")
 
 
 def _value_form(value: ValueClass) -> dict[str, Json]:
@@ -244,6 +267,13 @@ class _Reader:
             return member
         if hint is datetime.date:
             return _date(form, at)
+        if hint is Fraction:
+            return self._fraction(form, at)
+        # JSON writes a whole float as one, but a reader may not keep it so.
+        if hint is float:
+            if type(form) is not float and type(form) is not int:
+                raise FormError(at, f"needs a number: {form!r}")
+            return float(form)
         if hint is bool or hint is int or hint is str:
             # A bool is an int to Python, never to a field of either.
             if type(form) is not hint:
@@ -312,6 +342,24 @@ class _Reader:
             self._value(form["a"], _joined(at, "a")),
             self._value(form["b"], _joined(at, "b")),
         )
+
+    def _fraction(self, form: Json, at: str) -> Fraction:
+        """The fraction its numerator and denominator give, as written."""
+
+        found = _fields(form, at, ("numerator", "denominator"))
+        numerator = self.read(found["numerator"], int, _joined(at, "numerator"))
+        denominator = self.read(
+            found["denominator"], int, _joined(at, "denominator")
+        )
+        assert isinstance(numerator, int) and isinstance(denominator, int)
+        if denominator <= 0:
+            raise FormError(at, f"needs a positive denominator: {form!r}")
+        # Written only in lowest terms, so another spelling is no file's.
+        fraction = Fraction(numerator, denominator)
+        if fraction.denominator != denominator:
+            raise FormError(at, f"is not in lowest terms: {form!r}")
+
+        return fraction
 
     def _named(self, form: Json, at: str) -> Enum:
         """The member its enumeration's name and its value give."""
@@ -445,7 +493,7 @@ def _fits(form: Json, hint: Any) -> bool:
         return isinstance(form, list)
     if origin is Mapping:
         return isinstance(form, dict if get_args(hint)[0] is NodeId else list)
-    if hint is ValueClass or is_dataclass(hint):
+    if hint is ValueClass or hint is Fraction or is_dataclass(hint):
         return isinstance(form, dict)
     if isinstance(hint, type) and issubclass(hint, Enum):
         return _member(hint, form) is not None
@@ -453,6 +501,8 @@ def _fits(form: Json, hint: Any) -> bool:
         return isinstance(form, str)
     if hint is int:
         return type(form) is int
+    if hint is float:
+        return type(form) is float or type(form) is int
     if hint is bool:
         return type(form) is bool
 

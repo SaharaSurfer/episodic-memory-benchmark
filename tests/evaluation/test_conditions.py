@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+
 import pytest
 
 from mbench.evaluation.conditions import (
@@ -10,6 +12,7 @@ from mbench.evaluation.conditions import (
 )
 from mbench.evaluation.subject_texts import SubjectTexts
 from mbench.session_texts import SessionTexts
+from mbench.written_form import read_form, written_form
 
 TEXTS = SubjectTexts(
     format_note="Read the graph.",
@@ -28,7 +31,7 @@ def test_the_five_conditions_come_in_order_each_with_its_format_and_scope() -> (
     None
 ):
     assert [
-        (condition, condition.format, condition.scope)
+        (condition, condition.twin_format, condition.scope)
         for condition in Condition
     ] == [
         (Condition.CLOSED_BOOK, None, None),
@@ -37,6 +40,28 @@ def test_the_five_conditions_come_in_order_each_with_its_format_and_scope() -> (
         (Condition.GRAPH_FULL, Format.GRAPH, Scope.FULL),
         (Condition.DIALOGUE_FULL, Format.DIALOGUE, Scope.FULL),
     ]
+
+
+def test_a_condition_is_written_as_its_name_and_read_back() -> None:
+    @dataclass(frozen=True)
+    class Asked:
+        condition: Condition
+
+    forms = [written_form(Asked(condition)) for condition in Condition]
+
+    assert forms == [
+        {"condition": name}
+        for name in [
+            "closed_book",
+            "graph_oracle",
+            "dialogue_oracle",
+            "graph_full",
+            "dialogue_full",
+        ]
+    ]
+    assert [read_form(form, Asked).condition for form in forms] == list(
+        Condition
+    )
 
 
 @pytest.mark.parametrize(

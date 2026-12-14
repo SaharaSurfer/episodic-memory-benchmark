@@ -1,9 +1,11 @@
 import datetime
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum, StrEnum, auto
+from fractions import Fraction
 from typing import cast
 
 import pytest
@@ -184,6 +186,116 @@ def test_a_set_holding_one_value_twice_is_refused() -> None:
     assert refused.value.problem.startswith("holds a member twice")
 
 
+class _Shade(StrEnum):
+    """An enumeration whose members sort by value, not declared order."""
+
+    RED = auto()
+    BLUE = auto()
+
+
+@dataclass(frozen=True)
+class _Tagged:
+    """Sets of plain members, as a score declares them."""
+
+    shades: frozenset[_Shade]
+    ids: frozenset[NodeId]
+    indices: frozenset[int]
+
+
+def test_a_set_of_plain_members_is_written_in_their_order() -> None:
+    tagged = _Tagged(
+        shades=frozenset(_Shade),
+        ids=frozenset({NodeId("n2"), NodeId("n10")}),
+        indices=frozenset({10, 2}),
+    )
+
+    form = written_form(tagged)
+
+    # Strings as strings, so "n10" before "n2"; numbers as numbers.
+    assert form == {
+        "shades": ["blue", "red"],
+        "ids": ["n10", "n2"],
+        "indices": [2, 10],
+    }
+    assert read_form(form, _Tagged) == tagged
+
+
+@dataclass(frozen=True)
+class _Ratio:
+    """A fraction, as a score's precision declares one."""
+
+    share: Fraction | None
+
+
+@pytest.mark.parametrize(
+    "share", [Fraction(1, 3), Fraction(0), Fraction(1), None], ids=str
+)
+def test_a_fraction_reads_back_equal(
+    share: Fraction | None,
+) -> None:
+    form = written_form(_Ratio(share))
+
+    assert read_form(form, _Ratio) == _Ratio(share)
+
+
+def test_a_third_is_written_as_one_over_three_exactly() -> None:
+    form = written_form(_Ratio(Fraction(2, 6)))
+
+    assert form == {"share": {"numerator": 1, "denominator": 3}}
+    assert json.loads(json.dumps(form)) == form
+
+
+@pytest.mark.parametrize(
+    ("share", "problem"),
+    [
+        ({"numerator": 2, "denominator": 6}, "is not in lowest terms"),
+        ({"numerator": 1, "denominator": 0}, "needs a positive denominator"),
+        ({"numerator": 1, "denominator": -3}, "needs a positive denominator"),
+    ],
+    ids=["not lowest", "zero", "negative"],
+)
+def test_a_fraction_written_otherwise_is_refused(
+    share: Json, problem: str
+) -> None:
+    with pytest.raises(FormError) as refused:
+        read_form({"share": share}, _Ratio)
+
+    assert refused.value.at == "share"
+    assert refused.value.problem.startswith(problem)
+
+
+@dataclass(frozen=True)
+class _Priced:
+    """A float, as a call's reported cost declares one."""
+
+    cost: float | None
+
+
+@pytest.mark.parametrize("cost", [0.0012345678901234, 0.0, 3.0, None])
+def test_a_float_reads_back_equal(cost: float | None) -> None:
+    form = written_form(_Priced(cost))
+
+    read = read_form(json.loads(json.dumps(form)), _Priced)
+
+    assert read == _Priced(cost)
+    assert type(read.cost) is type(cost)
+
+
+def test_a_whole_number_reads_as_a_float() -> None:
+    read = read_form({"cost": 2}, _Priced)
+
+    assert read == _Priced(2.0)
+    assert type(read.cost) is float
+
+
+@pytest.mark.parametrize(
+    "cost", [math.inf, -math.inf, math.nan], ids=["inf", "-inf", "nan"]
+)
+def test_a_float_that_is_no_number_is_never_written(cost: float) -> None:
+    with pytest.raises(TypeError, match="no written form for float"):
+        written_form(_Priced(cost))
+
+
 def test_a_contested_is_written_as_its_tag_and_its_two_values() -> None:
     # Stored as 5.00 then 12.00, the order a set would not keep.
     contested = Contested(
@@ -278,12 +390,12 @@ class _Opaque:
     "held",
     [
         _Opaque(),
-        1.5,
-        frozenset({1}),
+        1j,
+        frozenset({1, "a"}),
         frozenset({Contested(LastFour("1234"), LastFour("5678"))}),
         [1],
     ],
-    ids=["class", "float", "set", "set of conflicts", "list"],
+    ids=["class", "complex", "mixed set", "set of conflicts", "list"],
 )
 def test_an_object_the_forms_cant_write_is_refused_by_its_type(
     held: object,

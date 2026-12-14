@@ -1,6 +1,6 @@
 from collections.abc import Collection
 from dataclasses import dataclass
-from enum import Enum, StrEnum, auto
+from enum import StrEnum, auto
 
 from mbench.evaluation.subject_texts import SubjectTexts
 from mbench.session_texts import SessionTexts
@@ -50,22 +50,33 @@ class Material:
             raise ValueError("sessions need a preface to be laid out")
 
 
-class Condition(Enum):
+class Condition(StrEnum):
     """One of the five ways a task is asked, in the order they are asked."""
+
+    # Valued by its name, so an answer record says which condition it is.
+    # Its format is `twin_format`, since a string's `format` is a method.
+    twin_format: Format | None
+    scope: Scope | None
 
     # Closed book first and the full contexts last, so a unit that fails for
     # size or balance fails before its dearest call.
-    CLOSED_BOOK = (None, None)
-    GRAPH_ORACLE = (Format.GRAPH, Scope.ORACLE)
-    DIALOGUE_ORACLE = (Format.DIALOGUE, Scope.ORACLE)
-    GRAPH_FULL = (Format.GRAPH, Scope.FULL)
-    DIALOGUE_FULL = (Format.DIALOGUE, Scope.FULL)
+    CLOSED_BOOK = (auto(), None, None)
+    GRAPH_ORACLE = (auto(), Format.GRAPH, Scope.ORACLE)
+    DIALOGUE_ORACLE = (auto(), Format.DIALOGUE, Scope.ORACLE)
+    GRAPH_FULL = (auto(), Format.GRAPH, Scope.FULL)
+    DIALOGUE_FULL = (auto(), Format.DIALOGUE, Scope.FULL)
 
-    def __init__(self, twin_format: Format | None, scope: Scope | None) -> None:
-        """Keep the condition's format and scope by name."""
+    def __new__(
+        cls, name: str, twin_format: Format | None, scope: Scope | None
+    ) -> "Condition":
+        """The member valued by its name, keeping its format and scope."""
 
-        self.format = twin_format
-        self.scope = scope
+        member = str.__new__(cls, name)
+        member._value_ = name
+        member.twin_format = twin_format
+        member.scope = scope
+
+        return member
 
     def material(
         self,
@@ -76,12 +87,12 @@ class Condition(Enum):
     ) -> Material:
         """The preface and the session texts this condition shows a Subject."""
 
-        if self.format is None:
+        if self.twin_format is None:
             return Material(preface=None, sessions=())
 
         # A graph block is one line, so a newline parts two; a dialogue
         # session runs over many lines, so a blank line marks where one ends.
-        if self.format is Format.GRAPH:
+        if self.twin_format is Format.GRAPH:
             preface, twin = Preface(subject_texts.format_note, "\n"), graph
         else:
             preface, twin = Preface(subject_texts.intro, "\n\n"), dialogue
