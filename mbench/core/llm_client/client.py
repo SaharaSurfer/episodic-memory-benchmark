@@ -131,6 +131,13 @@ class Usage:
     output_tokens: int
     # Not every response reports one.
     cost: float | None
+    # Each where the response reports it. The reasoning tokens are a detail
+    # of the output tokens.
+    reasoning_tokens: int | None = None
+    # The input tokens read from the provider's prompt cache: generally a
+    # part of the input tokens, though a replayed cache hit may count the two
+    # over different tokens.
+    cached_input_tokens: int | None = None
 
 
 @dataclass(frozen=True)

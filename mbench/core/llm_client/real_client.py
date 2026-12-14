@@ -4,7 +4,7 @@ from typing import Any
 
 import httpx
 from openrouter import OpenRouter
-from openrouter.components import ChatResult
+from openrouter.components import ChatResult, ChatUsage
 from openrouter.errors import NoResponseError, OpenRouterError
 from openrouter.types.basemodel import Unset
 from openrouter.utils import BackoffStrategy, RetryConfig
@@ -173,25 +173,47 @@ def _response_of(request: LlmRequest, result: ChatResult) -> LlmResponse:
     else:
         raise TypeError(f"the first choice's content is not text: {content!r}")
 
-    usage = result.usage
-    cost = None if usage is None else usage.cost
-    # Absent and null alike: the result reports no cost.
-    if isinstance(cost, Unset):
-        cost = None
-
     return LlmResponse(
         text=text,
         model=result.model,
         # The result names no provider; with fallbacks off, only the pinned
         # one can have served it.
         provider=request.provider,
-        # A result without usage reports nothing used, not an unknown.
-        usage=Usage(
-            input_tokens=0 if usage is None else usage.prompt_tokens,
-            output_tokens=0 if usage is None else usage.completion_tokens,
-            cost=cost,
+        usage=_usage_of(result.usage),
+    )
+
+
+def _usage_of(usage: ChatUsage | None) -> Usage:
+    """The tokens and cost a result reports; none used if it reports none."""
+
+    # A result without usage reports nothing used, not an unknown.
+    if usage is None:
+        return Usage(input_tokens=0, output_tokens=0, cost=None)
+
+    # Absent and null alike are unreported, for the details and their counts.
+    prompt_details = _reported(usage.prompt_tokens_details)
+    completion_details = _reported(usage.completion_tokens_details)
+
+    return Usage(
+        input_tokens=usage.prompt_tokens,
+        output_tokens=usage.completion_tokens,
+        cost=_reported(usage.cost),
+        reasoning_tokens=(
+            None
+            if completion_details is None
+            else _reported(completion_details.reasoning_tokens)
+        ),
+        # The SDK reads an absent cached count as None, never as unset.
+        cached_input_tokens=(
+            None if prompt_details is None else prompt_details.cached_tokens
         ),
     )
+
+
+def _reported[T](value: T | Unset | None) -> T | None:
+    """The value a field of the SDK's holds, or None if absent or null."""
+
+    return None if isinstance(value, Unset) else value
 
 
 def _plain(value: Any) -> Any:

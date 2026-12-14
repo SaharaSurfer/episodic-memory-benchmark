@@ -229,16 +229,24 @@ def _response_form(response: LlmResponse) -> dict[str, Any]:
     """The response as written to a cassette."""
 
     usage = response.usage
+    usage_form: dict[str, Any] = {
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "cost": usage.cost,
+    }
+    # Written only when reported, so a response reporting neither is written
+    # as before they were kept, and a recorded render replays to the same
+    # bytes.
+    if usage.reasoning_tokens is not None:
+        usage_form["reasoning_tokens"] = usage.reasoning_tokens
+    if usage.cached_input_tokens is not None:
+        usage_form["cached_input_tokens"] = usage.cached_input_tokens
 
     return {
         "text": response.text,
         "model": response.model,
         "provider": response.provider,
-        "usage": {
-            "input_tokens": usage.input_tokens,
-            "output_tokens": usage.output_tokens,
-            "cost": usage.cost,
-        },
+        "usage": usage_form,
     }
 
 
@@ -255,6 +263,9 @@ def _read_response(form: Mapping[str, Any]) -> LlmResponse:
             input_tokens=usage["input_tokens"],
             output_tokens=usage["output_tokens"],
             cost=usage["cost"],
+            # A recording written before they were kept holds neither.
+            reasoning_tokens=usage.get("reasoning_tokens"),
+            cached_input_tokens=usage.get("cached_input_tokens"),
         ),
     )
 

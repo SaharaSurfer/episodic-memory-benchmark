@@ -197,15 +197,36 @@ def test_a_different_request_on_the_cassette_is_a_call_and_a_second_line(
     ]
 
 
-@pytest.mark.parametrize("cost", [0.000125, None])
+@pytest.mark.parametrize(
+    "usage",
+    [
+        Usage(input_tokens=1500, output_tokens=42, cost=0.000125),
+        Usage(input_tokens=1500, output_tokens=42, cost=None),
+        Usage(
+            input_tokens=1500,
+            output_tokens=42,
+            cost=0.000125,
+            reasoning_tokens=30,
+            cached_input_tokens=1024,
+        ),
+        Usage(
+            input_tokens=1500,
+            output_tokens=42,
+            cost=None,
+            reasoning_tokens=0,
+            cached_input_tokens=0,
+        ),
+    ],
+    ids=["with_cost", "without_cost", "with_details", "with_zero_details"],
+)
 def test_a_response_reads_back_equal_to_the_one_recorded(
-    tmp_path: Path, cost: float | None
+    tmp_path: Path, usage: Usage
 ) -> None:
     given = LlmResponse(
         text='{"text": "Sure — 3 €."}\n',
         model="vendor/model-2025-01",
         provider="host/fp8",
-        usage=Usage(input_tokens=1500, output_tokens=42, cost=cost),
+        usage=usage,
     )
     with RecordingClient(FakeClient(lambda _: given), tmp_path).cassette(
         LABEL
@@ -309,6 +330,71 @@ def test_strict_replay_answers_what_was_recorded_with_no_key_set(
         read = [client.complete(GREETING), client.complete(TURN)]
 
     assert read == [echo(GREETING), echo(TURN)]
+
+
+def test_a_response_reporting_reasoning_and_cached_tokens_writes_both(
+    tmp_path: Path,
+) -> None:
+    given = LlmResponse(
+        text="Hi.",
+        model="vendor/model",
+        provider="host/fp8",
+        usage=Usage(
+            input_tokens=12,
+            output_tokens=7,
+            cost=None,
+            reasoning_tokens=3,
+            cached_input_tokens=8,
+        ),
+    )
+
+    with RecordingClient(FakeClient(lambda _: given), tmp_path).cassette(
+        LABEL
+    ) as client:
+        client.complete(GREETING)
+
+    [line] = _cassette_lines(tmp_path)
+    assert line["response"] == {
+        "text": "Hi.",
+        "model": "vendor/model",
+        "provider": "host/fp8",
+        "usage": {
+            "input_tokens": 12,
+            "output_tokens": 7,
+            "cost": None,
+            "reasoning_tokens": 3,
+            "cached_input_tokens": 8,
+        },
+    }
+
+
+def test_a_recording_without_reasoning_or_cached_tokens_reads_back_as_none(
+    tmp_path: Path,
+) -> None:
+    # Written as every cassette was before usage kept the two counts.
+    line = {
+        "key": _sha256(GREETING_KEYED),
+        "attempt": 0,
+        "request": GREETING_FORM,
+        "response": {
+            "text": "Hi.",
+            "model": "vendor/model",
+            "provider": "host/fp8",
+            "usage": {"input_tokens": 12, "output_tokens": 7, "cost": None},
+        },
+    }
+    _cassette_path(tmp_path).write_text(json.dumps(line) + "\n", "utf-8")
+
+    with RecordingClient(None, tmp_path).cassette(LABEL) as client:
+        read = client.complete(GREETING)
+
+    assert read.usage == Usage(
+        input_tokens=12,
+        output_tokens=7,
+        cost=None,
+        reasoning_tokens=None,
+        cached_input_tokens=None,
+    )
 
 
 def test_a_miss_in_strict_replay_raises_naming_the_cassette(

@@ -216,9 +216,52 @@ def test_every_sampling_name_is_sent_unchanged() -> None:
             {"prompt_tokens": 31, "completion_tokens": 9, "total_tokens": 40},
             Usage(input_tokens=31, output_tokens=9, cost=None),
         ),
+        (
+            {
+                "prompt_tokens": 31,
+                "completion_tokens": 9,
+                "total_tokens": 40,
+                "prompt_tokens_details": {"cached_tokens": 24},
+                "completion_tokens_details": {"reasoning_tokens": 5},
+            },
+            Usage(
+                input_tokens=31,
+                output_tokens=9,
+                cost=None,
+                reasoning_tokens=5,
+                cached_input_tokens=24,
+            ),
+        ),
+        (
+            {
+                "prompt_tokens": 31,
+                "completion_tokens": 9,
+                "total_tokens": 40,
+                "prompt_tokens_details": {"audio_tokens": 0},
+                "completion_tokens_details": {"reasoning_tokens": None},
+            },
+            Usage(input_tokens=31, output_tokens=9, cost=None),
+        ),
+        (
+            {
+                "prompt_tokens": 31,
+                "completion_tokens": 9,
+                "total_tokens": 40,
+                "prompt_tokens_details": None,
+                "completion_tokens_details": None,
+            },
+            Usage(input_tokens=31, output_tokens=9, cost=None),
+        ),
         (None, Usage(input_tokens=0, output_tokens=0, cost=None)),
     ],
-    ids=["with_cost", "without_cost", "without_usage"],
+    ids=[
+        "with_cost",
+        "without_cost",
+        "with_details",
+        "with_details_reporting_neither",
+        "with_null_details",
+        "without_usage",
+    ],
 )
 @pytest.mark.usefixtures("api_key_set")
 def test_a_result_gives_the_first_choice_the_served_model_and_the_usage(
