@@ -22,7 +22,8 @@ from mbench.core.regeneration_log import (
 )
 from mbench.questions.formulation import formulate
 from mbench.rendering.checks import RenderingFailure, SoftFailure
-from mbench.rendering.graph_twin import graph_twin
+from mbench.rendering.dialogue_twin import read_dialogue_line
+from mbench.rendering.graph_twin import graph_twin, read_block
 from mbench.saved_task import (
     Comparison,
     Metadata,
@@ -32,6 +33,7 @@ from mbench.saved_task import (
     UnfilledSavedTask,
     document,
 )
+from mbench.session_texts import SessionTexts
 from mbench.startup import Benchmark
 from mbench.task import BatchParameters, TaskParameters, TaskPlace
 from mbench.task_builder import RedrawReason, Task, UnfilledTask
@@ -549,6 +551,63 @@ def metadata(batch: Path, place: TaskPlace) -> Metadata:
         return read_form(document["metadata"], Metadata)
     except FormError as error:
         raise _refusal(path, error, "metadata") from error
+
+
+def read_graph_twin(batch: Path, place: TaskPlace) -> SessionTexts:
+    """The task's graph twin: each session's block line as written."""
+
+    return _read_twin(_graph_path(batch, place), read_block)
+
+
+def read_dialogue_twin(batch: Path, place: TaskPlace) -> SessionTexts:
+    """The task's dialogue twin: each session's text, its header first."""
+
+    return _read_twin(_dialogue_path(batch, place), read_dialogue_line)
+
+
+def is_render_failed(batch: Path, place: TaskPlace) -> bool:
+    """Whether the render pass took the task at that place and it failed."""
+
+    # A failed render is marked done with no dialogue; a task not yet
+    # rendered has no marker, whatever else it holds.
+    return (
+        is_done(batch, place, Pass.RENDER)
+        and not _dialogue_path(batch, place).exists()
+    )
+
+
+def _read_twin(
+    path: Path, read_line: Callable[[str], tuple[int, str] | None]
+) -> SessionTexts:
+    """A twin's session texts, a line per session from the first in order."""
+
+    # Split on the newline alone: the writers leave any other line boundary,
+    # such as U+2028, unescaped inside a line.
+    *lines, rest = _text_of(path).split("\n")
+    if rest:
+        raise SavedTaskError(f"{path}: line {len(lines) + 1} has no newline")
+
+    texts: dict[int, str] = {}
+    for index, line in enumerate(lines, start=1):
+        at = f"line {index}"
+        try:
+            read = read_line(line)
+        except json.JSONDecodeError as error:
+            raise SavedTaskError(
+                f"{path}: {at} is not JSON: {error}"
+            ) from error
+        if read is None:
+            raise SavedTaskError(f"{path}: {at} has no session label")
+        # Read from the line itself, so a line moved, or lost before the
+        # last, is refused rather than read as another session's.
+        named, text = read
+        if named != index:
+            raise SavedTaskError(
+                f"{path}: {at} is session {named}, not {index}"
+            )
+        texts[index] = text
+
+    return SessionTexts(texts)
 
 
 def is_filled(batch: Path, place: TaskPlace) -> bool:

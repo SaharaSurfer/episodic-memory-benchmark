@@ -3,7 +3,14 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 
 from mbench.core.records.log import SessionRow
-from mbench.core.values.rendering import said_date, session_label
+from mbench.core.values.rendering import (
+    read_session_label,
+    said_date,
+    session_label,
+)
+
+# Between a session header's label and its date.
+_HEADER_SEPARATOR = " · "
 
 
 def session_header(row: SessionRow) -> str:
@@ -12,7 +19,21 @@ def session_header(row: SessionRow) -> str:
     if row.date is None:
         raise ValueError(f"session {row.index} has no date")
 
-    return f"{session_label(row.index)} · {said_date(row.date)}"
+    return f"{session_label(row.index)}{_HEADER_SEPARATOR}{said_date(row.date)}"
+
+
+def read_dialogue_line(line: str) -> tuple[int, str] | None:
+    """A written line's session index and its text; None if it names none."""
+
+    text = json.loads(line)
+    if not isinstance(text, str):
+        return None
+
+    header = text.split("\n", 1)[0]
+    label, separator, _ = header.partition(_HEADER_SEPARATOR)
+    index = read_session_label(label) if separator else None
+
+    return None if index is None else (index, text)
 
 
 def session_text(turns: Iterable[tuple[str, str]]) -> str:

@@ -8,7 +8,12 @@ from mbench.core.folds.dated_values import DatedValues
 from mbench.core.folds.graph import Edge, EdgeKind, Graph
 from mbench.core.records.ids import NodeId
 from mbench.core.records.log import SessionRow
-from mbench.core.values.rendering import said_date, session_label, twin_form
+from mbench.core.values.rendering import (
+    read_session_label,
+    said_date,
+    session_label,
+    twin_form,
+)
 
 type _Json = dict[str, Any]
 
@@ -88,6 +93,17 @@ def graph_twin(graph: Graph, sessions: Mapping[int, SessionRow]) -> GraphTwin:
         }
 
     return GraphTwin(tuple(_line(block(index)) for index in sorted(sessions)))
+
+
+def read_block(line: str) -> tuple[int, str] | None:
+    """A written block's session index and the line; None if it names none."""
+
+    block = json.loads(line)
+    # A block opens with its session node, whose id is the session's label.
+    label = block.get("id") if isinstance(block, dict) else None
+    index = read_session_label(label) if isinstance(label, str) else None
+
+    return None if index is None else (index, line)
 
 
 def _line(block: _Json) -> str:

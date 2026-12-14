@@ -1,6 +1,7 @@
 import datetime
 import json
 import os
+import re
 import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import fields, replace
@@ -18,10 +19,13 @@ from mbench.batch_directory import (
     SavedTaskError,
     compare,
     is_done,
+    is_render_failed,
     list_batch,
     mark_done,
     metadata,
     not_done,
+    read_dialogue_twin,
+    read_graph_twin,
     read_regeneration_log,
     read_task,
     remove_later,
@@ -61,6 +65,7 @@ from mbench.packs.finance.world import (
 )
 from mbench.packs.spec import Direction, LoadedPack
 from mbench.rendering.checks import RenderingFailure
+from mbench.rendering.dialogue_twin import dialogue_lines
 from mbench.saved_task import (
     Agreement,
     Comparison,
@@ -68,6 +73,7 @@ from mbench.saved_task import (
     SavedTask,
     UnfilledSavedTask,
 )
+from mbench.session_texts import SessionTexts
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import (
     BatchParameters,
@@ -1163,6 +1169,187 @@ def test_a_render_failed_task_is_written_its_report_alone(
             b'    "b"\n  ],\n  "regeneration": []\n}\n'
         )
     }
+
+
+# The simplest cell's task of index 1, under the batch.
+_TASK = "tasks/8-1-latest-0-answerable-0/1"
+
+
+def _rendered(benchmark: Benchmark, task: Task, batch: Path) -> TaskPlace:
+    """Build and render the task in the batch, each session's turns its own."""
+
+    place = TaskPlace(SIMPLEST, 1)
+    write_task(benchmark, batch, BATCH_SEED, place, task, ())
+    mark_done(batch, place, Pass.BUILD)
+    # The first session's turns quote and span lines, which its JSON string
+    # escapes.
+    turns = ['user: I said "hello"\nagent: Hi.'] + [
+        f"user: turn {index}" for index in range(2, 9)
+    ]
+    lines = dialogue_lines(task.challenge.merged_log.sessions, turns)
+    write_render(batch, place, task.parameters, ["m"], (), lines)
+    mark_done(batch, place, Pass.RENDER)
+
+    return place
+
+
+def test_a_rendered_tasks_twins_read_back_as_the_lines_written(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    place = _rendered(benchmark, task, tmp_path)
+    directory = tmp_path / _TASK
+    graph = (directory / "graph.jsonl").read_text(encoding="utf-8")
+    dialogue = (directory / "dialogue.jsonl").read_text(encoding="utf-8")
+
+    graph_texts = read_graph_twin(tmp_path, place)
+    dialogue_texts = read_dialogue_twin(tmp_path, place)
+
+    # Session by session: each line as written, without its newline.
+    assert graph_texts == SessionTexts(
+        dict(enumerate(graph.split("\n")[:-1], start=1))
+    )
+    assert dialogue_texts == SessionTexts(
+        {
+            index: json.loads(line)
+            for index, line in enumerate(dialogue.split("\n")[:-1], start=1)
+        }
+    )
+    assert len(graph_texts.texts) == len(dialogue_texts.texts) == 8
+
+
+def test_a_dialogue_text_is_plain_and_opens_with_its_sessions_header(
+    benchmark: Benchmark, task: Task, tmp_path: Path
+) -> None:
+    place = _rendered(benchmark, task, tmp_path)
+
+    texts = read_dialogue_twin(tmp_path, place).texts_for([1, 8])
+
+    assert texts == (
+        'S-01 · 20 June 2024\nuser: I said "hello"\nagent: Hi.',
+        "S-08 · 17 July 2024\nuser: turn 8",
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "refusal"),
+    [
+        pytest.param(
+            "graph.jsonl",
+            '{"id": "S-01"}\n{"id": \n',
+            "line 2 is not JSON",
+            id="graph, a line not JSON",
+        ),
+        pytest.param(
+            "graph.jsonl",
+            '{"id": "S-01"}\n["S-02"]\n',
+            "line 2 has no session label",
+            id="graph, a line not an object",
+        ),
+        pytest.param(
+            "graph.jsonl",
+            '{"edges": []}\n',
+            "line 1 has no session label",
+            id="graph, a block without its id",
+        ),
+        pytest.param(
+            "graph.jsonl",
+            '{"id": "S-1"}\n',
+            "line 1 has no session label",
+            id="graph, an id not a label",
+        ),
+        pytest.param(
+            "graph.jsonl",
+            '{"id": "S-02"}\n{"id": "S-01"}\n',
+            "line 1 is session 2, not 1",
+            id="graph, out of order",
+        ),
+        pytest.param(
+            "graph.jsonl",
+            '{"id": "S-01"}\n{"id": "S-03"}\n',
+            "line 2 is session 3, not 2",
+            id="graph, a gap",
+        ),
+        pytest.param(
+            "graph.jsonl",
+            '{"id": "S-01"}',
+            "line 1 has no newline",
+            id="graph, cut short",
+        ),
+        pytest.param(
+            "dialogue.jsonl",
+            '"S-01 · 20 June 2024\\nuser: hi"\n"S-02\n',
+            "line 2 is not JSON",
+            id="dialogue, a line not JSON",
+        ),
+        pytest.param(
+            "dialogue.jsonl",
+            '{"id": "S-01"}\n',
+            "line 1 has no session label",
+            id="dialogue, a line not a string",
+        ),
+        pytest.param(
+            "dialogue.jsonl",
+            '"S-01\\nuser: hi"\n',
+            "line 1 has no session label",
+            id="dialogue, a header without its date",
+        ),
+        pytest.param(
+            "dialogue.jsonl",
+            '"S-02 · 28 June 2024\\nuser: hi"\n',
+            "line 1 is session 2, not 1",
+            id="dialogue, out of place",
+        ),
+    ],
+)
+def test_a_twin_with_a_line_broken_or_out_of_place_is_refused_naming_it(
+    tmp_path: Path, name: str, text: str, refusal: str
+) -> None:
+    write_files(tmp_path, {f"{_TASK}/{name}": text.encode()})
+    read = read_graph_twin if name == "graph.jsonl" else read_dialogue_twin
+
+    with pytest.raises(SavedTaskError) as refused:
+        read(tmp_path, TaskPlace(SIMPLEST, 1))
+
+    assert str(refused.value).startswith(
+        f"{tmp_path / _TASK / name}: {refusal}"
+    )
+
+
+def test_a_missing_twin_is_refused_by_its_path(tmp_path: Path) -> None:
+    place = TaskPlace(SIMPLEST, 1)
+
+    for read, name in (
+        (read_graph_twin, "graph.jsonl"),
+        (read_dialogue_twin, "dialogue.jsonl"),
+    ):
+        with pytest.raises(SavedTaskError, match=re.escape(name)):
+            read(tmp_path, place)
+
+
+@pytest.mark.parametrize(
+    ("held", "failed"),
+    [
+        pytest.param(set(), False, id="not built"),
+        pytest.param({".build.done"}, False, id="built, not rendered"),
+        pytest.param(
+            {".build.done", "dialogue.jsonl"},
+            False,
+            id="dialogue written, not yet marked",
+        ),
+        pytest.param(
+            {".build.done", "dialogue.jsonl", ".render.done"},
+            False,
+            id="rendered",
+        ),
+        pytest.param({".build.done", ".render.done"}, True, id="render failed"),
+    ],
+)
+def test_a_render_failed_task_is_told_apart_from_any_other(
+    tmp_path: Path, held: set[str], failed: bool
+) -> None:
+    write_files(tmp_path, {f"{_TASK}/{name}": b"" for name in held})
+
+    assert is_render_failed(tmp_path, TaskPlace(SIMPLEST, 1)) is failed
 
 
 def test_a_tasks_metadata_is_read_alone_whatever_else_its_file_holds(
