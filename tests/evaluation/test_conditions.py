@@ -1,6 +1,13 @@
 import pytest
 
-from mbench.evaluation.conditions import Condition, Format, Material, Scope
+from mbench.evaluation.conditions import (
+    Condition,
+    Format,
+    Material,
+    Preface,
+    Scope,
+    user_message,
+)
 from mbench.evaluation.subject_texts import SubjectTexts
 from mbench.session_texts import SessionTexts
 
@@ -43,21 +50,23 @@ def test_the_five_conditions_come_in_order_each_with_its_format_and_scope() -> (
         pytest.param(
             Condition.GRAPH_ORACLE,
             Material(
-                preface="Read the graph.", sessions=("graph 0", "graph 2")
+                preface=Preface("Read the graph.", "\n"),
+                sessions=("graph 0", "graph 2"),
             ),
             id="graph oracle: the note and the oracle blocks",
         ),
         pytest.param(
             Condition.DIALOGUE_ORACLE,
             Material(
-                preface="Read the history.", sessions=("talk 0", "talk 2")
+                preface=Preface("Read the history.", "\n\n"),
+                sessions=("talk 0", "talk 2"),
             ),
             id="dialogue oracle: the intro and the oracle sessions",
         ),
         pytest.param(
             Condition.GRAPH_FULL,
             Material(
-                preface="Read the graph.",
+                preface=Preface("Read the graph.", "\n"),
                 sessions=("graph 0", "graph 1", "graph 2"),
             ),
             id="graph full: the note and every block",
@@ -65,7 +74,7 @@ def test_the_five_conditions_come_in_order_each_with_its_format_and_scope() -> (
         pytest.param(
             Condition.DIALOGUE_FULL,
             Material(
-                preface="Read the history.",
+                preface=Preface("Read the history.", "\n\n"),
                 sessions=("talk 0", "talk 1\nmore", "talk 2"),
             ),
             id="dialogue full: the intro and every session",
@@ -76,3 +85,57 @@ def test_a_condition_yields_its_preface_and_its_sessions(
     condition: Condition, material: Material
 ) -> None:
     assert condition.material(TEXTS, GRAPH, DIALOGUE, ORACLE) == material
+
+
+@pytest.mark.parametrize(
+    ("condition", "message"),
+    [
+        pytest.param(
+            Condition.CLOSED_BOOK,
+            "When was it?\n\nAnswer in JSON.",
+            id="closed book: the question and the instruction",
+        ),
+        pytest.param(
+            Condition.GRAPH_ORACLE,
+            "Read the graph.\n\n"
+            "graph 0\ngraph 2\n\n"
+            "When was it?\n\nAnswer in JSON.",
+            id="graph oracle: blocks a newline apart",
+        ),
+        pytest.param(
+            Condition.DIALOGUE_ORACLE,
+            "Read the history.\n\n"
+            "talk 0\n\ntalk 2\n\n"
+            "When was it?\n\nAnswer in JSON.",
+            id="dialogue oracle: sessions a blank line apart",
+        ),
+        pytest.param(
+            Condition.GRAPH_FULL,
+            "Read the graph.\n\n"
+            "graph 0\ngraph 1\ngraph 2\n\n"
+            "When was it?\n\nAnswer in JSON.",
+            id="graph full",
+        ),
+        pytest.param(
+            Condition.DIALOGUE_FULL,
+            "Read the history.\n\n"
+            "talk 0\n\ntalk 1\nmore\n\ntalk 2\n\n"
+            "When was it?\n\nAnswer in JSON.",
+            id="dialogue full",
+        ),
+    ],
+)
+def test_a_condition_s_material_makes_one_user_message(
+    condition: Condition, message: str
+) -> None:
+    material = condition.material(TEXTS, GRAPH, DIALOGUE, ORACLE)
+
+    assert (
+        user_message(material, "When was it?", TEXTS.answer_instruction)
+        == message
+    )
+
+
+def test_material_with_sessions_and_no_preface_is_refused() -> None:
+    with pytest.raises(ValueError, match="sessions need a preface"):
+        Material(preface=None, sessions=("talk 0",))

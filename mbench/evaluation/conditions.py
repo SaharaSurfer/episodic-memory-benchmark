@@ -21,14 +21,33 @@ class Scope(StrEnum):
 
 
 @dataclass(frozen=True)
+class Preface:
+    """The text put before a twin's sessions, and how those sessions part."""
+
+    # The format note or the intro.
+    text: str
+
+    # What stands between two sessions' texts. The twin sets it as it sets
+    # the text, so a reader handed the preface needs nothing else to lay the
+    # sessions out.
+    separator: str
+
+
+@dataclass(frozen=True)
 class Material:
     """What a Subject reads under a condition, besides the question."""
 
-    # The format note or the intro; none under closed book.
-    preface: str | None
+    # None under closed book.
+    preface: Preface | None
 
     # The sessions' texts, in index order.
     sessions: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        """Refuse sessions with no preface, which no message could lay out."""
+
+        if self.preface is None and self.sessions:
+            raise ValueError("sessions need a preface to be laid out")
 
 
 class Condition(Enum):
@@ -60,10 +79,12 @@ class Condition(Enum):
         if self.format is None:
             return Material(preface=None, sessions=())
 
+        # A graph block is one line, so a newline parts two; a dialogue
+        # session runs over many lines, so a blank line marks where one ends.
         if self.format is Format.GRAPH:
-            preface, twin = subject_texts.format_note, graph
+            preface, twin = Preface(subject_texts.format_note, "\n"), graph
         else:
-            preface, twin = subject_texts.intro, dialogue
+            preface, twin = Preface(subject_texts.intro, "\n\n"), dialogue
 
         if self.scope is Scope.FULL:
             return Material(preface=preface, sessions=twin.texts)
@@ -71,3 +92,20 @@ class Condition(Enum):
         # The oracle set comes as indices, so nothing here reads the evaluation
         # key.
         return Material(preface=preface, sessions=twin.texts_for(oracle))
+
+
+def user_message(
+    material: Material, question: str, answer_instruction: str
+) -> str:
+    """The one user message a Subject is sent: its material, then the ask."""
+
+    ask = [question, answer_instruction]
+
+    # Closed book: the material holds no sessions either.
+    preface = material.preface
+    if preface is None:
+        return "\n\n".join(ask)
+
+    history = preface.separator.join(material.sessions)
+
+    return "\n\n".join([preface.text, history, *ask])
