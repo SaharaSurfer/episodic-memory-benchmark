@@ -21,7 +21,11 @@ from mbench.build_pass import BuildSummary, CompleteAlready
 from mbench.challenge.spec import Status
 from mbench.checked_rebuild import checked_rebuild
 from mbench.config import load_config
-from mbench.core.llm_client.client import LlmClient, LlmResponse
+from mbench.core.llm_client.client import (
+    LlmClient,
+    LlmClientError,
+    LlmResponse,
+)
 from mbench.core.llm_client.real_client import API_KEY_VARIABLE
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.pass_run import (
@@ -41,6 +45,7 @@ from mbench.task import BatchParameters, TaskParameters, TaskPlace
 from mbench.task_builder import Task, UnfilledTask
 from tests.batches import SIMPLEST
 from tests.benchmark_config import FINANCE_LINE, write_config
+from tests.core.llm_client.fake_batch_transport import FakeBatchTransport
 from tests.core.llm_client.fake_client import (
     FakeClient,
     echo,
@@ -1571,6 +1576,77 @@ def test_evaluate_interrupted_says_a_rerun_answers_the_rest(
         "error: task 8-1-latest-0-answerable-0 index 1 subject big:"
         f" interrupted; the units answered stay in {run}, and a rerun answers"
         " the rest"
+    )
+
+
+def test_a_batch_subject_is_submitted_and_the_command_exits_pending(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    # The big Subject, listed second, takes the batch path.
+    head, _, tail = EVALUATION_CONFIG.rpartition('path = "sync"')
+    evaluation_config = tmp_path / "evaluation.toml"
+    evaluation_config.write_text(head + 'path = "batch"' + tail)
+    transport = FakeBatchTransport()
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(echo))
+    monkeypatch.setattr(command, "real_batch_transport", lambda: transport)
+
+    status = command.main(
+        [
+            *_evaluate(first_evaluation, run, store),
+            "--evaluation-config",
+            str(evaluation_config),
+        ]
+    )
+
+    assert status == 75
+    assert capsys.readouterr().out == (
+        "Answered 2 units, 0 done already; left out 0 unfilled tasks and 0"
+        f" render-failed; in {run}\n"
+        "Submitted subject big's 10 requests as batch batch-1; once it"
+        " finishes, rerun the command to collect it\n"
+    )
+    assert sorted(files(run)) == [
+        f"answers/{task}/small-1.jsonl" for task in EVALUATED_TASKS
+    ] + ["batches/big.json", "run.json"]
+
+
+def test_a_failed_sync_unit_still_names_the_batch_submitted(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    head, _, tail = EVALUATION_CONFIG.rpartition('path = "sync"')
+    evaluation_config = tmp_path / "evaluation.toml"
+    evaluation_config.write_text(head + 'path = "batch"' + tail)
+    down = LlmClientError(503, "upstream overloaded")
+    monkeypatch.setattr(
+        command, "real_client", lambda: FakeClient(lambda request: down)
+    )
+    monkeypatch.setattr(command, "real_batch_transport", FakeBatchTransport)
+
+    status = command.main(
+        [
+            *_evaluate(first_evaluation, run, store),
+            "--evaluation-config",
+            str(evaluation_config),
+        ]
+    )
+
+    assert status == 1
+    assert (
+        capsys.readouterr()
+        .err.splitlines()[-1]
+        .endswith(
+            f"the units answered stay in {run}, and a rerun answers the rest;"
+            " batches pending: subject big's batch-1; once they finish, a rerun"
+            " collects them"
+        )
     )
 
 

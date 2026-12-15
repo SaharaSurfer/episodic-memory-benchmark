@@ -19,7 +19,9 @@ from mbench.config import (
     Tiers,
     UnknownLevel,
 )
-from mbench.core.llm_client.client import LlmClient
+from mbench.core.llm_client.batch_transport import BatchTransport
+from mbench.core.llm_client.client import LlmClient, LlmClientError
+from mbench.core.llm_client.real_batch_transport import RealBatchTransport
 from mbench.core.llm_client.real_client import MissingApiKeyError, RealClient
 from mbench.core.llm_client.recording import (
     RecordingClient,
@@ -36,7 +38,9 @@ from mbench.evaluation.dry_run import dry_run, dry_run_text
 from mbench.evaluation.evaluation_config import (
     COMMITTED_EVALUATION_CONFIG,
     BadEvaluationConfig,
+    CallPath,
     EvaluationConfig,
+    SubjectSettings,
     load_evaluation_config,
 )
 from mbench.evaluation.round_report import (
@@ -48,9 +52,12 @@ from mbench.evaluation.round_report import (
 )
 from mbench.evaluation.run import (
     AnswerFileError,
+    EvaluationSummary,
+    PendingBatchError,
     UnknownSubjectError,
     choose_subjects,
     evaluate_batch,
+    read_pending_batch,
 )
 from mbench.evaluation.subject_texts import (
     SubjectTextError,
@@ -95,6 +102,9 @@ COST = "cost"
 FAILED = 1
 # The shell's status for a command stopped by Ctrl-C (128 + SIGINT).
 INTERRUPTED = 130
+# An evaluation that did all it can while a batch is pending: a rerun once
+# the batch finishes goes on (sysexits' "try again later").
+BATCH_PENDING = 75
 
 # Read from the working directory, where the command is run: dotenv's own
 # search starts beside this file, or in the working directory under a tracer.
@@ -304,7 +314,7 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
     try:
         places = _places(options, benchmark.config.grid)
         config = _evaluation_config(options.evaluation_config)
-        choose_subjects(config, options.subject)
+        chosen = choose_subjects(config, options.subject)
         texts = load_subject_texts()
     except (
         CellError,
@@ -317,8 +327,14 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
     if options.dry_run:
         return _dry_run(benchmark, options, config, texts, places)
 
+    # Strict replay submits nothing, so it needs no transport; nor does a
+    # run whose Subjects all answer call by call.
+    batched = any(subject.path is CallPath.BATCH for subject in chosen)
     try:
         client = _recording_client(options.strict, options.recordings)
+        transport = (
+            _batch_transport() if batched and not options.strict else None
+        )
     except StartError as error:
         return _fail(str(error))
 
@@ -334,14 +350,32 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
                 workers,
                 places=places,
                 subjects=options.subject,
+                transport=transport,
             )
+    # Each stop names the batches pending, so a paid one is never only in
+    # its file.
     except TaskFailedError as error:
-        return _fail(f"{error}; {resume_hint}")
-    except PassStoppedError as error:
-        return _fail(str(error))
+        return _fail(f"{error}; {resume_hint}{_pending_note(out, chosen)}")
+    except (PassStoppedError, PendingBatchError) as error:
+        return _fail(f"{error}{_pending_note(out, chosen)}")
+    except LlmClientError as error:
+        return _fail(
+            f"submitting a batch failed: {error}; the batches submitted"
+            f" before it are saved in {out}, and a rerun submits what is"
+            f" still missing{_pending_note(out, chosen)}"
+        )
     # A unit's answer file is its done mark, so a rerun is the resume.
     except TaskInterruptedError as interrupt:
-        return _fail(f"{interrupt}; {resume_hint}", status=INTERRUPTED)
+        return _fail(
+            f"{interrupt}; {resume_hint}{_pending_note(out, chosen)}",
+            status=INTERRUPTED,
+        )
+    # Outside the units, while the batches are submitted.
+    except KeyboardInterrupt:
+        return _fail(
+            f"interrupted; {resume_hint}{_pending_note(out, chosen)}",
+            status=INTERRUPTED,
+        )
 
     print(
         f"Answered {len(summary.answered)} units,"
@@ -350,7 +384,48 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
         f" {len(summary.render_failed)} render-failed; in {out}"
     )
 
-    return 0
+    return _batches_status(summary)
+
+
+def _pending_note(out: Path, chosen: Sequence[SubjectSettings]) -> str:
+    """The batches the run holds pending, for a stop's message; or nothing."""
+
+    pending = []
+    for subject in chosen:
+        # Best effort: the stop being reported matters more than a file
+        # that can't be read.
+        try:
+            batch = read_pending_batch(out, subject.name)
+        except PendingBatchError:
+            continue
+        if batch is not None:
+            pending.append(f"subject {batch.subject}'s {batch.batch_id}")
+    if not pending:
+        return ""
+
+    return (
+        f"; batches pending: {', '.join(pending)}; once they finish, a rerun"
+        " collects them"
+    )
+
+
+def _batches_status(summary: EvaluationSummary) -> int:
+    """Say which batches are pending and how to collect them; the status."""
+
+    collect = "once it finishes, rerun the command to collect it"
+    for pending in summary.submitted:
+        print(
+            f"Submitted subject {pending.subject}'s"
+            f" {len(pending.custom_ids)} requests as batch {pending.batch_id};"
+            f" {collect}"
+        )
+    for pending in summary.waiting:
+        print(
+            f"Subject {pending.subject}'s batch {pending.batch_id} is pending;"
+            f" {collect}"
+        )
+
+    return BATCH_PENDING if summary.submitted or summary.waiting else 0
 
 
 def _dry_run(
@@ -465,10 +540,7 @@ def _recording_client(strict: bool, recordings: Path) -> RecordingClient:
     try:
         return RecordingClient(None if strict else real_client(), recordings)
     except MissingApiKeyError as error:
-        raise StartError(
-            f"{error}; set it in the environment or in {DOTENV} in the"
-            " working directory, or replay with --strict"
-        ) from error
+        raise _key_missing(error) from error
     except RecordingStoreError as error:
         raise StartError(str(error)) from error
 
@@ -490,6 +562,30 @@ def real_client() -> LlmClient:
     """The client that calls the provider; a test puts a fake in its place."""
 
     return RealClient()
+
+
+def _batch_transport() -> BatchTransport:
+    """The transport for batch-path Subjects, or why it can't be built."""
+
+    try:
+        return real_batch_transport()
+    except MissingApiKeyError as error:
+        raise _key_missing(error) from error
+
+
+def _key_missing(error: MissingApiKeyError) -> StartError:
+    """The start error for a missing key, saying where to set it."""
+
+    return StartError(
+        f"{error}; set it in the environment or in {DOTENV} in the working"
+        " directory, or replay with --strict"
+    )
+
+
+def real_batch_transport() -> BatchTransport:
+    """The transport that submits to the Batch API; a test fakes it."""
+
+    return RealBatchTransport()
 
 
 @contextmanager

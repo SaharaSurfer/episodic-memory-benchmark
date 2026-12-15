@@ -22,10 +22,12 @@ from mbench.batch_directory import (
     read_question,
 )
 from mbench.challenge.construction import EvaluationKey
-from mbench.core.llm_client.client import LlmResponse
+from mbench.core.llm_client.batch_transport import BatchItem, BatchTransport
+from mbench.core.llm_client.client import LlmRequest, LlmResponse
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.evaluation.conditions import Condition, Material, user_message
 from mbench.evaluation.evaluation_config import (
+    CallPath,
     EvaluationConfig,
     SubjectSettings,
 )
@@ -35,6 +37,7 @@ from mbench.evaluation.subjects import (
     LongContextSubject,
     Subject,
     answer_response_schema,
+    long_context_request,
 )
 from mbench.pass_run import (
     BatchRefusedError,
@@ -51,6 +54,9 @@ from mbench.written_form import FormError, Json, read_form, written_form
 _RUN_FILE = "run.json"
 # Holds each unit's answer file, at `<cell>/<index>/<subject>.jsonl`.
 _ANSWERS = "answers"
+# Holds each batch-path Subject's submitted batch not yet collected, at
+# `<subject>.json`.
+_BATCHES = "batches"
 # A file is written under its name with this suffix and then renamed, so a
 # file under its own name is whole.
 _TEMPORARY = ".tmp"
@@ -62,6 +68,10 @@ class AnswerFileError(ValueError):
 
 class UnknownSubjectError(ValueError):
     """A Subject named for a run that the evaluation config doesn't list."""
+
+
+class PendingBatchError(Exception):
+    """A pending batch's file that can't be written or read; names it."""
 
 
 @dataclass(frozen=True)
@@ -163,6 +173,25 @@ class LeftOut(StrEnum):
 
 
 @dataclass(frozen=True)
+class PendingBatch:
+    """A Subject's batch submitted and not yet collected."""
+
+    subject: str
+    batch_id: str
+    # One per request, in the order submitted: its task, Subject and
+    # condition, which its row comes back under.
+    custom_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _PendingFile:
+    """What a pending batch's file holds: the batch's id and custom ids."""
+
+    batch_id: str
+    custom_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class EvaluationSummary:
     """What an evaluation run did, and the batch's tasks it left out."""
 
@@ -174,6 +203,11 @@ class EvaluationSummary:
     # their render failed, so they have no dialogue twin.
     unfilled: tuple[TaskPlace, ...]
     render_failed: tuple[TaskPlace, ...]
+    # The batches this run submitted, and those an earlier run submitted
+    # that are still pending, each in the config's Subject order. Their
+    # Subjects' units without an answer file wait for them.
+    submitted: tuple[PendingBatch, ...] = ()
+    waiting: tuple[PendingBatch, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -217,9 +251,12 @@ def evaluate_batch(
     *,
     places: CellsAndCount | None = None,
     subjects: Collection[str] | None = None,
+    transport: BatchTransport | None = None,
 ) -> EvaluationSummary:
     """Have the Subjects answer the batch's tasks into the run; all for None."""
 
+    # With no transport, as under strict replay, a batch-path Subject is
+    # answered through the client like any other.
     plan = plan_run(
         benchmark, config, texts, batch, run, places=places, subjects=subjects
     )
@@ -231,6 +268,24 @@ def evaluate_batch(
         _write_run_file(run, plan.parameters)
         _remove_temporary_files(run)
 
+    # Before the sync units, so the batch runs while they are answered.
+    submitted: tuple[PendingBatch, ...] = ()
+    waiting: tuple[PendingBatch, ...] = ()
+    if transport is not None:
+        submitted, waiting = _start_batches(
+            benchmark, texts, batch, run, client, transport, plan
+        )
+
+    # A batch's Subject answers none of its pending units until the batch
+    # is collected; those answered already are skipped as ever.
+    batched = {pending.subject for pending in (*submitted, *waiting)}
+    unanswered = set(plan.pending)
+    units = tuple(
+        unit
+        for unit in plan.units
+        if unit.subject not in batched or unit not in unanswered
+    )
+
     # The answer file is the unit's done mark, written whole by its job, so
     # there is nothing left to mark once the job returns. On threads, each
     # unit answers on a cassette of its own, so no two share a recording.
@@ -238,7 +293,7 @@ def evaluate_batch(
         _answer, benchmark, texts, batch, run, client, plan.seeds, plan.subjects
     )
     result = run_items(
-        plan.units,
+        units,
         partial(_is_answered, run),
         lambda unit: None,
         job,
@@ -251,7 +306,166 @@ def evaluate_batch(
         skipped=result.skipped,
         unfilled=plan.unfilled,
         render_failed=plan.render_failed,
+        submitted=submitted,
+        waiting=waiting,
     )
+
+
+def _start_batches(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    run: Path,
+    client: RecordingClient,
+    transport: BatchTransport,
+    plan: RunPlan,
+) -> tuple[tuple[PendingBatch, ...], tuple[PendingBatch, ...]]:
+    """Submit each batch Subject's missing requests; the new, the waiting."""
+
+    # Every Subject's file and requests are read before the first submit, so
+    # a run refused for any of them has paid for no batch.
+    waiting: list[PendingBatch] = []
+    to_submit: list[tuple[str, list[BatchItem]]] = []
+    for settings in plan.subjects.values():
+        if settings.path is not CallPath.BATCH:
+            continue
+        pending = read_pending_batch(run, settings.name)
+        if pending is not None:
+            waiting.append(pending)
+            continue
+        with refusing(batch):
+            items = _missing_items(
+                benchmark, texts, batch, client, settings, plan
+            )
+        # A Subject with every request recorded is answered from its store,
+        # by the ordinary run.
+        if items:
+            to_submit.append((settings.name, items))
+
+    if to_submit:
+        with refusing(run):
+            (run / _BATCHES).mkdir(exist_ok=True)
+
+    submitted = tuple(
+        _submit(run, transport, subject, items) for subject, items in to_submit
+    )
+
+    return submitted, tuple(waiting)
+
+
+def _missing_items(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    client: RecordingClient,
+    settings: SubjectSettings,
+    plan: RunPlan,
+) -> list[BatchItem]:
+    """The Subject's pending requests its cassettes hold no recording of."""
+
+    items: list[BatchItem] = []
+    for unit in plan.pending:
+        if unit.subject != settings.name:
+            continue
+        requests = _unit_requests(benchmark, texts, batch, settings, unit.place)
+        label = cassette_label(plan.seeds[unit.place], settings)
+        with client.cassette(label) as cassette:
+            missing = cassette.missing(requests.values())
+        conditions = list(requests)
+        items.extend(
+            (custom_id(unit, conditions[i]), requests[conditions[i]])
+            for i in missing
+        )
+
+    return items
+
+
+def _unit_requests(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    settings: SubjectSettings,
+    place: TaskPlace,
+) -> dict[Condition, LlmRequest]:
+    """The request the Subject sends under each condition, in their order."""
+
+    # Built as the long-context Subject's reading builds its one call, so a
+    # row kept into the cassette is the recording that call reads.
+    inputs = task_inputs(benchmark, texts, batch, place)
+    schema = answer_response_schema(benchmark.pack, inputs.question.asked)
+
+    return {
+        condition: long_context_request(
+            settings,
+            material,
+            inputs.question.question,
+            texts.answer_instruction,
+            schema,
+        )
+        for condition, material in inputs.materials.items()
+    }
+
+
+def custom_id(unit: Unit, condition: Condition) -> str:
+    """The id a request goes into a batch under: task, Subject, condition."""
+
+    place = unit.place
+
+    return (
+        f"{cell_name(place.cell)}/{place.index}/{unit.subject}/"
+        f"{condition.value}"
+    )
+
+
+def _submit(
+    run: Path, transport: BatchTransport, subject: str, items: list[BatchItem]
+) -> PendingBatch:
+    """Submit the items as one batch, its id saved before this returns."""
+
+    path = pending_batch_path(run, subject)
+    batch_id = transport.submit(items)
+    pending = PendingBatch(subject, batch_id, tuple(item[0] for item in items))
+    form = written_form(_PendingFile(pending.batch_id, pending.custom_ids))
+    # The batch is paid for, so a file that can't be written still leaves
+    # its id with the user.
+    try:
+        write_whole(path, json.dumps(form, indent=2, ensure_ascii=False) + "\n")
+    except OSError as error:
+        raise PendingBatchError(
+            f"{path}: subject {subject}'s batch {batch_id} was submitted, but"
+            f" its file could not be written: {error}"
+        ) from error
+
+    return pending
+
+
+def pending_batch_path(run: Path, subject: str) -> Path:
+    """Where the run saves the Subject's batch until it is collected."""
+
+    return run / _BATCHES / f"{subject}.json"
+
+
+def read_pending_batch(run: Path, subject: str) -> PendingBatch | None:
+    """The Subject's batch the run is waiting on; None if there is none."""
+
+    path = pending_batch_path(run, subject)
+    if not path.exists():
+        return None
+
+    try:
+        form = cast(Json, json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, UnicodeDecodeError) as error:
+        raise PendingBatchError(f"{path}: {error}") from error
+    except json.JSONDecodeError as error:
+        raise PendingBatchError(f"{path}: not JSON: {error}") from error
+
+    # The file holds no value, so it is read through no value classes.
+    try:
+        written = read_form(form, _PendingFile)
+    except FormError as error:
+        raise PendingBatchError(f"{path}: {error}") from error
+
+    return PendingBatch(subject, written.batch_id, written.custom_ids)
 
 
 def plan_run(
@@ -453,7 +667,7 @@ def _remove_temporary_files(run: Path) -> None:
 
     # Only the names the run writes, so a file of the user's that happens
     # to share the suffix stays.
-    patterns = (_RUN_FILE, f"{_ANSWERS}/*/*/*.jsonl")
+    patterns = (_RUN_FILE, f"{_ANSWERS}/*/*/*.jsonl", f"{_BATCHES}/*.json")
     for pattern in patterns:
         for path in run.glob(pattern + _TEMPORARY):
             if path.is_file():

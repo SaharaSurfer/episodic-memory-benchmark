@@ -38,6 +38,8 @@ from mbench.evaluation.run import (
     AnswerFileError,
     AnswerRecord,
     EvaluationSummary,
+    PendingBatch,
+    PendingBatchError,
     Unit,
     UnknownSubjectError,
     answer_file_text,
@@ -57,6 +59,7 @@ from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, CellsAndCount, TaskPlace
 from mbench.written_form import written_form
 from tests.batches import REFUSED, SIMPLEST, write_mixed_batch
+from tests.core.llm_client.fake_batch_transport import FakeBatchTransport
 from tests.core.llm_client.fake_client import (
     FakeClient,
     Responder,
@@ -1381,3 +1384,227 @@ def test_an_interrupt_leaves_no_partial_file_and_the_rerun_resumes(
         unit for index, unit in enumerate(UNITS) if index not in written
     )
     assert files(run) == files(tmp_path / "whole")
+
+
+# The big Subject takes the batch path, the small one stays sync.
+BIG_BATCHED = replace(
+    CONFIG,
+    subjects=(
+        CONFIG.subjects[0],
+        replace(CONFIG.subjects[1], path=CallPath.BATCH),
+    ),
+)
+# Each condition's custom id suffix, in condition order.
+CONDITION_IDS = (
+    "closed_book",
+    "graph_oracle",
+    "dialogue_oracle",
+    "graph_full",
+    "dialogue_full",
+)
+
+
+def _custom_ids(
+    task: str, subject: str, conditions: Sequence[str]
+) -> list[str]:
+    """The custom ids of the task's requests under those conditions."""
+
+    return [f"{task}/{subject}/{condition}" for condition in conditions]
+
+
+def _evaluate_batched(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    run: Path,
+    store: Path,
+    fake: FakeClient,
+    transport: FakeBatchTransport,
+    config: EvaluationConfig = BIG_BATCHED,
+) -> EvaluationSummary:
+    """Evaluate the batch with a transport for the batch-path Subjects."""
+
+    return evaluate_batch(
+        benchmark,
+        config,
+        texts,
+        batch,
+        run,
+        RecordingClient(fake, store),
+        transport=transport,
+    )
+
+
+def test_a_batch_subjects_requests_go_out_as_one_batch_and_sync_ones_answer(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+    fake, transport = FakeClient(echo), FakeBatchTransport()
+
+    summary = _evaluate_batched(
+        benchmark, texts, batch, run, tmp_path / "store", fake, transport
+    )
+
+    expected_ids = [
+        custom_id
+        for task in TASKS
+        for custom_id in _custom_ids(task, "big", CONDITION_IDS)
+    ]
+    [(batch_id, items)] = transport.batches.items()
+    assert [custom_id for custom_id, _ in items] == expected_ids
+    assert [request.messages[0].content for _, request in items] == [
+        message
+        for place in PLACES
+        for message in _messages(texts, batch, benchmark, place)
+    ]
+    # The very requests the sync path sends, so a row kept is what it reads.
+    sync = FakeClient(echo)
+    _evaluate(
+        benchmark,
+        texts,
+        batch,
+        tmp_path / "sync-run",
+        tmp_path / "sync-store",
+        sync,
+        subjects=["big"],
+    )
+    assert [request for _, request in items] == sync.calls
+    assert json.loads((run / "batches/big.json").read_text()) == {
+        "batch_id": batch_id,
+        "custom_ids": expected_ids,
+    }
+    assert sorted(files(run)) == [
+        f"answers/{task}/small-1.jsonl" for task in TASKS
+    ] + ["batches/big.json", "run.json"]
+    assert {call.model for call in fake.calls} == {"maker/small-1"}
+    assert summary == EvaluationSummary(
+        answered=(Unit(PLACES[0], "small-1"), Unit(PLACES[1], "small-1")),
+        skipped=(),
+        unfilled=(),
+        render_failed=(),
+        submitted=(PendingBatch("big", batch_id, tuple(expected_ids)),),
+    )
+
+
+def test_only_the_requests_without_a_recording_are_submitted(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
+    for task in TASKS:
+        (run / f"answers/{task}/big.jsonl").unlink()
+    # The first task's big cassette keeps its first two recordings, the
+    # second's none.
+    first = cassette_file(store, f"{_task_seed(batch, TASKS[0])}/evaluate/big")
+    first.write_text("".join(first.read_text().splitlines(True)[:2]))
+    cassette_file(store, f"{_task_seed(batch, TASKS[1])}/evaluate/big").unlink()
+    transport = FakeBatchTransport()
+
+    _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+
+    [items] = transport.batches.values()
+    assert [custom_id for custom_id, _ in items] == [
+        *_custom_ids(TASKS[0], "big", CONDITION_IDS[2:]),
+        *_custom_ids(TASKS[1], "big", CONDITION_IDS),
+    ]
+
+
+def test_a_batch_subject_with_nothing_missing_is_answered_from_its_store(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
+    before = files(run)
+    (run / f"answers/{TASKS[0]}/big.jsonl").unlink()
+    transport = FakeBatchTransport()
+
+    summary = _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+
+    assert transport.batches == {}
+    assert summary.answered == (Unit(PLACES[0], "big"),)
+    assert files(run) == before
+
+
+def test_a_rerun_with_a_batch_pending_submits_nothing_more(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    transport = FakeBatchTransport()
+    first = _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(echo), transport
+    )
+    before = files(run)
+
+    summary = _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+
+    assert list(transport.batches) == ["batch-1"]
+    assert summary.submitted == ()
+    assert summary.waiting == first.submitted
+    assert files(run) == before
+
+
+def test_a_run_refused_for_size_submits_nothing(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+    transport = FakeBatchTransport()
+    capped = replace(
+        BIG_CAPPED,
+        subjects=(
+            BIG_CAPPED.subjects[0],
+            replace(BIG_CAPPED.subjects[1], path=CallPath.BATCH),
+        ),
+    )
+
+    with pytest.raises(BatchRefusedError):
+        _evaluate_batched(
+            benchmark,
+            texts,
+            batch,
+            run,
+            tmp_path / "store",
+            FakeClient(echo),
+            transport,
+            capped,
+        )
+
+    assert transport.batches == {}
+    assert not run.exists()
+
+
+def test_a_refused_pending_file_stops_the_run_before_any_submission(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+    (run / "batches").mkdir(parents=True)
+    (run / "batches/big.json").write_text("{")
+    transport = FakeBatchTransport()
+    both_batched = replace(
+        CONFIG,
+        subjects=tuple(
+            replace(subject, path=CallPath.BATCH) for subject in CONFIG.subjects
+        ),
+    )
+
+    with pytest.raises(PendingBatchError) as refused:
+        _evaluate_batched(
+            benchmark,
+            texts,
+            batch,
+            run,
+            tmp_path / "store",
+            FakeClient(no_call),
+            transport,
+            both_batched,
+        )
+
+    assert str(refused.value).startswith(
+        f"{run / 'batches/big.json'}: not JSON:"
+    )
+    assert transport.batches == {}
