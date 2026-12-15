@@ -1,0 +1,46 @@
+# The cells a tuning round builds: 10 at each num_sessions level, one task
+# each. num_sessions is written as a rank, 0 for the grid's first level, so
+# the list serves every round's levels; the other axes by value. At each rank
+# every level of every other axis appears, and no cell twice.
+#
+# Nine cells repeat at every rank, so a change between levels is not a change
+# of the cells under them: three per status, each status at versions 1, 2
+# and 4 and lures 0, 1 and 2 once (a Latin square). They hold the hard
+# combinations, conflicting and absent with a dated cue, hops 1 and lures 2.
+# The tenth cell takes each status once, at rank 0, 1 and 2 in turn, so a
+# round has 10 of each status. Every tenth cell is dated and at hops 0,
+# which makes mode and hops 5 and 5 at each rank.
+cells = [
+  { num_sessions = 0, versions = 1, mode = "latest", lures = 0, status = "answerable", hops = 0 },
+  { num_sessions = 0, versions = 2, mode = "latest", lures = 1, status = "answerable", hops = 1 },
+  { num_sessions = 0, versions = 4, mode = "dated", lures = 2, status = "answerable", hops = 1 },
+  { num_sessions = 0, versions = 1, mode = "dated", lures = 1, status = "conflicting", hops = 0 },
+  { num_sessions = 0, versions = 2, mode = "dated", lures = 2, status = "conflicting", hops = 1 },
+  { num_sessions = 0, versions = 4, mode = "latest", lures = 0, status = "conflicting", hops = 1 },
+  { num_sessions = 0, versions = 1, mode = "dated", lures = 2, status = "absent", hops = 1 },
+  { num_sessions = 0, versions = 2, mode = "latest", lures = 0, status = "absent", hops = 0 },
+  { num_sessions = 0, versions = 4, mode = "latest", lures = 1, status = "absent", hops = 0 },
+  { num_sessions = 0, versions = 1, mode = "dated", lures = 1, status = "answerable", hops = 0 },
+
+  { num_sessions = 1, versions = 1, mode = "latest", lures = 0, status = "answerable", hops = 0 },
+  { num_sessions = 1, versions = 2, mode = "latest", lures = 1, status = "answerable", hops = 1 },
+  { num_sessions = 1, versions = 4, mode = "dated", lures = 2, status = "answerable", hops = 1 },
+  { num_sessions = 1, versions = 1, mode = "dated", lures = 1, status = "conflicting", hops = 0 },
+  { num_sessions = 1, versions = 2, mode = "dated", lures = 2, status = "conflicting", hops = 1 },
+  { num_sessions = 1, versions = 4, mode = "latest", lures = 0, status = "conflicting", hops = 1 },
+  { num_sessions = 1, versions = 1, mode = "dated", lures = 2, status = "absent", hops = 1 },
+  { num_sessions = 1, versions = 2, mode = "latest", lures = 0, status = "absent", hops = 0 },
+  { num_sessions = 1, versions = 4, mode = "latest", lures = 1, status = "absent", hops = 0 },
+  { num_sessions = 1, versions = 2, mode = "dated", lures = 0, status = "conflicting", hops = 0 },
+
+  { num_sessions = 2, versions = 1, mode = "latest", lures = 0, status = "answerable", hops = 0 },
+  { num_sessions = 2, versions = 2, mode = "latest", lures = 1, status = "answerable", hops = 1 },
+  { num_sessions = 2, versions = 4, mode = "dated", lures = 2, status = "answerable", hops = 1 },
+  { num_sessions = 2, versions = 1, mode = "dated", lures = 1, status = "conflicting", hops = 0 },
+  { num_sessions = 2, versions = 2, mode = "dated", lures = 2, status = "conflicting", hops = 1 },
+  { num_sessions = 2, versions = 4, mode = "latest", lures = 0, status = "conflicting", hops = 1 },
+  { num_sessions = 2, versions = 1, mode = "dated", lures = 2, status = "absent", hops = 1 },
+  { num_sessions = 2, versions = 2, mode = "latest", lures = 0, status = "absent", hops = 0 },
+  { num_sessions = 2, versions = 4, mode = "latest", lures = 1, status = "absent", hops = 0 },
+  { num_sessions = 2, versions = 4, mode = "dated", lures = 2, status = "absent", hops = 0 },
+]
