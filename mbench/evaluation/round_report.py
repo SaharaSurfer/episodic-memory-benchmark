@@ -24,7 +24,7 @@ from mbench.evaluation.run import (
 )
 from mbench.evaluation.scoring import AnswerClass, Score
 from mbench.pass_run import BatchRefusedError, complete_batch, refusing
-from mbench.task import BatchParameters, TaskPlace
+from mbench.task import BatchParameters, TaskParameters, TaskPlace
 from mbench.written_form import Json
 
 # Printed in place of a number with no answers under it.
@@ -48,6 +48,15 @@ class LeftOutTask:
     batch: Path
     place: TaskPlace
     reason: LeftOut
+
+
+@dataclass(frozen=True)
+class RenderedTask:
+    """A task of a batch that the Subjects answer, so it has a dialogue twin."""
+
+    batch: Path
+    place: TaskPlace
+    parameters: TaskParameters
 
 
 @dataclass(frozen=True)
@@ -308,6 +317,8 @@ class PooledRuns:
     # In the pairs' order, then batch order, then the config's Subject order.
     answers: list[PooledAnswer] = field(default_factory=list)
     left_out: list[LeftOutTask] = field(default_factory=list)
+    # In the pairs' order, then batch order.
+    rendered: list[RenderedTask] = field(default_factory=list)
     not_answered: list[RunUnit] = field(default_factory=list)
     units: int = 0
     # The batches' `num_sessions` levels, smallest first.
@@ -360,14 +371,15 @@ def _read_pair(
     parameters: BatchParameters,
     read: PooledRuns,
 ) -> None:
-    """Add the pair's records, left-out tasks and units owed, in batch order."""
+    """Add the pair's records, tasks rendered or left out and units owed."""
 
-    for place, _ in parameters.tasks():
+    for place, task in parameters.tasks():
         with refusing(pair.batch):
             reason = left_out(pair.batch, place)
         if reason is not None:
             read.left_out.append(LeftOutTask(pair.batch, place, reason))
             continue
+        read.rendered.append(RenderedTask(pair.batch, place, task))
 
         for name in names:
             unit = Unit(place, name)
@@ -843,7 +855,8 @@ def _left_out_table(left: Sequence[LeftOutTask]) -> str:
 
     header = ["Batch", "Task", "why"]
     rows = [
-        [str(task.batch), _task(task.place), task.reason.value] for task in left
+        [str(task.batch), task_name(task.place), task.reason.value]
+        for task in left
     ]
 
     return "Tasks left out, with why\n" + table_text(
@@ -859,7 +872,7 @@ def _not_answered_table(units: Sequence[RunUnit]) -> str:
 
     header = ["Run", "Task", "Subject"]
     rows = [
-        [str(owed.run), _task(owed.unit.place), owed.unit.subject]
+        [str(owed.run), task_name(owed.unit.place), owed.unit.subject]
         for owed in units
     ]
 
@@ -868,7 +881,7 @@ def _not_answered_table(units: Sequence[RunUnit]) -> str:
     )
 
 
-def _task(place: TaskPlace) -> str:
+def task_name(place: TaskPlace) -> str:
     """The task as its directory under the batch's cell names it."""
 
     return f"{cell_name(place.cell)}/{place.index}"

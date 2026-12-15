@@ -7,11 +7,20 @@ from pathlib import Path
 import pytest
 
 from mbench.config import Cell
-from mbench.core.llm_client.client import LlmResponse, Usage
+from mbench.core.llm_client.client import (
+    LlmRequest,
+    LlmResponse,
+    Message,
+    Role,
+    Usage,
+)
+from mbench.core.llm_client.recording import RecordingClient
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.cost_report import (
     Calls,
     LevelCost,
+    NoCassette,
+    RenderCost,
     cost_report,
     cost_text,
 )
@@ -29,9 +38,11 @@ from mbench.evaluation.run import (
     answer_path,
 )
 from mbench.evaluation.scoring import AnswerClass, Score
+from mbench.render_pass import cassette_label
 from mbench.task import BatchParameters, TaskPlace
 from mbench.written_form import written_form
 from tests.batches import SIMPLEST, metadata_batch
+from tests.core.llm_client.fake_client import FakeClient, in_order
 
 AT_8 = SIMPLEST
 AT_20 = replace(SIMPLEST, num_sessions=20)
@@ -119,6 +130,44 @@ def _same(usage: Usage) -> tuple[Usage, ...]:
     return (usage,) * len(Condition)
 
 
+TURN = LlmRequest(
+    model="maker/renderer",
+    provider="maker",
+    messages=(Message(Role.USER, "Next turn."),),
+    sampling={},
+    response_schema=None,
+)
+
+
+def _rendered(
+    store: Path, costs: Mapping[TaskPlace, Sequence[float | None]]
+) -> Path:
+    """A store holding each task's render cassette: a call per cost given."""
+
+    parameters = dict(BATCH.tasks())
+    for place, task_costs in costs.items():
+        script = [
+            LlmResponse(
+                text="A turn.",
+                model="maker/renderer",
+                provider="maker",
+                usage=Usage(100, 20, cost=cost),
+            )
+            for cost in task_costs
+        ]
+        label = cassette_label(parameters[place])
+        with (
+            in_order(script) as respond,
+            RecordingClient(FakeClient(respond), store).cassette(
+                label
+            ) as client,
+        ):
+            for _ in task_costs:
+                client.complete(TURN)
+
+    return store
+
+
 NO_ANSWERS = LevelCost(
     tasks=0,
     input_tokens=None,
@@ -146,7 +195,9 @@ def test_each_level_has_the_means_over_its_tasks(
         },
     )
 
-    costs = cost_report(CONFIG, [BatchRun(batch, run)]).costs
+    costs = cost_report(
+        CONFIG, [BatchRun(batch, run)], tmp_path / "store"
+    ).costs
 
     # Reasoning tokens are a mean over the answers that report them, as an
     # unknown count is no zero.
@@ -193,7 +244,9 @@ def test_context_tokens_are_the_input_beyond_closed_books_on_the_task(
         },
     )
 
-    costs = cost_report(CONFIG, [BatchRun(batch, run)]).costs
+    costs = cost_report(
+        CONFIG, [BatchRun(batch, run)], tmp_path / "store"
+    ).costs
 
     assert {
         condition.value: by_level[8].context_tokens
@@ -227,7 +280,7 @@ def test_a_call_reporting_no_cost_is_priced_from_the_config_and_counted(
         },
     )
 
-    report = cost_report(CONFIG, [BatchRun(batch, run)])
+    report = cost_report(CONFIG, [BatchRun(batch, run)], tmp_path / "store")
 
     # 1,000 tokens in at $0.50 and 500 out at $40 a million; the reasoning
     # tokens are among those out, so they add nothing.
@@ -265,7 +318,7 @@ def test_a_call_reporting_no_usage_is_left_out_of_the_means_and_counted(
         },
     )
 
-    report = cost_report(CONFIG, [BatchRun(batch, run)])
+    report = cost_report(CONFIG, [BatchRun(batch, run)], tmp_path / "store")
 
     # Task 0's closed book is unknown, so its context is too.
     cheap = report.costs["cheap"]
@@ -306,7 +359,9 @@ def test_the_text_says_how_many_tasks_reasoning_is_over_where_some_lack_it(
         },
     )
 
-    text = cost_text(cost_report(CONFIG, [BatchRun(batch, run)]))
+    text = cost_text(
+        cost_report(CONFIG, [BatchRun(batch, run)], tmp_path / "store")
+    )
 
     lines = text.splitlines()
     assert [
@@ -317,3 +372,99 @@ def test_the_text_says_how_many_tasks_reasoning_is_over_where_some_lack_it(
         "cheap    graph_full                 20      1  900.0    50.0"
         "        9.0      0.0  0.020000",
     ]
+
+
+def test_the_render_cost_per_session_is_the_summed_cost_over_the_sessions(
+    batch: Path, tmp_path: Path
+) -> None:
+    store = _rendered(
+        tmp_path / "store",
+        {
+            TaskPlace(AT_8, 0): (0.01, 0.03),
+            TaskPlace(AT_8, 1): (0.02, None),
+            TaskPlace(AT_20, 0): (0.1, 0.06),
+            TaskPlace(AT_20, 1): (0.04,),
+        },
+    )
+    run = _run(tmp_path / "run", {})
+
+    report = cost_report(CONFIG, [BatchRun(batch, run)], store)
+
+    # A call reporting no cost adds no dollars: no config prices the
+    # renderer.
+    assert report.render == {
+        8: RenderCost(
+            tasks=2, sessions=16, calls=4, no_cost=1, dollars=Fraction(6, 100)
+        ),
+        20: RenderCost(
+            tasks=2, sessions=40, calls=3, no_cost=0, dollars=Fraction(2, 10)
+        ),
+    }
+    assert report.render_total == RenderCost(
+        tasks=4, sessions=56, calls=7, no_cost=1, dollars=Fraction(26, 100)
+    )
+    assert report.render_total.per_session == Fraction(26, 5600)
+    assert report.no_cassette == ()
+
+
+def test_a_task_with_no_render_cassette_is_named_and_left_out(
+    tmp_path: Path,
+) -> None:
+    batch = metadata_batch(
+        tmp_path / "batch", BATCH, render_failed=[TaskPlace(AT_20, 0)]
+    )
+    store = _rendered(
+        tmp_path / "store",
+        {TaskPlace(AT_8, 0): (0.01,), TaskPlace(AT_20, 0): (0.5,)},
+    )
+    run = _run(tmp_path / "run", {})
+
+    report = cost_report(CONFIG, [BatchRun(batch, run)], store)
+
+    # A render-failed task is no rendered task, so its cassette is left out
+    # unnamed, as the report's tasks left out name it.
+    assert report.render_total == RenderCost(
+        tasks=1, sessions=8, calls=1, no_cost=0, dollars=Fraction(1, 100)
+    )
+    assert report.no_cassette == (
+        NoCassette(batch, TaskPlace(AT_8, 1)),
+        NoCassette(batch, TaskPlace(AT_20, 1)),
+    )
+    lines = cost_text(report).splitlines()
+    render_title = lines.index(
+        "Render cost per num_sessions level, from the render cassettes of the"
+        " batches' rendered tasks (1 of 3; those with none named below;"
+        " a call reporting no cost adds no dollars)"
+    )
+    assert lines[render_title + 1 :] == [
+        "num_sessions  tasks  sessions per task  calls  no cost"
+        "  dollars per task  dollars per session",
+        "8                 1                8.0      1        0"
+        "          0.010000             0.001250",
+        "20                0                  -      0        0"
+        "                 -                    -",
+        "all               1                8.0      1        0"
+        "          0.010000             0.001250",
+        "",
+        "Rendered tasks with no render cassette, left out of the render cost",
+        "Batch" + " " * (len(str(batch)) - 3) + "Task",
+        f"{batch}  8-1-latest-0-answerable-0/1",
+        f"{batch}  20-1-latest-0-answerable-0/1",
+    ]
+
+
+def test_a_batch_given_twice_has_its_render_cost_counted_once(
+    batch: Path, tmp_path: Path
+) -> None:
+    store = _rendered(tmp_path / "store", {TaskPlace(AT_8, 0): (0.01,)})
+    first, second = _run(tmp_path / "first", {}), _run(tmp_path / "second", {})
+
+    report = cost_report(
+        CONFIG, [BatchRun(batch, first), BatchRun(batch, second)], store
+    )
+
+    # Its two runs answer the same tasks, rendered once on one cassette each.
+    assert report.render_total == RenderCost(
+        tasks=1, sessions=8, calls=1, no_cost=0, dollars=Fraction(1, 100)
+    )
+    assert len(report.no_cassette) == 3

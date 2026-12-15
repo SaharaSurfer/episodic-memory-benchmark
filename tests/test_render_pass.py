@@ -192,7 +192,7 @@ def _label(benchmark: Benchmark, batch: Path, task: str) -> str:
     place = TaskPlace(SIMPLEST, FILLED.index(task))
     rebuilt = checked_rebuild.checked_rebuild(benchmark, batch, place)
 
-    return cassette_label(benchmark, rebuilt.parameters)
+    return cassette_label(rebuilt.parameters)
 
 
 def _cassette(

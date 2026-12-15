@@ -113,7 +113,7 @@ def render_input(benchmark: Benchmark, rebuilt: CheckedRebuild) -> RenderInput:
     )
 
 
-def cassette_label(benchmark: Benchmark, parameters: TaskParameters) -> str:
+def cassette_label(parameters: TaskParameters) -> str:
     """The label of the cassette the task of those parameters renders on."""
 
     # The render number every label holds: raising it would ask for a fresh
@@ -181,7 +181,7 @@ def _render(
     rebuilt = rebuild(benchmark, batch, place)
     parameters = rebuilt.parameters
 
-    label = cassette_label(benchmark, parameters)
+    label = cassette_label(parameters)
     with client.cassette(label) as cassette:
         rendering = renderer(render_input(benchmark, rebuilt), cassette)
 

@@ -363,7 +363,7 @@ def _cost(options: Namespace) -> int:
     try:
         pairs = _batch_runs(options.batch, options.run)
         config = _evaluation_config(options.evaluation_config)
-        report = cost_report(config, pairs)
+        report = cost_report(config, pairs, options.recordings)
     except (StartError, PassStoppedError, AnswerFileError) as error:
         return _fail(str(error))
 
@@ -710,11 +710,20 @@ def _parser() -> ArgumentParser:
             " reasoning and context tokens and dollars per task, and how many"
             " calls reported no cost and were priced from the config, at half"
             " for a batch-path Subject, or reported no usage and were left"
-            " out. Reads the runs' answer files and calls nothing. Writes"
-            " nothing."
+            " out; and the render cost per session at each level, from the"
+            " render cassettes of the tasks answered, naming any task with"
+            " none. Reads the runs' answer files and the recording store and"
+            " calls nothing. Writes nothing."
         ),
     )
     _pair_options(cost_parser)
+    cost_parser.add_argument(
+        "--recordings",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help="the recording store the batches were rendered with",
+    )
 
     return parser
 

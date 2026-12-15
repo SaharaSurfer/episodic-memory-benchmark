@@ -22,6 +22,7 @@ from mbench.core.llm_client.recording import (
     RecordingClient,
     RecordingStoreError,
     cassette_file,
+    recorded_usage,
 )
 from tests.core.llm_client.fake_client import FakeClient, echo, no_call
 
@@ -465,6 +466,67 @@ def test_strict_replay_reads_around_a_torn_last_line_and_writes_nothing(
             client.complete(TURN)
 
     assert read == echo(GREETING)
+    assert path.read_bytes() == torn
+
+
+def test_the_recorded_usage_is_each_recordings_in_the_order_called(
+    tmp_path: Path,
+) -> None:
+    usages = iter(
+        [
+            Usage(input_tokens=10, output_tokens=2, cost=0.5),
+            Usage(input_tokens=20, output_tokens=4, cost=None),
+            Usage(30, 6, cost=0.25, reasoning_tokens=3, cached_input_tokens=8),
+        ]
+    )
+
+    def respond(_: LlmRequest) -> LlmResponse:
+        return LlmResponse(
+            text="Hi.",
+            model="vendor/model",
+            provider="host/fp8",
+            usage=next(usages),
+        )
+
+    with RecordingClient(FakeClient(respond), tmp_path).cassette(
+        LABEL
+    ) as client:
+        client.complete(GREETING)
+        client.complete(TURN)
+        client.complete(GREETING)
+
+    assert recorded_usage(tmp_path, LABEL) == (
+        Usage(input_tokens=10, output_tokens=2, cost=0.5),
+        Usage(input_tokens=20, output_tokens=4, cost=None),
+        Usage(30, 6, cost=0.25, reasoning_tokens=3, cached_input_tokens=8),
+    )
+
+
+def test_the_recorded_usage_of_a_cassette_not_in_the_store_is_none(
+    tmp_path: Path,
+) -> None:
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        client.complete(GREETING)
+    before = sorted(tmp_path.iterdir())
+
+    assert recorded_usage(tmp_path, "5678/render/0") is None
+    assert recorded_usage(tmp_path / "absent", LABEL) is None
+    assert sorted(tmp_path.iterdir()) == before
+
+
+def test_the_recorded_usage_reads_around_a_torn_last_line_and_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        client.complete(GREETING)
+        client.complete(TURN)
+    path = _cassette_path(tmp_path)
+    path.write_bytes(path.read_bytes()[:-5])
+    torn = path.read_bytes()
+
+    assert recorded_usage(tmp_path, LABEL) == (
+        Usage(input_tokens=12, output_tokens=7, cost=0.00042),
+    )
     assert path.read_bytes() == torn
 
 

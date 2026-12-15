@@ -42,6 +42,20 @@ def cassette_file(store: Path, label: str) -> Path:
     return store / f"{_sha256(label)}.jsonl"
 
 
+def recorded_usage(store: Path, label: str) -> tuple[Usage, ...] | None:
+    """Each recording's usage on the labelled cassette; None if it's absent."""
+
+    # Read as strict replay reads, so a torn last line is left as it is: a
+    # report writes nothing, even to a store's cassette that a run has open.
+    path = cassette_file(store, label)
+    if not path.exists():
+        return None
+
+    recorded = _read_cassette(path, cut_torn=False)
+
+    return tuple(response.usage for response in recorded.values())
+
+
 class RecordingClient:
     """A client that answers from a store of recordings, calling on a miss."""
 

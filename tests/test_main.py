@@ -830,7 +830,7 @@ def test_strict_on_a_fresh_store_names_the_cassette_and_builds_no_client(
     )
     benchmark = start_benchmark(first_render.config)
     first = checked_rebuild(benchmark, first_render.built, RENDER_PLACES[0])
-    assert f"cassette {cassette_label(benchmark, first.parameters)!r}" in line
+    assert f"cassette {cassette_label(first.parameters)!r}" in line
     # Strict replay writes nothing to the store, not even its directory.
     assert not store.exists()
 
@@ -1683,14 +1683,22 @@ def test_report_on_a_directory_holding_no_run_fails_naming_it(
 
 
 def test_cost_prints_the_tokens_and_dollars_per_task_of_an_evaluated_batch(
-    first_evaluation: FirstEvaluation, capsys: pytest.CaptureFixture[str]
+    first_render: FirstRender,
+    first_evaluation: FirstEvaluation,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     status = command.main(
-        _pooling("cost", first_evaluation, first_evaluation.run)
+        _pooling(
+            "cost",
+            first_evaluation,
+            first_evaluation.run,
+            "--recordings",
+            str(first_render.store),
+        )
     )
 
     # Every call of the fake client reports 12 tokens in and 7 out, at
-    # $0.00042, and no reasoning tokens.
+    # $0.00042, and no reasoning tokens; the render made 342 such calls.
     assert status == 0
     assert capsys.readouterr().out == (
         "Cost per task per Subject, condition and num_sessions level"
@@ -1717,4 +1725,16 @@ def test_cost_prints_the_tokens_and_dollars_per_task_of_an_evaluated_batch(
         "Subject  calls  priced  no usage\n"
         "small-1     10       0         0\n"
         "big         10       0         0\n"
+        "\n"
+        "Render cost per num_sessions level, from the render cassettes of the"
+        " batches' rendered tasks (2 of 2; those with none named below;"
+        " a call reporting no cost adds no dollars)\n"
+        "num_sessions  tasks  sessions per task  calls  no cost"
+        "  dollars per task  dollars per session\n"
+        "8                 2                8.0    342        0"
+        "          0.071820             0.008977\n"
+        "all               2                8.0    342        0"
+        "          0.071820             0.008977\n"
+        "\n"
+        "Rendered tasks with no render cassette: none\n"
     )
