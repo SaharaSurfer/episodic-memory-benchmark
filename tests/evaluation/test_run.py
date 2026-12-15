@@ -13,8 +13,10 @@ from mbench.batch_directory import (
     read_question,
 )
 from mbench.build_pass import write_batch
+from mbench.config import Cell
 from mbench.core.answer_schema import InvalidReason
 from mbench.core.llm_client.client import (
+    LlmClientError,
     LlmRequest,
     LlmResponse,
     Usage,
@@ -39,13 +41,15 @@ from mbench.evaluation.run import (
 )
 from mbench.evaluation.scoring import AnswerClass, ElementLabel, Score
 from mbench.evaluation.subject_texts import SubjectTexts, load_subject_texts
-from mbench.pass_run import BatchRefusedError
+from mbench.pass_run import BatchRefusedError, TaskFailedError
 from mbench.render_pass import render_batch
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
+from mbench.written_form import written_form
 from tests.batches import SIMPLEST
 from tests.core.llm_client.fake_client import (
     FakeClient,
+    Responder,
     answered,
     echo,
     no_call,
@@ -471,7 +475,7 @@ def test_each_task_and_subject_has_an_answer_file_of_five_records(
 
     # In batch order, and within a task in the config's order.
     units = [Unit(place, subject) for place in PLACES for subject in SUBJECTS]
-    assert summary == EvaluationSummary(answered=tuple(units))
+    assert summary == EvaluationSummary(answered=tuple(units), skipped=())
     assert sorted(files(run)) == [
         f"answers/{task}/{subject}.jsonl"
         for task in TASKS
@@ -624,3 +628,178 @@ def test_a_run_directory_inside_the_batch_is_refused(
 
     assert fake.calls == []
     assert files(batch) == before
+
+
+def _failing_from(count: int) -> Responder:
+    """Echo for the first requests, then a client error for every later one."""
+
+    calls = 0
+
+    def respond(request: LlmRequest) -> LlmResponse | Exception:
+        """Echo's response until the count is reached, then an error."""
+
+        nonlocal calls
+        calls += 1
+        if calls > count:
+            return LlmClientError(503, "upstream overloaded")
+        return echo(request)
+
+    return respond
+
+
+def test_a_rerun_after_a_failure_calls_only_for_the_units_without_a_file(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    # The first task's two units answer; the second task's first one fails
+    # at its first request.
+    with pytest.raises(TaskFailedError):
+        _evaluate(
+            benchmark, texts, batch, run, store, FakeClient(_failing_from(10))
+        )
+    fake = FakeClient(echo)
+
+    summary = _evaluate(benchmark, texts, batch, run, store, fake)
+
+    assert summary == EvaluationSummary(
+        answered=(Unit(PLACES[1], "small-1"), Unit(PLACES[1], "big")),
+        skipped=(Unit(PLACES[0], "small-1"), Unit(PLACES[0], "big")),
+    )
+    messages = _messages(texts, batch, benchmark, PLACES[1])
+    assert [(call.model, call.messages[0].content) for call in fake.calls] == [
+        (f"maker/{subject}", message)
+        for subject in SUBJECTS
+        for message in messages
+    ]
+    assert sorted(files(run / "answers")) == [
+        f"{task}/{subject}.jsonl"
+        for task in TASKS
+        for subject in sorted(SUBJECTS)
+    ]
+
+
+def _times(directory: Path) -> dict[str, int]:
+    """Every file under the directory by its relative path, with its mtime."""
+
+    return {
+        str(path.relative_to(directory)): path.stat().st_mtime_ns
+        for path in directory.rglob("*")
+        if path.is_file()
+    }
+
+
+def test_a_second_full_run_makes_no_call_and_changes_no_file(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
+    before, times = files(run), _times(run)
+    fake = FakeClient(no_call)
+
+    summary = _evaluate(benchmark, texts, batch, run, store, fake)
+
+    assert summary == EvaluationSummary(
+        answered=(),
+        skipped=tuple(
+            Unit(place, subject) for place in PLACES for subject in SUBJECTS
+        ),
+    )
+    assert fake.calls == []
+    assert files(run) == before
+    assert _times(run) == times
+
+
+def test_a_deleted_answer_file_is_rewritten_the_same_with_no_call(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
+    before = files(run)
+    (run / f"answers/{TASKS[1]}/big.jsonl").unlink()
+    fake = FakeClient(no_call)
+
+    summary = _evaluate(benchmark, texts, batch, run, store, fake)
+
+    assert summary.answered == (Unit(PLACES[1], "big"),)
+    assert fake.calls == []
+    assert files(run) == before
+
+
+def test_what_a_stopped_run_left_under_temporary_names_is_removed(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
+    before = files(run)
+    (run / "run.json.tmp").write_text("{")
+    (run / f"answers/{TASKS[0]}/big.jsonl.tmp").write_text("{")
+    # Not a name the run writes, so it stays.
+    (run / "notes.tmp").write_text("mine")
+
+    _evaluate(benchmark, texts, batch, run, store, FakeClient(no_call))
+
+    assert files(run) == {**before, "notes.tmp": b"mine"}
+
+
+# A cell of two versions, which the rendered batch doesn't hold.
+TWO_VERSIONS = Cell(num_sessions=8, spec=replace(SIMPLEST.spec, versions=2))
+
+
+@pytest.mark.parametrize(
+    ("answered", "differs"),
+    [
+        (BatchParameters(8, (SIMPLEST,), 2), "its seed is 8, not 7"),
+        (
+            BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
+            "its cells are 8-1-latest-0-answerable-0,"
+            " 8-2-latest-0-answerable-0, not 8-1-latest-0-answerable-0",
+        ),
+        (
+            BatchParameters(BATCH_SEED, (SIMPLEST,), 3),
+            "its tasks per cell are 3, not 2",
+        ),
+        (
+            BatchParameters(9, (TWO_VERSIONS,), 1),
+            "its seed is 9, not 7; its cells are 8-2-latest-0-answerable-0,"
+            " not 8-1-latest-0-answerable-0; its tasks per cell are 1, not 2",
+        ),
+    ],
+    ids=["seed", "cells", "tasks", "all"],
+)
+def test_a_run_of_another_batch_is_refused_saying_what_differs(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    tmp_path: Path,
+    answered: BatchParameters,
+    differs: str,
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
+    (run / f"answers/{TASKS[1]}/big.jsonl").unlink()
+    (run / "run.json").write_text(json.dumps(written_form(answered)))
+    (run / "run.json.tmp").write_text("{")
+    before = files(run)
+    fake = FakeClient(echo)
+
+    with pytest.raises(BatchRefusedError) as refused:
+        _evaluate(benchmark, texts, batch, run, store, fake)
+
+    assert str(refused.value) == f"{run}: answers another batch: {differs}"
+    assert fake.calls == []
+    assert files(run) == before
+
+
+def test_a_run_json_that_is_no_batch_is_refused_naming_it(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "run.json").write_text("{")
+    fake = FakeClient(echo)
+
+    with pytest.raises(BatchRefusedError, match=rf"^{run / 'run.json'}: "):
+        _evaluate(benchmark, texts, batch, run, tmp_path / "store", fake)
+
+    assert fake.calls == []
+    assert files(run) == {"run.json": b"{"}

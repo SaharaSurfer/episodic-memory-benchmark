@@ -1,6 +1,6 @@
 import multiprocessing
 import signal
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -10,8 +10,8 @@ from pathlib import Path
 from mbench.batch_directory import (
     BatchFile,
     Pass,
+    batch_differences,
     batch_file,
-    cell_name,
     close_batch,
     is_filled,
     not_done,
@@ -21,7 +21,7 @@ from mbench.batch_directory import (
     reopen_batch,
     write_task,
 )
-from mbench.config import BenchmarkConfig, Cell
+from mbench.config import BenchmarkConfig
 from mbench.pass_run import (
     BatchRefusedError,
     RunResult,
@@ -237,35 +237,10 @@ def _batch_to_resume(out: Path, batch: BatchParameters) -> BatchFile:
     if found is None:
         raise BatchRefusedError(f"{out}: holds no batch to resume")
 
-    saved = found.parameters
-    differences = [
-        f"its {name} {verb} {there}, not {here}"
-        for name, verb, there, here in (
-            ("seed", "is", saved.batch_seed, batch.batch_seed),
-            (
-                "cells",
-                "are",
-                _cell_names(saved.cells),
-                _cell_names(batch.cells),
-            ),
-            (
-                "tasks per cell",
-                "are",
-                saved.tasks_per_cell,
-                batch.tasks_per_cell,
-            ),
-        )
-        if there != here
-    ]
+    differences = batch_differences(found.parameters, batch)
     if differences:
         raise BatchRefusedError(
             f"{out}: holds another batch: {'; '.join(differences)}"
         )
 
     return found
-
-
-def _cell_names(cells: Iterable[Cell]) -> str:
-    """The cells as a message lists them, by their directories' names."""
-
-    return ", ".join(cell_name(cell) for cell in cells)

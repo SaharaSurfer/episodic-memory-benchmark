@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import cast
 
 from mbench.batch_directory import (
+    batch_differences,
     batch_file,
     cell_name,
     place_name,
@@ -35,6 +36,8 @@ from mbench.task import BatchParameters, TaskPlace
 from mbench.written_form import FormError, Json, read_form, written_form
 
 _RUN_FILE = "run.json"
+# Holds each unit's answer file, at `<cell>/<index>/<subject>.jsonl`.
+_ANSWERS = "answers"
 # A file is written under its name with this suffix and then renamed, so a
 # file under its own name is whole.
 _TEMPORARY = ".tmp"
@@ -137,8 +140,10 @@ class Unit:
 class EvaluationSummary:
     """What an evaluation run did."""
 
-    # In batch order, and within a task in the config's Subject order.
+    # Both in batch order, and within a task in the config's Subject order.
     answered: tuple[Unit, ...]
+    # Their answer files existed, so the run left them alone.
+    skipped: tuple[Unit, ...]
 
 
 def evaluate_batch(
@@ -164,9 +169,12 @@ def evaluate_batch(
             raise BatchRefusedError(f"{batch}: holds no batch")
         parameters = found.parameters
 
-    # Before any unit starts, so a run that can't write it is refused.
+    # Before any unit starts, so a run that can't write it, or that answers
+    # another batch, is refused before any unit's work. What a stopped run
+    # left half written goes only once the run is known to be this batch's.
     with refusing(run):
         _write_run_file(run, parameters)
+        _remove_temporary_files(run)
 
     # Each task's seed, which names the cassettes its units answer on.
     seeds = {place: task.task_seed for place, task in parameters.tasks()}
@@ -191,11 +199,14 @@ def evaluate_batch(
         _unit_name,
     )
 
-    return EvaluationSummary(answered=tuple(unit for unit, _ in result.done))
+    return EvaluationSummary(
+        answered=tuple(unit for unit, _ in result.done),
+        skipped=result.skipped,
+    )
 
 
 def _write_run_file(run: Path, parameters: BatchParameters) -> None:
-    """Write which batch the run answers, unless an earlier run did."""
+    """Write which batch the run answers, refusing one an earlier run named."""
 
     path = run / _RUN_FILE
     if not path.exists():
@@ -203,6 +214,40 @@ def _write_run_file(run: Path, parameters: BatchParameters) -> None:
         _write_whole(
             path, json.dumps(form, indent=2, ensure_ascii=False) + "\n"
         )
+        return
+
+    differences = batch_differences(_read_run_file(path), parameters)
+    if differences:
+        raise BatchRefusedError(
+            f"{run}: answers another batch: {'; '.join(differences)}"
+        )
+
+
+def _read_run_file(path: Path) -> BatchParameters:
+    """The batch an earlier run wrote that it answers."""
+
+    try:
+        form = cast(Json, json.loads(path.read_text(encoding="utf-8")))
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise BatchRefusedError(f"{path}: not JSON: {error}") from error
+
+    # The file holds no value, so it is read through no value classes.
+    try:
+        return read_form(form, BatchParameters)
+    except FormError as error:
+        raise BatchRefusedError(f"{path}: {error}") from error
+
+
+def _remove_temporary_files(run: Path) -> None:
+    """Remove what a stopped run left under the run's temporary names."""
+
+    # Only the names the run writes, so a file of the user's that happens
+    # to share the suffix stays.
+    patterns = (_RUN_FILE, f"{_ANSWERS}/*/*/*.jsonl")
+    for pattern in patterns:
+        for path in run.glob(pattern + _TEMPORARY):
+            if path.is_file():
+                path.unlink()
 
 
 def _answer(
@@ -268,7 +313,7 @@ def _answer_path(run: Path, unit: Unit) -> Path:
     place = unit.place
     cell, index = cell_name(place.cell), str(place.index)
 
-    return run / "answers" / cell / index / f"{unit.subject}.jsonl"
+    return run / _ANSWERS / cell / index / f"{unit.subject}.jsonl"
 
 
 def _unit_name(unit: Unit) -> str:

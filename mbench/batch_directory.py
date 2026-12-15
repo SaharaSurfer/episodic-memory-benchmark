@@ -386,6 +386,38 @@ def cell_name(cell: Cell) -> str:
     return "-".join(str(cell.level(axis)) for axis in CELL_AXES)
 
 
+def batch_differences(
+    saved: BatchParameters, given: BatchParameters
+) -> list[str]:
+    """How the saved batch differs from the one given, field by field."""
+
+    return [
+        f"its {name} {verb} {there}, not {here}"
+        for name, verb, there, here in (
+            ("seed", "is", saved.batch_seed, given.batch_seed),
+            (
+                "cells",
+                "are",
+                _cell_names(saved.cells),
+                _cell_names(given.cells),
+            ),
+            (
+                "tasks per cell",
+                "are",
+                saved.tasks_per_cell,
+                given.tasks_per_cell,
+            ),
+        )
+        if there != here
+    ]
+
+
+def _cell_names(cells: Iterable[Cell]) -> str:
+    """The cells as a message lists them, by their directories' names."""
+
+    return ", ".join(cell_name(cell) for cell in cells)
+
+
 def place_name(place: TaskPlace) -> str:
     """The task as a message names it: its cell's directory and index."""
 
