@@ -189,6 +189,14 @@ class PendingBatch:
 
 
 @dataclass(frozen=True)
+class EndedBatch:
+    """A pending batch that ended with no rows, so none of its rows came."""
+
+    pending: PendingBatch
+    status: BatchStatus
+
+
+@dataclass(frozen=True)
 class _PendingFile:
     """What a pending batch's file holds: the batch's id and custom ids."""
 
@@ -208,13 +216,16 @@ class EvaluationSummary:
     # their render failed, so they have no dialogue twin.
     unfilled: tuple[TaskPlace, ...]
     render_failed: tuple[TaskPlace, ...]
-    # The batches this run submitted, and those it collected, each in the
-    # order it did so; and every batch still pending when it returned, its
-    # own or an earlier run's, in the config's Subject order. A pending
-    # batch's Subject's units without an answer file wait for it.
+    # The batches this run submitted, those it collected and those it found
+    # ended with no rows, each in the order it did so; and every batch still
+    # pending when it returned, its own or an earlier run's, in the config's
+    # Subject order. A pending batch's Subject's units without an answer
+    # file wait for it; an ended batch's wait for the next run, which
+    # submits their requests again.
     submitted: tuple[PendingBatch, ...] = ()
     collected: tuple[PendingBatch, ...] = ()
     waiting: tuple[PendingBatch, ...] = ()
+    ended: tuple[EndedBatch, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -299,13 +310,25 @@ def evaluate_batch(
 
     # A Subject's units wait on its batch alone, so the sync ones are
     # answered first, whatever the batch takes. Those answered above are
-    # skipped again, not counted twice.
-    while between_polls is not None and batches.waiting:
+    # skipped again, not counted twice. A batch with failed rows stops the
+    # run, so no other is waited on.
+    while between_polls is not None and batches.waiting and not batches.failed:
         for pending in batches.waiting:
             batches.wait(pending, between_polls)
         batches.settle()
         newly, _ = run_units(batches.ready())
         answered += newly
+
+    # Only now, so the units that could be answered were. The stop names
+    # any batch that ended too, as its file is gone.
+    if batches.failed:
+        ended = [
+            f"subject {ended.pending.subject}'s batch"
+            f" {ended.pending.batch_id} ended {ended.status} with no rows, and"
+            " a rerun submits its requests again"
+            for ended in batches.ended
+        ]
+        raise PendingBatchError("; ".join(batches.failed + ended))
 
     return EvaluationSummary(
         answered=answered,
@@ -315,6 +338,7 @@ def evaluate_batch(
         submitted=tuple(batches.submitted),
         collected=tuple(batches.collected),
         waiting=tuple(batches.waiting),
+        ended=tuple(batches.ended),
     )
 
 
@@ -378,8 +402,16 @@ class _Batches:
         # Each in the order its batch was submitted, collected or found.
         self.submitted: list[PendingBatch] = []
         self.collected: list[PendingBatch] = []
+        self.ended: list[EndedBatch] = []
+        # What each batch collected with failed rows says, for the run's
+        # stop.
+        self.failed: list[str] = []
         # Pending when last settled, in the config's Subject order.
         self.waiting: list[PendingBatch] = []
+        # The Subjects whose batch ended or had rows fail: what they still
+        # miss goes out on the next run, not again in this one, so a batch
+        # failing every time can't be paid for in a loop.
+        self._held: set[str] = set()
 
     def settle(self) -> None:
         """Collect each finished batch, then submit what is still missing."""
@@ -403,10 +435,10 @@ class _Batches:
 
         # Every Subject's requests are read before the first submit, so a
         # run refused for any of them has paid for no batch.
-        waiting = {pending.subject for pending in self.waiting}
+        held = self._held_subjects()
         to_submit: list[tuple[str, list[BatchItem]]] = []
         for settings in self._subjects:
-            if settings.name in waiting:
+            if settings.name in held:
                 continue
             with refusing(self._batch):
                 items = _missing_items(
@@ -437,15 +469,22 @@ class _Batches:
     def ready(self) -> tuple[Unit, ...]:
         """The run's units, less those waiting on their Subject's batch."""
 
-        # Those answered already are skipped as ever.
-        waiting = {pending.subject for pending in self.waiting}
+        # Those answered already are skipped as ever. A held Subject's are
+        # left too: some of its requests have no recording, and a
+        # batch-path Subject is never called through the client.
+        held = self._held_subjects()
         unanswered = set(self._plan.pending)
 
         return tuple(
             unit
             for unit in self._plan.units
-            if unit.subject not in waiting or unit not in unanswered
+            if unit.subject not in held or unit not in unanswered
         )
+
+    def _held_subjects(self) -> set[str]:
+        """The Subjects this run neither submits for nor answers, as yet."""
+
+        return self._held | {pending.subject for pending in self.waiting}
 
     def wait(
         self, pending: PendingBatch, between: Callable[[PendingBatch], None]
@@ -466,11 +505,12 @@ class _Batches:
         """Keep the ended batch's rows into their cassettes; drop its file."""
 
         path = pending_batch_path(self._run, settings.name)
+        # With no rows, every request is as missing as before it went.
         if status is not BatchStatus.FINISHED:
-            raise PendingBatchError(
-                f"{path}: batch {pending.batch_id} ended {status} with no rows;"
-                " delete the file, and a rerun submits its requests again"
-            )
+            _remove_pending_file(path)
+            self._held.add(settings.name)
+            self.ended.append(EndedBatch(pending, status))
+            return
 
         rows = self._transport.rows(pending.batch_id, settings.provider)
         # Every row is placed before any is kept, so a batch with a row of
@@ -487,12 +527,18 @@ class _Batches:
             for row in rows
             if isinstance(row.outcome, LlmResponse)
         }
+        # What a failed row is named by in the run's stop.
+        names: dict[str, str] = {}
 
         for place, task in self._plan.parameters.tasks():
             unit = Unit(place, settings.name)
             ids = {
                 condition: custom_id(unit, condition) for condition in Condition
             }
+            names.update(
+                (ids[condition], f"{_unit_name(unit)} condition {condition}")
+                for condition in Condition
+            )
             if not responses.keys() & set(ids.values()):
                 continue
             with refusing(self._batch):
@@ -511,21 +557,41 @@ class _Batches:
                     if response is not None:
                         cassette.keep(requests[condition], response)
 
-        failed = [
-            row.custom_id for row in rows if isinstance(row.outcome, RowError)
+        # A failed row kept nothing, so its request is missing again.
+        _remove_pending_file(path)
+        failed_rows = [
+            f"{names[row.custom_id]}: {_row_error_text(row.outcome)}"
+            for row in rows
+            if isinstance(row.outcome, RowError)
         ]
-        if failed:
-            raise PendingBatchError(
-                f"{path}: batch {pending.batch_id} returned rows that failed:"
-                f" {', '.join(failed)}; its good rows are kept: delete the"
-                " file, and a rerun submits the failed ones again"
+        if failed_rows:
+            self._held.add(settings.name)
+            self.failed.append(
+                f"subject {settings.name}'s batch {pending.batch_id} returned"
+                f" rows that failed, and nothing is kept for them:"
+                f" {'; '.join(failed_rows)}; its good rows are kept, and a"
+                " rerun submits the failed ones again"
             )
+        else:
+            self.collected.append(pending)
 
-        try:
-            path.unlink()
-        except OSError as error:
-            raise PendingBatchError(f"{path}: {error}") from error
-        self.collected.append(pending)
+
+def _remove_pending_file(path: Path) -> None:
+    """Remove a batch's file once nothing more is to come of the batch."""
+
+    try:
+        path.unlink()
+    except OSError as error:
+        raise PendingBatchError(f"{path}: {error}") from error
+
+
+def _row_error_text(error: RowError) -> str:
+    """A failed row's error as a message gives it: status, then body."""
+
+    if error.status is None:
+        return error.body
+
+    return f"status {error.status}: {error.body}"
 
 
 def _missing_items(

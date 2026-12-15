@@ -19,7 +19,11 @@ from mbench.batch_directory import (
 from mbench.build_pass import write_batch
 from mbench.config import Cell
 from mbench.core.answer_schema import InvalidReason
-from mbench.core.llm_client.batch_transport import BatchRow, BatchStatus
+from mbench.core.llm_client.batch_transport import (
+    BatchRow,
+    BatchStatus,
+    RowError,
+)
 from mbench.core.llm_client.client import (
     LlmClientError,
     LlmRequest,
@@ -38,6 +42,7 @@ from mbench.evaluation.evaluation_config import (
 from mbench.evaluation.run import (
     AnswerFileError,
     AnswerRecord,
+    EndedBatch,
     EvaluationSummary,
     PendingBatch,
     PendingBatchError,
@@ -1833,7 +1838,85 @@ def test_waiting_on_an_earlier_runs_batch_collects_it(
     assert summary.answered == (Unit(PLACES[0], "big"), Unit(PLACES[1], "big"))
 
 
-def test_a_batch_that_ended_without_rows_stops_the_run_naming_it(
+@pytest.mark.parametrize(
+    "status", [BatchStatus.FAILED, BatchStatus.EXPIRED, BatchStatus.CANCELLED]
+)
+def test_a_batch_that_ended_without_rows_is_dropped_and_submitted_again(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    tmp_path: Path,
+    status: BatchStatus,
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    transport = FakeBatchTransport()
+    first = _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(echo), transport
+    )
+    transport.end("batch-1", status)
+    before_store = files(store)
+    # A sync unit still to answer is answered all the same.
+    (run / f"answers/{TASKS[0]}/small-1.jsonl").unlink()
+
+    dropped = _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(echo), transport
+    )
+    after_store = files(store)
+    again = _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+
+    [pending] = first.submitted
+    assert dropped == EvaluationSummary(
+        answered=(Unit(PLACES[0], "small-1"),),
+        skipped=(Unit(PLACES[1], "small-1"),),
+        unfilled=(),
+        render_failed=(),
+        ended=(EndedBatch(pending, status),),
+    )
+    # No recording is lost, and nothing goes out again until the next run.
+    assert after_store == before_store
+    assert again.submitted == (
+        PendingBatch(
+            "big",
+            "batch-2",
+            tuple(
+                custom_id
+                for task in TASKS
+                for custom_id in _custom_ids(task, "big", CONDITION_IDS)
+            ),
+        ),
+    )
+    assert list(transport.batches) == ["batch-1", "batch-2"]
+
+
+def test_a_batch_that_ends_while_waited_on_is_not_submitted_again(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    transport = FakeBatchTransport()
+
+    summary = _evaluate_batched(
+        benchmark,
+        texts,
+        batch,
+        run,
+        store,
+        FakeClient(echo),
+        transport,
+        between_polls=lambda pending: transport.end(
+            pending.batch_id, BatchStatus.EXPIRED
+        ),
+    )
+
+    [pending] = summary.submitted
+    assert summary.ended == (EndedBatch(pending, BatchStatus.EXPIRED),)
+    assert summary.waiting == summary.collected == ()
+    assert list(transport.batches) == ["batch-1"]
+    assert not (run / "batches/big.json").exists()
+
+
+def test_an_error_row_keeps_the_good_rows_and_stops_the_run_naming_it(
     benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
 ) -> None:
     run, store = tmp_path / "run", tmp_path / "store"
@@ -1841,13 +1924,96 @@ def test_a_batch_that_ended_without_rows_stops_the_run_naming_it(
     _evaluate_batched(
         benchmark, texts, batch, run, store, FakeClient(echo), transport
     )
-    transport.end("batch-1", BatchStatus.EXPIRED)
+    bad = f"{TASKS[1]}/big/graph_oracle"
+    transport.finish(
+        "batch-1",
+        (
+            BatchRow(row.custom_id, RowError(500, "upstream overloaded"))
+            if row.custom_id == bad
+            else row
+            for row in rows_answering(transport.batches["batch-1"], echo)
+        ),
+    )
+    # A sync unit still to answer is answered before the run stops.
+    (run / f"answers/{TASKS[0]}/small-1.jsonl").unlink()
 
     with pytest.raises(PendingBatchError) as stopped:
         _evaluate_batched(
-            benchmark, texts, batch, run, store, FakeClient(no_call), transport
+            benchmark, texts, batch, run, store, FakeClient(echo), transport
+        )
+    resubmitted = _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+    _finish(transport, "batch-2")
+    _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+
+    assert str(stopped.value) == (
+        "subject big's batch batch-1 returned rows that failed, and nothing"
+        " is kept for them: task 8-1-latest-0-answerable-0 index 1 subject"
+        " big condition graph_oracle: status 500: upstream overloaded; its"
+        " good rows are kept, and a rerun submits the failed ones again"
+    )
+    assert (run / f"answers/{TASKS[0]}/small-1.jsonl").exists()
+    # The good rows were kept, so only the failed request goes out again.
+    [pending] = resubmitted.submitted
+    assert pending.custom_ids == (bad,)
+    sync_run, sync_store = _sync_run(benchmark, texts, batch, tmp_path)
+    assert files(run) == files(sync_run)
+    # The failed row's recording was kept last, so only its place differs.
+    assert {
+        name: sorted(data.splitlines()) for name, data in files(store).items()
+    } == {
+        name: sorted(data.splitlines())
+        for name, data in files(sync_store).items()
+    }
+
+
+def test_a_stop_for_a_failed_row_also_names_a_batch_that_ended(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    transport = FakeBatchTransport()
+    both_batched = replace(
+        CONFIG,
+        subjects=tuple(
+            replace(subject, path=CallPath.BATCH) for subject in CONFIG.subjects
+        ),
+    )
+    _evaluate_batched(
+        benchmark,
+        texts,
+        batch,
+        run,
+        store,
+        FakeClient(no_call),
+        transport,
+        both_batched,
+    )
+    transport.end("batch-1", BatchStatus.EXPIRED)
+    [first, *rest] = rows_answering(transport.batches["batch-2"], echo)
+    transport.finish(
+        "batch-2", (BatchRow(first.custom_id, RowError(None, "bad")), *rest)
+    )
+
+    with pytest.raises(PendingBatchError) as stopped:
+        _evaluate_batched(
+            benchmark,
+            texts,
+            batch,
+            run,
+            store,
+            FakeClient(no_call),
+            transport,
+            both_batched,
         )
 
-    assert str(stopped.value).startswith(
-        f"{run / 'batches/big.json'}: batch batch-1 ended expired"
+    assert str(stopped.value) == (
+        "subject big's batch batch-2 returned rows that failed, and nothing"
+        " is kept for them: task 8-1-latest-0-answerable-0 index 0 subject"
+        " big condition closed_book: bad; its good rows are kept, and a rerun"
+        " submits the failed ones again; subject small-1's batch batch-1"
+        " ended expired with no rows, and a rerun submits its requests again"
     )
+    assert list((run / "batches").iterdir()) == []

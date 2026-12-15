@@ -104,8 +104,10 @@ COST = "cost"
 FAILED = 1
 # The shell's status for a command stopped by Ctrl-C (128 + SIGINT).
 INTERRUPTED = 130
-# An evaluation that did all it can while a batch is pending: a rerun once
-# the batch finishes goes on (sysexits' "try again later").
+# An evaluation that did all it can while a batch is pending, or after one
+# ended with no rows: a rerun goes on, collecting the batch once it
+# finishes or submitting the ended one's requests again (sysexits' "try
+# again later").
 BATCH_PENDING = 75
 # How long `evaluate --wait` waits between looks at a pending batch.
 POLL_SECONDS = 60
@@ -342,6 +344,8 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
     except StartError as error:
         return _fail(str(error))
 
+    # Strict replay leaves a batch pending alone, so a stop names none.
+    with_pending = () if options.strict else chosen
     try:
         with _threads(options.jobs) as workers:
             summary = evaluate_batch(
@@ -360,26 +364,28 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
     # Each stop names the batches pending, so a paid one is never only in
     # its file.
     except TaskFailedError as error:
-        return _fail(f"{error}; {resume_hint}{_pending_note(out, chosen)}")
+        return _fail(
+            f"{error}; {resume_hint}{_pending_note(out, with_pending)}"
+        )
     except (PassStoppedError, PendingBatchError) as error:
-        return _fail(f"{error}{_pending_note(out, chosen)}")
+        return _fail(f"{error}{_pending_note(out, with_pending)}")
     except LlmClientError as error:
         return _fail(
             f"the Batch API failed: {error}; every batch submitted is saved"
             f" in {out}, and a rerun goes on from there"
-            f"{_pending_note(out, chosen)}"
+            f"{_pending_note(out, with_pending)}"
         )
     # A unit's answer file is its done mark, so a rerun is the resume.
     except TaskInterruptedError as interrupt:
         return _fail(
-            f"{interrupt}; {resume_hint}{_pending_note(out, chosen)}",
+            f"{interrupt}; {resume_hint}{_pending_note(out, with_pending)}",
             status=INTERRUPTED,
         )
     # Outside the units, while the batches are submitted, collected or
     # waited on.
     except KeyboardInterrupt:
         return _fail(
-            f"interrupted; {resume_hint}{_pending_note(out, chosen)}",
+            f"interrupted; {resume_hint}{_pending_note(out, with_pending)}",
             status=INTERRUPTED,
         )
 
@@ -440,8 +446,16 @@ def _batches_status(summary: EvaluationSummary) -> int:
                 f"Subject {pending.subject}'s batch {pending.batch_id} is"
                 f" pending; {collect}"
             )
+    for ended in summary.ended:
+        print(
+            f"Subject {ended.pending.subject}'s batch"
+            f" {ended.pending.batch_id} ended {ended.status} with no rows;"
+            " rerun the command to submit its requests again"
+        )
 
-    return BATCH_PENDING if summary.waiting else 0
+    # An ended batch's units, like a pending one's, are answered only by a
+    # later run.
+    return BATCH_PENDING if summary.waiting or summary.ended else 0
 
 
 def _say_and_wait(pending: PendingBatch) -> None:

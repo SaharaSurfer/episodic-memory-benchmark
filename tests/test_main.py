@@ -21,6 +21,12 @@ from mbench.build_pass import BuildSummary, CompleteAlready
 from mbench.challenge.spec import Status
 from mbench.checked_rebuild import checked_rebuild
 from mbench.config import load_config
+from mbench.core.llm_client.batch_transport import (
+    BatchItem,
+    BatchRow,
+    BatchStatus,
+    RowError,
+)
 from mbench.core.llm_client.client import (
     LlmClient,
     LlmClientError,
@@ -1728,6 +1734,128 @@ def test_a_failed_sync_unit_still_names_the_batch_submitted(
             " collects them"
         )
     )
+
+
+def test_a_batch_that_ended_is_dropped_saying_a_rerun_submits_it_again(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    first = _big_batched(first_evaluation, tmp_path)
+    transport = FakeBatchTransport()
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(echo))
+    monkeypatch.setattr(command, "real_batch_transport", lambda: transport)
+    command.main(_evaluate(first, run, store))
+    transport.end("batch-1", BatchStatus.EXPIRED)
+    capsys.readouterr()
+
+    status = command.main(_evaluate(first, run, store))
+
+    # Nothing is pending, but the batch's units are still to answer.
+    assert status == 75
+    assert capsys.readouterr().out == (
+        "Answered 0 units, 2 done already; left out 0 unfilled tasks and 0"
+        f" render-failed; in {run}\n"
+        "Subject big's batch batch-1 ended expired with no rows; rerun the"
+        " command to submit its requests again\n"
+    )
+    assert not (run / "batches/big.json").exists()
+
+
+def test_a_failed_row_stops_the_command_naming_it(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    first = _big_batched(first_evaluation, tmp_path)
+    transport = FakeBatchTransport()
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(echo))
+    monkeypatch.setattr(command, "real_batch_transport", lambda: transport)
+    command.main(_evaluate(first, run, store))
+    rows = rows_answering(transport.batches["batch-1"], echo)
+    failed = BatchRow(rows[0].custom_id, RowError(None, '{"code": 400}'))
+    transport.finish("batch-1", (failed, *rows[1:]))
+    capsys.readouterr()
+
+    status = command.main(_evaluate(first, run, store))
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    # The message itself is the run's; the command stops on it.
+    assert captured.err.splitlines()[-1].startswith(
+        "error: subject big's batch batch-1 returned rows that failed"
+    )
+    assert not (run / "batches/big.json").exists()
+
+
+class _RefusingTransport:
+    """A batch transport that fails the test on any use."""
+
+    def submit(self, items: Sequence[BatchItem]) -> str:
+        raise AssertionError("a batch was submitted")
+
+    def status(self, batch_id: str) -> BatchStatus:
+        raise AssertionError("a batch was polled")
+
+    def rows(self, batch_id: str, provider: str) -> tuple[BatchRow, ...]:
+        raise AssertionError("a batch's rows were fetched")
+
+
+def test_strict_replay_of_a_batch_subject_uses_no_transport(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run = tmp_path / "run"
+    store = Path(shutil.copytree(first_evaluation.store, tmp_path / "store"))
+    first = _big_batched(first_evaluation, tmp_path)
+    # A batch pending from a run that wasn't strict is left alone.
+    pending = run / "batches/big.json"
+    pending.parent.mkdir(parents=True)
+    pending.write_text('{"batch_id": "batch-1", "custom_ids": []}\n')
+    _without_the_key(monkeypatch)
+    monkeypatch.setattr(command, "real_client", _not_built)
+    monkeypatch.setattr(command, "real_batch_transport", _RefusingTransport)
+
+    status = command.main(_evaluate(first, run, store, "--strict"))
+
+    assert status == 0
+    assert capsys.readouterr().out == (
+        "Answered 4 units, 0 done already; left out 0 unfilled tasks and 0"
+        f" render-failed; in {run}\n"
+    )
+    assert files(run) == {
+        **files(first_evaluation.run),
+        "batches/big.json": pending.read_bytes(),
+    }
+
+
+def test_a_strict_miss_names_no_pending_batch(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    first = _big_batched(first_evaluation, tmp_path)
+    pending = run / "batches/big.json"
+    pending.parent.mkdir(parents=True)
+    pending.write_text('{"batch_id": "batch-1", "custom_ids": []}\n')
+    monkeypatch.setattr(command, "real_client", _not_built)
+    monkeypatch.setattr(command, "real_batch_transport", _RefusingTransport)
+
+    status = command.main(_evaluate(first, run, store, "--strict"))
+
+    assert status == 1
+    line = capsys.readouterr().err.splitlines()[-1]
+    assert "MissingRecordingError" in line
+    assert "batch-1" not in line
 
 
 def test_a_dry_run_prints_what_a_run_would_call_and_writes_nothing(
