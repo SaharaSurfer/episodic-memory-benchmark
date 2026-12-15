@@ -1,11 +1,16 @@
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
 import pytest
 
+from mbench.batch_directory import Pass, close_batch, mark_done, open_batch
 from mbench.build_pass import write_batch
+from mbench.challenge.spec import Status
+from mbench.config import Cell
+from mbench.core.answer_schema import InvalidReason
 from mbench.core.llm_client.client import LlmResponse, Usage
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import (
@@ -15,11 +20,16 @@ from mbench.evaluation.evaluation_config import (
     SubjectSettings,
 )
 from mbench.evaluation.round_report import report_text, round_report
-from mbench.evaluation.run import AnswerRecord, answer_file_text
+from mbench.evaluation.run import (
+    AnswerRecord,
+    Unit,
+    answer_file_text,
+    answer_path,
+)
 from mbench.evaluation.scoring import AnswerClass, Score
 from mbench.pass_run import BatchRefusedError
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
-from mbench.task import BatchParameters
+from mbench.task import BatchParameters, TaskPlace
 from mbench.written_form import written_form
 from tests.batches import SIMPLEST
 
@@ -270,7 +280,9 @@ def _share_rows(text: str) -> dict[tuple[str, str], list[str]]:
     }
 
 
-def test_the_text_prints_both_tables(batch: Path, tmp_path: Path) -> None:
+def test_the_text_prints_accuracy_then_the_class_shares(
+    batch: Path, tmp_path: Path
+) -> None:
     run = _run(
         tmp_path / "run",
         {
@@ -284,7 +296,7 @@ def test_the_text_prints_both_tables(batch: Path, tmp_path: Path) -> None:
 
     text = report_text(round_report(CONFIG, batch, run))
 
-    assert text == (
+    assert "\n\n".join(text.split("\n\n")[:2]) + "\n" == (
         "Accuracy per Subject and condition (correct of answered)\n"
         "Subject  closed_book  graph_oracle  dialogue_oracle  graph_full"
         "  dialogue_full\n"
@@ -377,3 +389,364 @@ def test_a_run_of_another_batch_is_refused_naming_it(
         BatchRefusedError, match=f"^{run}: answers another batch: "
     ):
         round_report(CONFIG, batch, run)
+
+
+# A batch of an answerable cell and an absent one at the smallest level, and
+# the answerable cell again at a larger one, two tasks each.
+ANSWERABLE_8 = SIMPLEST
+ABSENT_8 = replace(SIMPLEST, spec=replace(SIMPLEST.spec, status=Status.ABSENT))
+ANSWERABLE_20 = replace(SIMPLEST, num_sessions=20)
+MIXED = BatchParameters(BATCH_SEED, (ANSWERABLE_8, ABSENT_8, ANSWERABLE_20), 2)
+
+
+@pytest.fixture
+def mixed_batch(tmp_path: Path) -> Path:
+    """A complete batch of the mixed cells, with no task file written."""
+
+    # The report reads only the batch's parameters and build markers, so
+    # nothing is built.
+    batch = tmp_path / "mixed"
+    open_batch(batch, MIXED)
+    for place, _ in MIXED.tasks():
+        mark_done(batch, place, Pass.BUILD)
+    close_batch(batch)
+
+    return batch
+
+
+def _mixed_run(
+    path: Path, answered: Mapping[tuple[Cell, int, str], Sequence[Score]]
+) -> Path:
+    """A run of the mixed batch: each unit's five scores in condition order."""
+
+    path.mkdir()
+    (path / "run.json").write_text(json.dumps(written_form(MIXED)))
+
+    for (cell, index, subject), scores in answered.items():
+        records = [
+            replace(_record(condition, score.answer_class), score=score)
+            for condition, score in zip(Condition, scores, strict=True)
+        ]
+        answers = answer_path(path, Unit(TaskPlace(cell, index), subject))
+        answers.parent.mkdir(parents=True, exist_ok=True)
+        answers.write_text(answer_file_text(records), encoding="utf-8")
+
+    return path
+
+
+def _five(score: Score) -> tuple[Score, ...]:
+    """The score under every condition."""
+
+    return (score,) * len(Condition)
+
+
+SUPPORTED = Score(C, cited=frozenset({1}), support=1, precision=Fraction(1))
+# Supported, but citing a session that is not evidence beside one that is.
+HALF_PRECISE = Score(
+    C, cited=frozenset({1, 5}), support=1, precision=Fraction(1, 2)
+)
+CITING_NOTHING = Score(O, support=0)
+NOT_JSON = Score(IN, InvalidReason.NOT_JSON)
+
+
+def test_citations_are_means_over_valid_answers_to_tasks_with_gold(
+    mixed_batch: Path, tmp_path: Path
+) -> None:
+    run = _mixed_run(
+        tmp_path / "run",
+        {
+            (ANSWERABLE_8, 0, "small-1"): _five(SUPPORTED),
+            (ANSWERABLE_8, 1, "small-1"): (
+                *_five(CITING_NOTHING)[:4],
+                NOT_JSON,
+            ),
+            (ANSWERABLE_20, 0, "small-1"): _five(HALF_PRECISE),
+        },
+    )
+
+    report = round_report(CONFIG, mixed_batch, run)
+
+    # The answer citing nothing counts in support as 0 and is left out of
+    # precision's mean; the invalid answer is in neither.
+    assert {
+        condition.value: (
+            citations.supports,
+            citations.support,
+            citations.precisions,
+            citations.precision,
+        )
+        for condition, citations in report.citations["small-1"].items()
+    } == {
+        condition: (
+            (1, 0, 1),
+            Fraction(2, 3),
+            (Fraction(1), Fraction(1, 2)),
+            Fraction(3, 4),
+        )
+        for condition in (
+            "closed_book",
+            "graph_oracle",
+            "dialogue_oracle",
+            "graph_full",
+        )
+    } | {
+        "dialogue_full": (
+            (1, 1),
+            Fraction(1),
+            (Fraction(1), Fraction(1, 2)),
+            Fraction(3, 4),
+        )
+    }
+    big = report.citations["big"][Condition.GRAPH_FULL]
+    assert (big.supports, big.support, big.precisions, big.precision) == (
+        (),
+        None,
+        (),
+        None,
+    )
+
+
+def test_an_absent_task_enters_neither_citation_measure(
+    mixed_batch: Path, tmp_path: Path
+) -> None:
+    # The scorer gives an absent task's answer neither measure; scores that
+    # carry both show the report leaves the task out by its status.
+    cited_absent = Score(
+        C, cited=frozenset({2}), support=0, precision=Fraction(0)
+    )
+    run = _mixed_run(
+        tmp_path / "run",
+        {
+            (ABSENT_8, 0, "small-1"): _five(cited_absent),
+            (ANSWERABLE_8, 0, "small-1"): _five(SUPPORTED),
+        },
+    )
+
+    citations = round_report(CONFIG, mixed_batch, run).citations["small-1"]
+
+    assert {
+        (citations.supports, citations.precisions)
+        for citations in citations.values()
+    } == {((1,), (Fraction(1),))}
+
+
+def test_invalid_answers_are_counted_per_subject_by_reason(
+    mixed_batch: Path, tmp_path: Path
+) -> None:
+    empty_list = Score(IN, InvalidReason.EMPTY_LIST)
+    run = _mixed_run(
+        tmp_path / "run",
+        {
+            (ANSWERABLE_8, 0, "small-1"): (
+                NOT_JSON,
+                NOT_JSON,
+                empty_list,
+                SUPPORTED,
+                NOT_JSON,
+            ),
+            (ABSENT_8, 1, "small-1"): (
+                empty_list,
+                *_five(SUPPORTED)[:4],
+            ),
+            (ANSWERABLE_20, 0, "big"): _five(SUPPORTED),
+        },
+    )
+
+    invalid = round_report(CONFIG, mixed_batch, run).invalid
+
+    # Every reason, in its order, zero included.
+    assert {
+        subject: {reason.value: count for reason, count in by_reason.items()}
+        for subject, by_reason in invalid.items()
+    } == {
+        "small-1": {
+            "not_json": 3,
+            "not_finite": 0,
+            "not_an_object": 0,
+            "not_answer_and_sessions": 0,
+            "not_session_labels": 0,
+            "not_a_value": 0,
+            "empty_list": 2,
+            "wrong_type": 0,
+            "fails_class": 0,
+        },
+        "big": {
+            "not_json": 0,
+            "not_finite": 0,
+            "not_an_object": 0,
+            "not_answer_and_sessions": 0,
+            "not_session_labels": 0,
+            "not_a_value": 0,
+            "empty_list": 0,
+            "wrong_type": 0,
+            "fails_class": 0,
+        },
+    }
+
+
+def test_absent_accuracy_is_reported_beside_false_rejection_on_gold(
+    mixed_batch: Path, tmp_path: Path
+) -> None:
+    run = _mixed_run(
+        tmp_path / "run",
+        {
+            # Refusing everything: right on absent, wrong on every other.
+            (ABSENT_8, 0, "small-1"): _five(Score(C)),
+            (ABSENT_8, 1, "small-1"): _five(Score(C)),
+            (ANSWERABLE_8, 0, "small-1"): _five(Score(FR)),
+            (ANSWERABLE_20, 1, "small-1"): (
+                *_five(Score(FR))[:4],
+                SUPPORTED,
+            ),
+            (ABSENT_8, 0, "big"): (
+                *_five(Score(H))[:3],
+                Score(C),
+                NOT_JSON,
+            ),
+        },
+    )
+
+    report = round_report(CONFIG, mixed_batch, run)
+
+    assert {
+        subject: {
+            condition.value: (
+                absent.correct,
+                absent.answers,
+                report.with_gold[subject][condition].counts[FR],
+                report.with_gold[subject][condition].answers,
+            )
+            for condition, absent in by_condition.items()
+        }
+        for subject, by_condition in report.absent.items()
+    } == {
+        "small-1": {
+            "closed_book": (2, 2, 2, 2),
+            "graph_oracle": (2, 2, 2, 2),
+            "dialogue_oracle": (2, 2, 2, 2),
+            "graph_full": (2, 2, 2, 2),
+            "dialogue_full": (2, 2, 1, 2),
+        },
+        "big": {
+            "closed_book": (0, 1, 0, 0),
+            "graph_oracle": (0, 1, 0, 0),
+            "dialogue_oracle": (0, 1, 0, 0),
+            "graph_full": (1, 1, 0, 0),
+            "dialogue_full": (0, 1, 0, 0),
+        },
+    }
+
+
+def test_accuracy_per_level_is_on_full_scope_one_column_per_twin(
+    mixed_batch: Path, tmp_path: Path
+) -> None:
+    # Closed book and the oracles answer wrong, so a count holding them
+    # shows.
+    oracles_wrong = (Score(O), Score(O), Score(O))
+    run = _mixed_run(
+        tmp_path / "run",
+        {
+            (ANSWERABLE_8, 0, "small-1"): (*oracles_wrong, Score(C), Score(C)),
+            (ABSENT_8, 1, "small-1"): (*oracles_wrong, Score(C), Score(H)),
+            (ANSWERABLE_20, 0, "small-1"): (*oracles_wrong, Score(O), Score(C)),
+            (ANSWERABLE_20, 1, "small-1"): (*oracles_wrong, NOT_JSON, Score(C)),
+            (ANSWERABLE_20, 1, "big"): (*oracles_wrong, Score(C), Score(C)),
+        },
+    )
+
+    levels = round_report(CONFIG, mixed_batch, run).levels
+
+    assert {
+        subject: {
+            level: {
+                condition.value: (tally.correct, tally.answers)
+                for condition, tally in by_condition.items()
+            }
+            for level, by_condition in by_level.items()
+        }
+        for subject, by_level in levels.items()
+    } == {
+        "small-1": {
+            8: {"graph_full": (2, 2), "dialogue_full": (1, 2)},
+            20: {"graph_full": (0, 2), "dialogue_full": (2, 2)},
+        },
+        "big": {
+            8: {"graph_full": (0, 0), "dialogue_full": (0, 0)},
+            20: {"graph_full": (1, 1), "dialogue_full": (1, 1)},
+        },
+    }
+
+
+def test_the_text_prints_the_tables_after_the_class_shares(
+    mixed_batch: Path, tmp_path: Path
+) -> None:
+    run = _mixed_run(
+        tmp_path / "run",
+        {
+            (ANSWERABLE_8, 0, "small-1"): (
+                NOT_JSON,
+                SUPPORTED,
+                CITING_NOTHING,
+                HALF_PRECISE,
+                Score(FR, support=0),
+            ),
+            (ABSENT_8, 0, "small-1"): (
+                Score(C),
+                Score(C),
+                Score(H),
+                Score(IN, InvalidReason.WRONG_TYPE),
+                Score(C),
+            ),
+            (ANSWERABLE_20, 0, "small-1"): _five(SUPPORTED),
+        },
+    )
+
+    text = report_text(round_report(CONFIG, mixed_batch, run))
+
+    assert "\n\n".join(text.split("\n\n")[2:]) == (
+        "Invalid answers per Subject, by reason\n"
+        "Subject  invalid  not_json  not_finite  not_an_object"
+        "  not_answer_and_sessions  not_session_labels  not_a_value"
+        "  empty_list  wrong_type  fails_class\n"
+        "small-1        2         1           0              0"
+        "                        0                   0            0"
+        "           0           1            0\n"
+        "big            0         0           0              0"
+        "                        0                   0            0"
+        "           0           0            0\n"
+        "\n"
+        "Absent accuracy beside false rejection on tasks with gold\n"
+        "Subject  Condition        absent correct  false rejection\n"
+        "small-1  closed_book          1/1 100.0%         0/2 0.0%\n"
+        "small-1  graph_oracle         1/1 100.0%         0/2 0.0%\n"
+        "small-1  dialogue_oracle        0/1 0.0%         0/2 0.0%\n"
+        "small-1  graph_full             0/1 0.0%         0/2 0.0%\n"
+        "small-1  dialogue_full        1/1 100.0%        1/2 50.0%\n"
+        "big      closed_book                   -                -\n"
+        "big      graph_oracle                  -                -\n"
+        "big      dialogue_oracle               -                -\n"
+        "big      graph_full                    -                -\n"
+        "big      dialogue_full                 -                -\n"
+        "\n"
+        "Citations per Subject and condition (valid answers to tasks with"
+        " gold)\n"
+        "Subject  Condition           support  precision  citing\n"
+        "small-1  closed_book      1/1 100.0%     100.0%       1\n"
+        "small-1  graph_oracle     2/2 100.0%     100.0%       2\n"
+        "small-1  dialogue_oracle   1/2 50.0%     100.0%       1\n"
+        "small-1  graph_full       2/2 100.0%      75.0%       2\n"
+        "small-1  dialogue_full     1/2 50.0%     100.0%       1\n"
+        "big      closed_book               -          -       0\n"
+        "big      graph_oracle              -          -       0\n"
+        "big      dialogue_oracle           -          -       0\n"
+        "big      graph_full                -          -       0\n"
+        "big      dialogue_full             -          -       0\n"
+        "\n"
+        "Accuracy per Subject and num_sessions level, full scope"
+        " (correct of answered)\n"
+        "Subject  num_sessions  graph_full  dialogue_full\n"
+        "small-1             8   1/2 50.0%      1/2 50.0%\n"
+        "small-1            20  1/1 100.0%     1/1 100.0%\n"
+        "big                 8           -              -\n"
+        "big                20           -              -\n"
+    )

@@ -1590,14 +1590,17 @@ def _report(first: FirstEvaluation, run: Path) -> list[str]:
     ]
 
 
-def test_report_prints_both_tables_of_an_evaluated_batch(
+def test_report_prints_the_tables_of_an_evaluated_batch(
     first_evaluation: FirstEvaluation, capsys: pytest.CaptureFixture[str]
 ) -> None:
     status = command.main(_report(first_evaluation, first_evaluation.run))
 
-    # The fake client's text is no JSON, so every answer is invalid.
+    # The fake client's text is no JSON, so every answer is invalid. The
+    # later tables' lines are the report's tests'; here, that all six print.
     assert status == 0
-    assert capsys.readouterr().out == (
+    tables = capsys.readouterr().out.split("\n\n")
+    assert len(tables) == 6
+    assert "\n\n".join(tables[:2]) + "\n" == (
         "Accuracy per Subject and condition (correct of answered)\n"
         "Subject  closed_book  graph_oracle  dialogue_oracle  graph_full"
         "  dialogue_full\n"
