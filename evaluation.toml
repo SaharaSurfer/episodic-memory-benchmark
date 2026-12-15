@@ -18,49 +18,54 @@
 # of the one user message; a larger one is refused before any call.
 # `input_price` and `output_price` are dollars per million tokens at the
 # pinned provider.
-#
-# The model ids, pins, cards and sampling values are placeholders until each
-# Subject's model card and endpoint are read by hand before the first paid
-# run. So are the limits and prices. Each limit is the endpoint's window in
-# tokens, less 32,768 for the output and no more than its largest prompt, at
-# 2 bytes per token, until the first round's reported usage measures each
-# Subject's bytes per token. The prices are OpenRouter's sync prices for each
-# pin on 2026-12-15; the OpenAI pins charge more for a prompt over 272k
-# tokens.
 
+# Card: https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16
+# ("Recommended Sampling"). No NVIDIA endpoint; coreweave/bf16 is the only
+# unquantized one. Window 262,144.
 [[subjects]]
 name = "lightning"
 model = "nvidia/nemotron-3.5-lightning"
 provider = "coreweave/bf16"
-card = {}
-sampling = {}
+card = { temperature = 1.0, top_p = 0.95 }
+sampling = { temperature = 1.0, top_p = 0.95 }
 path = "sync"
-request_bytes = 458_752
+request_bytes = 492_288
 input_price = 0.05
 output_price = 0.16
 
+# Card: https://huggingface.co/Qwen/Qwen4-35B-A3B ("Best Practices", the
+# thinking set: Alibaba's API thinks by default). The pin lists no `min_p` or
+# `repetition_penalty`. Window 1,000,000; largest prompt when thinking 983K
+# (Qwen Cloud's model page).
 [[subjects]]
 name = "qwen4-35b"
 model = "qwen/qwen4-35b-a3b"
 provider = "alibaba"
-card = {}
-sampling = {}
+card = { temperature = 1.0, top_p = 0.95, top_k = 20, min_p = 0.0, presence_penalty = 0.0, repetition_penalty = 1.0 }
+sampling = { temperature = 1.0, top_p = 0.95, top_k = 20, presence_penalty = 0.0 }
 path = "sync"
-request_bytes = 2_031_616
+request_bytes = 1_966_000
 input_price = 0.06
 output_price = 0.36
 
+# Card: https://huggingface.co/Qwen/Qwen3.8-Flash-Next ("Best Practices", the
+# thinking set: Alibaba's API thinks by default); Qwen3.8 Flash is its hosted
+# version. The pin lists no `min_p` or `repetition_penalty`. Window
+# 1,000,000; largest prompt 983,616.
 [[subjects]]
 name = "qwen3.8-flash"
 model = "qwen/qwen3.8-flash"
 provider = "alibaba"
-card = {}
-sampling = {}
+card = { temperature = 1.0, top_p = 0.95, top_k = 20, min_p = 0.0, presence_penalty = 0.0, repetition_penalty = 1.0 }
+sampling = { temperature = 1.0, top_p = 0.95, top_k = 20, presence_penalty = 0.0 }
 path = "sync"
-request_bytes = 1_934_464
+request_bytes = 1_967_232
 input_price = 0.15
 output_price = 0.47
 
+# Card: https://developers.openai.com/api/docs/models/gpt-6-luna, which
+# states no sampling values; the pin takes none. Window 1,050,000; largest
+# prompt 922,000.
 [[subjects]]
 name = "luna"
 model = "openai/gpt-6-luna"
@@ -72,6 +77,9 @@ request_bytes = 1_844_000
 input_price = 0.10
 output_price = 0.50
 
+# Card: https://developers.openai.com/api/docs/models/gpt-6.2-sol, which
+# states no sampling values; the pin takes none. Window 1,050,000; largest
+# prompt 922,000.
 [[subjects]]
 name = "sol"
 model = "openai/gpt-6.2-sol"
