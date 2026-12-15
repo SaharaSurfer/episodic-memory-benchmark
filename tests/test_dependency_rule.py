@@ -232,14 +232,18 @@ def test_a_module_merely_named_like_the_viewer_is_not_reported(
     assert imports_of(root, VIEWER) == []
 
 
-# The SDK's types stay in the real client, so the rest of the package is
-# written against the client's own and never changes with the SDK.
-def test_only_the_real_client_imports_the_openrouter_sdk() -> None:
+# The SDK's types stay in the real client and the real batch transport, so
+# the rest of the package is written against the seams' own and never changes
+# with the SDK.
+def test_only_the_real_seams_import_the_openrouter_sdk() -> None:
     importers = {
         found.importer for found in imports_of(PACKAGE_ROOT, "openrouter")
     }
 
-    assert importers == {"mbench.core.llm_client.real_client"}
+    assert importers == {
+        "mbench.core.llm_client.real_client",
+        "mbench.core.llm_client.real_batch_transport",
+    }
 
 
 # The saved task is a document: where a batch keeps it on disk is the batch

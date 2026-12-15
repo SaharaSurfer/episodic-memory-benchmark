@@ -34,9 +34,13 @@ RETRIES = RetryConfig(
 )
 TIMEOUT_MS = 300_000
 
+# Where the SDK sends; named, so a call the SDK can't make goes there too.
+API_URL = "https://openrouter.ai/api/v1"
+
 # Every error the SDK or httpx raises on a call: a status, or no usable
 # response at all.
-type _SdkError = OpenRouterError | NoResponseError | httpx.RequestError
+type SdkError = OpenRouterError | NoResponseError | httpx.RequestError
+SDK_ERRORS = (OpenRouterError, NoResponseError, httpx.RequestError)
 
 
 class MissingApiKeyError(Exception):
@@ -58,6 +62,28 @@ def api_key() -> str:
     return key
 
 
+def openrouter_sdk(key: str, http: httpx.Client, retrying: bool) -> OpenRouter:
+    """The SDK, with the key, sending through the HTTP client."""
+
+    return OpenRouter(
+        api_key=key,
+        server_url=API_URL,
+        # Without retries, a test's failed call fails at once.
+        retry_config=RETRIES if retrying else None,
+        timeout_ms=TIMEOUT_MS,
+        # The SDK's default logger writes every request's headers, the key
+        # among them, when `OPENROUTER_DEBUG` is set.
+        debug_logger=NoOpLogger(),
+        # Set up as the SDK's own would be. A test gives a transport that
+        # answers in memory, since no test may open a socket; without one,
+        # httpx's own reaches the network.
+        client=http,
+        # Never used: the client is sync. One the SDK made would be closed on
+        # a new event loop once garbage, which a test can't open.
+        async_client=httpx.AsyncClient(),
+    )
+
+
 class RealClient:
     """The client that calls OpenRouter, through its SDK."""
 
@@ -72,24 +98,12 @@ class RealClient:
     ) -> None:
         """Read the key from the environment; send through the transport."""
 
-        key = api_key()
-
         # Kept, not just its `chat`: the SDK drops its HTTP client once it is
-        # garbage. Without retries, a test's failed call fails at once.
-        self._sdk = OpenRouter(
-            api_key=key,
-            retry_config=RETRIES if retrying else None,
-            timeout_ms=TIMEOUT_MS,
-            # The SDK's default logger writes every request's headers, the
-            # key among them, when `OPENROUTER_DEBUG` is set.
-            debug_logger=NoOpLogger(),
-            # Set up as the SDK's own would be. A test gives a transport
-            # that answers in memory, since no test may open a socket;
-            # without one, httpx's own reaches the network.
-            client=httpx.Client(transport=transport, follow_redirects=True),
-            # Never used: the client is sync. One the SDK made would be closed
-            # on a new event loop once garbage, which a test can't open.
-            async_client=httpx.AsyncClient(),
+        # garbage.
+        self._sdk = openrouter_sdk(
+            api_key(),
+            httpx.Client(transport=transport, follow_redirects=True),
+            retrying,
         )
         # Made here, once, rather than lazily by two threads at once.
         self._chat = self._sdk.chat
@@ -98,15 +112,11 @@ class RealClient:
         """The response OpenRouter gives the request, or the client error."""
 
         try:
-            result = self._chat.send(**_call_arguments(request))
-        except (
-            OpenRouterError,
-            NoResponseError,
-            httpx.RequestError,
-        ) as error:
-            failure = _client_error_of(error)
+            result = self._chat.send(**call_arguments(request))
+        except SDK_ERRORS as error:
+            failure = client_error_of(error)
         else:
-            return _response_of(request, result)
+            return response_of(request.provider, result)
 
         # Raised outside the handler, so no SDK error is chained to it: one
         # holds the request, the key's header among it, and a transport
@@ -114,7 +124,7 @@ class RealClient:
         raise failure
 
 
-def _client_error_of(error: _SdkError) -> LlmClientError:
+def client_error_of(error: SdkError) -> LlmClientError:
     """The client error a failed call's SDK or transport error becomes."""
 
     if isinstance(error, OpenRouterError):
@@ -124,7 +134,7 @@ def _client_error_of(error: _SdkError) -> LlmClientError:
     return LlmClientError("connection", type(error).__name__)
 
 
-def _call_arguments(request: LlmRequest) -> dict[str, Any]:
+def call_arguments(request: LlmRequest) -> dict[str, Any]:
     """The arguments the SDK's chat call is given for the request."""
 
     # Only the pinned provider: with fallbacks off, the response's provider
@@ -161,8 +171,8 @@ def _call_arguments(request: LlmRequest) -> dict[str, Any]:
     }
 
 
-def _response_of(request: LlmRequest, result: ChatResult) -> LlmResponse:
-    """The response the SDK's result to the request gives."""
+def response_of(provider: str, result: ChatResult) -> LlmResponse:
+    """The response a result gives, served by the provider pinned."""
 
     content = result.choices[0].message.content
     # A null content is an empty answer, left for the caller to judge.
@@ -178,7 +188,7 @@ def _response_of(request: LlmRequest, result: ChatResult) -> LlmResponse:
         model=result.model,
         # The result names no provider; with fallbacks off, only the pinned
         # one can have served it.
-        provider=request.provider,
+        provider=provider,
         usage=_usage_of(result.usage),
     )
 
