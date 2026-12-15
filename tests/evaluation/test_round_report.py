@@ -1,12 +1,18 @@
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
 import pytest
 
-from mbench.batch_directory import Pass, close_batch, mark_done, open_batch
+from mbench.batch_directory import (
+    Pass,
+    cell_name,
+    close_batch,
+    mark_done,
+    open_batch,
+)
 from mbench.build_pass import write_batch
 from mbench.challenge.spec import Status
 from mbench.config import Cell
@@ -20,19 +26,26 @@ from mbench.evaluation.evaluation_config import (
     SubjectSettings,
 )
 from mbench.evaluation.round_report import (
+    BatchRun,
+    LeftOutTask,
     OffScale,
+    Pairs,
+    RunUnit,
     report_text,
     round_report,
+    save_report,
     sign_test,
 )
 from mbench.evaluation.run import (
     AnswerRecord,
+    LeftOut,
     Unit,
     answer_file_text,
     answer_path,
 )
 from mbench.evaluation.scoring import AnswerClass, Score
 from mbench.pass_run import BatchRefusedError
+from mbench.saved_task import Metadata
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
 from mbench.written_form import written_form
@@ -166,7 +179,9 @@ def _run(
 def test_accuracy_per_subject_and_condition_counts_the_correct(
     batch: Path, tmp_path: Path
 ) -> None:
-    report = round_report(CONFIG, batch, _run(tmp_path / "run", ANSWERED))
+    report = round_report(
+        CONFIG, [BatchRun(batch, _run(tmp_path / "run", ANSWERED))]
+    )
 
     assert {
         subject: {
@@ -195,7 +210,9 @@ def test_accuracy_per_subject_and_condition_counts_the_correct(
 def test_subjects_come_in_the_configs_order_and_conditions_in_theirs(
     batch: Path, tmp_path: Path
 ) -> None:
-    report = round_report(CONFIG, batch, _run(tmp_path / "run", ANSWERED))
+    report = round_report(
+        CONFIG, [BatchRun(batch, _run(tmp_path / "run", ANSWERED))]
+    )
 
     assert list(report.tallies) == ["small-1", "big"]
     assert [list(by_condition) for by_condition in report.tallies.values()] == [
@@ -212,7 +229,9 @@ def test_subjects_come_in_the_configs_order_and_conditions_in_theirs(
 def test_class_shares_per_subject_and_condition_are_of_the_answers(
     batch: Path, tmp_path: Path
 ) -> None:
-    report = round_report(CONFIG, batch, _run(tmp_path / "run", ANSWERED))
+    report = round_report(
+        CONFIG, [BatchRun(batch, _run(tmp_path / "run", ANSWERED))]
+    )
 
     # Only the classes an answer fell in; every other share is 0.
     assert {
@@ -268,7 +287,7 @@ def test_a_subject_with_no_answers_has_no_accuracy_and_no_shares(
 ) -> None:
     run = _run(tmp_path / "run", {"big": ANSWERED["big"]})
 
-    report = round_report(CONFIG, batch, run)
+    report = round_report(CONFIG, [BatchRun(batch, run)])
 
     small = report.tallies["small-1"][Condition.GRAPH_FULL]
     assert (small.answers, small.accuracy, small.shares) == (0, None, {})
@@ -299,7 +318,7 @@ def test_the_text_prints_accuracy_then_the_class_shares(
         },
     )
 
-    text = report_text(round_report(CONFIG, batch, run))
+    text = report_text(round_report(CONFIG, [BatchRun(batch, run)]))
 
     assert "\n\n".join(text.split("\n\n")[:2]) + "\n" == (
         "Accuracy per Subject and condition (correct of answered)\n"
@@ -354,7 +373,9 @@ def test_printed_shares_sum_to_a_hundred_in_every_row_even_in_thirds(
     # would sum to 99.9.
     run = _run(tmp_path / "run", ANSWERED)
 
-    rows = _share_rows(report_text(round_report(CONFIG, batch, run)))
+    rows = _share_rows(
+        report_text(round_report(CONFIG, [BatchRun(batch, run)]))
+    )
 
     assert {
         sum(Fraction(share) for share in shares[1:]) for shares in rows.values()
@@ -366,7 +387,9 @@ def test_a_subject_with_no_answers_prints_dashes(
 ) -> None:
     run = _run(tmp_path / "run", {"big": ANSWERED["big"]})
 
-    text = report_text(round_report(CONFIG, batch, run))
+    # After the paragraph saying the run is partial.
+    text = report_text(round_report(CONFIG, [BatchRun(batch, run)]))
+    text = text.split("\n\n", 1)[1]
 
     assert text.splitlines()[2] == (
         "small-1            -             -                -           -"
@@ -382,7 +405,7 @@ def test_a_directory_holding_no_run_is_refused_naming_it(
     run.mkdir()
 
     with pytest.raises(BatchRefusedError, match=f"^{run}: holds no run"):
-        round_report(CONFIG, batch, run)
+        round_report(CONFIG, [BatchRun(batch, run)])
 
 
 def test_a_run_of_another_batch_is_refused_naming_it(
@@ -393,7 +416,7 @@ def test_a_run_of_another_batch_is_refused_naming_it(
     with pytest.raises(
         BatchRefusedError, match=f"^{run}: answers another batch: "
     ):
-        round_report(CONFIG, batch, run)
+        round_report(CONFIG, [BatchRun(batch, run)])
 
 
 # A batch of an answerable cell and an absent one at the smallest level, and
@@ -404,14 +427,36 @@ ANSWERABLE_20 = replace(SIMPLEST, num_sessions=20)
 MIXED = BatchParameters(BATCH_SEED, (ANSWERABLE_8, ABSENT_8, ANSWERABLE_20), 2)
 
 
-def _complete_batch(path: Path, parameters: BatchParameters) -> Path:
-    """A complete batch of the parameters, with no task file written."""
+def _complete_batch(
+    path: Path,
+    parameters: BatchParameters,
+    unfilled: Collection[TaskPlace] = (),
+    render_failed: Collection[TaskPlace] = (),
+) -> Path:
+    """A complete batch of the parameters, its task files metadata alone."""
 
-    # The report reads only the batch's parameters and build markers, so
-    # nothing is built.
+    # The report reads only the batch's parameters, its markers and each
+    # task's metadata, so nothing is built.
     open_batch(path, parameters)
-    for place, _ in parameters.tasks():
+    for place, task in parameters.tasks():
+        metadata = Metadata(
+            cell=place.cell,
+            index=place.index,
+            batch_seed=parameters.batch_seed,
+            task_seed=task.task_seed,
+            first_scenario_seed=1,
+            ended_on_scenario_seed=None if place in unfilled else 1,
+            backbone_draws=1,
+        )
+        task_file = path / "tasks" / cell_name(place.cell) / str(place.index)
+        task_file.mkdir(parents=True)
+        (task_file / "task.json").write_text(
+            json.dumps({"metadata": written_form(metadata)})
+        )
         mark_done(path, place, Pass.BUILD)
+        # A render marker with no dialogue is a failed render.
+        if place in render_failed:
+            mark_done(path, place, Pass.RENDER)
     close_batch(path)
 
     return path
@@ -476,7 +521,7 @@ def test_citations_are_means_over_valid_answers_to_tasks_with_gold(
         },
     )
 
-    report = round_report(CONFIG, mixed_batch, run)
+    report = round_report(CONFIG, [BatchRun(mixed_batch, run)])
 
     # The answer citing nothing counts in support as 0 and is left out of
     # precision's mean; the invalid answer is in neither.
@@ -534,7 +579,9 @@ def test_an_absent_task_enters_neither_citation_measure(
         },
     )
 
-    citations = round_report(CONFIG, mixed_batch, run).citations["small-1"]
+    citations = round_report(CONFIG, [BatchRun(mixed_batch, run)]).citations[
+        "small-1"
+    ]
 
     assert {
         (citations.supports, citations.precisions)
@@ -564,7 +611,7 @@ def test_invalid_answers_are_counted_per_subject_by_reason(
         },
     )
 
-    invalid = round_report(CONFIG, mixed_batch, run).invalid
+    invalid = round_report(CONFIG, [BatchRun(mixed_batch, run)]).invalid
 
     # Every reason, in its order, zero included.
     assert {
@@ -618,7 +665,7 @@ def test_absent_accuracy_is_reported_beside_false_rejection_on_gold(
         },
     )
 
-    report = round_report(CONFIG, mixed_batch, run)
+    report = round_report(CONFIG, [BatchRun(mixed_batch, run)])
 
     assert {
         subject: {
@@ -666,7 +713,7 @@ def test_accuracy_per_level_is_on_full_scope_one_column_per_twin(
         },
     )
 
-    levels = round_report(CONFIG, mixed_batch, run).levels
+    levels = round_report(CONFIG, [BatchRun(mixed_batch, run)]).levels
 
     assert {
         subject: {
@@ -713,9 +760,9 @@ def test_the_text_prints_the_tables_after_the_class_shares(
         },
     )
 
-    text = report_text(round_report(CONFIG, mixed_batch, run))
+    text = report_text(round_report(CONFIG, [BatchRun(mixed_batch, run)]))
 
-    assert "\n\n".join(text.split("\n\n")[2:6]) + "\n" == (
+    assert "\n\n".join(text.split("\n\n")[3:7]) + "\n" == (
         "Invalid answers per Subject, by reason\n"
         "Subject  invalid  not_json  not_finite  not_an_object"
         "  not_answer_and_sessions  not_session_labels  not_a_value"
@@ -846,7 +893,9 @@ def test_a_subject_exactly_at_the_floor_or_ceiling_is_not_off_the_scale(
         },
     )
 
-    off_scale = round_report(RULED, wide_batch, run).readings.off_scale
+    off_scale = round_report(
+        RULED, [BatchRun(wide_batch, run)]
+    ).readings.off_scale
 
     assert {
         subject: {condition.value: flag for condition, flag in flags.items()}
@@ -876,7 +925,9 @@ def test_separation_pairs_each_task_and_twin_and_leaves_ties_out(
         },
     )
 
-    separation = round_report(RULED, wide_batch, run).readings.separation
+    separation = round_report(
+        RULED, [BatchRun(wide_batch, run)]
+    ).readings.separation
 
     # ash: 11 pairs differ, 10 of them cedar's, so p is 2 * 12 / 2048.
     assert {
@@ -896,7 +947,9 @@ def test_a_task_one_subject_has_not_answered_is_no_pair(
         {"cedar": ("CCCC", "CCCC"), "ash": ("OO", "OO")},
     )
 
-    separation = round_report(RULED, wide_batch, run).readings.separation
+    separation = round_report(
+        RULED, [BatchRun(wide_batch, run)]
+    ).readings.separation
 
     assert {
         subject: (pairs.only_big, pairs.only_small)
@@ -916,15 +969,19 @@ def test_separated_needs_every_small_subject_below_alpha(
     separated = {
         second: round_report(
             RULED,
-            wide_batch,
-            _ruled_run(
-                tmp_path / second,
-                {
-                    "ash": ("OOOOOO", "OOOOOO"),
-                    "birch": answers,
-                    "cedar": cedar,
-                },
-            ),
+            [
+                BatchRun(
+                    wide_batch,
+                    _ruled_run(
+                        tmp_path / second,
+                        {
+                            "ash": ("OOOOOO", "OOOOOO"),
+                            "birch": answers,
+                            "cedar": cedar,
+                        },
+                    ),
+                )
+            ],
         ).readings.separated
         for second, answers in (("six", six), ("five", five))
     }
@@ -947,7 +1004,9 @@ def test_the_gap_is_in_points_against_the_small_subjects_mean(
 
     # The small ones' mean is 3/8, so the gap is 37.5 points; their answers
     # pooled together would give 7/16 and 31.25.
-    assert round_report(RULED, wide_batch, run).readings.gap == Fraction(75, 2)
+    assert round_report(
+        RULED, [BatchRun(wide_batch, run)]
+    ).readings.gap == Fraction(75, 2)
 
 
 def test_the_order_is_by_pooled_full_scope_accuracy_the_unanswered_last(
@@ -961,7 +1020,9 @@ def test_the_order_is_by_pooled_full_scope_accuracy_the_unanswered_last(
         },
     )
 
-    order = round_report(RULED, wide_batch, run).readings.by_accuracy
+    order = round_report(
+        RULED, [BatchRun(wide_batch, run)]
+    ).readings.by_accuracy
 
     assert [
         (subject, tally.correct, tally.answers)
@@ -969,7 +1030,7 @@ def test_the_order_is_by_pooled_full_scope_accuracy_the_unanswered_last(
     ] == [("cedar", 9, 12), ("ash", 8, 12), ("birch", 0, 0)]
 
 
-def test_the_text_prints_the_stopping_rules_readings_last(
+def test_the_text_prints_the_stopping_rules_readings_after_the_levels(
     wide_batch: Path, tmp_path: Path
 ) -> None:
     run = _ruled_run(
@@ -981,9 +1042,9 @@ def test_the_text_prints_the_stopping_rules_readings_last(
         },
     )
 
-    text = report_text(round_report(RULED, wide_batch, run))
+    text = report_text(round_report(RULED, [BatchRun(wide_batch, run)]))
 
-    assert "\n\n".join(text.split("\n\n")[6:]) == (
+    assert "\n\n".join(text.split("\n\n")[7:10]) + "\n" == (
         "Off the scale: full-scope accuracy below the floor of 10.0% or above"
         " the ceiling of 90.0%\n"
         "Subject  Condition        accuracy  off the scale\n"
@@ -1009,3 +1070,291 @@ def test_the_text_prints_the_stopping_rules_readings_last(
         "birch    10/12 83.3%\n"
         "ash       2/12 16.7%\n"
     )
+
+
+def test_two_pairs_give_the_tables_of_their_union(tmp_path: Path) -> None:
+    # Two batches of the same cells: their places coincide, their tasks
+    # don't.
+    extension = replace(MIXED, batch_seed=BATCH_SEED + 1)
+    first = _complete_batch(tmp_path / "first", MIXED)
+    second = _complete_batch(tmp_path / "second", extension)
+    right, wrong = _five(Score(C)), _five(Score(O))
+    first_run = _mixed_run(
+        tmp_path / "first-run",
+        {
+            (ANSWERABLE_8, 0, "small-1"): right,
+            (ANSWERABLE_8, 0, "big"): wrong,
+        },
+    )
+    second_run = _mixed_run(
+        tmp_path / "second-run",
+        {
+            (ANSWERABLE_8, 0, "small-1"): wrong,
+            (ANSWERABLE_8, 0, "big"): right,
+            (ANSWERABLE_20, 1, "big"): right,
+        },
+        extension,
+    )
+
+    report = round_report(
+        CONFIG,
+        [BatchRun(first, first_run), BatchRun(second, second_run)],
+    )
+
+    assert {
+        subject: (by_condition[Condition.GRAPH_FULL].correct,)
+        + (by_condition[Condition.GRAPH_FULL].answers,)
+        for subject, by_condition in report.tallies.items()
+    } == {"small-1": (1, 2), "big": (2, 3)}
+    assert {
+        subject: {
+            level: by_condition[Condition.DIALOGUE_FULL].answers
+            for level, by_condition in by_level.items()
+        }
+        for subject, by_level in report.levels.items()
+    } == {"small-1": {8: 2, 20: 0}, "big": {8: 2, 20: 1}}
+    # Each batch's task pairs with its own: big alone right on the second's
+    # twins, small-1 alone on the first's.
+    assert report.readings.separation == {"small-1": Pairs(2, 2)}
+
+
+def test_a_batch_given_twice_is_refused_naming_it(
+    mixed_batch: Path, tmp_path: Path
+) -> None:
+    run = _mixed_run(tmp_path / "run", {})
+    copy = _complete_batch(tmp_path / "copy", MIXED)
+
+    with pytest.raises(
+        BatchRefusedError,
+        match=f"^{copy}: is the batch {mixed_batch} again; its answers"
+        " would count twice$",
+    ):
+        round_report(CONFIG, [BatchRun(mixed_batch, run), BatchRun(copy, run)])
+
+
+def test_a_run_missing_a_unit_is_partial_naming_it(
+    batch: Path, tmp_path: Path
+) -> None:
+    run = _run(
+        tmp_path / "run",
+        {
+            "small-1": ANSWERED["small-1"],
+            "big": {
+                condition: classes[:2]
+                for condition, classes in ANSWERED["big"].items()
+            },
+        },
+    )
+
+    report = round_report(CONFIG, [BatchRun(batch, run)])
+
+    assert report.partial
+    assert report.not_answered == (
+        RunUnit(run, Unit(TaskPlace(SIMPLEST, 2), "big")),
+    )
+    text = report_text(report)
+    assert text.startswith(
+        "Partial: 1 of 6 units not yet answered, named at the end\n\n"
+        "Accuracy per Subject and condition"
+    )
+    assert text.endswith(
+        "\n\nUnits not yet answered\n"
+        f"{'Run':<{len(str(run))}}  Task                         Subject\n"
+        f"{run}  8-1-latest-0-answerable-0/2  big\n"
+    )
+
+
+def test_a_whole_run_is_not_partial(batch: Path, tmp_path: Path) -> None:
+    report = round_report(
+        CONFIG, [BatchRun(batch, _run(tmp_path / "run", ANSWERED))]
+    )
+
+    assert not report.partial
+    text = report_text(report)
+    assert text.startswith("Accuracy per Subject and condition")
+    assert text.endswith(
+        "\n\nTasks left out: none\n\nUnits not yet answered: none\n"
+    )
+
+
+def test_tasks_left_out_are_listed_with_their_reason_and_await_nothing(
+    tmp_path: Path,
+) -> None:
+    unfilled = [TaskPlace(ABSENT_8, 0), TaskPlace(ABSENT_8, 1)]
+    failed = TaskPlace(ANSWERABLE_20, 1)
+    batch = _complete_batch(tmp_path / "batch", MIXED, unfilled, [failed])
+    answered = [TaskPlace(ANSWERABLE_8, 0), TaskPlace(ANSWERABLE_8, 1)]
+    answered.append(TaskPlace(ANSWERABLE_20, 0))
+    run = _mixed_run(
+        tmp_path / "run",
+        {
+            (place.cell, place.index, subject): _five(Score(C))
+            for place in answered
+            for subject in ("small-1", "big")
+        },
+    )
+
+    report = round_report(CONFIG, [BatchRun(batch, run)])
+
+    assert report.left_out == (
+        LeftOutTask(batch, unfilled[0], LeftOut.UNFILLED),
+        LeftOutTask(batch, unfilled[1], LeftOut.UNFILLED),
+        LeftOutTask(batch, failed, LeftOut.RENDER_FAILED),
+    )
+    assert not report.partial
+    assert report_text(report).endswith(
+        "\n\nTasks left out, with why\n"
+        f"{'Batch':<{len(str(batch))}}  Task                          why\n"
+        f"{batch}  8-1-latest-0-absent-0/0       unfilled\n"
+        f"{batch}  8-1-latest-0-absent-0/1       unfilled\n"
+        f"{batch}  20-1-latest-0-answerable-0/1  render_failed\n"
+        "\n"
+        "Units not yet answered: none\n"
+    )
+
+
+def test_the_json_file_holds_the_numbers_printed(
+    mixed_batch: Path, tmp_path: Path
+) -> None:
+    run = _mixed_run(
+        tmp_path / "run",
+        {
+            (ANSWERABLE_8, 0, "small-1"): (
+                NOT_JSON,
+                SUPPORTED,
+                CITING_NOTHING,
+                HALF_PRECISE,
+                Score(FR, support=0),
+            ),
+            (ANSWERABLE_8, 0, "big"): _five(SUPPORTED),
+        },
+    )
+    path = run / "report.json"
+    # Rewritten whole, so nothing of an earlier report stays.
+    path.write_text('{"stale": true, "and longer than the new one": 1}' * 999)
+    report = round_report(CONFIG, [BatchRun(mixed_batch, run)])
+
+    assert save_report(report) == path
+
+    form = json.loads(path.read_text())
+    assert list(form) == [
+        "pairs",
+        "partial",
+        "units",
+        "tallies",
+        "absent",
+        "with_gold",
+        "citations",
+        "invalid",
+        "levels",
+        "off_scale",
+        "separation",
+        "order",
+        "left_out",
+        "not_answered",
+    ]
+    assert form["pairs"] == [{"batch": str(mixed_batch), "run": str(run)}]
+    assert form["partial"] is True
+    assert form["units"] == 12
+    assert form["tallies"]["small-1"]["graph_full"] == {
+        "answers": 1,
+        "correct": 1,
+        "accuracy": 1.0,
+        "classes": {
+            "invalid": 0,
+            "correct": 1,
+            "false_rejection": 0,
+            "hedge": 0,
+            "side_picked": 0,
+            "over_inclusive": 0,
+            "ambiguous": 0,
+            "wrong_version": 0,
+            "lure_capture": 0,
+            "other_entity": 0,
+            "other": 0,
+        },
+        "shares": {
+            "invalid": 0.0,
+            "correct": 1.0,
+            "false_rejection": 0.0,
+            "hedge": 0.0,
+            "side_picked": 0.0,
+            "over_inclusive": 0.0,
+            "ambiguous": 0.0,
+            "wrong_version": 0.0,
+            "lure_capture": 0.0,
+            "other_entity": 0.0,
+            "other": 0.0,
+        },
+    }
+    assert form["tallies"]["big"]["closed_book"]["accuracy"] == 1.0
+    assert form["absent"]["big"]["graph_full"]["accuracy"] is None
+    assert form["citations"]["small-1"] == {
+        "closed_book": _citations_form(0, 0, None, None, 0),
+        "graph_oracle": _citations_form(1, 1, 1.0, 1.0, 1),
+        "dialogue_oracle": _citations_form(0, 1, 0.0, None, 0),
+        "graph_full": _citations_form(1, 1, 1.0, 0.5, 1),
+        "dialogue_full": _citations_form(0, 1, 0.0, None, 0),
+    }
+    assert form["invalid"]["small-1"]["not_json"] == 1
+    assert form["levels"]["small-1"]["20"]["graph_full"]["answers"] == 0
+    assert form["off_scale"] == {
+        "floor": 0.1,
+        "ceiling": 0.9,
+        "flags": {
+            "small-1": {
+                "graph_full": "above_ceiling",
+                "dialogue_full": "below_floor",
+            },
+            "big": {
+                "graph_full": "above_ceiling",
+                "dialogue_full": "above_ceiling",
+            },
+        },
+    }
+    assert form["separation"] == {
+        "big": "big",
+        "against": {"small-1": {"only_big": 1, "only_small": 0, "p": 1.0}},
+        "alpha": 0.05,
+        "separated": False,
+        "gap": 50.0,
+        "gap_threshold": 10,
+    }
+    assert [
+        (entry["subject"], entry["correct"], entry["answers"])
+        for entry in form["order"]
+    ] == [("big", 2, 2), ("small-1", 1, 2)]
+    assert form["left_out"] == []
+    assert form["not_answered"][:2] == [
+        {
+            "run": str(run),
+            "cell": "8-1-latest-0-answerable-0",
+            "index": 1,
+            "subject": "small-1",
+        },
+        {
+            "run": str(run),
+            "cell": "8-1-latest-0-answerable-0",
+            "index": 1,
+            "subject": "big",
+        },
+    ]
+    assert len(form["not_answered"]) == 10
+
+
+def _citations_form(
+    supported: int,
+    answers: int,
+    support: float | None,
+    precision: float | None,
+    citing: int,
+) -> dict[str, int | float | None]:
+    """A Subject's citations under a condition as the JSON file holds them."""
+
+    return {
+        "supported": supported,
+        "answers": answers,
+        "support": support,
+        "precision": precision,
+        "citing": citing,
+    }

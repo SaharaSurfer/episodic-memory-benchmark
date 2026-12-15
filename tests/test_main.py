@@ -1574,7 +1574,7 @@ def test_evaluate_interrupted_says_a_rerun_answers_the_rest(
     )
 
 
-def _report(first: FirstEvaluation, run: Path) -> list[str]:
+def _report(first: FirstEvaluation, run: Path, *options: str) -> list[str]:
     """The report command's arguments over the first's batch and configs."""
 
     return [
@@ -1587,19 +1587,31 @@ def _report(first: FirstEvaluation, run: Path) -> list[str]:
         str(first.batch),
         "--run",
         str(run),
+        *options,
     ]
 
 
-def test_report_prints_the_tables_of_an_evaluated_batch(
-    first_evaluation: FirstEvaluation, capsys: pytest.CaptureFixture[str]
+def test_report_prints_the_tables_of_an_evaluated_batch_and_saves_them(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    status = command.main(_report(first_evaluation, first_evaluation.run))
+    # A copy, since the report writes its file into the run.
+    run = shutil.copytree(first_evaluation.run, tmp_path / "run")
+
+    status = command.main(_report(first_evaluation, run))
 
     # The fake client's text is no JSON, so every answer is invalid. The
-    # later tables' lines are the report's tests'; here, that all nine print.
+    # later tables' lines are the report's tests'; here, that all eleven
+    # print, and that the file holds them.
     assert status == 0
     tables = capsys.readouterr().out.split("\n\n")
-    assert len(tables) == 9
+    assert len(tables) == 11
+    saved = json.loads((run / "report.json").read_text())
+    assert saved["pairs"] == [
+        {"batch": str(first_evaluation.batch), "run": str(run)}
+    ]
+    assert saved["tallies"]["big"]["graph_full"]["classes"]["invalid"] == 2
     assert "\n\n".join(tables[:2]) + "\n" == (
         "Accuracy per Subject and condition (correct of answered)\n"
         "Subject  closed_book  graph_oracle  dialogue_oracle  graph_full"
@@ -1626,6 +1638,29 @@ def test_report_prints_the_tables_of_an_evaluated_batch(
                 "dialogue_full",
             )
         )
+    )
+
+
+def test_report_given_a_batch_without_its_run_fails_saying_so(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    arguments = _report(
+        first_evaluation,
+        first_evaluation.run,
+        "--batch",
+        str(tmp_path / "extension"),
+    )
+
+    status = command.main(arguments)
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        "error: give one --run per --batch, in the same order: 2 batches and"
+        " 1 run"
     )
 
 

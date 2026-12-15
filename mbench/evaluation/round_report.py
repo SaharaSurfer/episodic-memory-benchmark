@@ -1,28 +1,61 @@
+import json
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum, auto
 from fractions import Fraction
 from math import comb
 from pathlib import Path
 
+from mbench.batch_directory import cell_name
 from mbench.challenge.spec import Status
 from mbench.core.answer_schema import InvalidReason
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import EvaluationConfig, StoppingRule
 from mbench.evaluation.run import (
     AnswerRecord,
+    LeftOut,
     Unit,
     answer_path,
     check_run_of,
+    left_out,
     read_answer_file,
+    write_whole,
 )
 from mbench.evaluation.scoring import AnswerClass, Score
-from mbench.pass_run import complete_batch, refusing
+from mbench.pass_run import BatchRefusedError, complete_batch, refusing
 from mbench.task import BatchParameters, TaskPlace
+from mbench.written_form import Json
 
 # Printed in place of a number with no answers under it.
 _NONE = "-"
+# The report's numbers, saved in the first run directory.
+REPORT_FILE = "report.json"
+
+
+@dataclass(frozen=True)
+class BatchRun:
+    """A batch and an evaluation run of it, pooled with any others given."""
+
+    batch: Path
+    run: Path
+
+
+@dataclass(frozen=True)
+class LeftOutTask:
+    """A task of a batch that no Subject answers, and why."""
+
+    batch: Path
+    place: TaskPlace
+    reason: LeftOut
+
+
+@dataclass(frozen=True)
+class RunUnit:
+    """A unit of a run, named with the run that owes it."""
+
+    run: Path
+    unit: Unit
 
 
 @dataclass(frozen=True)
@@ -170,7 +203,9 @@ def _decimal(threshold: float) -> Fraction:
 
 @dataclass(frozen=True)
 class RoundReport:
-    """A run's answers counted per Subject and condition."""
+    """The pairs' runs' answers pooled and counted per Subject and condition."""
+
+    pairs: tuple[BatchRun, ...]
 
     # Each Subject-keyed mapping holds the Subjects in the config's order,
     # each with the conditions in theirs.
@@ -188,29 +223,47 @@ class RoundReport:
     # The full-scope tallies per `num_sessions` level, smallest first.
     levels: Mapping[str, Mapping[int, Mapping[Condition, Tally]]]
     readings: Readings
+    # Each in the pairs' order, then batch order.
+    left_out: tuple[LeftOutTask, ...]
+    # Within a task, in the config's Subject order.
+    not_answered: tuple[RunUnit, ...]
+    # Every unit the pairs' runs owe: those answered and those not yet.
+    units: int
+
+    @property
+    def partial(self) -> bool:
+        """Whether a run has a unit not yet answered."""
+
+        return bool(self.not_answered)
 
 
 @dataclass(frozen=True)
 class _Answer:
     """One record of a run, with the task it answers and who answered."""
 
+    # The place of its batch among those given: two batches' places may
+    # coincide.
+    batch_at: int
     place: TaskPlace
     subject: str
     record: AnswerRecord
 
 
 def round_report(
-    config: EvaluationConfig, batch: Path, run: Path
+    config: EvaluationConfig, pairs: Sequence[BatchRun]
 ) -> RoundReport:
-    """Count the run's answers to the batch per Subject and condition."""
-
-    with refusing(batch):
-        parameters = complete_batch(batch)
-    with refusing(run):
-        check_run_of(run, parameters)
+    """Count the pairs' runs' answers, pooled, per Subject and condition."""
 
     names = [subject.name for subject in config.subjects]
-    answers = _answers(names, parameters, run)
+    read = _Read()
+    levels: set[int] = set()
+    batches: dict[BatchParameters, Path] = {}
+    for at, pair in enumerate(pairs):
+        parameters = _parameters(pair, batches)
+        levels.update(cell.num_sessions for cell in parameters.cells)
+        _read_pair(names, at, pair, parameters, read)
+
+    answers = read.answers
     tallies = _per_condition(names, Condition, answers, _tally)
     # The task's cell gives its status and level, so no task file is read.
     absent = [answer for answer in answers if _is_absent(answer)]
@@ -226,10 +279,11 @@ def round_report(
             ],
             _tally,
         )
-        for level in sorted({cell.num_sessions for cell in parameters.cells})
+        for level in sorted(levels)
     }
 
     return RoundReport(
+        pairs=tuple(pairs),
         tallies=tallies,
         absent=_per_condition(names, Condition, absent, _tally),
         with_gold=_per_condition(names, Condition, with_gold, _tally),
@@ -247,28 +301,70 @@ def round_report(
             for name in names
         },
         readings=_readings(config.stopping_rule, tallies, answers),
+        left_out=tuple(read.left_out),
+        not_answered=tuple(read.not_answered),
+        units=read.units,
     )
 
 
-def _answers(
-    names: Sequence[str], parameters: BatchParameters, run: Path
-) -> list[_Answer]:
-    """Every record the run holds for the Subjects, in batch order."""
+def _parameters(
+    pair: BatchRun, batches: dict[BatchParameters, Path]
+) -> BatchParameters:
+    """The pair's batch's parameters, recorded in batches; its run checked."""
 
-    answers: list[_Answer] = []
+    with refusing(pair.batch):
+        parameters = complete_batch(pair.batch)
+    # The same tasks under two directories, a copy say, would count each
+    # answer twice and pair a task with itself.
+    earlier = batches.setdefault(parameters, pair.batch)
+    if earlier != pair.batch:
+        raise BatchRefusedError(
+            f"{pair.batch}: is the batch {earlier} again; its answers would"
+            " count twice"
+        )
+    with refusing(pair.run):
+        check_run_of(pair.run, parameters)
+
+    return parameters
+
+
+@dataclass
+class _Read:
+    """What the pairs read so far hold: answers, tasks left out, units owed."""
+
+    answers: list[_Answer] = field(default_factory=list)
+    left_out: list[LeftOutTask] = field(default_factory=list)
+    not_answered: list[RunUnit] = field(default_factory=list)
+    units: int = 0
+
+
+def _read_pair(
+    names: Sequence[str],
+    at: int,
+    pair: BatchRun,
+    parameters: BatchParameters,
+    read: _Read,
+) -> None:
+    """Add the pair's records, left-out tasks and units owed, in batch order."""
+
     for place, _ in parameters.tasks():
+        with refusing(pair.batch):
+            reason = left_out(pair.batch, place)
+        if reason is not None:
+            read.left_out.append(LeftOutTask(pair.batch, place, reason))
+            continue
+
         for name in names:
-            # A left-out task or a unit not yet answered has no file, so it
-            # adds nothing to any count.
-            path = answer_path(run, Unit(place, name))
+            unit = Unit(place, name)
+            read.units += 1
+            path = answer_path(pair.run, unit)
             if not path.is_file():
+                read.not_answered.append(RunUnit(pair.run, unit))
                 continue
-            answers.extend(
-                _Answer(place, name, record)
+            read.answers.extend(
+                _Answer(at, place, name, record)
                 for record in read_answer_file(path)
             )
-
-    return answers
 
 
 def _is_absent(answer: _Answer) -> bool:
@@ -350,9 +446,12 @@ def _readings(
     # Stable, so Subjects of one accuracy keep the config's order.
     order = sorted(pooled, key=lambda name: _descending(pooled[name].accuracy))
     right = {
-        (answer.subject, answer.place, answer.record.condition): (
-            answer.record.score.answer_class is AnswerClass.CORRECT
-        )
+        (
+            answer.subject,
+            answer.batch_at,
+            answer.place,
+            answer.record.condition,
+        ): (answer.record.score.answer_class is AnswerClass.CORRECT)
         for answer in answers
         if answer.record.condition in _FULL_SCOPE
     }
@@ -412,18 +511,18 @@ def _off_scale(
 
 
 def _pairs(
-    right: Mapping[tuple[str, TaskPlace, Condition], bool],
+    right: Mapping[tuple[str, int, TaskPlace, Condition], bool],
     big: str,
     small: str,
 ) -> Pairs:
     """The pairs one Subject got right and the other not, each way."""
 
     only_big = only_small = 0
-    for (subject, place, condition), big_right in right.items():
+    for (subject, batch_at, place, condition), big_right in right.items():
         if subject != big:
             continue
         # A task the other has not answered makes no pair.
-        small_right = right.get((small, place, condition))
+        small_right = right.get((small, batch_at, place, condition))
         if small_right is None or small_right == big_right:
             continue
         if big_right:
@@ -450,8 +549,16 @@ def _gap(
 def report_text(report: RoundReport) -> str:
     """The report's tables as plain text, each under its title."""
 
+    partial = []
+    if report.partial:
+        partial.append(
+            f"Partial: {len(report.not_answered)} of {report.units} units not"
+            " yet answered, named at the end\n"
+        )
+
     return "\n".join(
         [
+            *partial,
             _accuracy_table(report),
             _shares_table(report),
             _invalid_table(report),
@@ -461,6 +568,8 @@ def report_text(report: RoundReport) -> str:
             _off_scale_table(report),
             _separation_table(report.readings),
             _order_table(report.readings),
+            _left_out_table(report.left_out),
+            _not_answered_table(report.not_answered),
         ]
     )
 
@@ -709,3 +818,197 @@ def _order_table(readings: Readings) -> str:
         "Subjects by accuracy on both twins at full scope (no rule reads the"
         " order)\n" + _table(header, rows, label_columns=1)
     )
+
+
+def _left_out_table(left: Sequence[LeftOutTask]) -> str:
+    """The tasks no Subject answers, each with its batch and why."""
+
+    if not left:
+        return "Tasks left out: none\n"
+
+    header = ["Batch", "Task", "why"]
+    rows = [
+        [str(task.batch), _task(task.place), task.reason.value] for task in left
+    ]
+
+    return "Tasks left out, with why\n" + _table(
+        header, rows, label_columns=len(header)
+    )
+
+
+def _not_answered_table(units: Sequence[RunUnit]) -> str:
+    """The units the runs owe, each with its run."""
+
+    if not units:
+        return "Units not yet answered: none\n"
+
+    header = ["Run", "Task", "Subject"]
+    rows = [
+        [str(owed.run), _task(owed.unit.place), owed.unit.subject]
+        for owed in units
+    ]
+
+    return "Units not yet answered\n" + _table(
+        header, rows, label_columns=len(header)
+    )
+
+
+def _task(place: TaskPlace) -> str:
+    """The task as its directory under the batch's cell names it."""
+
+    return f"{cell_name(place.cell)}/{place.index}"
+
+
+def save_report(report: RoundReport) -> Path:
+    """Write the report's numbers as JSON in the first run directory; where."""
+
+    path = report.pairs[0].run / REPORT_FILE
+    # Whole, so a reader never finds part of this report or an earlier one.
+    with refusing(path.parent):
+        write_whole(path, json.dumps(report_form(report), indent=2) + "\n")
+
+    return path
+
+
+def report_form(report: RoundReport) -> Json:
+    """Every number the text prints, by table, as a JSON document."""
+
+    readings = report.readings
+    rule = readings.rule
+
+    return {
+        "pairs": [
+            {"batch": str(pair.batch), "run": str(pair.run)}
+            for pair in report.pairs
+        ],
+        "partial": report.partial,
+        "units": report.units,
+        "tallies": _by_condition_form(report.tallies, _tally_form),
+        "absent": _by_condition_form(report.absent, _tally_form),
+        "with_gold": _by_condition_form(report.with_gold, _tally_form),
+        "citations": _by_condition_form(report.citations, _citations_form),
+        "invalid": {
+            name: {reason.value: count for reason, count in by_reason.items()}
+            for name, by_reason in report.invalid.items()
+        },
+        "levels": {
+            name: {
+                str(level): _by_condition_form_of(by_condition, _tally_form)
+                for level, by_condition in by_level.items()
+            }
+            for name, by_level in report.levels.items()
+        },
+        "off_scale": {
+            "floor": rule.floor,
+            "ceiling": rule.ceiling,
+            "flags": {
+                name: {
+                    condition.value: None if flag is None else flag.value
+                    for condition, flag in flags.items()
+                }
+                for name, flags in readings.off_scale.items()
+            },
+        },
+        "separation": {
+            "big": rule.big,
+            "against": {
+                name: {
+                    "only_big": pairs.only_big,
+                    "only_small": pairs.only_small,
+                    "p": float(pairs.p),
+                }
+                for name, pairs in readings.separation.items()
+            },
+            "alpha": rule.alpha,
+            "separated": readings.separated,
+            "gap": _float(readings.gap),
+            "gap_threshold": rule.gap,
+        },
+        "order": [
+            {"subject": name, **_tally_form(tally)}
+            for name, tally in readings.by_accuracy.items()
+        ],
+        "left_out": [
+            {
+                "batch": str(task.batch),
+                **_place_form(task.place),
+                "reason": task.reason.value,
+            }
+            for task in report.left_out
+        ],
+        "not_answered": [
+            {
+                "run": str(owed.run),
+                **_place_form(owed.unit.place),
+                "subject": owed.unit.subject,
+            }
+            for owed in report.not_answered
+        ],
+    }
+
+
+def _by_condition_form[T](
+    by_name: Mapping[str, Mapping[Condition, T]],
+    form: Callable[[T], dict[str, Json]],
+) -> dict[str, Json]:
+    """Each Subject's measures under each condition, in their forms."""
+
+    return {
+        name: _by_condition_form_of(by_condition, form)
+        for name, by_condition in by_name.items()
+    }
+
+
+def _by_condition_form_of[T](
+    by_condition: Mapping[Condition, T], form: Callable[[T], dict[str, Json]]
+) -> dict[str, Json]:
+    """The measure under each condition, in its form."""
+
+    return {
+        condition.value: form(measure)
+        for condition, measure in by_condition.items()
+    }
+
+
+def _tally_form(tally: Tally) -> dict[str, Json]:
+    """The tally's counts, its accuracy and each class's share."""
+
+    shares = tally.shares
+
+    return {
+        "answers": tally.answers,
+        "correct": tally.correct,
+        "accuracy": _float(tally.accuracy),
+        "classes": {
+            answer_class.value: count
+            for answer_class, count in tally.counts.items()
+        },
+        "shares": {
+            answer_class.value: _float(shares.get(answer_class))
+            for answer_class in tally.counts
+        },
+    }
+
+
+def _citations_form(citations: Citations) -> dict[str, Json]:
+    """The citations' counts and means."""
+
+    return {
+        "supported": sum(citations.supports),
+        "answers": len(citations.supports),
+        "support": _float(citations.support),
+        "precision": _float(citations.precision),
+        "citing": len(citations.precisions),
+    }
+
+
+def _place_form(place: TaskPlace) -> dict[str, Json]:
+    """The task's cell, by its directory's name, and its index."""
+
+    return {"cell": cell_name(place.cell), "index": place.index}
+
+
+def _float(value: Fraction | None) -> float | None:
+    """The value as a float; None for None."""
+
+    return None if value is None else float(value)

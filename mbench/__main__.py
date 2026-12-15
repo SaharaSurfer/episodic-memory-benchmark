@@ -30,7 +30,13 @@ from mbench.evaluation.evaluation_config import (
     EvaluationConfig,
     load_evaluation_config,
 )
-from mbench.evaluation.round_report import report_text, round_report
+from mbench.evaluation.round_report import (
+    REPORT_FILE,
+    BatchRun,
+    report_text,
+    round_report,
+    save_report,
+)
 from mbench.evaluation.run import (
     AnswerFileError,
     UnknownSubjectError,
@@ -327,17 +333,46 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
 
 
 def _report(options: Namespace) -> int:
-    """Print how the Subjects answered in an evaluation run; the status."""
+    """Print how the Subjects answered the runs, pooled; the status."""
 
     try:
+        pairs = _batch_runs(options.batch, options.run)
         config = _evaluation_config(options.evaluation_config)
-        report = round_report(config, options.batch, options.run)
+        report = round_report(config, pairs)
     except (StartError, PassStoppedError, AnswerFileError) as error:
         return _fail(str(error))
 
     print(report_text(report), end="")
+    # After the text, so a run that can't be written to still gets it.
+    try:
+        save_report(report)
+    except PassStoppedError as error:
+        return _fail(str(error))
 
     return 0
+
+
+def _batch_runs(
+    batches: Sequence[Path], runs: Sequence[Path]
+) -> list[BatchRun]:
+    """Each batch with the run given in its place among the runs."""
+
+    if len(batches) != len(runs):
+        raise StartError(
+            "give one --run per --batch, in the same order:"
+            f" {_count(len(batches), 'batch', 'batches')} and"
+            f" {_count(len(runs), 'run', 'runs')}"
+        )
+
+    return [
+        BatchRun(batch, run) for batch, run in zip(batches, runs, strict=True)
+    ]
+
+
+def _count(count: int, one: str, more: str) -> str:
+    """The count with its noun, singular for one."""
+
+    return f"{count} {one if count == 1 else more}"
 
 
 def _places(options: Namespace, grid: Grid) -> CellsAndCount | None:
@@ -635,25 +670,35 @@ def _parser() -> ArgumentParser:
     report_parser = subcommands.add_parser(
         REPORT,
         description=(
-            "Print how each Subject of the evaluation config answered an"
-            " evaluation run's tasks: accuracy, and the share of each answer"
-            " class, per condition. Reads the run's answer files and calls"
-            " nothing."
+            "Print how each Subject of the evaluation config answered the"
+            " tasks of one or more evaluation runs, pooled: accuracy, answer"
+            " classes, citations, the level curve, the stopping rule's"
+            " readings, the tasks left out and the units not yet answered."
+            " Reads the runs' answer files, calls nothing, and writes the"
+            f" numbers to {REPORT_FILE} in the first run."
         ),
     )
     report_parser.add_argument(
         "--batch",
         type=Path,
+        action="append",
         required=True,
         metavar="DIR",
-        help="the directory of the batch the run answers",
+        help=(
+            "the directory of a batch a run answers; given again for each"
+            " batch pooled, such as an extension"
+        ),
     )
     report_parser.add_argument(
         "--run",
         type=Path,
+        action="append",
         required=True,
         metavar="DIR",
-        help="the run directory, as evaluate left it",
+        help=(
+            "a run directory, as evaluate left it; one per --batch, in the"
+            " same order"
+        ),
     )
     _evaluation_config_option(report_parser)
     _config_option(report_parser)

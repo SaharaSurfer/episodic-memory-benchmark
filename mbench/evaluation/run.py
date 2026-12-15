@@ -2,6 +2,7 @@ import json
 import os
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum, auto
 from functools import partial
 from itertools import groupby
 from pathlib import Path
@@ -152,6 +153,15 @@ class Unit:
     subject: str
 
 
+class LeftOut(StrEnum):
+    """Why a task of the batch is answered by no Subject."""
+
+    # No backbone took it, so it has no twins.
+    UNFILLED = auto()
+    # It has no dialogue twin.
+    RENDER_FAILED = auto()
+
+
 @dataclass(frozen=True)
 class EvaluationSummary:
     """What an evaluation run did, and the batch's tasks it left out."""
@@ -288,14 +298,13 @@ def _chosen_tasks(
     seeds: dict[TaskPlace, int] = {}
     unfilled, render_failed, unrendered = [], [], []
     for place, task in tasks:
-        # Unfilled first: the render pass never takes one, so it has no
-        # render marker.
-        if not is_filled(batch, place):
+        reason = left_out(batch, place)
+        if reason is LeftOut.UNFILLED:
             unfilled.append(place)
+        elif reason is LeftOut.RENDER_FAILED:
+            render_failed.append(place)
         elif not is_done(batch, place, Pass.RENDER):
             unrendered.append(place)
-        elif is_render_failed(batch, place):
-            render_failed.append(place)
         else:
             seeds[place] = task.task_seed
 
@@ -314,6 +323,19 @@ def _chosen_tasks(
         unfilled=tuple(unfilled),
         render_failed=tuple(render_failed),
     )
+
+
+def left_out(batch: Path, place: TaskPlace) -> LeftOut | None:
+    """Why no Subject answers the task at that place; None if one does."""
+
+    # Unfilled first: the render pass never takes one, so it has no render
+    # marker.
+    if not is_filled(batch, place):
+        return LeftOut.UNFILLED
+    if is_render_failed(batch, place):
+        return LeftOut.RENDER_FAILED
+
+    return None
 
 
 def _refuse_foreign(
@@ -361,9 +383,7 @@ def _write_run_file(run: Path, parameters: BatchParameters) -> None:
     path = run / _RUN_FILE
     if not path.exists():
         form = written_form(parameters)
-        _write_whole(
-            path, json.dumps(form, indent=2, ensure_ascii=False) + "\n"
-        )
+        write_whole(path, json.dumps(form, indent=2, ensure_ascii=False) + "\n")
 
 
 def _read_run_file(path: Path) -> BatchParameters:
@@ -512,7 +532,7 @@ def _answer(
                 )
             )
 
-    _write_whole(answer_path(run, unit), answer_file_text(records))
+    write_whole(answer_path(run, unit), answer_file_text(records))
 
 
 def cassette_label(task_seed: int, subject: SubjectSettings) -> str:
@@ -544,7 +564,7 @@ def _unit_name(unit: Unit) -> str:
     return f"{place_name(unit.place)} subject {unit.subject}"
 
 
-def _write_whole(path: Path, text: str) -> None:
+def write_whole(path: Path, text: str) -> None:
     """Write the text to the path, which never holds only part of it."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
