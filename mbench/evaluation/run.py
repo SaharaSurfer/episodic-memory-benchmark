@@ -1,6 +1,6 @@
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from itertools import groupby
@@ -44,7 +44,7 @@ from mbench.pass_run import (
 )
 from mbench.questions.formulation import FormulatedQuestion
 from mbench.startup import Benchmark
-from mbench.task import BatchParameters, TaskPlace
+from mbench.task import BatchParameters, CellsAndCount, TaskPlace
 from mbench.written_form import FormError, Json, read_form, written_form
 
 _RUN_FILE = "run.json"
@@ -57,6 +57,10 @@ _TEMPORARY = ".tmp"
 
 class AnswerFileError(ValueError):
     """An answer file that can't be read as one; names the file."""
+
+
+class UnknownSubjectError(ValueError):
+    """A Subject named for a run that the evaluation config doesn't list."""
 
 
 @dataclass(frozen=True)
@@ -181,8 +185,14 @@ def evaluate_batch(
     run: Path,
     client: RecordingClient,
     workers: Workers | None = None,
+    *,
+    places: CellsAndCount | None = None,
+    subjects: Collection[str] | None = None,
 ) -> EvaluationSummary:
-    """Have each Subject answer each of the batch's tasks into the run."""
+    """Have the Subjects answer the batch's tasks into the run; all for None."""
+
+    # Before the batch is read, as a mistake in the command's own options.
+    chosen_subjects = choose_subjects(config, subjects)
 
     # A published batch holds no Subject's answers, so a run inside it is
     # refused before anything is written or called.
@@ -193,7 +203,7 @@ def evaluate_batch(
 
     with refusing(batch):
         parameters = complete_batch(batch)
-        chosen = _chosen_tasks(batch, parameters)
+        chosen = _chosen_tasks(batch, parameters, places)
 
     # Before any unit starts, so a run that answers another batch is refused
     # before its answer files are read as this batch's.
@@ -204,15 +214,15 @@ def evaluate_batch(
     units = [
         Unit(place, subject.name)
         for place in seeds
-        for subject in config.subjects
+        for subject in chosen_subjects
     ]
-    subjects = {subject.name: subject for subject in config.subjects}
+    by_name = {subject.name: subject for subject in chosen_subjects}
 
     # Before anything is written or paid, so a run that must stop for size
     # costs nothing.
     pending = [unit for unit in units if not _is_answered(run, unit)]
     with refusing(batch):
-        _refuse_oversized(benchmark, texts, batch, pending, subjects)
+        _refuse_oversized(benchmark, texts, batch, pending, by_name)
 
     # A run that can't write it is refused before any unit's work. What a
     # stopped run left half written goes only once the run is known to be
@@ -224,9 +234,7 @@ def evaluate_batch(
     # The answer file is the unit's done mark, written whole by its job, so
     # there is nothing left to mark once the job returns. On threads, each
     # unit answers on a cassette of its own, so no two share a recording.
-    job = partial(
-        _answer, benchmark, texts, batch, run, client, seeds, subjects
-    )
+    job = partial(_answer, benchmark, texts, batch, run, client, seeds, by_name)
     result = run_items(
         units,
         partial(_is_answered, run),
@@ -244,12 +252,42 @@ def evaluate_batch(
     )
 
 
-def _chosen_tasks(batch: Path, parameters: BatchParameters) -> _Chosen:
-    """The batch's tasks the run answers and those it leaves out, in order."""
+def choose_subjects(
+    config: EvaluationConfig, names: Collection[str] | None
+) -> tuple[SubjectSettings, ...]:
+    """The Subjects named, in the config's order; every one for None."""
+
+    if names is None:
+        return config.subjects
+
+    listed = [subject.name for subject in config.subjects]
+    for name in names:
+        if name not in listed:
+            raise UnknownSubjectError(
+                f"no Subject {name!r}; the evaluation config lists"
+                f" {', '.join(listed)}"
+            )
+
+    return tuple(
+        subject for subject in config.subjects if subject.name in names
+    )
+
+
+def _chosen_tasks(
+    batch: Path, parameters: BatchParameters, places: CellsAndCount | None
+) -> _Chosen:
+    """The tasks the run answers and those it leaves out, in batch order."""
+
+    tasks = list(parameters.tasks())
+    if places is not None:
+        wanted = places.places(parameters)
+        _refuse_foreign(batch, {place for place, _ in tasks}, wanted)
+        chosen = set(wanted)
+        tasks = [(place, task) for place, task in tasks if place in chosen]
 
     seeds: dict[TaskPlace, int] = {}
     unfilled, render_failed, unrendered = [], [], []
-    for place, task in parameters.tasks():
+    for place, task in tasks:
         # Unfilled first: the render pass never takes one, so it has no
         # render marker.
         if not is_filled(batch, place):
@@ -276,6 +314,20 @@ def _chosen_tasks(batch: Path, parameters: BatchParameters) -> _Chosen:
         unfilled=tuple(unfilled),
         render_failed=tuple(render_failed),
     )
+
+
+def _refuse_foreign(
+    batch: Path, held: Collection[TaskPlace], wanted: Sequence[TaskPlace]
+) -> None:
+    """Refuse the places chosen that the batch doesn't hold, naming each."""
+
+    foreign = [
+        f"{place_name(place)}, which is not of the batch"
+        for place in dict.fromkeys(wanted)
+        if place not in held
+    ]
+    if foreign:
+        raise BatchRefusedError(f"{batch}: can't evaluate {'; '.join(foreign)}")
 
 
 def _check_run_file(run: Path, parameters: BatchParameters) -> None:

@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
@@ -12,7 +12,6 @@ from mbench.batch_directory import (
     write_render,
 )
 from mbench.checked_rebuild import CheckedRebuild, Rebuild, checked_rebuild
-from mbench.config import Cell
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.pass_run import (
     BatchRefusedError,
@@ -30,7 +29,12 @@ from mbench.rendering.renderer import (
     regeneration_records,
 )
 from mbench.startup import Benchmark
-from mbench.task import BatchParameters, TaskParameters, TaskPlace
+from mbench.task import (
+    BatchParameters,
+    CellsAndCount,
+    TaskParameters,
+    TaskPlace,
+)
 
 
 @dataclass(frozen=True)
@@ -45,16 +49,6 @@ class RenderSummary:
     # The batch's tasks left out as unfilled; none when places were given,
     # since a given unfilled place is refused.
     unfilled: tuple[TaskPlace, ...]
-
-
-@dataclass(frozen=True)
-class CellsAndCount:
-    """The batch's tasks to render, as cells and a count of tasks in each."""
-
-    # None keeps the batch's own. A cell the batch doesn't hold, or a count
-    # above the batch's, chooses places it doesn't hold, which are refused.
-    cells: tuple[Cell, ...] | None
-    tasks_per_cell: int | None
 
 
 @dataclass(frozen=True)
@@ -82,7 +76,7 @@ def render_batch(
     with refusing(batch):
         parameters = complete_batch(batch)
         given = (
-            _places_of(parameters, places)
+            places.places(parameters)
             if isinstance(places, CellsAndCount)
             else places
         )
@@ -128,22 +122,6 @@ def cassette_label(benchmark: Benchmark, parameters: TaskParameters) -> str:
     number = 0
 
     return f"{parameters.task_seed}/render/{number}"
-
-
-def _places_of(
-    parameters: BatchParameters, choice: CellsAndCount
-) -> list[TaskPlace]:
-    """The places the cells and count choose, in or out of the batch."""
-
-    chosen = replace(
-        parameters,
-        cells=parameters.cells if choice.cells is None else choice.cells,
-        tasks_per_cell=parameters.tasks_per_cell
-        if choice.tasks_per_cell is None
-        else choice.tasks_per_cell,
-    )
-
-    return [place for place, _ in chosen.tasks()]
 
 
 def _places_to_render(

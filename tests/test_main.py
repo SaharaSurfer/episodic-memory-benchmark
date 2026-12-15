@@ -1,5 +1,6 @@
 import ast
 import io
+import json
 import os
 import shutil
 import signal
@@ -40,7 +41,12 @@ from mbench.task import BatchParameters, TaskParameters, TaskPlace
 from mbench.task_builder import Task, UnfilledTask
 from tests.batches import SIMPLEST
 from tests.benchmark_config import FINANCE_LINE, write_config
-from tests.core.llm_client.fake_client import FakeClient, in_order, no_call
+from tests.core.llm_client.fake_client import (
+    FakeClient,
+    echo,
+    in_order,
+    no_call,
+)
 from tests.directory import files
 from tests.rendering.scripts import passing_script
 
@@ -1275,3 +1281,294 @@ def test_strict_with_no_key_runs(
 
     assert status == 0
     assert files(batch) == files(first_render.batch)
+
+
+# Two Subjects, listed small before big, each well over the batch's largest
+# request.
+EVALUATION_CONFIG = """\
+[[subjects]]
+name = "small-1"
+model = "maker/small-1"
+provider = "maker"
+card = {}
+sampling = {}
+path = "sync"
+request_bytes = 400_000
+input_price = 0.05
+output_price = 0.16
+
+[[subjects]]
+name = "big"
+model = "maker/big"
+provider = "maker"
+card = {}
+sampling = {}
+path = "sync"
+request_bytes = 400_000
+input_price = 2
+output_price = 10
+
+[stopping_rule]
+big = "big"
+small = ["small-1"]
+floor = 0.1
+ceiling = 0.9
+alpha = 0.05
+gap = 10
+"""
+
+# Each rendered task's directory under the batch's and the run's.
+EVALUATED_TASKS = (
+    "8-1-latest-0-answerable-0/0",
+    "8-1-latest-0-answerable-0/1",
+)
+
+
+@dataclass(frozen=True)
+class FirstEvaluation:
+    """The rendered batch, evaluated once on the fake client."""
+
+    config: Path
+    evaluation_config: Path
+    batch: Path
+    run: Path
+    store: Path
+    status: int
+    out: str
+
+
+def _evaluate(
+    first: FirstEvaluation, run: Path, store: Path, *options: str
+) -> list[str]:
+    """The evaluate command's arguments over the first's batch and configs."""
+
+    return [
+        "evaluate",
+        "--config",
+        str(first.config),
+        "--evaluation-config",
+        str(first.evaluation_config),
+        "--batch",
+        str(first.batch),
+        "--out",
+        str(run),
+        "--recordings",
+        str(store),
+        *options,
+    ]
+
+
+@pytest.fixture(scope="module")
+def first_evaluation(
+    first_render: FirstRender, tmp_path_factory: pytest.TempPathFactory
+) -> FirstEvaluation:
+    """The first render's batch, evaluated by the command once."""
+
+    root = tmp_path_factory.mktemp("evaluate")
+    evaluation_config = root / "evaluation.toml"
+    evaluation_config.write_text(EVALUATION_CONFIG)
+    first = FirstEvaluation(
+        config=first_render.config,
+        evaluation_config=evaluation_config,
+        batch=first_render.batch,
+        run=root / "run",
+        store=root / "store",
+        status=-1,
+        out="",
+    )
+
+    out = io.StringIO()
+    with pytest.MonkeyPatch.context() as patch, redirect_stdout(out):
+        patch.setattr(command, "real_client", lambda: FakeClient(echo))
+        status = command.main(_evaluate(first, first.run, first.store))
+
+    return replace(first, status=status, out=out.getvalue())
+
+
+def test_evaluate_answers_each_task_with_each_subject_and_says_so(
+    first_evaluation: FirstEvaluation,
+) -> None:
+    run = first_evaluation.run
+
+    assert first_evaluation.status == 0
+    assert first_evaluation.out == (
+        "Answered 4 units, 0 done already; left out 0 unfilled tasks and 0"
+        f" render-failed; in {run}\n"
+    )
+    assert sorted(files(run)) == [
+        f"answers/{task}/{subject}.jsonl"
+        for task in EVALUATED_TASKS
+        for subject in ("big", "small-1")
+    ] + ["run.json"]
+
+
+@pytest.mark.parametrize("jobs", ["1", "2"])
+def test_strict_replay_into_a_fresh_run_writes_the_same_bytes_with_no_key(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    jobs: str,
+) -> None:
+    run = tmp_path / "run"
+    store = Path(shutil.copytree(first_evaluation.store, tmp_path / "store"))
+    _without_the_key(monkeypatch)
+    monkeypatch.setattr(command, "real_client", _not_built)
+
+    status = command.main(
+        _evaluate(first_evaluation, run, store, "--strict", "--jobs", jobs)
+    )
+
+    assert status == 0
+    assert capsys.readouterr().out == (
+        "Answered 4 units, 0 done already; left out 0 unfilled tasks and 0"
+        f" render-failed; in {run}\n"
+    )
+    assert files(run) == files(first_evaluation.run)
+    assert files(store) == files(first_evaluation.store)
+
+
+def test_strict_on_a_fresh_store_names_the_cassette_with_no_key(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    _without_the_key(monkeypatch)
+    monkeypatch.setattr(command, "real_client", _not_built)
+
+    status = command.main(_evaluate(first_evaluation, run, store, "--strict"))
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    line = captured.err.splitlines()[-1]
+    assert line.startswith(
+        "error: task 8-1-latest-0-answerable-0 index 0 subject small-1:"
+        " MissingRecordingError:"
+    )
+    task = first_evaluation.batch / "tasks" / EVALUATED_TASKS[0] / "task.json"
+    seed = json.loads(task.read_text())["metadata"]["task_seed"]
+    assert f"cassette '{seed}/evaluate/small-1'" in line
+    assert not store.exists()
+    assert not (run / "answers").exists()
+
+
+def test_a_subject_option_answers_only_that_subject(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run = tmp_path / "run"
+    store = Path(shutil.copytree(first_evaluation.store, tmp_path / "store"))
+    monkeypatch.setattr(command, "real_client", _not_built)
+
+    status = command.main(
+        _evaluate(first_evaluation, run, store, "--strict", "--subject", "big")
+    )
+
+    assert status == 0
+    assert capsys.readouterr().out == (
+        "Answered 2 units, 0 done already; left out 0 unfilled tasks and 0"
+        f" render-failed; in {run}\n"
+    )
+    assert sorted(files(run)) == [
+        f"answers/{task}/big.jsonl" for task in EVALUATED_TASKS
+    ] + ["run.json"]
+    first = files(first_evaluation.run)
+    assert all(data == first[name] for name, data in files(run).items())
+
+
+def test_an_unknown_subject_is_refused_before_the_key_is_looked_for(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run = tmp_path / "run"
+    _without_the_key(monkeypatch)
+
+    status = command.main(
+        _evaluate(
+            first_evaluation, run, tmp_path / "store", "--subject", "medium"
+        )
+    )
+
+    assert status == 1
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "error: no Subject 'medium'; the evaluation config lists small-1, big"
+    )
+    assert not run.exists()
+
+
+def test_an_evaluation_config_that_fails_to_load_stops_before_the_key(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    broken = tmp_path / "evaluation.toml"
+    broken.write_text(EVALUATION_CONFIG.replace('"sync"', '"slow"', 1))
+    first = replace(first_evaluation, evaluation_config=broken)
+    _without_the_key(monkeypatch)
+
+    status = command.main(_evaluate(first, tmp_path / "run", tmp_path / "s"))
+
+    assert status == 1
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        f"error: {broken}: subjects.small-1.path: unknown path 'slow'"
+    )
+
+
+def test_evaluate_stopped_says_how_to_go_on(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run = tmp_path / "run"
+    error = TaskFailedError(
+        SECOND,
+        "task 8-1-latest-0-answerable-0 index 1 subject big",
+        RuntimeError("no reply"),
+    )
+    monkeypatch.setattr(command, "evaluate_batch", _raising(error))
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
+
+    status = command.main(_evaluate(first_evaluation, run, tmp_path / "s"))
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        "error: task 8-1-latest-0-answerable-0 index 1 subject big:"
+        f" RuntimeError: no reply; the units answered stay in {run}, and a"
+        " rerun answers the rest"
+    )
+
+
+def test_evaluate_interrupted_says_a_rerun_answers_the_rest(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run = tmp_path / "run"
+    interrupt = TaskInterruptedError(
+        SECOND, "task 8-1-latest-0-answerable-0 index 1 subject big"
+    )
+    monkeypatch.setattr(command, "evaluate_batch", _raising(interrupt))
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
+
+    status = command.main(_evaluate(first_evaluation, run, tmp_path / "s"))
+
+    assert status == 130
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        "error: task 8-1-latest-0-answerable-0 index 1 subject big:"
+        f" interrupted; the units answered stay in {run}, and a rerun answers"
+        " the rest"
+    )

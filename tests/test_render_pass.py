@@ -44,16 +44,11 @@ from mbench.pass_run import (
     TaskFailedError,
     Workers,
 )
-from mbench.render_pass import (
-    CellsAndCount,
-    RenderSummary,
-    cassette_label,
-    render_batch,
-)
+from mbench.render_pass import RenderSummary, cassette_label, render_batch
 from mbench.rendering.checks import RenderingFailure, SoftFailure
 from mbench.rendering.renderer import Rendered, RenderInput
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
-from mbench.task import BatchParameters, TaskPlace
+from mbench.task import BatchParameters, CellsAndCount, TaskPlace
 from mbench.task_builder import TaskBuilder
 from tests.batches import (
     DATED_HOP_LURES,

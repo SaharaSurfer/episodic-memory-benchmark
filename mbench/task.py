@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from mbench.challenge.spec import ChallengeSpec
 from mbench.config import Cell
@@ -52,6 +52,29 @@ class BatchParameters:
                     TaskPlace(cell, index),
                     task_parameters(self.batch_seed, cell, index),
                 )
+
+
+@dataclass(frozen=True)
+class CellsAndCount:
+    """A batch's tasks to take, as cells and a count of tasks in each."""
+
+    # None keeps the batch's own. A cell the batch doesn't hold, or a count
+    # above the batch's, chooses places it doesn't hold, which are refused.
+    cells: tuple[Cell, ...] | None
+    tasks_per_cell: int | None
+
+    def places(self, parameters: BatchParameters) -> list[TaskPlace]:
+        """The places the cells and count choose, in or out of the batch."""
+
+        chosen = replace(
+            parameters,
+            cells=parameters.cells if self.cells is None else self.cells,
+            tasks_per_cell=parameters.tasks_per_cell
+            if self.tasks_per_cell is None
+            else self.tasks_per_cell,
+        )
+
+        return [place for place, _ in chosen.tasks()]
 
 
 def task_parameters(batch_seed: int, cell: Cell, index: int) -> TaskParameters:

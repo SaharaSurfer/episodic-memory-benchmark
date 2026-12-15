@@ -1,4 +1,5 @@
 import sys
+import tomllib
 from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -23,13 +24,29 @@ from mbench.core.llm_client.recording import (
     RecordingClient,
     RecordingStoreError,
 )
+from mbench.evaluation.evaluation_config import (
+    COMMITTED_EVALUATION_CONFIG,
+    BadEvaluationConfig,
+    EvaluationConfig,
+    load_evaluation_config,
+)
+from mbench.evaluation.run import (
+    UnknownSubjectError,
+    choose_subjects,
+    evaluate_batch,
+)
+from mbench.evaluation.subject_texts import (
+    SubjectTextError,
+    load_subject_texts,
+)
 from mbench.packs.spec import LoadedPack
 from mbench.pass_run import (
     PassStoppedError,
+    TaskFailedError,
     TaskInterruptedError,
     Workers,
 )
-from mbench.render_pass import CellsAndCount, render_batch
+from mbench.render_pass import render_batch
 from mbench.rendering.broker import Broker
 from mbench.scenario.catalogue import Scenario, catalogue, render
 from mbench.scenario.choosers import Uniform
@@ -41,7 +58,7 @@ from mbench.startup import (
     BenchmarkLoadError,
     start_benchmark,
 )
-from mbench.task import BatchParameters
+from mbench.task import BatchParameters, CellsAndCount
 from mbench.task_builder import build_batch
 
 DEFAULT_SEEDS = 10
@@ -53,6 +70,7 @@ CATALOGUE = "catalogue"
 CHALLENGE = "challenge"
 BUILD = "build"
 RENDER = "render"
+EVALUATE = "evaluate"
 
 FAILED = 1
 # The shell's status for a command stopped by Ctrl-C (128 + SIGINT).
@@ -65,6 +83,10 @@ DOTENV = Path(".env")
 
 class CellError(ValueError):
     """A cell option naming no cell of the config's grid."""
+
+
+class StartError(Exception):
+    """A run that cannot start: an option, a config, the key or the store."""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -86,6 +108,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _build(benchmark, options)
     if options.subcommand == RENDER:
         return _render(benchmark, options)
+    if options.subcommand == EVALUATE:
+        return _evaluate(benchmark, options)
 
     return _catalogue(benchmark, options)
 
@@ -97,8 +121,8 @@ def _with_subcommand(argv: Sequence[str] | None) -> list[str]:
 
     # The command took no subcommand before the challenge one, so its
     # invocations still run; only a named subcommand or help passes as is.
-    named = [CATALOGUE], [CHALLENGE], [BUILD], [RENDER], ["-h"], ["--help"]
-    if args[:1] in named:
+    named = [CATALOGUE, CHALLENGE, BUILD, RENDER, EVALUATE, "-h", "--help"]
+    if args[:1] in [[name] for name in named]:
         return args
 
     return [CATALOGUE, *args]
@@ -198,34 +222,10 @@ def _render(benchmark: Benchmark, options: Namespace) -> int:
     recordings: Path = options.recordings
 
     try:
-        cells = (
-            None
-            if options.cell is None
-            else _cells(options.cell, benchmark.config.grid)
-        )
-    except CellError as error:
+        places = _places(options, benchmark.config.grid)
+        client = _recording_client(options.strict, recordings)
+    except (CellError, StartError) as error:
         return _fail(str(error))
-
-    # The key, then the store, before the batch is read, so a run without
-    # the key stops before its first task. Strict replay builds no real
-    # client, so a release rebuilds with no key and no call: a missing
-    # recording is an error naming its cassette.
-    try:
-        client = RecordingClient(
-            None if options.strict else real_client(), recordings
-        )
-    except MissingApiKeyError as error:
-        return _fail(
-            f"{error}; set it in the environment or in {DOTENV} in the"
-            " working directory, or replay with --strict"
-        )
-    except RecordingStoreError as error:
-        return _fail(str(error))
-
-    places = None
-    if cells is not None or options.tasks is not None:
-        chosen = None if cells is None else tuple(cells)
-        places = CellsAndCount(chosen, options.tasks)
 
     try:
         with _threads(options.jobs) as workers:
@@ -255,6 +255,103 @@ def _render(benchmark: Benchmark, options: Namespace) -> int:
     )
 
     return 0
+
+
+def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
+    """Have the Subjects answer a rendered batch into a run; the status."""
+
+    out: Path = options.out
+    resume_hint = (
+        f"the units answered stay in {out}, and a rerun answers the rest"
+    )
+
+    # Every option, both configs, the key and the store before the batch is
+    # read, so a run that can't start says so before any unit's work.
+    try:
+        places = _places(options, benchmark.config.grid)
+        config = _evaluation_config(options.evaluation_config)
+        choose_subjects(config, options.subject)
+        texts = load_subject_texts()
+        client = _recording_client(options.strict, options.recordings)
+    except (
+        CellError,
+        StartError,
+        SubjectTextError,
+        UnknownSubjectError,
+    ) as error:
+        return _fail(str(error))
+
+    try:
+        with _threads(options.jobs) as workers:
+            summary = evaluate_batch(
+                benchmark,
+                config,
+                texts,
+                options.batch,
+                out,
+                client,
+                workers,
+                places=places,
+                subjects=options.subject,
+            )
+    except TaskFailedError as error:
+        return _fail(f"{error}; {resume_hint}")
+    except PassStoppedError as error:
+        return _fail(str(error))
+    # A unit's answer file is its done mark, so a rerun is the resume.
+    except TaskInterruptedError as interrupt:
+        return _fail(f"{interrupt}; {resume_hint}", status=INTERRUPTED)
+
+    print(
+        f"Answered {len(summary.answered)} units,"
+        f" {len(summary.skipped)} done already; left out"
+        f" {len(summary.unfilled)} unfilled tasks and"
+        f" {len(summary.render_failed)} render-failed; in {out}"
+    )
+
+    return 0
+
+
+def _places(options: Namespace, grid: Grid) -> CellsAndCount | None:
+    """The tasks the cell and count options choose; None for every one."""
+
+    if options.cell is None and options.tasks is None:
+        return None
+
+    cells = None if options.cell is None else tuple(_cells(options.cell, grid))
+
+    return CellsAndCount(cells, options.tasks)
+
+
+def _recording_client(strict: bool, recordings: Path) -> RecordingClient:
+    """The client over the recording store, calling out unless strict."""
+
+    # The key, then the store, before the batch is read, so a run without
+    # the key stops before its first task. Strict replay builds no real
+    # client, so a release rebuilds with no key and no call: a missing
+    # recording is an error naming its cassette.
+    try:
+        return RecordingClient(None if strict else real_client(), recordings)
+    except MissingApiKeyError as error:
+        raise StartError(
+            f"{error}; set it in the environment or in {DOTENV} in the"
+            " working directory, or replay with --strict"
+        ) from error
+    except RecordingStoreError as error:
+        raise StartError(str(error)) from error
+
+
+def _evaluation_config(path: Path) -> EvaluationConfig:
+    """The evaluation config in the file, or why it can't be read."""
+
+    try:
+        return load_evaluation_config(path)
+    except OSError as error:
+        raise StartError(f"{path}: {error.strerror or error}") from error
+    except tomllib.TOMLDecodeError as error:
+        raise StartError(f"{path}: not TOML: {error}") from error
+    except BadEvaluationConfig as error:
+        raise StartError(f"{path}: {error}") from error
 
 
 def real_client() -> LlmClient:
@@ -341,8 +438,8 @@ def _parser() -> ArgumentParser:
         prog="python -m mbench",
         description=(
             "Measure the benchmark config's pack, build a batch of tasks and"
-            " save it, or render a saved batch. With no subcommand, runs"
-            f" {CATALOGUE}."
+            " save it, render a saved batch, or evaluate a rendered one. With"
+            f" no subcommand, runs {CATALOGUE}."
         ),
     )
     subcommands = parser.add_subparsers(dest="subcommand", required=True)
@@ -426,24 +523,7 @@ def _parser() -> ArgumentParser:
         metavar="DIR",
         help="the directory of a complete batch, as build saved it",
     )
-    render_parser.add_argument(
-        "--recordings",
-        type=Path,
-        required=True,
-        metavar="DIR",
-        help=(
-            "the recording store: a directory kept outside the repository,"
-            " made on the first call if missing"
-        ),
-    )
-    render_parser.add_argument(
-        "--strict",
-        action="store_true",
-        help=(
-            "strict replay: answer every call from the store and make none;"
-            " a missing recording is an error naming its cassette"
-        ),
-    )
+    _recording_options(render_parser)
     _cell_option(render_parser, "render", "every cell of the batch")
     render_parser.add_argument(
         "--tasks",
@@ -465,7 +545,94 @@ def _parser() -> ArgumentParser:
     )
     _config_option(render_parser)
 
+    evaluate_parser = subcommands.add_parser(
+        EVALUATE,
+        description=(
+            "Have each Subject of the evaluation config answer each task of a"
+            " rendered batch under every condition, writing one scored answer"
+            " file per task and Subject to the run directory. Answers every"
+            " LLM call from the recording store and records each new one"
+            " there. Takes every task and Subject not yet answered."
+        ),
+    )
+    evaluate_parser.add_argument(
+        "--batch",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help="the directory of a rendered batch, as render left it",
+    )
+    evaluate_parser.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help=(
+            "the run directory: missing, or a run of the same batch to go on"
+            " with; anywhere but inside the batch"
+        ),
+    )
+    _recording_options(evaluate_parser)
+    evaluate_parser.add_argument(
+        "--subject",
+        action="append",
+        metavar="NAME",
+        help=(
+            "a Subject to answer, by its name in the evaluation config,"
+            " repeatable (default: every Subject)"
+        ),
+    )
+    _cell_option(evaluate_parser, "evaluate", "every cell of the batch")
+    evaluate_parser.add_argument(
+        "--tasks",
+        type=_positive,
+        metavar="K",
+        help=(
+            "answer only the first K tasks of each chosen cell; a later run"
+            " without it answers the rest (default: every task)"
+        ),
+    )
+    evaluate_parser.add_argument(
+        "--jobs",
+        type=_positive,
+        default=DEFAULT_JOBS,
+        help=(
+            "how many threads answer at once, each a task and Subject"
+            f" (default {DEFAULT_JOBS}, in this thread)"
+        ),
+    )
+    evaluate_parser.add_argument(
+        "--evaluation-config",
+        type=Path,
+        default=COMMITTED_EVALUATION_CONFIG,
+        help=("the evaluation config (default: the committed evaluation.toml)"),
+    )
+    _config_option(evaluate_parser)
+
     return parser
+
+
+def _recording_options(parser: ArgumentParser) -> None:
+    """Add the options naming the recording store and strict replay."""
+
+    parser.add_argument(
+        "--recordings",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help=(
+            "the recording store: a directory kept outside the repository,"
+            " made on the first call if missing"
+        ),
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help=(
+            "strict replay: answer every call from the store and make none;"
+            " a missing recording is an error naming its cassette"
+        ),
+    )
 
 
 def _cell_options(parser: ArgumentParser) -> None:

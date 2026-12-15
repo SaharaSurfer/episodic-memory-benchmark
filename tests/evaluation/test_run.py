@@ -1,7 +1,7 @@
 import json
 import shutil
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from fractions import Fraction
@@ -39,6 +39,7 @@ from mbench.evaluation.run import (
     AnswerRecord,
     EvaluationSummary,
     Unit,
+    UnknownSubjectError,
     answer_file_text,
     evaluate_batch,
     read_answer_file,
@@ -53,7 +54,7 @@ from mbench.pass_run import (
 )
 from mbench.render_pass import render_batch
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
-from mbench.task import BatchParameters, TaskPlace
+from mbench.task import BatchParameters, CellsAndCount, TaskPlace
 from mbench.written_form import written_form
 from tests.batches import REFUSED, SIMPLEST, write_mixed_batch
 from tests.core.llm_client.fake_client import (
@@ -451,6 +452,9 @@ def _evaluate(
     fake: FakeClient,
     config: EvaluationConfig = CONFIG,
     workers: Workers | None = None,
+    *,
+    places: CellsAndCount | None = None,
+    subjects: Sequence[str] | None = None,
 ) -> EvaluationSummary:
     """Evaluate the batch on the test's Subjects into the run, via the fake."""
 
@@ -462,6 +466,8 @@ def _evaluate(
         run,
         RecordingClient(fake, store),
         workers,
+        places=places,
+        subjects=subjects,
     )
 
 
@@ -942,6 +948,113 @@ def test_unfilled_and_render_failed_tasks_are_left_out_and_named(
         "run.json",
     ]
     assert len(fake.calls) == 10
+
+
+def test_a_count_answers_the_first_tasks_and_a_rerun_without_it_the_rest(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    first = CellsAndCount(cells=None, tasks_per_cell=1)
+
+    chosen = _evaluate(
+        benchmark, texts, batch, run, store, FakeClient(echo), places=first
+    )
+    rest = _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
+
+    assert chosen.answered == (
+        Unit(PLACES[0], "small-1"),
+        Unit(PLACES[0], "big"),
+    )
+    assert rest.answered == (
+        Unit(PLACES[1], "small-1"),
+        Unit(PLACES[1], "big"),
+    )
+    assert rest.skipped == chosen.answered
+
+
+def test_a_task_not_chosen_needs_no_render(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    (batch / "tasks" / TASKS[1] / ".render.done").unlink()
+    first = CellsAndCount(cells=None, tasks_per_cell=1)
+
+    summary = _evaluate(
+        benchmark,
+        texts,
+        batch,
+        tmp_path / "run",
+        tmp_path / "store",
+        FakeClient(echo),
+        places=first,
+    )
+
+    assert {unit.place for unit in summary.answered} == {PLACES[0]}
+
+
+def test_places_not_of_the_batch_are_refused_naming_each(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    fake = FakeClient(echo)
+    beyond = CellsAndCount(cells=(REFUSED, SIMPLEST), tasks_per_cell=3)
+
+    with pytest.raises(BatchRefusedError) as refused:
+        _evaluate(benchmark, texts, batch, run, store, fake, places=beyond)
+
+    assert str(refused.value) == (
+        f"{batch}: can't evaluate"
+        " task 8-2-latest-0-answerable-0 index 0, which is not of the batch;"
+        " task 8-2-latest-0-answerable-0 index 1, which is not of the batch;"
+        " task 8-2-latest-0-answerable-0 index 2, which is not of the batch;"
+        " task 8-1-latest-0-answerable-0 index 2, which is not of the batch"
+    )
+    assert fake.calls == []
+    assert not run.exists()
+
+
+def test_the_subjects_named_answer_alone_in_the_configs_order(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+    fake = FakeClient(echo)
+
+    summary = _evaluate(
+        benchmark,
+        texts,
+        batch,
+        run,
+        tmp_path / "store",
+        fake,
+        subjects=["big"],
+    )
+
+    assert summary.answered == (Unit(PLACES[0], "big"), Unit(PLACES[1], "big"))
+    assert sorted(files(run)) == [
+        f"answers/{task}/big.jsonl" for task in TASKS
+    ] + ["run.json"]
+    assert {request.model for request in fake.calls} == {"maker/big"}
+
+
+def test_a_subject_the_config_does_not_list_is_refused_naming_the_listed(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+
+    with pytest.raises(UnknownSubjectError) as refused:
+        _evaluate(
+            benchmark,
+            texts,
+            batch,
+            run,
+            tmp_path / "store",
+            FakeClient(no_call),
+            subjects=["big", "medium"],
+        )
+
+    assert str(refused.value) == (
+        "no Subject 'medium'; the evaluation config lists small-1, big"
+    )
+    assert not run.exists()
 
 
 # Below each task's full graph context and the second task's graph oracle
