@@ -12,6 +12,9 @@ COMMITTED_TUNING_LIST = Path(__file__).resolve().parents[1] / "tuning.toml"
 # level of the five other axes, fit in ten.
 CELLS_PER_RANK = 10
 
+# A round builds one task from each cell of its list.
+TUNING_TASKS_PER_CELL = 1
+
 # The axes a cell names by value, the integers apart from the names.
 _NUMBER_AXES = ("versions", "lures", "hops")
 _NAME_AXES = ("mode", "status")

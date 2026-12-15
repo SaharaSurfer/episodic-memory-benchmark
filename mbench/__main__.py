@@ -87,6 +87,12 @@ from mbench.startup import (
 )
 from mbench.task import BatchParameters, CellsAndCount
 from mbench.task_builder import build_batch
+from mbench.tuning_list import (
+    COMMITTED_TUNING_LIST,
+    TUNING_TASKS_PER_CELL,
+    BadTuningList,
+    load_tuning_list,
+)
 
 DEFAULT_SEEDS = 10
 DEFAULT_TASKS = 1
@@ -130,8 +136,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # Before anything is built; a variable already in the environment wins.
     load_dotenv(DOTENV)
-    options = _parser().parse_args(_with_subcommand(argv))
+    parser = _parser()
+    options = parser.parse_args(_with_subcommand(argv))
     config_path: Path = options.config
+    if options.subcommand == BUILD:
+        _refuse_options_beside_the_tuning_list(parser, options)
 
     try:
         benchmark = start_benchmark(config_path)
@@ -194,6 +203,8 @@ def _catalogue(benchmark: Benchmark, options: Namespace) -> int:
 def _challenge(benchmark: Benchmark, options: Namespace) -> int:
     """Print the challenge report of a batch of tasks; the exit status."""
 
+    tasks_per_cell = _tasks_per_cell(options)
+
     try:
         cells = _cells(options.cell, benchmark.config.grid)
     except CellError as error:
@@ -204,7 +215,7 @@ def _challenge(benchmark: Benchmark, options: Namespace) -> int:
         BatchParameters(
             batch_seed=options.seed,
             cells=tuple(cells),
-            tasks_per_cell=options.tasks,
+            tasks_per_cell=tasks_per_cell,
         ),
     )
 
@@ -216,20 +227,40 @@ def _challenge(benchmark: Benchmark, options: Namespace) -> int:
 
     print(
         f"Pack {benchmark.config.pack!r}, seed {options.seed},"
-        f" {options.tasks} tasks per cell\n"
+        f" {tasks_per_cell} tasks per cell\n"
     )
     print(challenge_report.render(report), end="")
 
     return 0
 
 
+def _refuse_options_beside_the_tuning_list(
+    parser: ArgumentParser, options: Namespace
+) -> None:
+    """End the run, as a usage error, if build names cells beside a list."""
+
+    # The list names its cells and takes one task from each, so neither
+    # option has anything left to say.
+    if options.tuning_list is None:
+        return
+    for option, given in [("--cell", options.cell), ("--tasks", options.tasks)]:
+        if given is not None:
+            parser.error(f"argument --tuning-list: not allowed with {option}")
+
+
 def _build(benchmark: Benchmark, options: Namespace) -> int:
     """Write a batch of tasks to the out directory; the exit status."""
 
     out: Path = options.out
+    grid = benchmark.config.grid
 
     try:
-        cells = _cells(options.cell, benchmark.config.grid)
+        if options.tuning_list is None:
+            cells = tuple(_cells(options.cell, grid))
+            tasks_per_cell = _tasks_per_cell(options)
+        else:
+            cells = _tuning_cells(options.tuning_list, grid)
+            tasks_per_cell = TUNING_TASKS_PER_CELL
     except CellError as error:
         return _fail(str(error))
 
@@ -238,8 +269,8 @@ def _build(benchmark: Benchmark, options: Namespace) -> int:
             benchmark,
             BatchParameters(
                 batch_seed=options.seed,
-                cells=tuple(cells),
-                tasks_per_cell=options.tasks,
+                cells=cells,
+                tasks_per_cell=tasks_per_cell,
             ),
             out,
             resume=options.resume,
@@ -662,6 +693,29 @@ def _cells(
     return cells
 
 
+def _tuning_cells(path: Path, grid: Grid) -> tuple[Cell, ...]:
+    """The cells of the tuning list at the path, at the grid's levels."""
+
+    # Said as the config's own faults are: the file, then what is wrong.
+    try:
+        return load_tuning_list(path, grid)
+    except OSError as error:
+        raise CellError(f"{path}: {error.strerror or error}") from error
+    except tomllib.TOMLDecodeError as error:
+        raise CellError(f"{path}: not TOML: {error}") from error
+    except BadTuningList as error:
+        raise CellError(f"{path}: {error}") from error
+
+
+def _tasks_per_cell(options: Namespace) -> int:
+    """The tasks per cell the options name, or the default."""
+
+    # The option has no default of its own, so build can tell it was given.
+    tasks: int | None = options.tasks
+
+    return DEFAULT_TASKS if tasks is None else tasks
+
+
 def _cell(levels: Mapping[str, str], grid: Grid) -> Cell:
     """The grid's cell with the named levels, the rest at their first."""
 
@@ -747,6 +801,17 @@ def _parser() -> ArgumentParser:
         ),
     )
     _cell_options(build_parser)
+    build_parser.add_argument(
+        "--tuning-list",
+        type=Path,
+        metavar="FILE",
+        help=(
+            "build a tuning round's batch: one task from each cell the list"
+            " names, in its order, each num_sessions rank read as the"
+            " config's level; not with --cell or --tasks (the committed list"
+            f" is {COMMITTED_TUNING_LIST.name})"
+        ),
+    )
     build_parser.add_argument(
         "--out",
         type=Path,
@@ -1015,7 +1080,6 @@ def _cell_options(parser: ArgumentParser) -> None:
     parser.add_argument(
         "--tasks",
         type=_positive,
-        default=DEFAULT_TASKS,
         help=f"tasks per cell (default {DEFAULT_TASKS})",
     )
     parser.add_argument(

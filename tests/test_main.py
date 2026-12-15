@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import redirect_stdout
 from dataclasses import dataclass, replace
@@ -18,9 +19,9 @@ import pytest
 from mbench import __main__ as command
 from mbench.batch_directory import Pass, is_done, list_batch, place_name
 from mbench.build_pass import BuildSummary, CompleteAlready
-from mbench.challenge.spec import Status
+from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.checked_rebuild import checked_rebuild
-from mbench.config import load_config
+from mbench.config import Cell, load_config
 from mbench.core.llm_client.batch_transport import (
     BatchItem,
     BatchRow,
@@ -49,6 +50,7 @@ from mbench.startup import (
 )
 from mbench.task import BatchParameters, TaskParameters, TaskPlace
 from mbench.task_builder import Task, UnfilledTask
+from mbench.tuning_list import COMMITTED_TUNING_LIST
 from tests.batches import (
     SIMPLEST,
     SIMPLEST_ABSENT_NAME,
@@ -56,7 +58,7 @@ from tests.batches import (
     SIMPLEST_PLACES,
     SIMPLEST_TASKS,
 )
-from tests.benchmark_config import FINANCE_LINE, LEVEL, write_config
+from tests.benchmark_config import FINANCE_LINE, LEVEL, SMALL, write_config
 from tests.core.llm_client.fake_batch_transport import (
     FakeBatchTransport,
     rows_answering,
@@ -428,6 +430,175 @@ def test_build_writes_the_batch_the_options_name(
     assert [cell.spec.versions for cell in listing.parameters.cells] == [2, 4]
     assert listing.parameters.tasks_per_cell == 2
     assert len(listing.tasks) == 4
+
+
+# Three levels, for the committed tuning list's three ranks.
+def _config_at_levels(folder: Path, levels: tuple[int, int, int]) -> Path:
+    """A config at the given num_sessions levels, in the folder."""
+
+    listed = ", ".join(str(level) for level in levels)
+
+    return write_config(
+        folder,
+        SMALL.replace(
+            f"num_sessions = [{LEVEL}]", f"num_sessions = [{listed}]"
+        ),
+    )
+
+
+def _build_tuning_list(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    levels: tuple[int, int, int],
+) -> tuple[int, BatchParameters]:
+    """Build the committed tuning list at the levels; status and batch."""
+
+    asked: list[BatchParameters] = []
+
+    # A stand-in build pass keeps the test from building 30 real tasks.
+    def write_batch(
+        _: Benchmark, parameters: BatchParameters, *__: object, **___: object
+    ) -> BuildSummary:
+        """Each of the batch's places, as built."""
+
+        asked.append(parameters)
+        built = tuple(place for place, _ in parameters.tasks())
+        return BuildSummary(built=built, skipped=(), unfilled=())
+
+    monkeypatch.setattr(command, "write_batch", write_batch)
+    folder = tmp_path / "_".join(str(level) for level in levels)
+    folder.mkdir()
+    args = [
+        "build",
+        "--tuning-list",
+        str(COMMITTED_TUNING_LIST),
+        "--seed",
+        "7",
+        "--config",
+        str(_config_at_levels(folder, levels)),
+        "--out",
+        str(tmp_path / "batch"),
+    ]
+
+    status = command.main(args)
+
+    [parameters] = asked
+    return status, parameters
+
+
+def test_build_with_the_tuning_list_writes_its_30_tasks_in_its_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    levels = (4, 8, 12)
+
+    status, parameters = _build_tuning_list(tmp_path, monkeypatch, levels)
+
+    assert status == 0
+    assert capsys.readouterr().out.startswith("Wrote 30 tasks, 0 unfilled")
+    assert parameters.batch_seed == 7
+    assert parameters.tasks_per_cell == 1
+    assert len(parameters.cells) == 30
+    # The committed list's first two cells and its last, in its order.
+    assert parameters.cells[:2] == (
+        Cell(4, ChallengeSpec(1, Mode.LATEST, 0, Status.ANSWERABLE, 0)),
+        Cell(4, ChallengeSpec(2, Mode.LATEST, 1, Status.ANSWERABLE, 1)),
+    )
+    assert parameters.cells[29] == Cell(
+        12, ChallengeSpec(4, Mode.DATED, 2, Status.ABSENT, 0)
+    )
+    assert Counter(cell.num_sessions for cell in parameters.cells) == {
+        level: 10 for level in levels
+    }
+
+
+def test_the_tuning_list_builds_at_the_configs_own_levels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, low = _build_tuning_list(tmp_path, monkeypatch, (4, 8, 12))
+    _, high = _build_tuning_list(tmp_path, monkeypatch, (8, 12, 16))
+
+    assert Counter(cell.num_sessions for cell in high.cells) == {
+        8: 10,
+        12: 10,
+        16: 10,
+    }
+    assert (high.cells[0], high.cells[29]) == (
+        Cell(8, ChallengeSpec(1, Mode.LATEST, 0, Status.ANSWERABLE, 0)),
+        Cell(16, ChallengeSpec(4, Mode.DATED, 2, Status.ABSENT, 0)),
+    )
+    # The same cells, rank by rank: only num_sessions moved.
+    assert [cell.spec for cell in low.cells] == [
+        cell.spec for cell in high.cells
+    ]
+
+
+@pytest.mark.parametrize(
+    ("option", "named"),
+    [(["--cell", "versions=2"], "--cell"), (["--tasks", "2"], "--tasks")],
+    ids=["cell", "tasks"],
+)
+def test_the_tuning_list_with_a_cell_or_task_count_is_refused(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    option: list[str],
+    named: str,
+) -> None:
+    args = ["build", "--tuning-list", str(COMMITTED_TUNING_LIST), *option]
+
+    with pytest.raises(SystemExit) as raised:
+        command.main([*args, "--out", str(tmp_path / "batch")])
+
+    assert raised.value.code == 2
+    assert f"--tuning-list: not allowed with {named}" in (
+        capsys.readouterr().err
+    )
+
+
+# The committed list holds three ranks; the tests' config has one level.
+def test_a_tuning_list_the_config_cant_take_ends_with_a_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status, out = _build(tmp_path, "--tuning-list", str(COMMITTED_TUNING_LIST))
+
+    assert status == 1
+    assert not out.exists()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        f"error: {COMMITTED_TUNING_LIST}: cells[10].num_sessions: no rank 1;"
+        " the grid's ranks are 0 to 0"
+    )
+
+
+def test_a_tuning_list_not_found_ends_with_a_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "tuning.toml"
+
+    status, _ = _build(tmp_path, "--tuning-list", str(missing))
+
+    assert status == 1
+    last = capsys.readouterr().err.splitlines()[-1]
+    assert last.startswith(f"error: {missing}: ")
+    assert "No such file or directory" in last
+
+
+def test_a_tuning_list_not_toml_ends_with_a_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broken = tmp_path / "tuning.toml"
+    broken.write_text("cells = [\n")
+
+    status, _ = _build(tmp_path, "--tuning-list", str(broken))
+
+    assert status == 1
+    assert (
+        capsys.readouterr()
+        .err.splitlines()[-1]
+        .startswith(f"error: {broken}: not TOML: ")
+    )
 
 
 def _returning(
