@@ -21,10 +21,16 @@ from mbench.core.llm_client.recording import (
     MissingRecordingError,
     RecordingClient,
     RecordingStoreError,
+    StrictReplayKeepError,
     cassette_file,
     recorded_usage,
 )
-from tests.core.llm_client.fake_client import FakeClient, echo, no_call
+from tests.core.llm_client.fake_client import (
+    FakeClient,
+    answered,
+    echo,
+    no_call,
+)
 
 LABEL = "1234/render/0"
 
@@ -467,6 +473,93 @@ def test_strict_replay_reads_around_a_torn_last_line_and_writes_nothing(
 
     assert read == echo(GREETING)
     assert path.read_bytes() == torn
+
+
+def test_an_empty_cassette_misses_every_request_and_a_full_one_none(
+    tmp_path: Path,
+) -> None:
+    requests = [GREETING, TURN, GREETING]
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        empty = client.missing(requests)
+        for request in requests:
+            client.complete(request)
+
+    with RecordingClient(None, tmp_path).cassette(LABEL) as client:
+        full = client.missing(requests)
+
+    assert empty == (0, 1, 2)
+    assert full == ()
+
+
+def test_of_two_identical_requests_with_one_recording_the_second_is_missing(
+    tmp_path: Path,
+) -> None:
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        client.complete(GREETING)
+
+    with RecordingClient(None, tmp_path).cassette(LABEL) as client:
+        missing = client.missing([TURN, GREETING, GREETING])
+        again = client.missing([TURN, GREETING, GREETING])
+
+    assert missing == (0, 2)
+    assert again == (0, 2)
+
+
+def test_a_kept_response_is_read_by_the_next_complete_with_no_call(
+    tmp_path: Path,
+) -> None:
+    fake = FakeClient(no_call)
+
+    with RecordingClient(fake, tmp_path).cassette(LABEL) as client:
+        client.keep(GREETING, answered("kept 1"))
+        client.keep(GREETING, answered("kept 2"))
+        missing = client.missing([GREETING, GREETING, GREETING])
+        read = [client.complete(GREETING), client.complete(GREETING)]
+
+    assert missing == (2,)
+    assert read == [answered("kept 1"), answered("kept 2")]
+    assert fake.calls == []
+
+
+def test_a_cassette_written_by_keeps_equals_one_written_by_calls(
+    tmp_path: Path,
+) -> None:
+    called_store = tmp_path / "called"
+    kept_store = tmp_path / "kept"
+    calling = RecordingClient(FakeClient(echo), called_store)
+    keeping = RecordingClient(FakeClient(no_call), kept_store)
+    with calling.cassette(LABEL) as client:
+        client.complete(GREETING)
+        client.complete(TURN)
+        client.complete(GREETING)
+
+    with keeping.cassette(LABEL) as client:
+        client.keep(GREETING, echo(GREETING))
+        client.keep(TURN, echo(TURN))
+        client.keep(GREETING, echo(GREETING))
+
+    kept = _cassette_path(kept_store).read_bytes()
+    assert kept == _cassette_path(called_store).read_bytes()
+
+
+def test_a_keep_after_a_complete_records_the_next_attempt(
+    tmp_path: Path,
+) -> None:
+    with RecordingClient(FakeClient(echo), tmp_path).cassette(LABEL) as client:
+        client.complete(GREETING)
+        client.keep(GREETING, answered("kept"))
+
+    assert [line["attempt"] for line in _cassette_lines(tmp_path)] == [0, 1]
+
+
+def test_a_keep_in_strict_replay_is_refused_and_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    with RecordingClient(None, tmp_path).cassette(LABEL) as client:
+        with pytest.raises(StrictReplayKeepError, match="1234/render/0"):
+            client.keep(GREETING, answered("kept"))
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_the_recorded_usage_is_each_recordings_in_the_order_called(
