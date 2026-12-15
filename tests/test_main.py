@@ -1682,7 +1682,7 @@ def test_report_on_a_directory_holding_no_run_fails_naming_it(
     )
 
 
-def test_cost_prints_the_tokens_and_dollars_per_task_of_an_evaluated_batch(
+def test_cost_prints_and_projects_the_cost_per_task_of_an_evaluated_batch(
     first_render: FirstRender,
     first_evaluation: FirstEvaluation,
     capsys: pytest.CaptureFixture[str],
@@ -1694,11 +1694,19 @@ def test_cost_prints_the_tokens_and_dollars_per_task_of_an_evaluated_batch(
             first_evaluation.run,
             "--recordings",
             str(first_render.store),
+            "--levels",
+            "16",
+            "8",
+            "--budget-left",
+            "1",
         )
     )
 
     # Every call of the fake client reports 12 tokens in and 7 out, at
     # $0.00042, and no reasoning tokens; the render made 342 such calls.
+    # The config's prices make $0.00000172 of a call for small-1 and
+    # $0.000094 for big, so the projection scales them up to what the calls
+    # cost; a session renders at $0.0089775.
     assert status == 0
     assert capsys.readouterr().out == (
         "Cost per task per Subject, condition and num_sessions level"
@@ -1737,4 +1745,71 @@ def test_cost_prints_the_tokens_and_dollars_per_task_of_an_evaluated_batch(
         "          0.071820             0.008977\n"
         "\n"
         "Rendered tasks with no render cassette: none\n"
+        "\n"
+        "Projection basis per Subject and condition, over the num_sessions"
+        " levels measured (8) in the runs named below: input tokens taken as"
+        " linear in num_sessions, closed book's input plus the context tokens"
+        " per session; output and reasoning held at their means; the price"
+        " ratio is the calls' dollars over their tokens' at the evaluation"
+        " config's prices\n"
+        "Subject  Condition        tasks  closed book input"
+        "  context per session  output  reasoning  price ratio\n"
+        + "".join(
+            f"{subject:<7}  {condition:<15}      2               12.0"
+            f"                  0.0     7.0          -  {ratio:>11}\n"
+            for subject, ratio in (("small-1", "244.186"), ("big", "4.468"))
+            for condition in (
+                "closed_book",
+                "graph_oracle",
+                "dialogue_oracle",
+                "graph_full",
+                "dialogue_full",
+            )
+        )
+        + "\n"
+        "Projected evaluation cost per Subject and num_sessions level, at 108"
+        " tasks per level (a task is its five conditions' calls), priced at"
+        " the evaluation config's prices (batch-path Subjects at half) times"
+        " the price ratio\n"
+        "Subject  num_sessions  input per task  dollars per task  dollars\n"
+        "small-1             8            60.0          0.002100     0.23\n"
+        "small-1            16            60.0          0.002100     0.23\n"
+        "small-1           all                                       0.45\n"
+        "big                 8            60.0          0.002100     0.23\n"
+        "big                16            60.0          0.002100     0.23\n"
+        "big               all                                       0.45\n"
+        "\n"
+        "Projected cost per num_sessions level in dollars: the evaluation by"
+        " every Subject, and the render at 0.008977 per session, measured"
+        " over 2 rendered tasks (0 of 342 calls reporting no cost, so adding"
+        " no dollars)\n"
+        "num_sessions  tasks  evaluation  render  total\n"
+        "8               108        0.45    7.76   8.21\n"
+        "16              108        0.45   15.51  15.97\n"
+        "all             216        0.91   23.27  24.18\n"
+        "\n"
+        "The projection rests on these runs\n"
+        "Batch" + " " * (len(str(first_evaluation.batch)) - 3) + "Run\n"
+        f"{first_evaluation.batch}  {first_evaluation.run}\n"
+        "\n"
+        "Budget left: 1.00 dollars. The projected total, 24.18, is over it by"
+        " 23.18. The Subjects' shares of the total, largest first, and the"
+        " render's:\n"
+        "Subject   dollars  share\n"
+        "small-1      0.45   1.9%\n"
+        "big          0.45   1.9%\n"
+        "(render)    23.27  96.2%\n"
+    )
+
+
+@pytest.mark.parametrize("dollars", ["-0.5", "ten", "1/0"])
+def test_a_budget_left_not_dollars_of_zero_or_more_is_refused(
+    capsys: pytest.CaptureFixture[str], dollars: str
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        command.main(["cost", "--budget-left", dollars])
+
+    assert raised.value.code != 0
+    assert f"needs dollars of 0 or more: {dollars!r}" in (
+        capsys.readouterr().err
     )

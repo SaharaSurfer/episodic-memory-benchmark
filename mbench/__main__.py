@@ -4,6 +4,7 @@ from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from fractions import Fraction
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -24,7 +25,13 @@ from mbench.core.llm_client.recording import (
     RecordingClient,
     RecordingStoreError,
 )
-from mbench.evaluation.cost_report import cost_report, cost_text
+from mbench.evaluation.cost_report import (
+    TASKS_PER_LEVEL,
+    cost_report,
+    cost_text,
+    projection,
+    projection_text,
+)
 from mbench.evaluation.evaluation_config import (
     COMMITTED_EVALUATION_CONFIG,
     BadEvaluationConfig,
@@ -367,7 +374,10 @@ def _cost(options: Namespace) -> int:
     except (StartError, PassStoppedError, AnswerFileError) as error:
         return _fail(str(error))
 
+    projected = projection(config, report, options.levels or report.levels)
     print(cost_text(report), end="")
+    print()
+    print(projection_text(projected, options.budget_left), end="")
 
     return 0
 
@@ -712,8 +722,11 @@ def _parser() -> ArgumentParser:
             " for a batch-path Subject, or reported no usage and were left"
             " out; and the render cost per session at each level, from the"
             " render cassettes of the tasks answered, naming any task with"
-            " none. Reads the runs' answer files and the recording store and"
-            " calls nothing. Writes nothing."
+            " none. Then all of it projected to num_sessions levels at"
+            f" {TASKS_PER_LEVEL} tasks each, input tokens taken as linear in"
+            " num_sessions, evaluation and render apart and summed, against"
+            " the budget left if given. Reads the runs' answer files and the"
+            " recording store and calls nothing. Writes nothing."
         ),
     )
     _pair_options(cost_parser)
@@ -723,6 +736,25 @@ def _parser() -> ArgumentParser:
         required=True,
         metavar="DIR",
         help="the recording store the batches were rendered with",
+    )
+    cost_parser.add_argument(
+        "--levels",
+        type=_positive,
+        nargs="+",
+        metavar="N",
+        help=(
+            "the num_sessions levels to project the cost to, measured or not"
+            " (default: the levels of the batches)"
+        ),
+    )
+    cost_parser.add_argument(
+        "--budget-left",
+        type=_dollars,
+        metavar="DOLLARS",
+        help=(
+            "the dollars left of the budget, to compare the projected total"
+            " with; when it's over, each Subject's share is printed"
+        ),
     )
 
     return parser
@@ -878,6 +910,20 @@ def _whole(text: str) -> int:
         raise ArgumentTypeError(f"needs a whole number of 0 or more: {text!r}")
 
     return number
+
+
+def _dollars(text: str) -> Fraction:
+    """An amount of dollars, zero or more, read from an option."""
+
+    try:
+        dollars = Fraction(text)
+    except (ValueError, ZeroDivisionError):
+        dollars = Fraction(-1)
+
+    if dollars < 0:
+        raise ArgumentTypeError(f"needs dollars of 0 or more: {text!r}")
+
+    return dollars
 
 
 def _number(text: str) -> int:

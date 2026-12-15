@@ -17,12 +17,17 @@ from mbench.core.llm_client.client import (
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.cost_report import (
+    Basis,
     Calls,
+    CostReport,
     LevelCost,
     NoCassette,
+    ProjectedCost,
     RenderCost,
     cost_report,
     cost_text,
+    projection,
+    projection_text,
 )
 from mbench.evaluation.evaluation_config import (
     CallPath,
@@ -468,3 +473,189 @@ def test_a_batch_given_twice_has_its_render_cost_counted_once(
         tasks=1, sessions=8, calls=1, no_cost=0, dollars=Fraction(1, 100)
     )
     assert len(report.no_cassette) == 3
+
+
+def test_the_projection_takes_input_as_linear_in_the_sessions(
+    batch: Path, tmp_path: Path
+) -> None:
+    store = _rendered(
+        tmp_path / "store",
+        {TaskPlace(AT_8, 0): (0.05, 0.03), TaskPlace(AT_8, 1): (None,)},
+    )
+    run = _run(
+        tmp_path / "run",
+        {
+            (AT_8, 0, "cheap"): tuple(
+                Usage(input_tokens, 10, cost=None)
+                for input_tokens in (100, 260, 340, 900, 1700)
+            ),
+            (AT_8, 1, "cheap"): tuple(
+                Usage(input_tokens, 30, cost=None)
+                for input_tokens in (120, 280, 360, 920, 1720)
+            ),
+            (AT_20, 0, "cheap"): tuple(
+                Usage(input_tokens, 50, cost=None, reasoning_tokens=9)
+                for input_tokens in (110, 510, 710, 2470, 4110)
+            ),
+        },
+    )
+    report = cost_report(CONFIG, [BatchRun(batch, run)], store)
+
+    projected = projection(CONFIG, report, [40])
+
+    # Over all three tasks: closed book's input is 110, and the graph's full
+    # context 800, 800 and 2,360 tokens over 8, 8 and 20 sessions, so 110 a
+    # session. Output is 30 under every condition.
+    assert projected.basis["cheap"][Condition.GRAPH_FULL] == Basis(
+        tasks=3,
+        closed_book_input=Fraction(110),
+        context_per_session=Fraction(110),
+        output_tokens=Fraction(30),
+        reasoning_tokens=Fraction(9),
+        price_ratio=Fraction(1),
+    )
+    # Priced from the config, $1 in and $4 out a million, as the calls were.
+    assert projected.per_task["cheap"] == {
+        Condition.CLOSED_BOOK: {
+            40: ProjectedCost(Fraction(110), Fraction(230, 10**6))
+        },
+        Condition.GRAPH_ORACLE: {
+            40: ProjectedCost(Fraction(910), Fraction(1030, 10**6))
+        },
+        Condition.DIALOGUE_ORACLE: {
+            40: ProjectedCost(Fraction(1310), Fraction(1430, 10**6))
+        },
+        Condition.GRAPH_FULL: {
+            40: ProjectedCost(Fraction(4510), Fraction(4630, 10**6))
+        },
+        Condition.DIALOGUE_FULL: {
+            40: ProjectedCost(Fraction(8110), Fraction(8230, 10**6))
+        },
+    }
+    # 108 tasks, each $15,550 a million over its five calls.
+    assert projected.evaluation["cheap"] == {40: Fraction(16794, 10_000)}
+    # A Subject that answered nothing can't be projected.
+    assert projected.evaluation["dear"] == {40: None}
+    # $0.08 over the 16 sessions of the two tasks rendered, a call with no
+    # cost adding nothing: 40 sessions a task at $0.005, 108 tasks.
+    assert projected.render == {40: Fraction(216, 10)}
+    assert projected.total is None
+
+
+def _linear(sessions: int, cost: bool) -> tuple[Usage, ...]:
+    """A task's usages: 100 tokens in plus some a session, 20 out.
+
+    With a cost, each reports twice what cheap's prices make of it.
+    """
+
+    return tuple(
+        Usage(
+            100 + per_session * sessions,
+            20,
+            cost=(180 + per_session * sessions) * 2 / 10**6 if cost else None,
+        )
+        for per_session in (0, 10, 20, 50, 100)
+    )
+
+
+@pytest.fixture
+def linear(batch: Path, tmp_path: Path) -> CostReport:
+    """A report of three Subjects whose input is linear in the sessions.
+
+    Cheap's calls report their cost; the others' are priced from the config.
+    """
+
+    store = _rendered(tmp_path / "store", {TaskPlace(AT_8, 0): (0.0008,)})
+    run = _run(
+        tmp_path / "run",
+        {
+            (cell, index, subject.name): _linear(
+                cell.num_sessions, cost=subject.name == "cheap"
+            )
+            for cell, index in ((AT_8, 0), (AT_8, 1), (AT_20, 0))
+            for subject in CONFIG.subjects
+        },
+    )
+
+    return cost_report(CONFIG, [BatchRun(batch, run)], store)
+
+
+def test_projecting_to_the_levels_measured_gives_their_figures_108_times(
+    linear: CostReport,
+) -> None:
+    projected = projection(CONFIG, linear, linear.levels)
+
+    # Each call reports twice what $1 in and $4 out a million make of it.
+    per_call = {
+        8: [(100, 360), (180, 520), (260, 680), (500, 1160), (900, 1960)],
+        20: [(100, 360), (300, 760), (500, 1160), (1100, 2360), (2100, 4360)],
+    }
+    expected = {
+        condition: {
+            level: (Fraction(calls[at][0]), Fraction(calls[at][1], 10**6))
+            for level, calls in per_call.items()
+        }
+        for at, condition in enumerate(Condition)
+    }
+    assert {
+        condition: {
+            level: (cost.input_tokens, cost.dollars)
+            for level, cost in by_level.items()
+        }
+        for condition, by_level in linear.costs["cheap"].items()
+    } == expected
+    assert {
+        condition: {
+            level: (cost.input_tokens, cost.dollars)
+            for level, cost in by_level.items()
+        }
+        for condition, by_level in projected.per_task["cheap"].items()
+    } == expected
+    # 108 tasks at $4,680 and $9,000 a million.
+    assert projected.evaluation["cheap"] == {
+        8: Fraction(50544, 100_000),
+        20: Fraction(972, 1000),
+    }
+
+
+def _budget_lines(text: str) -> list[str]:
+    """The text's lines from the one on the budget left."""
+
+    lines = text.splitlines()
+    starts = [at for at, line in enumerate(lines) if line.startswith("Budget")]
+
+    return lines[starts[0] :]
+
+
+def test_a_projected_total_over_the_budget_left_lists_the_subjects_shares(
+    linear: CostReport,
+) -> None:
+    projected = projection(CONFIG, linear, linear.levels)
+
+    text = projection_text(projected, budget_left=Fraction(3))
+
+    # Evaluation: $1.47744 cheap, $1.19016 dear, $0.59508 bulk at half
+    # dear's prices; render $0.0001 a session, 28 sessions, 108 times.
+    assert _budget_lines(text) == [
+        "Budget left: 3.00 dollars. The projected total, 3.57, is over it"
+        " by 0.57. The Subjects' shares of the total, largest first, and"
+        " the render's:",
+        "Subject   dollars  share",
+        "cheap        1.48  41.4%",
+        "dear         1.19  33.4%",
+        "bulk         0.60  16.7%",
+        "(render)     0.30   8.5%",
+    ]
+
+
+def test_a_projected_total_within_the_budget_left_says_what_it_leaves(
+    linear: CostReport,
+) -> None:
+    projected = projection(CONFIG, linear, linear.levels)
+
+    text = projection_text(projected, budget_left=Fraction(4))
+
+    assert _budget_lines(text) == [
+        "Budget left: 4.00 dollars. The projected total, 3.57, is within it"
+        " and leaves 0.43."
+    ]

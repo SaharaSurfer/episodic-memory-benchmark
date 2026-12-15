@@ -1,5 +1,5 @@
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -29,6 +29,10 @@ _PRICED_PER = 1_000_000
 # The share of the config's prices, which are sync prices, that a call on
 # the batch path pays.
 _BATCH_SHARE = Fraction(1, 2)
+# The tasks a projection prices at each level: one task in each of the
+# grid's 108 cells at a num_sessions level (3 versions, 2 modes, 3 lure
+# counts, 3 statuses, 2 hop counts).
+TASKS_PER_LEVEL = 108
 
 # A task as one Subject answered it: its batch among the pairs, its place
 # and the Subject.
@@ -104,9 +108,35 @@ class NoCassette:
 
 
 @dataclass(frozen=True)
+class Basis:
+    """What a Subject's cost under a condition is projected from."""
+
+    # The tasks answered with usage, at every level measured.
+    tasks: int
+    # The mean input of the Subject's closed book calls: a prompt with no
+    # history, which a projection's input starts from at every level.
+    closed_book_input: Fraction | None
+    # The context tokens summed over the tasks whose closed book reported
+    # usage, divided by those tasks' sessions; zero for closed book.
+    context_per_session: Fraction | None
+    # Means per task, held at every level; the reasoning tokens are among
+    # those out, and over the tasks that report them.
+    output_tokens: Fraction | None
+    reasoning_tokens: Fraction | None
+    # The calls' dollars over what the config's prices make of their tokens,
+    # so a projection priced from the config pays what the calls did: 1 where
+    # every call was priced from the config.
+    price_ratio: Fraction | None
+
+
+@dataclass(frozen=True)
 class CostReport:
     """What the pairs' runs' answers cost, and rendering their tasks did."""
 
+    # The pairs the report reads, in the order given.
+    pairs: tuple[BatchRun, ...]
+    # The batches' levels, smallest first.
+    levels: tuple[int, ...]
     # The Subjects in the config's order, each with the conditions in theirs
     # and those with the batches' levels, smallest first.
     costs: Mapping[str, Mapping[Condition, Mapping[int, LevelCost]]]
@@ -118,6 +148,8 @@ class CostReport:
     render_total: RenderCost
     # In the pairs' order, then batch order.
     no_cassette: tuple[NoCassette, ...]
+    # Over every level, in the order of `costs`.
+    basis: Mapping[str, Mapping[Condition, Basis]]
 
 
 def cost_report(
@@ -168,6 +200,8 @@ def cost_report(
     }
 
     return CostReport(
+        pairs=tuple(pairs),
+        levels=read.levels,
         costs={
             name: {
                 condition: {
@@ -185,6 +219,17 @@ def cost_report(
         render=render,
         render_total=_summed(list(render.values())),
         no_cassette=tuple(no_cassette),
+        basis={
+            name: _bases(
+                by_subject[name],
+                {
+                    (condition, level): groups[name, condition, level]
+                    for condition in Condition
+                    for level in read.levels
+                },
+            )
+            for name in names
+        },
     )
 
 
@@ -267,14 +312,26 @@ def _costed(
     # priced as the config states. The reasoning tokens are among those out,
     # and the cached input ones among those in, as the config has no price
     # for them.
+    dollars = _priced(subject, usage.input_tokens, usage.output_tokens)
+
+    return _Costed(usage, context, dollars, from_prices=True)
+
+
+def _priced(
+    subject: SubjectSettings,
+    input_tokens: int | Fraction,
+    output_tokens: int | Fraction,
+) -> Fraction:
+    """The tokens' dollars at the config's prices, halved on the batch path."""
+
     dollars = (
-        usage.input_tokens * as_written(subject.input_price)
-        + usage.output_tokens * as_written(subject.output_price)
+        input_tokens * as_written(subject.input_price)
+        + output_tokens * as_written(subject.output_price)
     ) / _PRICED_PER
     if subject.path is CallPath.BATCH:
         dollars *= _BATCH_SHARE
 
-    return _Costed(usage, context, dollars, from_prices=True)
+    return dollars
 
 
 def _level_cost(group: Sequence[_Costed]) -> LevelCost:
@@ -301,6 +358,99 @@ def _level_cost(group: Sequence[_Costed]) -> LevelCost:
         context_tokens=_mean(contexts),
         dollars=_mean([costed.dollars for costed in group]),
     )
+
+
+def _bases(
+    subject: SubjectSettings,
+    groups: Mapping[tuple[Condition, int], Sequence[_Costed]],
+) -> dict[Condition, Basis]:
+    """A Subject's projection basis under each condition, from its calls."""
+
+    closed_book_input = _mean(
+        [
+            costed.usage.input_tokens
+            for (condition, _), group in groups.items()
+            if condition is Condition.CLOSED_BOOK
+            for costed in group
+        ]
+    )
+
+    return {
+        condition: _basis(
+            subject,
+            closed_book_input,
+            {
+                level: group
+                for (grouped, level), group in groups.items()
+                if grouped is condition
+            },
+        )
+        for condition in Condition
+    }
+
+
+def _basis(
+    subject: SubjectSettings,
+    closed_book_input: Fraction | None,
+    by_level: Mapping[int, Sequence[_Costed]],
+) -> Basis:
+    """The projection basis of one condition's calls at each level."""
+
+    calls = [costed for group in by_level.values() for costed in group]
+    reasoning = [
+        costed.usage.reasoning_tokens
+        for costed in calls
+        if costed.usage.reasoning_tokens is not None
+    ]
+
+    # Each task weighs by its sessions: the context is a total over the
+    # sessions read, so its rate is too.
+    contexts = [
+        (level, costed.context_tokens)
+        for level, group in by_level.items()
+        for costed in group
+        if costed.context_tokens is not None
+    ]
+    sessions = sum(level for level, _ in contexts)
+    context_per_session = (
+        Fraction(sum(context for _, context in contexts), sessions)
+        if sessions
+        else None
+    )
+
+    return Basis(
+        tasks=len(calls),
+        closed_book_input=closed_book_input,
+        context_per_session=context_per_session,
+        output_tokens=_mean([costed.usage.output_tokens for costed in calls]),
+        reasoning_tokens=_mean(reasoning),
+        price_ratio=_price_ratio(subject, calls),
+    )
+
+
+def _price_ratio(
+    subject: SubjectSettings, calls: Sequence[_Costed]
+) -> Fraction | None:
+    """The calls' dollars over their tokens' at the config's prices."""
+
+    if not calls:
+        return None
+
+    dollars = sum((costed.dollars for costed in calls), Fraction(0))
+    priced = sum(
+        (
+            _priced(
+                subject, costed.usage.input_tokens, costed.usage.output_tokens
+            )
+            for costed in calls
+        ),
+        Fraction(0),
+    )
+    # Tokens the config prices at nothing scale nothing; free calls stay so.
+    if not priced:
+        return Fraction(1) if not dollars else None
+
+    return dollars / priced
 
 
 def _mean(values: Sequence[int | Fraction]) -> Fraction | None:
@@ -463,3 +613,343 @@ def _no_cassette_table(tasks: Sequence[NoCassette]) -> str:
         "Rendered tasks with no render cassette, left out of the render cost\n"
         + table_text(header, rows, label_columns=len(header))
     )
+
+
+@dataclass(frozen=True)
+class ProjectedCost:
+    """What a task is projected to cost a Subject under a condition."""
+
+    # Each None where its basis lacks a figure.
+    input_tokens: Fraction | None
+    dollars: Fraction | None
+
+
+@dataclass(frozen=True)
+class Projection:
+    """The report's costs projected to levels, at TASKS_PER_LEVEL tasks each."""
+
+    # Smallest first.
+    levels: tuple[int, ...]
+    # What it rests on: the report's pairs, their levels and its bases.
+    pairs: tuple[BatchRun, ...]
+    measured: tuple[int, ...]
+    basis: Mapping[str, Mapping[Condition, Basis]]
+    render_basis: RenderCost
+    # In the basis's order, each with the levels.
+    per_task: Mapping[str, Mapping[Condition, Mapping[int, ProjectedCost]]]
+    # The dollars of each level's tasks, all five conditions; None where a
+    # figure is missing.
+    evaluation: Mapping[str, Mapping[int, Fraction | None]]
+    render: Mapping[int, Fraction | None]
+
+    def subject_total(self, name: str) -> Fraction | None:
+        """The Subject's evaluation dollars over every level."""
+
+        return _total(self.evaluation[name].values())
+
+    def level_total(self, level: int) -> Fraction | None:
+        """Every Subject's evaluation dollars at the level."""
+
+        return _total(by_level[level] for by_level in self.evaluation.values())
+
+    @property
+    def total(self) -> Fraction | None:
+        """The evaluation and the render dollars over every level."""
+
+        return _total(
+            [
+                *(self.subject_total(name) for name in self.evaluation),
+                *self.render.values(),
+            ]
+        )
+
+
+def projection(
+    config: EvaluationConfig, report: CostReport, levels: Iterable[int]
+) -> Projection:
+    """The report's costs projected to the levels, linear in the sessions."""
+
+    chosen = tuple(sorted(set(levels)))
+    by_subject = {subject.name: subject for subject in config.subjects}
+
+    per_task = {
+        name: {
+            condition: {
+                level: _projected(by_subject[name], basis, level)
+                for level in chosen
+            }
+            for condition, basis in by_condition.items()
+        }
+        for name, by_condition in report.basis.items()
+    }
+
+    evaluation = {
+        name: {
+            level: _times(
+                TASKS_PER_LEVEL,
+                _total(cost[level].dollars for cost in by_condition.values()),
+            )
+            for level in chosen
+        }
+        for name, by_condition in per_task.items()
+    }
+
+    # Every session is rendered alike, so the render cost is a rate too.
+    per_session = report.render_total.per_session
+    render = {
+        level: _times(level * TASKS_PER_LEVEL, per_session) for level in chosen
+    }
+
+    return Projection(
+        levels=chosen,
+        pairs=report.pairs,
+        measured=report.levels,
+        basis=report.basis,
+        render_basis=report.render_total,
+        per_task=per_task,
+        evaluation=evaluation,
+        render=render,
+    )
+
+
+def _projected(
+    subject: SubjectSettings, basis: Basis, level: int
+) -> ProjectedCost:
+    """A task's cost at the level: closed book's input plus the context's."""
+
+    if basis.closed_book_input is None or basis.context_per_session is None:
+        return ProjectedCost(None, None)
+
+    input_tokens = basis.closed_book_input + basis.context_per_session * level
+    if basis.output_tokens is None or basis.price_ratio is None:
+        return ProjectedCost(input_tokens, None)
+
+    priced = _priced(subject, input_tokens, basis.output_tokens)
+
+    return ProjectedCost(input_tokens, basis.price_ratio * priced)
+
+
+def _total(values: Iterable[Fraction | None]) -> Fraction | None:
+    """The values' sum; None if any is."""
+
+    total = Fraction(0)
+    for value in values:
+        if value is None:
+            return None
+        total += value
+
+    return total
+
+
+def _times(count: int, value: Fraction | None) -> Fraction | None:
+    """The value count times over; None for None."""
+
+    return None if value is None else count * value
+
+
+def projection_text(
+    projection: Projection, budget_left: Fraction | None
+) -> str:
+    """The projection's tables as plain text, and its total against a budget."""
+
+    tables = [
+        _basis_table(projection),
+        _evaluation_table(projection),
+        _levels_table(projection),
+        _pairs_table(projection.pairs),
+    ]
+    if budget_left is not None:
+        tables.append(_budget_text(projection, budget_left))
+
+    return "\n".join(tables)
+
+
+def _basis_table(projection: Projection) -> str:
+    """Each Subject's projection basis under each condition."""
+
+    header = [
+        "Subject",
+        "Condition",
+        "tasks",
+        "closed book input",
+        "context per session",
+        "output",
+        "reasoning",
+        "price ratio",
+    ]
+    rows = [
+        [
+            name,
+            condition.value,
+            str(basis.tasks),
+            _tenths(basis.closed_book_input),
+            _tenths(basis.context_per_session),
+            _tenths(basis.output_tokens),
+            _tenths(basis.reasoning_tokens),
+            _ratio(basis.price_ratio),
+        ]
+        for name, by_condition in projection.basis.items()
+        for condition, basis in by_condition.items()
+    ]
+    measured = ", ".join(str(level) for level in projection.measured)
+
+    return (
+        "Projection basis per Subject and condition, over the num_sessions"
+        f" levels measured ({measured}) in the runs named below: input"
+        " tokens taken as linear in num_sessions, closed book's input plus"
+        " the context tokens per session; output and reasoning held at"
+        " their means; the price ratio is the calls' dollars over their"
+        " tokens' at the evaluation config's prices\n"
+        + table_text(header, rows, label_columns=2)
+    )
+
+
+def _ratio(ratio: Fraction | None) -> str:
+    """The ratio to a thousandth; a dash for None."""
+
+    if ratio is None:
+        return NONE
+
+    return f"{float(ratio):.3f}"
+
+
+def _evaluation_table(projection: Projection) -> str:
+    """Each Subject's projected cost per task and per level, and in all."""
+
+    header = [
+        "Subject",
+        "num_sessions",
+        "input per task",
+        "dollars per task",
+        "dollars",
+    ]
+    rows = []
+    for name, by_condition in projection.per_task.items():
+        for level in projection.levels:
+            costs = [by_level[level] for by_level in by_condition.values()]
+            rows.append(
+                [
+                    name,
+                    str(level),
+                    _tenths(_total(cost.input_tokens for cost in costs)),
+                    _dollars(_total(cost.dollars for cost in costs)),
+                    _cents(projection.evaluation[name][level]),
+                ]
+            )
+        rows.append(
+            [name, "all", "", "", _cents(projection.subject_total(name))]
+        )
+
+    return (
+        "Projected evaluation cost per Subject and num_sessions level, at"
+        f" {TASKS_PER_LEVEL} tasks per level (a task is its five conditions'"
+        " calls), priced at the evaluation config's prices (batch-path"
+        " Subjects at half) times the price ratio\n"
+        + table_text(header, rows, label_columns=1)
+    )
+
+
+def _levels_table(projection: Projection) -> str:
+    """The projected evaluation and render cost per level, and their sum."""
+
+    header = ["num_sessions", "tasks", "evaluation", "render", "total"]
+    rows = [
+        [
+            str(level),
+            str(TASKS_PER_LEVEL),
+            _cents(projection.level_total(level)),
+            _cents(projection.render[level]),
+            _cents(
+                _total(
+                    [projection.level_total(level), projection.render[level]]
+                )
+            ),
+        ]
+        for level in projection.levels
+    ]
+    rows.append(
+        [
+            "all",
+            str(TASKS_PER_LEVEL * len(projection.levels)),
+            _cents(_total(map(projection.level_total, projection.levels))),
+            _cents(_total(projection.render.values())),
+            _cents(projection.total),
+        ]
+    )
+    render = projection.render_basis
+
+    return (
+        "Projected cost per num_sessions level in dollars: the evaluation by"
+        " every Subject, and the render at"
+        f" {_dollars(render.per_session)} per session, measured over"
+        f" {render.tasks} rendered tasks ({render.no_cost} of"
+        f" {render.calls} calls reporting no cost, so adding no dollars)\n"
+        + table_text(header, rows, label_columns=1)
+    )
+
+
+def _pairs_table(pairs: Sequence[BatchRun]) -> str:
+    """The batches and runs the projection rests on."""
+
+    header = ["Batch", "Run"]
+    rows = [[str(pair.batch), str(pair.run)] for pair in pairs]
+
+    return "The projection rests on these runs\n" + table_text(
+        header, rows, label_columns=len(header)
+    )
+
+
+def _budget_text(projection: Projection, budget_left: Fraction) -> str:
+    """The projected total against the budget left, and if over, by whom."""
+
+    total = projection.total
+    start = f"Budget left: {_cents(budget_left)} dollars."
+    if total is None:
+        return (
+            f"{start} The projected total is unknown, as a figure above is"
+            " missing, so it can't be compared with it.\n"
+        )
+
+    if total <= budget_left:
+        return (
+            f"{start} The projected total, {_cents(total)}, is within it"
+            f" and leaves {_cents(budget_left - total)}.\n"
+        )
+
+    # A known total has every Subject's known; ties keep the config's order.
+    shares = sorted(
+        (
+            (name, projection.subject_total(name) or Fraction(0))
+            for name in projection.evaluation
+        ),
+        key=lambda share: share[1],
+        reverse=True,
+    )
+    rows = [
+        [name, _cents(dollars), _percent(dollars, total)]
+        for name, dollars in shares
+    ]
+    render = _total(projection.render.values()) or Fraction(0)
+    rows.append(["(render)", _cents(render), _percent(render, total)])
+
+    return (
+        f"{start} The projected total, {_cents(total)}, is over it by"
+        f" {_cents(total - budget_left)}. The Subjects' shares of the total,"
+        " largest first, and the render's:\n"
+        + table_text(["Subject", "dollars", "share"], rows, label_columns=1)
+    )
+
+
+def _cents(dollars: Fraction | None) -> str:
+    """The dollars to a cent; a dash for None."""
+
+    if dollars is None:
+        return NONE
+
+    return f"{float(dollars):,.2f}"
+
+
+def _percent(part: Fraction, whole: Fraction) -> str:
+    """The part as a percentage of the whole, to a tenth."""
+
+    return f"{float(part / whole):.1%}"
