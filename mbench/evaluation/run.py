@@ -7,9 +7,12 @@ from pathlib import Path
 from typing import cast
 
 from mbench.batch_directory import (
+    Pass,
     batch_differences,
-    batch_file,
     cell_name,
+    is_done,
+    is_filled,
+    is_render_failed,
     place_name,
     read_dialogue_twin,
     read_evaluation_key,
@@ -30,7 +33,12 @@ from mbench.evaluation.subjects import (
     Subject,
     answer_response_schema,
 )
-from mbench.pass_run import BatchRefusedError, refusing, run_items
+from mbench.pass_run import (
+    BatchRefusedError,
+    complete_batch,
+    refusing,
+    run_items,
+)
 from mbench.startup import Benchmark
 from mbench.task import BatchParameters, TaskPlace
 from mbench.written_form import FormError, Json, read_form, written_form
@@ -138,12 +146,27 @@ class Unit:
 
 @dataclass(frozen=True)
 class EvaluationSummary:
-    """What an evaluation run did."""
+    """What an evaluation run did, and the batch's tasks it left out."""
 
     # Both in batch order, and within a task in the config's Subject order.
     answered: tuple[Unit, ...]
     # Their answer files existed, so the run left them alone.
     skipped: tuple[Unit, ...]
+    # Each in batch order, answered by no Subject: no backbone took them, or
+    # their render failed, so they have no dialogue twin.
+    unfilled: tuple[TaskPlace, ...]
+    render_failed: tuple[TaskPlace, ...]
+
+
+@dataclass(frozen=True)
+class _Chosen:
+    """The batch's tasks the run answers, and those it leaves out by why."""
+
+    # Each answered task's seed, which names the cassettes its units answer
+    # on, in batch order.
+    seeds: dict[TaskPlace, int]
+    unfilled: tuple[TaskPlace, ...]
+    render_failed: tuple[TaskPlace, ...]
 
 
 def evaluate_batch(
@@ -164,10 +187,8 @@ def evaluate_batch(
         )
 
     with refusing(batch):
-        found = batch_file(batch)
-        if found is None:
-            raise BatchRefusedError(f"{batch}: holds no batch")
-        parameters = found.parameters
+        parameters = complete_batch(batch)
+        chosen = _chosen_tasks(batch, parameters)
 
     # Before any unit starts, so a run that can't write it, or that answers
     # another batch, is refused before any unit's work. What a stopped run
@@ -176,8 +197,7 @@ def evaluate_batch(
         _write_run_file(run, parameters)
         _remove_temporary_files(run)
 
-    # Each task's seed, which names the cassettes its units answer on.
-    seeds = {place: task.task_seed for place, task in parameters.tasks()}
+    seeds = chosen.seeds
     units = [
         Unit(place, subject.name)
         for place in seeds
@@ -202,6 +222,42 @@ def evaluate_batch(
     return EvaluationSummary(
         answered=tuple(unit for unit, _ in result.done),
         skipped=result.skipped,
+        unfilled=chosen.unfilled,
+        render_failed=chosen.render_failed,
+    )
+
+
+def _chosen_tasks(batch: Path, parameters: BatchParameters) -> _Chosen:
+    """The batch's tasks the run answers and those it leaves out, in order."""
+
+    seeds: dict[TaskPlace, int] = {}
+    unfilled, render_failed, unrendered = [], [], []
+    for place, task in parameters.tasks():
+        # Unfilled first: the render pass never takes one, so it has no
+        # render marker.
+        if not is_filled(batch, place):
+            unfilled.append(place)
+        elif not is_done(batch, place, Pass.RENDER):
+            unrendered.append(place)
+        elif is_render_failed(batch, place):
+            render_failed.append(place)
+        else:
+            seeds[place] = task.task_seed
+
+    # A task not yet rendered would be answered under the graph twin alone,
+    # so the run waits for the render rather than score it on part of its
+    # conditions.
+    if unrendered:
+        names = ", ".join(place_name(place) for place in unrendered)
+        raise BatchRefusedError(
+            f"{batch}: holds filled tasks without a render marker: {names};"
+            " render the batch first"
+        )
+
+    return _Chosen(
+        seeds=seeds,
+        unfilled=tuple(unfilled),
+        render_failed=tuple(render_failed),
     )
 
 

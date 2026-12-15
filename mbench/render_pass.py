@@ -5,9 +5,7 @@ from pathlib import Path
 
 from mbench.batch_directory import (
     Pass,
-    batch_file,
     is_filled,
-    not_done,
     place_name,
     rebuild_regeneration_log,
     remove_temporary_files,
@@ -19,6 +17,7 @@ from mbench.core.llm_client.recording import RecordingClient
 from mbench.pass_run import (
     BatchRefusedError,
     Workers,
+    complete_batch,
     refusing,
     run_pass,
     stopping,
@@ -81,7 +80,7 @@ def render_batch(
     # Refused before anything is written or called, so no work is paid for a
     # run that would stop.
     with refusing(batch):
-        parameters = _complete_batch(batch)
+        parameters = complete_batch(batch)
         given = (
             _places_of(parameters, places)
             if isinstance(places, CellsAndCount)
@@ -129,37 +128,6 @@ def cassette_label(benchmark: Benchmark, parameters: TaskParameters) -> str:
     number = 0
 
     return f"{parameters.task_seed}/render/{number}"
-
-
-def _complete_batch(batch: Path) -> BatchParameters:
-    """The batch the directory holds, refused unless its build is complete."""
-
-    # The regeneration log is rebuilt from every build report, so a batch
-    # whose build stopped part-way is never rendered.
-    found = batch_file(batch)
-    if found is None:
-        raise BatchRefusedError(f"{batch}: holds no batch")
-    if not found.complete:
-        raise BatchRefusedError(
-            f"{batch}: holds a batch whose build is not complete;"
-            " resume the build first"
-        )
-
-    # A complete batch whose build marker was deleted asks for that task's
-    # build again, which a resumed build does; until then no task is
-    # skipped in silence.
-    parameters = found.parameters
-    built = Pass.RENDER.before
-    assert built is not None, "the render pass follows none"
-    unmarked = not_done(batch, parameters, built)
-    if unmarked:
-        names = ", ".join(place_name(place) for place in unmarked)
-        raise BatchRefusedError(
-            f"{batch}: holds tasks without a build marker: {names};"
-            " resume the build first"
-        )
-
-    return parameters
 
 
 def _places_of(

@@ -7,12 +7,14 @@ from pathlib import Path
 from mbench.batch_directory import (
     Pass,
     SavedTaskError,
+    batch_file,
     is_done,
     mark_done,
+    not_done,
     place_name,
     remove_later,
 )
-from mbench.task import TaskPlace
+from mbench.task import BatchParameters, TaskPlace
 
 
 class PassStoppedError(Exception):
@@ -109,6 +111,36 @@ def _os_message(batch: Path, error: OSError) -> str:
     """The file the error names, else the batch, and what went wrong."""
 
     return f"{error.filename or batch}: {error.strerror or error}"
+
+
+def complete_batch(batch: Path) -> BatchParameters:
+    """The batch the directory holds, refused unless its build is complete."""
+
+    # Every pass after the build reads what the whole build wrote, such as
+    # the regeneration log rebuilt from every build report, so a batch whose
+    # build stopped part-way is taken by none.
+    found = batch_file(batch)
+    if found is None:
+        raise BatchRefusedError(f"{batch}: holds no batch")
+    if not found.complete:
+        raise BatchRefusedError(
+            f"{batch}: holds a batch whose build is not complete;"
+            " resume the build first"
+        )
+
+    # A complete batch whose build marker was deleted asks for that task's
+    # build again, which a resumed build does; until then no task is
+    # skipped in silence.
+    parameters = found.parameters
+    unmarked = not_done(batch, parameters, Pass.BUILD)
+    if unmarked:
+        names = ", ".join(place_name(place) for place in unmarked)
+        raise BatchRefusedError(
+            f"{batch}: holds tasks without a build marker: {names};"
+            " resume the build first"
+        )
+
+    return parameters
 
 
 @dataclass(frozen=True)

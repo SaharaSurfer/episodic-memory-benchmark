@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from mbench.batch_directory import (
+    metadata,
     read_dialogue_twin,
     read_evaluation_key,
     read_graph_twin,
@@ -46,7 +47,7 @@ from mbench.render_pass import render_batch
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
 from mbench.written_form import written_form
-from tests.batches import SIMPLEST
+from tests.batches import REFUSED, SIMPLEST, write_mixed_batch
 from tests.core.llm_client.fake_client import (
     FakeClient,
     Responder,
@@ -55,7 +56,7 @@ from tests.core.llm_client.fake_client import (
     no_call,
 )
 from tests.directory import files
-from tests.renderers import StubRenderer
+from tests.renderers import FailingStubRenderer, StubRenderer
 
 # One score of each class, each with the fields its class fills.
 SCORES = {
@@ -395,13 +396,26 @@ def texts() -> SubjectTexts:
 
 
 @pytest.fixture(scope="module")
-def rendered(
+def built(
     benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
 ) -> Path:
-    """A batch of one cell's two filled tasks, built and rendered."""
+    """A batch of one cell's two filled tasks, built and not rendered."""
 
-    out = tmp_path_factory.mktemp("rendered") / "batch"
+    out = tmp_path_factory.mktemp("built") / "batch"
     write_batch(benchmark, BatchParameters(BATCH_SEED, (SIMPLEST,), 2), out)
+
+    return out
+
+
+@pytest.fixture(scope="module")
+def rendered(
+    benchmark: Benchmark, built: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """The built batch, rendered."""
+
+    out = Path(
+        shutil.copytree(built, tmp_path_factory.mktemp("rendered") / "batch")
+    )
     render_batch(
         benchmark,
         out,
@@ -475,7 +489,9 @@ def test_each_task_and_subject_has_an_answer_file_of_five_records(
 
     # In batch order, and within a task in the config's order.
     units = [Unit(place, subject) for place in PLACES for subject in SUBJECTS]
-    assert summary == EvaluationSummary(answered=tuple(units), skipped=())
+    assert summary == EvaluationSummary(
+        answered=tuple(units), skipped=(), unfilled=(), render_failed=()
+    )
     assert sorted(files(run)) == [
         f"answers/{task}/{subject}.jsonl"
         for task in TASKS
@@ -664,6 +680,8 @@ def test_a_rerun_after_a_failure_calls_only_for_the_units_without_a_file(
     assert summary == EvaluationSummary(
         answered=(Unit(PLACES[1], "small-1"), Unit(PLACES[1], "big")),
         skipped=(Unit(PLACES[0], "small-1"), Unit(PLACES[0], "big")),
+        unfilled=(),
+        render_failed=(),
     )
     messages = _messages(texts, batch, benchmark, PLACES[1])
     assert [(call.model, call.messages[0].content) for call in fake.calls] == [
@@ -703,6 +721,8 @@ def test_a_second_full_run_makes_no_call_and_changes_no_file(
         skipped=tuple(
             Unit(place, subject) for place in PLACES for subject in SUBJECTS
         ),
+        unfilled=(),
+        render_failed=(),
     )
     assert fake.calls == []
     assert files(run) == before
@@ -803,3 +823,106 @@ def test_a_run_json_that_is_no_batch_is_refused_naming_it(
 
     assert fake.calls == []
     assert files(run) == {"run.json": b"{"}
+
+
+def test_a_batch_whose_build_stopped_part_way_is_refused(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    (batch / "batch.json").rename(batch / "batch.partial.json")
+    run, store = tmp_path / "run", tmp_path / "store"
+    fake = FakeClient(echo)
+
+    with pytest.raises(BatchRefusedError) as refused:
+        _evaluate(benchmark, texts, batch, run, store, fake)
+
+    assert str(refused.value) == (
+        f"{batch}: holds a batch whose build is not complete;"
+        " resume the build first"
+    )
+    assert fake.calls == []
+    assert not run.exists()
+    assert not store.exists()
+
+
+def test_a_built_but_unrendered_batch_is_refused_naming_its_tasks(
+    benchmark: Benchmark, texts: SubjectTexts, built: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    fake = FakeClient(echo)
+
+    with pytest.raises(BatchRefusedError) as refused:
+        _evaluate(benchmark, texts, built, run, store, fake)
+
+    assert str(refused.value) == (
+        f"{built}: holds filled tasks without a render marker:"
+        " task 8-1-latest-0-answerable-0 index 0,"
+        " task 8-1-latest-0-answerable-0 index 1;"
+        " render the batch first"
+    )
+    assert fake.calls == []
+    assert not run.exists()
+    assert not store.exists()
+
+
+def test_one_unrendered_task_refuses_the_run_before_any_call(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    (batch / "tasks" / TASKS[1] / ".render.done").unlink()
+    fake = FakeClient(echo)
+
+    with pytest.raises(BatchRefusedError) as refused:
+        _evaluate(benchmark, texts, batch, run, store, fake)
+
+    assert str(refused.value) == (
+        f"{batch}: holds filled tasks without a render marker:"
+        " task 8-1-latest-0-answerable-0 index 1;"
+        " render the batch first"
+    )
+    # Not even the rendered first task was answered.
+    assert fake.calls == []
+    assert not run.exists()
+    assert not store.exists()
+
+
+@pytest.fixture(scope="module")
+def mixed(
+    benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """A filled cell and an unfilled one, its second filled task failed."""
+
+    out = tmp_path_factory.mktemp("mixed") / "batch"
+    write_mixed_batch(benchmark, out, BATCH_SEED)
+    failing = metadata(out, PLACES[1]).ended_on_scenario_seed
+    assert failing is not None
+    render_batch(
+        benchmark,
+        out,
+        None,
+        FailingStubRenderer(benchmark.config.broker, frozenset({failing})),
+        RecordingClient(FakeClient(echo), out.parent / "render-store"),
+    )
+
+    return out
+
+
+def test_unfilled_and_render_failed_tasks_are_left_out_and_named(
+    benchmark: Benchmark, texts: SubjectTexts, mixed: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+    fake = FakeClient(echo)
+
+    summary = _evaluate(benchmark, texts, mixed, run, tmp_path / "s", fake)
+
+    assert summary == EvaluationSummary(
+        answered=(Unit(PLACES[0], "small-1"), Unit(PLACES[0], "big")),
+        skipped=(),
+        unfilled=(TaskPlace(REFUSED, 0), TaskPlace(REFUSED, 1)),
+        render_failed=(PLACES[1],),
+    )
+    assert sorted(files(run)) == [
+        "answers/8-1-latest-0-answerable-0/0/big.jsonl",
+        "answers/8-1-latest-0-answerable-0/0/small-1.jsonl",
+        "run.json",
+    ]
+    assert len(fake.calls) == 10
