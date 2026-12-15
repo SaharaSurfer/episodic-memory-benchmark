@@ -32,6 +32,7 @@ from mbench.evaluation.cost_report import (
     projection,
     projection_text,
 )
+from mbench.evaluation.dry_run import dry_run, dry_run_text
 from mbench.evaluation.evaluation_config import (
     COMMITTED_EVALUATION_CONFIG,
     BadEvaluationConfig,
@@ -53,6 +54,7 @@ from mbench.evaluation.run import (
 )
 from mbench.evaluation.subject_texts import (
     SubjectTextError,
+    SubjectTexts,
     load_subject_texts,
 )
 from mbench.packs.spec import LoadedPack
@@ -304,13 +306,20 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
         config = _evaluation_config(options.evaluation_config)
         choose_subjects(config, options.subject)
         texts = load_subject_texts()
-        client = _recording_client(options.strict, options.recordings)
     except (
         CellError,
         StartError,
         SubjectTextError,
         UnknownSubjectError,
     ) as error:
+        return _fail(str(error))
+
+    if options.dry_run:
+        return _dry_run(benchmark, options, config, texts, places)
+
+    try:
+        client = _recording_client(options.strict, options.recordings)
+    except StartError as error:
         return _fail(str(error))
 
     try:
@@ -340,6 +349,36 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
         f" {len(summary.unfilled)} unfilled tasks and"
         f" {len(summary.render_failed)} render-failed; in {out}"
     )
+
+    return 0
+
+
+def _dry_run(
+    benchmark: Benchmark,
+    options: Namespace,
+    config: EvaluationConfig,
+    texts: SubjectTexts,
+    places: CellsAndCount | None,
+) -> int:
+    """Print what evaluating the batch would call; the exit status."""
+
+    # No real client and no key: the dry run reads the store as strict
+    # replay does, so a run can be approved before the key is set.
+    try:
+        estimate = dry_run(
+            benchmark,
+            config,
+            texts,
+            options.batch,
+            options.out,
+            options.recordings,
+            places=places,
+            subjects=options.subject,
+        )
+    except (RecordingStoreError, PassStoppedError) as error:
+        return _fail(str(error))
+
+    print(dry_run_text(estimate), end="")
 
     return 0
 
@@ -693,6 +732,16 @@ def _parser() -> ArgumentParser:
         help=(
             "how many threads answer at once, each a task and Subject"
             f" (default {DEFAULT_JOBS}, in this thread)"
+        ),
+    )
+    evaluate_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "make every check a run makes, then print per Subject the units"
+            " done, the calls recorded and to make, the bytes to send and the"
+            " largest request against its limit; writes nothing, calls"
+            " nothing and needs no key"
         ),
     )
     _evaluation_config_option(evaluate_parser)

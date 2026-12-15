@@ -95,16 +95,30 @@ class _LongContextReading:
         """The response to one request of the whole context, as it came."""
 
         material = Material(self._preface, tuple(self._sessions))
-        message = user_message(material, question, answer_instruction)
+        request = long_context_request(
+            self._settings, material, question, answer_instruction, schema
+        )
 
         # One call and no retry: an invalid answer is the condition's answer,
         # and only the scorer reads the text.
-        return self._client.complete(
-            LlmRequest(
-                model=self._settings.model,
-                provider=self._settings.provider,
-                messages=(Message(Role.USER, message),),
-                sampling=self._settings.sampling,
-                response_schema=schema,
-            )
-        )
+        return self._client.complete(request)
+
+
+def long_context_request(
+    settings: SubjectSettings,
+    material: Material,
+    question: str,
+    answer_instruction: str,
+    schema: ResponseSchema,
+) -> LlmRequest:
+    """The one request a long-context Subject sends to answer under material."""
+
+    message = user_message(material, question, answer_instruction)
+
+    return LlmRequest(
+        model=settings.model,
+        provider=settings.provider,
+        messages=(Message(Role.USER, message),),
+        sampling=settings.sampling,
+        response_schema=schema,
+    )

@@ -187,6 +187,25 @@ class _Chosen:
     render_failed: tuple[TaskPlace, ...]
 
 
+@dataclass(frozen=True)
+class RunPlan:
+    """What a run of the batch would answer, checked before its first unit."""
+
+    parameters: BatchParameters
+    # The Subjects that answer, by name, in the config's order.
+    subjects: dict[str, SubjectSettings]
+    # Each answered task's seed, which names the cassettes its units answer
+    # on, in batch order.
+    seeds: dict[TaskPlace, int]
+    # In batch order, and within a task in the config's Subject order.
+    units: tuple[Unit, ...]
+    # Those of the units with no answer file, in the same order.
+    pending: tuple[Unit, ...]
+    # Each in batch order, answered by no Subject.
+    unfilled: tuple[TaskPlace, ...]
+    render_failed: tuple[TaskPlace, ...]
+
+
 def evaluate_batch(
     benchmark: Benchmark,
     config: EvaluationConfig,
@@ -200,6 +219,52 @@ def evaluate_batch(
     subjects: Collection[str] | None = None,
 ) -> EvaluationSummary:
     """Have the Subjects answer the batch's tasks into the run; all for None."""
+
+    plan = plan_run(
+        benchmark, config, texts, batch, run, places=places, subjects=subjects
+    )
+
+    # A run that can't write it is refused before any unit's work. What a
+    # stopped run left half written goes only once the run is known to be
+    # this batch's.
+    with refusing(run):
+        _write_run_file(run, plan.parameters)
+        _remove_temporary_files(run)
+
+    # The answer file is the unit's done mark, written whole by its job, so
+    # there is nothing left to mark once the job returns. On threads, each
+    # unit answers on a cassette of its own, so no two share a recording.
+    job = partial(
+        _answer, benchmark, texts, batch, run, client, plan.seeds, plan.subjects
+    )
+    result = run_items(
+        plan.units,
+        partial(_is_answered, run),
+        lambda unit: None,
+        job,
+        workers,
+        _unit_name,
+    )
+
+    return EvaluationSummary(
+        answered=tuple(unit for unit, _ in result.done),
+        skipped=result.skipped,
+        unfilled=plan.unfilled,
+        render_failed=plan.render_failed,
+    )
+
+
+def plan_run(
+    benchmark: Benchmark,
+    config: EvaluationConfig,
+    texts: SubjectTexts,
+    batch: Path,
+    run: Path,
+    *,
+    places: CellsAndCount | None = None,
+    subjects: Collection[str] | None = None,
+) -> RunPlan:
+    """Make every check a run makes before its first unit; what it answers."""
 
     # Before the batch is read, as a mistake in the command's own options.
     chosen_subjects = choose_subjects(config, subjects)
@@ -220,43 +285,25 @@ def evaluate_batch(
     with refusing(run):
         _check_run_file(run, parameters)
 
-    seeds = chosen.seeds
-    units = [
+    units = tuple(
         Unit(place, subject.name)
-        for place in seeds
+        for place in chosen.seeds
         for subject in chosen_subjects
-    ]
+    )
     by_name = {subject.name: subject for subject in chosen_subjects}
 
     # Before anything is written or paid, so a run that must stop for size
     # costs nothing.
-    pending = [unit for unit in units if not _is_answered(run, unit)]
+    pending = tuple(unit for unit in units if not _is_answered(run, unit))
     with refusing(batch):
         _refuse_oversized(benchmark, texts, batch, pending, by_name)
 
-    # A run that can't write it is refused before any unit's work. What a
-    # stopped run left half written goes only once the run is known to be
-    # this batch's.
-    with refusing(run):
-        _write_run_file(run, parameters)
-        _remove_temporary_files(run)
-
-    # The answer file is the unit's done mark, written whole by its job, so
-    # there is nothing left to mark once the job returns. On threads, each
-    # unit answers on a cassette of its own, so no two share a recording.
-    job = partial(_answer, benchmark, texts, batch, run, client, seeds, by_name)
-    result = run_items(
-        units,
-        partial(_is_answered, run),
-        lambda unit: None,
-        job,
-        workers,
-        _unit_name,
-    )
-
-    return EvaluationSummary(
-        answered=tuple(unit for unit, _ in result.done),
-        skipped=result.skipped,
+    return RunPlan(
+        parameters=parameters,
+        subjects=by_name,
+        seeds=chosen.seeds,
+        units=units,
+        pending=pending,
         unfilled=chosen.unfilled,
         render_failed=chosen.render_failed,
     )
@@ -414,7 +461,7 @@ def _remove_temporary_files(run: Path) -> None:
 
 
 @dataclass(frozen=True)
-class _TaskInputs:
+class TaskInputs:
     """A task's key and question, and what each condition shows of it."""
 
     key: EvaluationKey
@@ -423,9 +470,9 @@ class _TaskInputs:
     materials: dict[Condition, Material]
 
 
-def _task_inputs(
+def task_inputs(
     benchmark: Benchmark, texts: SubjectTexts, batch: Path, place: TaskPlace
-) -> _TaskInputs:
+) -> TaskInputs:
     """The task's key, question and material under each condition."""
 
     # Read by place, so the run rebuilds no task.
@@ -433,7 +480,7 @@ def _task_inputs(
     graph = read_graph_twin(batch, place)
     dialogue = read_dialogue_twin(batch, place)
 
-    return _TaskInputs(
+    return TaskInputs(
         key=key,
         question=read_question(batch, place),
         materials={
@@ -459,8 +506,8 @@ def _refuse_oversized(
     # material at once.
     over: list[str] = []
     for place, task_units in groupby(units, key=lambda unit: unit.place):
-        inputs = _task_inputs(benchmark, texts, batch, place)
-        sizes = _request_sizes(texts, inputs)
+        inputs = task_inputs(benchmark, texts, batch, place)
+        sizes = request_sizes(texts, inputs)
         for unit in task_units:
             limit = subjects[unit.subject].request_bytes
             over.extend(
@@ -477,8 +524,8 @@ def _refuse_oversized(
         )
 
 
-def _request_sizes(
-    texts: SubjectTexts, inputs: _TaskInputs
+def request_sizes(
+    texts: SubjectTexts, inputs: TaskInputs
 ) -> dict[Condition, int]:
     """Each condition's request size: its one user message's UTF-8 bytes."""
 
@@ -507,7 +554,7 @@ def _answer(
     place = unit.place
     settings = subjects[unit.subject]
 
-    inputs = _task_inputs(benchmark, texts, batch, place)
+    inputs = task_inputs(benchmark, texts, batch, place)
     key, question = inputs.key, inputs.question
     schema = answer_response_schema(benchmark.pack, question.asked)
 

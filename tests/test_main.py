@@ -1574,6 +1574,66 @@ def test_evaluate_interrupted_says_a_rerun_answers_the_rest(
     )
 
 
+def test_a_dry_run_prints_what_a_run_would_call_and_writes_nothing(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    _without_the_key(monkeypatch)
+    monkeypatch.setattr(command, "real_client", _not_built)
+
+    status = command.main(_evaluate(first_evaluation, run, store, "--dry-run"))
+
+    assert status == 0
+    assert capsys.readouterr().out == (
+        "What a run would call, per Subject (sizes in UTF-8 bytes)\n"
+        "Subject  units done  calls recorded  calls to make  bytes to send"
+        "  largest request    limit\n"
+        "small-1           0               0             10         84,929"
+        "           25,889  400,000\n"
+        "big               0               0             10         84,929"
+        "           25,889  400,000\n"
+        "Tasks left out: none\n"
+    )
+    assert not run.exists()
+    assert not store.exists()
+
+
+def test_a_dry_run_over_a_subjects_limit_is_refused_and_fails(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    capped = tmp_path / "evaluation.toml"
+    capped.write_text(
+        EVALUATION_CONFIG.replace(
+            "request_bytes = 400_000", "request_bytes = 25_000", 1
+        )
+    )
+    first = replace(first_evaluation, evaluation_config=capped)
+    run, store = tmp_path / "run", tmp_path / "store"
+    _without_the_key(monkeypatch)
+    monkeypatch.setattr(command, "real_client", _not_built)
+
+    status = command.main(_evaluate(first, run, store, "--dry-run"))
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        f"error: {first.batch}: holds requests over their Subject's byte"
+        " limit: task 8-1-latest-0-answerable-0 index 0 subject small-1"
+        " graph_full is 25,889 bytes, over 25,000;"
+        " task 8-1-latest-0-answerable-0 index 1 subject small-1"
+        " graph_full is 25,277 bytes, over 25,000"
+    )
+    assert not run.exists()
+    assert not store.exists()
+
+
 def _pooling(
     subcommand: str, first: FirstEvaluation, run: Path, *options: str
 ) -> list[str]:
