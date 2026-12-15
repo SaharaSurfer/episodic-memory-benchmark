@@ -1,21 +1,57 @@
 import json
+import shutil
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
 import pytest
 
+from mbench.batch_directory import (
+    read_dialogue_twin,
+    read_evaluation_key,
+    read_graph_twin,
+    read_question,
+)
+from mbench.build_pass import write_batch
 from mbench.core.answer_schema import InvalidReason
-from mbench.core.llm_client.client import LlmResponse, Usage
+from mbench.core.llm_client.client import (
+    LlmRequest,
+    LlmResponse,
+    Usage,
+)
+from mbench.core.llm_client.recording import RecordingClient, cassette_file
 from mbench.core.records.ids import NodeId
-from mbench.evaluation.conditions import Condition
+from mbench.evaluation.conditions import Condition, user_message
+from mbench.evaluation.evaluation_config import (
+    CallPath,
+    EvaluationConfig,
+    StoppingRule,
+    SubjectSettings,
+)
 from mbench.evaluation.run import (
     AnswerFileError,
     AnswerRecord,
+    EvaluationSummary,
+    Unit,
     answer_file_text,
+    evaluate_batch,
     read_answer_file,
 )
 from mbench.evaluation.scoring import AnswerClass, ElementLabel, Score
+from mbench.evaluation.subject_texts import SubjectTexts, load_subject_texts
+from mbench.pass_run import BatchRefusedError
+from mbench.render_pass import render_batch
+from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
+from mbench.task import BatchParameters, TaskPlace
+from tests.batches import SIMPLEST
+from tests.core.llm_client.fake_client import (
+    FakeClient,
+    answered,
+    echo,
+    no_call,
+)
+from tests.directory import files
+from tests.renderers import StubRenderer
 
 # One score of each class, each with the fields its class fills.
 SCORES = {
@@ -299,3 +335,292 @@ def test_records_of_another_count_or_order_are_never_written(
 ) -> None:
     with pytest.raises(ValueError, match="conditions"):
         answer_file_text(records)
+
+
+BATCH_SEED = 7
+# The rendered batch's two tasks, each filled, as the batch names them.
+TASKS = ("8-1-latest-0-answerable-0/0", "8-1-latest-0-answerable-0/1")
+PLACES = (TaskPlace(SIMPLEST, 0), TaskPlace(SIMPLEST, 1))
+
+
+def _subject(name: str) -> SubjectSettings:
+    """A Subject of that name, on a model of the same name."""
+
+    return SubjectSettings(
+        name=name,
+        model=f"maker/{name}",
+        provider="maker",
+        card={},
+        sampling={"temperature": 0.6},
+        path=CallPath.SYNC,
+        request_bytes=400_000,
+        input_price=0.05,
+        output_price=0.16,
+    )
+
+
+# The Subjects' names, in the config's order.
+SUBJECTS = ("small-1", "big")
+# Listed small before big, so the Subjects' order is the config's, not the
+# names'.
+CONFIG = EvaluationConfig(
+    subjects=tuple(map(_subject, SUBJECTS)),
+    stopping_rule=StoppingRule(
+        big="big",
+        small=("small-1",),
+        floor=0.1,
+        ceiling=0.9,
+        alpha=0.05,
+        gap=10,
+    ),
+)
+
+
+@pytest.fixture(scope="module")
+def benchmark() -> Benchmark:
+    """The committed benchmark, on the finance pack."""
+
+    return load_benchmark(COMMITTED_CONFIG)
+
+
+@pytest.fixture(scope="module")
+def texts() -> SubjectTexts:
+    """The committed Subject-facing texts."""
+
+    return load_subject_texts()
+
+
+@pytest.fixture(scope="module")
+def rendered(
+    benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """A batch of one cell's two filled tasks, built and rendered."""
+
+    out = tmp_path_factory.mktemp("rendered") / "batch"
+    write_batch(benchmark, BatchParameters(BATCH_SEED, (SIMPLEST,), 2), out)
+    render_batch(
+        benchmark,
+        out,
+        None,
+        StubRenderer(benchmark.config.broker),
+        RecordingClient(FakeClient(echo), out.parent / "render-store"),
+    )
+
+    return out
+
+
+@pytest.fixture
+def batch(rendered: Path, tmp_path: Path) -> Path:
+    """A copy of the rendered batch, for the test to evaluate."""
+
+    return Path(shutil.copytree(rendered, tmp_path / "batch"))
+
+
+def _evaluate(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    run: Path,
+    store: Path,
+    fake: FakeClient,
+) -> EvaluationSummary:
+    """Evaluate the batch on the test's Subjects into the run, via the fake."""
+
+    return evaluate_batch(
+        benchmark, CONFIG, texts, batch, run, RecordingClient(fake, store)
+    )
+
+
+def _task_seed(batch: Path, task: str) -> int:
+    """The task seed the saved task's metadata holds, read from its file."""
+
+    document = json.loads((batch / "tasks" / task / "task.json").read_text())
+    seed: int = document["metadata"]["task_seed"]
+
+    return seed
+
+
+def _messages(
+    texts: SubjectTexts, batch: Path, benchmark: Benchmark, place: TaskPlace
+) -> list[str]:
+    """The user message of each condition for the task, in condition order."""
+
+    key = read_evaluation_key(benchmark, batch, place)
+    question = read_question(batch, place)
+    graph = read_graph_twin(batch, place)
+    dialogue = read_dialogue_twin(batch, place)
+
+    return [
+        user_message(
+            condition.material(texts, graph, dialogue, key.oracle_sessions),
+            question.question,
+            texts.answer_instruction,
+        )
+        for condition in Condition
+    ]
+
+
+def test_each_task_and_subject_has_an_answer_file_of_five_records(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+
+    summary = _evaluate(
+        benchmark, texts, batch, run, tmp_path / "store", FakeClient(echo)
+    )
+
+    # In batch order, and within a task in the config's order.
+    units = [Unit(place, subject) for place in PLACES for subject in SUBJECTS]
+    assert summary == EvaluationSummary(answered=tuple(units))
+    assert sorted(files(run)) == [
+        f"answers/{task}/{subject}.jsonl"
+        for task in TASKS
+        for subject in sorted(SUBJECTS)
+    ] + ["run.json"]
+    for task in TASKS:
+        for subject in SUBJECTS:
+            records = read_answer_file(run / f"answers/{task}/{subject}.jsonl")
+            assert [record.condition for record in records] == list(Condition)
+            assert {record.response.model for record in records} == {
+                "fake/echo-model"
+            }
+            assert all(record.constrained for record in records)
+
+
+def test_run_json_holds_the_batch_seed_cells_and_tasks_per_cell(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+
+    _evaluate(
+        benchmark, texts, batch, run, tmp_path / "store", FakeClient(echo)
+    )
+
+    written = json.loads((run / "run.json").read_text())
+    assert written["batch_seed"] == BATCH_SEED
+    assert written["tasks_per_cell"] == 2
+    assert (
+        written["cells"]
+        == json.loads((batch / "batch.json").read_text())["cells"]
+    )
+
+
+def test_each_unit_sends_its_five_requests_in_order_on_its_own_cassette(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    store = tmp_path / "store"
+    fake = FakeClient(echo)
+
+    _evaluate(benchmark, texts, batch, tmp_path / "run", store, fake)
+
+    expected_calls: list[tuple[str, str]] = []
+    cassettes: set[Path] = set()
+    for task, place in zip(TASKS, PLACES, strict=True):
+        messages = _messages(texts, batch, benchmark, place)
+        for subject in SUBJECTS:
+            label = f"{_task_seed(batch, task)}/evaluate/{subject}"
+            path = cassette_file(store, label)
+            cassettes.add(path)
+            lines = [json.loads(line) for line in path.read_text().splitlines()]
+            assert [
+                line["request"]["messages"][0]["content"] for line in lines
+            ] == messages
+            assert {line["request"]["model"] for line in lines} == {
+                f"maker/{subject}"
+            }
+            expected_calls.extend(
+                (f"maker/{subject}", message) for message in messages
+            )
+    assert set(store.iterdir()) == cassettes
+    assert [
+        (call.model, call.messages[0].content) for call in fake.calls
+    ] == expected_calls
+
+
+def _null_closed_book(texts: SubjectTexts) -> FakeClient:
+    """A fake answering closed book with no value, every other one echo's."""
+
+    def respond(request: LlmRequest) -> LlmResponse:
+        """No value where the message holds no history, else echo's text."""
+
+        content = request.messages[0].content
+        if texts.format_note in content or texts.intro in content:
+            return echo(request)
+        return answered(
+            '{"answer": null, "sessions": ["S-01", "S-02", "S-03", "S-04"]}'
+        )
+
+    return FakeClient(respond)
+
+
+def test_each_record_is_scored_against_its_tasks_key(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+
+    _evaluate(
+        benchmark,
+        texts,
+        batch,
+        run,
+        tmp_path / "store",
+        _null_closed_book(texts),
+    )
+
+    # Both tasks are answerable, so no value is a false rejection; the
+    # first's evidence is S-02, among those cited, the second's S-08.
+    cited = frozenset({1, 2, 3, 4})
+    closed_book = {
+        TASKS[0]: Score(
+            AnswerClass.FALSE_REJECTION,
+            cited=cited,
+            support=1,
+            precision=Fraction(1, 4),
+        ),
+        TASKS[1]: Score(
+            AnswerClass.FALSE_REJECTION,
+            cited=cited,
+            support=0,
+            precision=Fraction(0),
+        ),
+    }
+    for task in TASKS:
+        for subject in SUBJECTS:
+            records = read_answer_file(run / f"answers/{task}/{subject}.jsonl")
+            assert [record.score for record in records] == [
+                closed_book[task],
+                *[Score(AnswerClass.INVALID, InvalidReason.NOT_JSON)] * 4,
+            ]
+
+
+def test_a_recorded_rerun_into_a_fresh_run_makes_no_call_and_the_same_bytes(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    store = tmp_path / "store"
+    _evaluate(
+        benchmark, texts, batch, tmp_path / "first", store, FakeClient(echo)
+    )
+
+    _evaluate(
+        benchmark, texts, batch, tmp_path / "second", store, FakeClient(no_call)
+    )
+
+    assert files(tmp_path / "second") == files(tmp_path / "first")
+
+
+@pytest.mark.parametrize("inside", [".", "evaluation", "tasks/run"])
+def test_a_run_directory_inside_the_batch_is_refused(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    tmp_path: Path,
+    inside: str,
+) -> None:
+    fake = FakeClient(echo)
+    before = files(batch)
+
+    with pytest.raises(BatchRefusedError, match="inside the batch"):
+        _evaluate(benchmark, texts, batch, batch / inside, tmp_path / "s", fake)
+
+    assert fake.calls == []
+    assert files(batch) == before
