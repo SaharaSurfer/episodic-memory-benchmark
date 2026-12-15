@@ -32,7 +32,8 @@ from mbench.rendering.planner import PlannedTurn, TurnKind, planned_sessions
 from mbench.rendering.renderer import RenderInput
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
-from tests.batches import SIMPLEST
+from tests.batches import SESSION_LABELS, SIMPLEST, SIMPLEST_NAME
+from tests.benchmark_config import LEVEL
 from tests.core.llm_client.fake_client import (
     ECHO_MODEL,
     FakeClient,
@@ -60,13 +61,13 @@ SCRIPTED = TaskPlace(SIMPLEST, 1)
 # Its first turn fails every attempt of every render of its first session.
 FAILED = TaskPlace(SIMPLEST, 2)
 TASKS = {
-    CLEAN: "tasks/8-1-latest-0-answerable-0/0",
-    SCRIPTED: "tasks/8-1-latest-0-answerable-0/1",
-    FAILED: "tasks/8-1-latest-0-answerable-0/2",
+    CLEAN: f"tasks/{SIMPLEST_NAME}/0",
+    SCRIPTED: f"tasks/{SIMPLEST_NAME}/1",
+    FAILED: f"tasks/{SIMPLEST_NAME}/2",
 }
 RENDERED = (CLEAN, SCRIPTED)
 CELL = {
-    "num_sessions": 8,
+    "num_sessions": LEVEL,
     "versions": 1,
     "mode": "latest",
     "lures": 0,
@@ -74,7 +75,8 @@ CELL = {
     "hops": 0,
 }
 NOT_A_TURN = "not a turn"
-HEADER = re.compile(r"S-0[1-8] · \d{1,2} [A-Z][a-z]+ 20\d\d")
+# A session's header: its label, then its date.
+HEADER = re.compile(r"(S-\d\d) · \d{1,2} [A-Z][a-z]+ 20\d\d")
 SPEAKER = re.compile(r"(customer|operator): \S")
 LABEL = re.compile(r"\bd\d+\b")
 # A template's slot or tag that nothing filled, or the word that marked a
@@ -249,10 +251,12 @@ def test_each_session_is_a_header_then_turns_of_alternating_speakers(
 ) -> None:
     for place in RENDERED:
         sessions = _dialogue(rendered.batch, TASKS[place])
-        assert len(sessions) == 8
+        labels = []
         for said in sessions:
             header, *turns = said.split("\n")
-            assert HEADER.fullmatch(header)
+            dated = HEADER.fullmatch(header)
+            assert dated is not None, header
+            labels.append(dated.group(1))
             speakers = []
             for turn in turns:
                 speaker = SPEAKER.match(turn)
@@ -260,6 +264,8 @@ def test_each_session_is_a_header_then_turns_of_alternating_speakers(
                 speakers.append(speaker.group(1))
             assert len(speakers) >= 2
             assert all(a != b for a, b in itertools.pairwise(speakers))
+        # A session per one of the log's, in its order.
+        assert tuple(labels) == SESSION_LABELS
 
 
 def test_every_disclosure_is_said_in_its_sessions_text(

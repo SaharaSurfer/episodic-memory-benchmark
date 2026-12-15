@@ -64,15 +64,18 @@ test("a redraw names the seed asked and the one the task ended on", () => {
     "backbone redrawn: seed 1 → 10090048240918203643");
 });
 
+// A saved task's name. Its level is plain data, as these tests read no
+// config.
+const SAVED = "8-1-latest-0-answerable-0/3";
 // A saved task's comparison as the server answers it, when it matches.
 const MATCHES = { matches: true, target_spec: [], evaluation_key: [] };
 
 test("a saved task that matches its rebuild is named in the banner", () => {
   assert.deepEqual(
-    plain(StatusLine.savedBanner({ name: "8-1-latest-0-answerable-0/3",
+    plain(StatusLine.savedBanner({ name: SAVED,
       comparison: MATCHES })),
     { hidden: false,
-      text: "saved task 8-1-latest-0-answerable-0/3: matches" });
+      text: `saved task ${SAVED}: matches` });
 });
 
 test("any control's answer opens no saved task, so the banner clears", () => {
@@ -86,9 +89,9 @@ test("a saved task whose rebuild differs names each field, by its object",
       evaluation_key: ["gold", "gold_sessions"] };
 
     assert.deepEqual(
-      plain(StatusLine.savedBanner({ name: "8-1-latest-0-answerable-0/3",
+      plain(StatusLine.savedBanner({ name: SAVED,
         comparison })),
-      { hidden: false, text: "saved task 8-1-latest-0-answerable-0/3: " +
+      { hidden: false, text: `saved task ${SAVED}: ` +
         "differs in target_spec.selector, evaluation_key.gold, " +
         "evaluation_key.gold_sessions" });
   });
@@ -98,8 +101,8 @@ test("a saved task whose rebuild differs names each field, by its object",
 test("a saved task with no rebuild to draw is named before the server's line",
   () => {
     assert.equal(
-      StatusLine.savedRefusal("8-1-latest-0-answerable-0/3",
+      StatusLine.savedRefusal(SAVED,
         "no longer builds: unfilled after 1 backbone draw: 0 candidates"),
-      "saved task 8-1-latest-0-answerable-0/3: no longer builds: " +
+      `saved task ${SAVED}: no longer builds: ` +
       "unfilled after 1 backbone draw: 0 candidates");
   });

@@ -1,7 +1,7 @@
 import json
 import os
 import shutil
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -49,12 +49,18 @@ from mbench.task_builder import (
 )
 from tests.batches import (
     ABSENT,
+    ABSENT_NAME,
     CONFLICTING,
+    CONFLICTING_NAME,
     DATED_HOP_LURES,
+    DATED_HOP_LURES_NAME,
     REFUSED,
+    REFUSED_NAME,
     SIMPLEST,
+    SIMPLEST_NAME,
     write_mixed_batch,
 )
+from tests.benchmark_config import LEVEL
 from tests.directory import files, holding
 from tests.redone import (
     REDONE,
@@ -255,10 +261,10 @@ def test_an_empty_or_missing_directory_takes_a_batch(
     assert files(out) == {
         "batch.json": (
             b'{\n  "batch_seed": 7,\n  "cells": [\n    {\n'
-            b'      "num_sessions": 8,\n      "versions": 1,\n'
+            b'      "num_sessions": %d,\n      "versions": 1,\n'
             b'      "mode": "latest",\n      "lures": 0,\n'
             b'      "status": "answerable",\n      "hops": 0\n    }\n'
-            b'  ],\n  "tasks_per_cell": 0\n}\n'
+            b'  ],\n  "tasks_per_cell": 0\n}\n' % LEVEL
         ),
         "reports/regeneration_log.jsonl": b"",
     }
@@ -281,7 +287,7 @@ def test_a_failing_graph_serialization_stops_the_batch_naming_its_task(
 
     assert raised.value.place == TaskPlace(SIMPLEST, 0)
     assert "ValueError: session 3 has no date" in str(raised.value)
-    task = tmp_path / "tasks" / "8-1-latest-0-answerable-0" / "0"
+    task = tmp_path / "tasks" / SIMPLEST_NAME / "0"
     # Written after the task file and before the marker.
     assert (task / "task.json").is_file()
     assert not (task / "graph.jsonl").exists()
@@ -309,7 +315,7 @@ def test_a_task_whose_writer_failed_part_way_is_built_by_a_resume(
         with pytest.raises(TaskFailedError, match="OSError: disk full"):
             write_batch(benchmark, batch, out)
     # Its task file and graph twin are written, its marker isn't.
-    second = out / "tasks" / "8-1-latest-0-answerable-0" / "1"
+    second = out / "tasks" / SIMPLEST_NAME / "1"
     assert (second / "task.json").is_file()
     assert (second / "graph.jsonl").is_file()
     assert not (second / ".build.done").exists()
@@ -325,10 +331,8 @@ def test_a_task_whose_writer_failed_part_way_is_built_by_a_resume(
     assert files(out) == files(whole)
 
 
-# A cell that builds after SIMPLEST, so a batch of the two has a third task.
-TWO_VERSIONS = Cell(num_sessions=8, spec=replace(SIMPLEST.spec, versions=2))
-
-
+# The default builder fills REFUSED's tasks, so a batch of SIMPLEST and it
+# has a third task to fail on.
 @dataclass(frozen=True)
 class Stopped:
     """A batch stopped by a task that raised, and what it built."""
@@ -368,7 +372,7 @@ def stopped(
     with pytest.raises(TaskFailedError) as raised:
         write_batch(
             benchmark,
-            BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
+            BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
             out,
             builder=TaskBuilder(construction=failing_on_the_third),
         )
@@ -379,8 +383,8 @@ def stopped(
 def test_a_task_that_raises_stops_the_batch_naming_its_cell_and_index(
     stopped: Stopped,
 ) -> None:
-    assert stopped.error.place == TaskPlace(TWO_VERSIONS, 0)
-    assert "8-2-latest-0-answerable-0" in str(stopped.error)
+    assert stopped.error.place == TaskPlace(REFUSED, 0)
+    assert REFUSED_NAME in str(stopped.error)
     assert "index 0" in str(stopped.error)
     assert "RuntimeError: construction failed" in str(stopped.error)
     assert isinstance(stopped.error.__cause__, RuntimeError)
@@ -415,8 +419,8 @@ def test_a_temporary_task_file_is_neither_listed_nor_read(
     shutil.copytree(stopped.out, copy)
     # What a task interrupted while its file was written leaves: a whole
     # document under the temporary name only.
-    whole = copy / "tasks" / "8-1-latest-0-answerable-0" / "0" / "task.json"
-    failed = copy / "tasks" / "8-2-latest-0-answerable-0" / "0"
+    whole = copy / "tasks" / SIMPLEST_NAME / "0" / "task.json"
+    failed = copy / "tasks" / REFUSED_NAME / "0"
     failed.mkdir(parents=True)
     shutil.copy(whole, failed / "task.json.tmp")
 
@@ -427,7 +431,7 @@ def test_a_temporary_task_file_is_neither_listed_nor_read(
         (SIMPLEST, 1),
     ]
     with pytest.raises(SavedTaskError, match=r"0/task\.json: No such file"):
-        read_task(benchmark, copy, TaskPlace(TWO_VERSIONS, 0))
+        read_task(benchmark, copy, TaskPlace(REFUSED, 0))
 
 
 def test_a_task_without_its_build_marker_is_not_listed(
@@ -437,9 +441,7 @@ def test_a_task_without_its_build_marker_is_not_listed(
     copy = tmp_path / "batch"
     shutil.copytree(stopped.out, copy)
     # What a task stopped between its task file and its marker leaves.
-    (
-        copy / "tasks" / "8-1-latest-0-answerable-0" / "1" / ".build.done"
-    ).unlink()
+    (copy / "tasks" / SIMPLEST_NAME / "1" / ".build.done").unlink()
 
     listing = list_batch(benchmark, copy)
 
@@ -488,13 +490,13 @@ def resumed(
     shutil.copytree(stopped.out, out)
     # A task stopped between its task file and its marker, with a graph twin
     # and a question the resume writes over.
-    stopped_task = out / "tasks" / "8-1-latest-0-answerable-0" / "1"
+    stopped_task = out / "tasks" / SIMPLEST_NAME / "1"
     (stopped_task / ".build.done").unlink()
     (stopped_task / "graph.jsonl").write_text('{"id": "S-01"}\n')
     (stopped_task / "question.json").write_text('{"question": "?"}\n')
     # A temporary file no task of the resume writes again, so only the
     # resume's clearing removes it.
-    finished = out / "tasks" / "8-1-latest-0-answerable-0" / "0"
+    finished = out / "tasks" / SIMPLEST_NAME / "0"
     (finished / "task.json.tmp").write_text('{"metadata": ')
     (finished / "graph.jsonl.tmp").write_text('{"id": ')
     (finished / "question.json.tmp").write_text('{"question": ')
@@ -505,7 +507,7 @@ def resumed(
 
     summary = write_batch(
         benchmark,
-        BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
+        BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
         out,
         builder=TaskBuilder(construction=_recording(built)),
         resume=True,
@@ -520,15 +522,15 @@ def test_a_resumed_batch_equals_one_built_in_one_go(
     whole = tmp_path / "whole"
     write_batch(
         benchmark,
-        BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
+        BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
         whole,
     )
 
     assert resumed.summary == BuildSummary(
         built=(
             TaskPlace(SIMPLEST, 1),
-            TaskPlace(TWO_VERSIONS, 0),
-            TaskPlace(TWO_VERSIONS, 1),
+            TaskPlace(REFUSED, 0),
+            TaskPlace(REFUSED, 1),
         ),
         skipped=(TaskPlace(SIMPLEST, 0),),
         unfilled=(),
@@ -555,7 +557,7 @@ def test_a_resume_builds_only_the_tasks_without_a_build_marker(
     ("cells", "tasks_per_cell", "seed", "differs"),
     [
         (
-            [SIMPLEST, TWO_VERSIONS],
+            [SIMPLEST, REFUSED],
             2,
             8,
             "its seed is 7, not 8",
@@ -564,22 +566,22 @@ def test_a_resume_builds_only_the_tasks_without_a_build_marker(
             [SIMPLEST],
             2,
             BATCH_SEED,
-            "its cells are 8-1-latest-0-answerable-0,"
-            " 8-2-latest-0-answerable-0, not 8-1-latest-0-answerable-0",
+            f"its cells are {SIMPLEST_NAME},"
+            f" {REFUSED_NAME}, not {SIMPLEST_NAME}",
         ),
         (
-            [SIMPLEST, TWO_VERSIONS],
+            [SIMPLEST, REFUSED],
             3,
             BATCH_SEED,
             "its tasks per cell are 2, not 3",
         ),
         (
-            [TWO_VERSIONS, SIMPLEST],
+            [REFUSED, SIMPLEST],
             1,
             9,
-            "its seed is 7, not 9; its cells are 8-1-latest-0-answerable-0,"
-            " 8-2-latest-0-answerable-0, not 8-2-latest-0-answerable-0,"
-            " 8-1-latest-0-answerable-0; its tasks per cell are 2, not 1",
+            f"its seed is 7, not 9; its cells are {SIMPLEST_NAME},"
+            f" {REFUSED_NAME}, not {REFUSED_NAME},"
+            f" {SIMPLEST_NAME}; its tasks per cell are 2, not 1",
         ),
     ],
     ids=["seed", "cells", "tasks", "all"],
@@ -648,7 +650,7 @@ def test_a_resume_of_a_batch_file_that_is_not_json_is_refused_by_name(
     with pytest.raises(BatchRefusedError) as raised:
         write_batch(
             benchmark,
-            BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
+            BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
             out,
             builder=TaskBuilder(construction=_never_built),
             resume=True,
@@ -664,13 +666,13 @@ def test_a_missing_build_report_fails_the_logs_rebuild_after_a_build(
     benchmark: Benchmark, stopped: Stopped, tmp_path: Path
 ) -> None:
     out = Path(shutil.copytree(stopped.out, tmp_path / "batch"))
-    missing = out / "reports" / "8-1-latest-0-answerable-0" / "0.json"
+    missing = out / "reports" / SIMPLEST_NAME / "0.json"
     missing.unlink()
 
     with pytest.raises(PassStoppedError) as raised:
         write_batch(
             benchmark,
-            BatchParameters(BATCH_SEED, (SIMPLEST, TWO_VERSIONS), 2),
+            BatchParameters(BATCH_SEED, (SIMPLEST, REFUSED), 2),
             out,
             resume=True,
         )
@@ -709,8 +711,8 @@ def test_a_resume_of_a_complete_batch_changes_nothing_and_says_so(
 
 
 # A filled task and an unfilled one of the mixed batch, by directory.
-REDONE_FILLED = "tasks/8-1-latest-0-answerable-0/1"
-REDONE_UNFILLED = "tasks/8-2-latest-0-answerable-0/0"
+REDONE_FILLED = f"tasks/{SIMPLEST_NAME}/1"
+REDONE_UNFILLED = f"tasks/{REFUSED_NAME}/0"
 
 
 def _failing(
@@ -963,7 +965,7 @@ def stopped_in_jobs(
     with pytest.raises(TaskFailedError) as raised:
         write_batch(
             benchmark,
-            BatchParameters(BATCH_SEED, (SIMPLEST, UNSPLIT, TWO_VERSIONS), 2),
+            BatchParameters(BATCH_SEED, (SIMPLEST, UNSPLIT, REFUSED), 2),
             out,
             jobs=2,
         )
@@ -977,10 +979,10 @@ def test_a_saved_question_is_the_one_formulated_from_the_task_read_back(
     # A latest, a dated, a conflicting and an absent task, in the batch's
     # order.
     cells = (
-        "8-1-latest-0-answerable-0",
-        "8-4-dated-2-answerable-1",
-        "8-1-latest-0-conflicting-0",
-        "8-4-dated-2-absent-1",
+        SIMPLEST_NAME,
+        DATED_HOP_LURES_NAME,
+        CONFLICTING_NAME,
+        ABSENT_NAME,
     )
     places = BatchParameters(BATCH_SEED, SEVERAL_CELLS, 1).tasks()
 
@@ -1028,5 +1030,5 @@ def test_no_task_starts_after_one_fails_in_a_job(
     # and the first of those to fail stops the batch, so the cell after it
     # never starts, however the two jobs' tasks interleave.
     for tree in ("tasks", "reports"):
-        after = stopped_in_jobs.out / tree / "8-2-latest-0-answerable-0"
+        after = stopped_in_jobs.out / tree / REFUSED_NAME
         assert not after.exists()

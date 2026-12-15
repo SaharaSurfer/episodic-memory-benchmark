@@ -52,10 +52,15 @@ from mbench.task import BatchParameters, CellsAndCount, TaskPlace
 from mbench.task_builder import TaskBuilder
 from tests.batches import (
     DATED_HOP_LURES,
+    DATED_HOP_LURES_NAME,
     REFUSED,
+    REFUSED_NAME,
+    SESSION_LABELS,
     SIMPLEST,
+    SIMPLEST_NAME,
     write_mixed_batch,
 )
+from tests.benchmark_config import LEVEL
 from tests.core.llm_client.fake_client import (
     ECHO_MODEL,
     FakeClient,
@@ -75,17 +80,15 @@ from tests.renderers import (
 BATCH_SEED = 7
 # The mixed batch's tasks: its first cell fills both, its second neither.
 FILLED = (
-    "tasks/8-1-latest-0-answerable-0/0",
-    "tasks/8-1-latest-0-answerable-0/1",
+    f"tasks/{SIMPLEST_NAME}/0",
+    f"tasks/{SIMPLEST_NAME}/1",
 )
 UNFILLED = (
-    "tasks/8-2-latest-0-answerable-0/0",
-    "tasks/8-2-latest-0-answerable-0/1",
+    f"tasks/{REFUSED_NAME}/0",
+    f"tasks/{REFUSED_NAME}/1",
 )
 # The four-task batch's tasks, every one filled: one for each of four threads.
-FOUR_FILLED = tuple(
-    f"tasks/8-1-latest-0-answerable-0/{index}" for index in range(4)
-)
+FOUR_FILLED = tuple(f"tasks/{SIMPLEST_NAME}/{index}" for index in range(4))
 # Long enough for four rebuilds sharing the interpreter on a loaded machine
 # to reach a gate, short enough that a broken gate fails instead of hanging.
 GATE_TIMEOUT = 60
@@ -242,19 +245,23 @@ def test_each_dialogue_line_is_a_sessions_header_and_the_stubs_text(
             for line in (batch / task / "graph.jsonl").read_text().splitlines()
         ]
         seed = _metadata(batch, task, "ended_on_scenario_seed")
-        assert len(lines) == 8
+        labels = []
         for index, (line, block) in enumerate(
             zip(lines, blocks, strict=True), start=1
         ):
             said = json.loads(line)
             assert isinstance(said, str)
             header, text = said.split("\n", 1)
-            assert re.fullmatch(
-                r"S-0[1-8] · \d{1,2} [A-Z][a-z]+ 20\d\d", header
+            dated = re.fullmatch(
+                r"(S-\d\d) · \d{1,2} [A-Z][a-z]+ 20\d\d", header
             )
+            assert dated is not None, header
+            labels.append(dated.group(1))
             # The graph twin writes each session's label and date too.
             assert header == f"{block['id']} · {block['date']}"
             assert text == echo(stub_request(broker, seed, index)).text
+        # A line per session, in the log's order.
+        assert tuple(labels) == SESSION_LABELS
 
 
 def test_the_render_report_says_rendered_and_names_the_models(
@@ -323,7 +330,7 @@ def test_a_renderer_raising_stops_the_pass_naming_the_task(
         )
 
     assert str(raised.value) == (
-        "task 8-1-latest-0-answerable-0 index 1: RuntimeError: renderer broke"
+        f"task {SIMPLEST_NAME} index 1: RuntimeError: renderer broke"
     )
     assert (batch / FILLED[0] / ".render.done").is_file()
     failed = FILLED[1]
@@ -362,8 +369,8 @@ def test_each_task_records_its_calls_on_its_own_cassette(
     assert sorted(store.iterdir()) == sorted(
         _cassette(benchmark, store, batch, task) for task in FILLED
     )
-    # Two tasks of eight sessions, a call each.
-    assert len(fake.calls) == 16
+    # Two tasks of LEVEL sessions, a call each.
+    assert len(fake.calls) == 2 * LEVEL
 
 
 def test_the_renderer_gets_the_merged_log_the_pack_and_the_ended_on_seed(
@@ -390,7 +397,7 @@ def test_the_renderer_gets_the_merged_log_the_pack_and_the_ended_on_seed(
     for each in counting.inputs:
         assert each.pack is benchmark.pack
         assert isinstance(each.merged_log, Log)
-        assert len(each.merged_log.sessions) == 8
+        assert len(each.merged_log.sessions) == LEVEL
 
 
 def test_a_rendering_short_of_a_session_stops_the_pass_writing_nothing(
@@ -419,8 +426,8 @@ def test_a_rendering_short_of_a_session_stops_the_pass_writing_nothing(
         )
 
     assert str(raised.value) == (
-        "task 8-1-latest-0-answerable-0 index 0: ValueError:"
-        " 7 sessions rendered for a log of 8"
+        f"task {SIMPLEST_NAME} index 0: ValueError:"
+        f" {LEVEL - 1} sessions rendered for a log of {LEVEL}"
     )
     assert files(batch) == before
 
@@ -453,7 +460,7 @@ def test_a_rendered_tasks_retries_are_saved_in_its_render_report(
         assert report["regeneration"] == [
             {
                 "cell": {
-                    "num_sessions": 8,
+                    "num_sessions": LEVEL,
                     "versions": 1,
                     "mode": "latest",
                     "lures": 0,
@@ -521,15 +528,15 @@ def test_the_retrying_stubs_repeat_is_a_second_attempt_on_the_cassette(
 
     _render_retrying(benchmark, batch, store, fake)
 
-    # Two tasks of eight sessions, a call each and one repeated.
-    assert len(fake.calls) == 18
+    # Two tasks of LEVEL sessions, a call each and one repeated.
+    assert len(fake.calls) == 2 * (LEVEL + 1)
     for task in FILLED:
         cassette = _cassette(benchmark, store, batch, task)
         lines = [json.loads(line) for line in cassette.read_text().splitlines()]
         attempts: dict[str, list[int]] = {}
         for line in lines:
             attempts.setdefault(line["key"], []).append(line["attempt"])
-        assert sorted(attempts.values()) == [[0]] * 7 + [[0, 1]]
+        assert sorted(attempts.values()) == [[0]] * (LEVEL - 1) + [[0, 1]]
 
 
 @pytest.mark.parametrize(
@@ -583,7 +590,7 @@ def test_a_missing_build_report_fails_the_logs_rebuild_after_a_render(
     benchmark: Benchmark, batch: Path, store: Path
 ) -> None:
     # An unfilled task's, which the render never reads otherwise.
-    missing = batch / "reports" / "8-2-latest-0-answerable-0" / "0.json"
+    missing = batch / "reports" / REFUSED_NAME / "0.json"
     missing.unlink()
 
     with pytest.raises(PassStoppedError) as raised:
@@ -674,7 +681,7 @@ def test_a_render_failed_task_has_a_failed_report_and_a_marker_only(
         name: data for name, data in before.items() if name != log
     }
     cell = {
-        "num_sessions": 8,
+        "num_sessions": LEVEL,
         "versions": 1,
         "mode": "latest",
         "lures": 0,
@@ -751,7 +758,7 @@ def test_a_saved_task_that_no_longer_builds_stops_the_pass_naming_it(
         )
 
     assert str(raised.value) == (
-        "task 8-1-latest-0-answerable-0 index 1: RebuildMismatchError:"
+        f"task {SIMPLEST_NAME} index 1: RebuildMismatchError:"
         " the saved task no longer builds"
     )
     _left_unrendered(batch, FILLED[1])
@@ -816,8 +823,8 @@ def test_a_complete_batch_with_unbuilt_tasks_is_refused_naming_each(
 
     assert str(raised.value) == (
         f"{batch}: holds tasks without a build marker:"
-        " task 8-1-latest-0-answerable-0 index 1,"
-        " task 8-2-latest-0-answerable-0 index 0;"
+        f" task {SIMPLEST_NAME} index 1,"
+        f" task {REFUSED_NAME} index 0;"
         " resume the build first"
     )
     # Not even the built filled task was rendered.
@@ -850,8 +857,8 @@ def test_given_unfilled_places_are_refused_naming_each(
 
     assert str(raised.value) == (
         f"{batch}: can't render"
-        " task 8-2-latest-0-answerable-0 index 0, which is unfilled;"
-        " task 8-2-latest-0-answerable-0 index 1, which is unfilled"
+        f" task {REFUSED_NAME} index 0, which is unfilled;"
+        f" task {REFUSED_NAME} index 1, which is unfilled"
     )
     # Not even the good place was rendered.
     assert counting.inputs == []
@@ -865,9 +872,9 @@ def test_given_unfilled_places_are_refused_naming_each(
     [
         (
             TaskPlace(DATED_HOP_LURES, 0),
-            "task 8-4-dated-2-answerable-1 index 0",
+            f"task {DATED_HOP_LURES_NAME} index 0",
         ),
-        (TaskPlace(SIMPLEST, 2), "task 8-1-latest-0-answerable-0 index 2"),
+        (TaskPlace(SIMPLEST, 2), f"task {SIMPLEST_NAME} index 2"),
     ],
     ids=["another-cell", "past-the-cell"],
 )
@@ -999,10 +1006,10 @@ def test_a_cell_not_of_the_batch_and_a_count_above_it_are_refused(
 
     assert str(raised.value) == (
         f"{batch}: can't render"
-        " task 8-1-latest-0-answerable-0 index 2, which is not of the batch;"
-        " task 8-4-dated-2-answerable-1 index 0, which is not of the batch;"
-        " task 8-4-dated-2-answerable-1 index 1, which is not of the batch;"
-        " task 8-4-dated-2-answerable-1 index 2, which is not of the batch"
+        f" task {SIMPLEST_NAME} index 2, which is not of the batch;"
+        f" task {DATED_HOP_LURES_NAME} index 0, which is not of the batch;"
+        f" task {DATED_HOP_LURES_NAME} index 1, which is not of the batch;"
+        f" task {DATED_HOP_LURES_NAME} index 2, which is not of the batch"
     )
     assert counting.inputs == []
     assert files(batch) == before
@@ -1082,7 +1089,7 @@ def test_a_strict_replay_missing_a_cassette_stops_naming_it_and_the_task(
 
     assert isinstance(raised.value.cause, MissingRecordingError)
     assert str(raised.value).startswith(
-        "task 8-1-latest-0-answerable-0 index 1: MissingRecordingError:"
+        f"task {SIMPLEST_NAME} index 1: MissingRecordingError:"
         f" strict replay: cassette {_label(benchmark, batch, missing)!r}"
     )
     assert (batch / rendered / "dialogue.jsonl").is_file()
@@ -1140,7 +1147,7 @@ def test_a_client_error_stops_the_pass_and_a_later_run_calls_only_the_rest(
 
     label = _label(benchmark, batch, failed)
     assert str(error) == (
-        "task 8-1-latest-0-answerable-0 index 1: LlmClientError: LLM call"
+        f"task {SIMPLEST_NAME} index 1: LlmClientError: LLM call"
         f" failed with status 503 on cassette {label!r}:"
         " upstream overloaded"
     )
@@ -1159,7 +1166,7 @@ def test_a_client_error_stops_the_pass_and_a_later_run_calls_only_the_rest(
     # The second session's request called again, and every later one; the
     # first session's, recorded before the error, not at all.
     assert fake.calls == [
-        stub_request(broker, seed, index) for index in range(2, 9)
+        stub_request(broker, seed, index) for index in range(2, LEVEL + 1)
     ]
     assert (batch / failed / ".render.done").is_file()
 
@@ -1311,7 +1318,7 @@ def test_four_threads_stop_at_the_first_failure_in_batch_order(
         )
 
     assert str(raised.value) == (
-        "task 8-1-latest-0-answerable-0 index 1: RuntimeError: second broke"
+        f"task {SIMPLEST_NAME} index 1: RuntimeError: second broke"
     )
     # Running beside the failures, so finished and marked.
     for task in (first, third):

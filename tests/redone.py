@@ -7,7 +7,7 @@ from mbench.core.regeneration_log import RegenerationRecord
 from mbench.render_pass import render_batch
 from mbench.startup import Benchmark
 from mbench.task import TaskPlace
-from tests.batches import SIMPLEST, write_mixed_batch
+from tests.batches import SIMPLEST, SIMPLEST_NAME, write_mixed_batch
 from tests.core.llm_client.fake_client import FakeClient, echo
 from tests.directory import files
 from tests.renderers import RetryingStubRenderer
@@ -15,7 +15,7 @@ from tests.renderers import RetryingStubRenderer
 # The task of the mixed batch whose build is done again, by place and by
 # directory: its first filled one.
 REDONE = TaskPlace(SIMPLEST, 0)
-REDONE_TASK = "tasks/8-1-latest-0-answerable-0/0"
+REDONE_TASK = f"tasks/{SIMPLEST_NAME}/0"
 # Rebuilt by every pass, so compared apart from the batch's other files.
 REGENERATION_LOG = "reports/regeneration_log.jsonl"
 

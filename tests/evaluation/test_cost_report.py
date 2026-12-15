@@ -1,6 +1,5 @@
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -49,8 +48,10 @@ from mbench.written_form import written_form
 from tests.batches import SIMPLEST, metadata_batch
 from tests.core.llm_client.fake_client import FakeClient, in_order
 
-AT_8 = SIMPLEST
-AT_20 = replace(SIMPLEST, num_sessions=20)
+# Cells of their own levels: a report reads only metadata, so nothing is
+# built and no grid need hold them, and the tests' level never moves them.
+AT_8 = Cell(8, SIMPLEST.spec)
+AT_20 = Cell(20, SIMPLEST.spec)
 BATCH = BatchParameters(7, (AT_8, AT_20), 2)
 
 

@@ -34,7 +34,7 @@ from mbench.task_builder import (
     generate_backbone,
     regeneration_records,
 )
-from tests.benchmark_config import SMALL
+from tests.benchmark_config import LEVEL, SMALL
 from tests.challenge.writer import PACK, Writer
 from tests.packs.base.values import HIGH, LOW
 from tests.scenario.scripted import SEEDS, UNIFORM_TIERS
@@ -55,7 +55,7 @@ TWO_VERSIONS = ChallengeSpec(
 )
 
 PARAMETERS = TaskParameters(
-    key=ScenarioKey(seed=3, num_sessions=8),
+    key=ScenarioKey(seed=3, num_sessions=LEVEL),
     spec=TWO_VERSIONS,
     task_seed=11,
 )
@@ -241,7 +241,9 @@ def test_equal_task_parameters_give_equal_tasks(
     seed: int, task_seed: int
 ) -> None:
     # Two versions often need a redraw here, so redraw seeds are compared too.
-    parameters = TaskParameters(ScenarioKey(seed, 8), TWO_VERSIONS, task_seed)
+    parameters = TaskParameters(
+        ScenarioKey(seed, LEVEL), TWO_VERSIONS, task_seed
+    )
 
     first, second = (
         TaskBuilder().build(UNIFORM_BENCHMARK, parameters) for _ in range(2)
@@ -253,7 +255,9 @@ def test_equal_task_parameters_give_equal_tasks(
 
 
 def test_a_task_is_built_on_a_real_backbone_once_the_first_fails() -> None:
-    parameters = TaskParameters(ScenarioKey(3, 8), TWO_VERSIONS, task_seed=3)
+    parameters = TaskParameters(
+        ScenarioKey(3, LEVEL), TWO_VERSIONS, task_seed=3
+    )
 
     def first_cut_short(
         key: ScenarioKey, pack: LoadedPack, tiers: Tiers
@@ -282,8 +286,8 @@ def test_a_task_is_built_on_a_real_backbone_once_the_first_fails() -> None:
     assert len(task.draws) > 1
 
 
-ONE_VERSION_CELL = Cell(8, replace(TWO_VERSIONS, versions=1))
-TWO_VERSIONS_CELL = Cell(8, TWO_VERSIONS)
+ONE_VERSION_CELL = Cell(LEVEL, replace(TWO_VERSIONS, versions=1))
+TWO_VERSIONS_CELL = Cell(LEVEL, TWO_VERSIONS)
 
 
 def test_a_batch_builds_each_cells_tasks_in_order() -> None:

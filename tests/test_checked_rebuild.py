@@ -23,12 +23,12 @@ from mbench.packs.spec import LoadedPack
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import TaskPlace, task_on
 from mbench.task_builder import Task, TaskBuilder
-from tests.batches import SIMPLEST, write_mixed_batch
+from tests.batches import SIMPLEST, SIMPLEST_NAME, write_mixed_batch
 
 BATCH_SEED = 7
 # The mixed batch's second filled task and its directory.
 PLACE = TaskPlace(SIMPLEST, 1)
-TASK = "tasks/8-1-latest-0-answerable-0/1"
+TASK = f"tasks/{SIMPLEST_NAME}/1"
 
 
 @pytest.fixture(scope="module")

@@ -25,10 +25,11 @@ from mbench.startup import Benchmark
 from mbench.task import BatchParameters, TaskPlace
 from mbench.task_builder import TaskBuilder
 from mbench.written_form import written_form
+from tests.benchmark_config import LEVEL
 
 # The simplest cell: one version, asked with no time, no lures, no hop.
 SIMPLEST = Cell(
-    num_sessions=8,
+    num_sessions=LEVEL,
     spec=ChallengeSpec(
         versions=1,
         mode=Mode.LATEST,
@@ -37,13 +38,15 @@ SIMPLEST = Cell(
         hops=0,
     ),
 )
-# A cell whose tasks no backbone takes in the batch tests.
-REFUSED = Cell(num_sessions=8, spec=replace(SIMPLEST.spec, versions=2))
+# The simplest cell at two versions. The mixed batch's builder,
+# refusing_one_cell, finds its tasks no candidate, so they stay unfilled
+# there; under the default builder they fill, as a cell built after SIMPLEST.
+REFUSED = Cell(num_sessions=LEVEL, spec=replace(SIMPLEST.spec, versions=2))
 
 # A dated cell of four versions asked through a hop, with two lures: its
 # tasks fill the path, the lookalikes and the versions.
 DATED_HOP_LURES = Cell(
-    num_sessions=8,
+    num_sessions=LEVEL,
     spec=ChallengeSpec(
         versions=4,
         mode=Mode.DATED,
@@ -52,6 +55,22 @@ DATED_HOP_LURES = Cell(
         hops=1,
     ),
 )
+# The simplest cell, absent: its tasks ask after a value never given.
+SIMPLEST_ABSENT = replace(
+    SIMPLEST, spec=replace(SIMPLEST.spec, status=Status.ABSENT)
+)
+# The cells' task directories, as a batch names them.
+SIMPLEST_NAME = cell_name(SIMPLEST)
+SIMPLEST_ABSENT_NAME = cell_name(SIMPLEST_ABSENT)
+REFUSED_NAME = cell_name(REFUSED)
+DATED_HOP_LURES_NAME = cell_name(DATED_HOP_LURES)
+# The simplest cell's first two tasks, by place and by directory: a batch of
+# that cell alone, two tasks, fills both.
+SIMPLEST_PLACES = (TaskPlace(SIMPLEST, 0), TaskPlace(SIMPLEST, 1))
+SIMPLEST_TASKS = (f"{SIMPLEST_NAME}/0", f"{SIMPLEST_NAME}/1")
+# A task's session labels, in order, at the tests' level.
+SESSION_LABELS = tuple(f"S-{index:02}" for index in range(1, LEVEL + 1))
+
 # A conflicting task, whose gold is a set of two amounts.
 CONFLICTING = (
     replace(SIMPLEST, spec=replace(SIMPLEST.spec, status=Status.CONFLICTING)),
@@ -65,6 +84,8 @@ ABSENT = (
     ),
     3,
 )
+CONFLICTING_NAME = cell_name(CONFLICTING[0])
+ABSENT_NAME = cell_name(ABSENT[0])
 
 
 def refusing_one_cell(

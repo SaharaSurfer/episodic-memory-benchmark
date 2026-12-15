@@ -23,15 +23,20 @@ from mbench.evaluation.subject_texts import SubjectTexts, load_subject_texts
 from mbench.render_pass import render_batch
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
-from tests.batches import REFUSED, SIMPLEST, write_mixed_batch
+from tests.batches import (
+    REFUSED,
+    REFUSED_NAME,
+    SIMPLEST,
+    SIMPLEST_NAME,
+    SIMPLEST_PLACES,
+    SIMPLEST_TASKS,
+    write_mixed_batch,
+)
 from tests.core.llm_client.fake_client import FakeClient, echo
 from tests.directory import files
 from tests.renderers import FailingStubRenderer, StubRenderer
 
 BATCH_SEED = 7
-# The rendered batch's two tasks, each filled, as the batch names them.
-TASKS = ("8-1-latest-0-answerable-0/0", "8-1-latest-0-answerable-0/1")
-PLACES = (TaskPlace(SIMPLEST, 0), TaskPlace(SIMPLEST, 1))
 
 # Each task's five user messages, in condition order, are of these sizes:
 # the first's 418, 2,983, 588, 15,329 and 905 bytes, the second's 418,
@@ -192,8 +197,8 @@ def test_calls_its_cassette_holds_are_recorded_and_the_rest_to_make(
     _evaluated(benchmark, texts, batch, run, store)
     # The second task's big unit answered and recorded its first three
     # conditions only: closed book and both oracles.
-    (run / f"answers/{TASKS[1]}/big.jsonl").unlink()
-    seed = metadata(batch, PLACES[1]).task_seed
+    (run / f"answers/{SIMPLEST_TASKS[1]}/big.jsonl").unlink()
+    seed = metadata(batch, SIMPLEST_PLACES[1]).task_seed
     cassette = cassette_file(store, f"{seed}/evaluate/big")
     lines = cassette.read_text().splitlines(keepends=True)
     cassette.write_text("".join(lines[:3]))
@@ -253,7 +258,7 @@ def mixed(
 
     out = tmp_path_factory.mktemp("mixed") / "batch"
     write_mixed_batch(benchmark, out, BATCH_SEED)
-    failing = metadata(out, PLACES[1]).ended_on_scenario_seed
+    failing = metadata(out, SIMPLEST_PLACES[1]).ended_on_scenario_seed
     assert failing is not None
     render_batch(
         benchmark,
@@ -280,7 +285,7 @@ def test_the_tasks_left_out_are_named_and_not_counted(
             for name in ("small-1", "big")
         ),
         unfilled=(TaskPlace(REFUSED, 0), TaskPlace(REFUSED, 1)),
-        render_failed=(PLACES[1],),
+        render_failed=(SIMPLEST_PLACES[1],),
     )
 
 
@@ -291,7 +296,7 @@ def test_the_text_is_a_table_per_subject_then_the_tasks_left_out() -> None:
             _estimate("big", done=2),
         ),
         unfilled=(TaskPlace(REFUSED, 0),),
-        render_failed=(PLACES[1],),
+        render_failed=(SIMPLEST_PLACES[1],),
     )
 
     assert dry_run_text(estimate) == (
@@ -303,9 +308,11 @@ def test_the_text_is_a_table_per_subject_then_the_tasks_left_out() -> None:
         "big               2               0              0              0"
         "                -  400,000\n"
         "Tasks left out, with why\n"
-        "Task                         why\n"
-        "8-2-latest-0-answerable-0/0  unfilled\n"
-        "8-1-latest-0-answerable-0/1  render_failed\n"
+        # The two cells' names are of one length, a level and a version
+        # count apiece.
+        f"{'Task':<{len(REFUSED_NAME) + 2}}  why\n"
+        f"{REFUSED_NAME}/0  unfilled\n"
+        f"{SIMPLEST_NAME}/1  render_failed\n"
     )
 
 

@@ -97,10 +97,13 @@ from tests.batches import (
     CONFLICTING,
     DATED_HOP_LURES,
     REFUSED,
+    REFUSED_NAME,
     SIMPLEST,
+    SIMPLEST_NAME,
     refusing_one_cell,
     write_mixed_batch,
 )
+from tests.benchmark_config import LEVEL
 from tests.directory import files, holding, write_files
 from tests.rendering.graph_twin_parser import assert_round_trips
 
@@ -146,9 +149,7 @@ def test_a_task_is_saved_under_its_cells_levels_and_its_index(
         benchmark, tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ()
     )
 
-    assert (
-        tmp_path / "tasks" / "8-1-latest-0-answerable-0" / "1" / "task.json"
-    ).is_file()
+    assert (tmp_path / "tasks" / SIMPLEST_NAME / "1" / "task.json").is_file()
 
 
 def test_a_saved_task_reads_back_equal(
@@ -612,7 +613,7 @@ def test_a_file_that_is_not_text_is_refused_by_name(
 def test_a_missing_task_file_is_refused_by_its_path(
     benchmark: Benchmark, tmp_path: Path
 ) -> None:
-    path = tmp_path / "tasks" / "8-1-latest-0-answerable-0" / "1" / "task.json"
+    path = tmp_path / "tasks" / SIMPLEST_NAME / "1" / "task.json"
 
     _refused(benchmark, tmp_path, f"{path}: No such file or directory")
 
@@ -800,7 +801,7 @@ def test_a_batch_file_holds_its_seed_cells_and_tasks_per_cell(
         """A cell of the batch as written, by its levels."""
 
         return {
-            "num_sessions": 8,
+            "num_sessions": LEVEL,
             "versions": versions,
             "mode": "latest",
             "lures": 0,
@@ -838,7 +839,7 @@ def test_a_partial_batch_lists_the_tasks_present_as_incomplete(
     copy = tmp_path / "batch"
     shutil.copytree(batch, copy)
     (copy / "batch.json").rename(copy / "batch.partial.json")
-    shutil.rmtree(copy / "tasks" / "8-1-latest-0-answerable-0")
+    shutil.rmtree(copy / "tasks" / SIMPLEST_NAME)
 
     listing = list_batch(benchmark, copy)
 
@@ -854,11 +855,11 @@ def test_a_complete_batch_missing_a_task_is_refused_naming_it(
 ) -> None:
     copy = tmp_path / "batch"
     shutil.copytree(batch, copy)
-    shutil.rmtree(copy / "tasks" / "8-2-latest-0-answerable-0")
+    shutil.rmtree(copy / "tasks" / REFUSED_NAME)
 
     with pytest.raises(
         SavedTaskError,
-        match=r"8-2-latest-0-answerable-0/0/task\.json: No such file",
+        match=rf"{REFUSED_NAME}/0/task\.json: No such file",
     ):
         list_batch(benchmark, copy)
 
@@ -916,25 +917,25 @@ def test_a_batch_written_twice_gives_the_same_bytes(
     # unfilled one, and no temporary file.
     assert sorted(files(batch)) == [
         "batch.json",
-        "reports/8-1-latest-0-answerable-0/0.json",
-        "reports/8-1-latest-0-answerable-0/1.json",
-        "reports/8-2-latest-0-answerable-0/0.json",
-        "reports/8-2-latest-0-answerable-0/1.json",
+        f"reports/{SIMPLEST_NAME}/0.json",
+        f"reports/{SIMPLEST_NAME}/1.json",
+        f"reports/{REFUSED_NAME}/0.json",
+        f"reports/{REFUSED_NAME}/1.json",
         "reports/regeneration_log.jsonl",
-        "tasks/8-1-latest-0-answerable-0/0/.build.done",
-        "tasks/8-1-latest-0-answerable-0/0/graph.jsonl",
-        "tasks/8-1-latest-0-answerable-0/0/question.json",
-        "tasks/8-1-latest-0-answerable-0/0/task.json",
-        "tasks/8-1-latest-0-answerable-0/1/.build.done",
-        "tasks/8-1-latest-0-answerable-0/1/graph.jsonl",
-        "tasks/8-1-latest-0-answerable-0/1/question.json",
-        "tasks/8-1-latest-0-answerable-0/1/task.json",
-        "tasks/8-2-latest-0-answerable-0/0/.build.done",
-        "tasks/8-2-latest-0-answerable-0/0/task.json",
-        "tasks/8-2-latest-0-answerable-0/1/.build.done",
-        "tasks/8-2-latest-0-answerable-0/1/task.json",
+        f"tasks/{SIMPLEST_NAME}/0/.build.done",
+        f"tasks/{SIMPLEST_NAME}/0/graph.jsonl",
+        f"tasks/{SIMPLEST_NAME}/0/question.json",
+        f"tasks/{SIMPLEST_NAME}/0/task.json",
+        f"tasks/{SIMPLEST_NAME}/1/.build.done",
+        f"tasks/{SIMPLEST_NAME}/1/graph.jsonl",
+        f"tasks/{SIMPLEST_NAME}/1/question.json",
+        f"tasks/{SIMPLEST_NAME}/1/task.json",
+        f"tasks/{REFUSED_NAME}/0/.build.done",
+        f"tasks/{REFUSED_NAME}/0/task.json",
+        f"tasks/{REFUSED_NAME}/1/.build.done",
+        f"tasks/{REFUSED_NAME}/1/task.json",
     ]
-    assert files(batch)["tasks/8-1-latest-0-answerable-0/0/.build.done"] == b""
+    assert files(batch)[f"tasks/{SIMPLEST_NAME}/0/.build.done"] == b""
 
 
 def test_a_built_tasks_graph_twin_parses_back_into_its_rebuilt_g_noisy(
@@ -948,7 +949,7 @@ def test_a_built_tasks_graph_twin_parses_back_into_its_rebuilt_g_noisy(
         index: cast(datetime.date, row.date)
         for index, row in challenge.merged_log.sessions.items()
     }
-    graph = batch / "tasks" / "8-1-latest-0-answerable-0" / "1" / "graph.jsonl"
+    graph = batch / "tasks" / SIMPLEST_NAME / "1" / "graph.jsonl"
 
     text = graph.read_text(encoding="utf-8")
     # Split on newlines only, each kept, so a block holding another line
@@ -957,7 +958,7 @@ def test_a_built_tasks_graph_twin_parses_back_into_its_rebuilt_g_noisy(
 
     assert text.endswith("\n")
     # A block per session, and nothing else: no format note.
-    assert len(lines) == 8
+    assert len(lines) == LEVEL
     assert_round_trips(lines, challenge.g_noisy, benchmark.pack, dates)
 
 
@@ -981,8 +982,8 @@ def test_a_saved_task_is_read_and_listed_without_its_graph_twin(
 def test_a_filled_task_has_its_question_beside_its_marker(
     batch: Path,
 ) -> None:
-    filled = batch / "tasks" / "8-1-latest-0-answerable-0"
-    unfilled = batch / "tasks" / "8-2-latest-0-answerable-0"
+    filled = batch / "tasks" / SIMPLEST_NAME
+    unfilled = batch / "tasks" / REFUSED_NAME
 
     assert json.loads((filled / "1" / "question.json").read_text()) == {
         "question": "What is the product name of the credit card account"
@@ -1010,19 +1011,17 @@ def test_a_place_is_done_for_a_pass_once_marked_and_for_no_other(
         Pass.BUILD: False,
         Pass.RENDER: True,
     }
-    assert files(tmp_path) == {
-        "tasks/8-1-latest-0-answerable-0/1/.render.done": b""
-    }
+    assert files(tmp_path) == {f"tasks/{SIMPLEST_NAME}/1/.render.done": b""}
 
 
 def test_the_render_passs_temporary_files_are_removed_with_the_others(
     tmp_path: Path,
 ) -> None:
-    task = tmp_path / "tasks" / "8-1-latest-0-answerable-0" / "1"
+    task = tmp_path / "tasks" / SIMPLEST_NAME / "1"
     task.mkdir(parents=True)
     (task / ".render.done.tmp").write_text("")
     (task / "dialogue.jsonl.tmp").write_text("")
-    reports = tmp_path / "reports" / "8-1-latest-0-answerable-0"
+    reports = tmp_path / "reports" / SIMPLEST_NAME
     reports.mkdir(parents=True)
     (reports / "1.render.json.tmp").write_text("")
 
@@ -1053,20 +1052,20 @@ def test_the_places_not_done_for_a_pass_are_those_unmarked_in_batch_order(
 def test_a_tasks_render_is_removed_and_nothing_else(tmp_path: Path) -> None:
     kept = {
         # The task's build files and its build marker.
-        "tasks/8-1-latest-0-answerable-0/1/task.json": b"task",
-        "tasks/8-1-latest-0-answerable-0/1/graph.jsonl": b"graph",
-        "tasks/8-1-latest-0-answerable-0/1/question.json": b"question",
-        "tasks/8-1-latest-0-answerable-0/1/.build.done": b"",
-        "reports/8-1-latest-0-answerable-0/1.json": b"report",
+        f"tasks/{SIMPLEST_NAME}/1/task.json": b"task",
+        f"tasks/{SIMPLEST_NAME}/1/graph.jsonl": b"graph",
+        f"tasks/{SIMPLEST_NAME}/1/question.json": b"question",
+        f"tasks/{SIMPLEST_NAME}/1/.build.done": b"",
+        f"reports/{SIMPLEST_NAME}/1.json": b"report",
         # Another task's render.
-        "tasks/8-1-latest-0-answerable-0/0/dialogue.jsonl": b"dialogue",
-        "tasks/8-1-latest-0-answerable-0/0/.render.done": b"",
-        "reports/8-1-latest-0-answerable-0/0.render.json": b"render",
+        f"tasks/{SIMPLEST_NAME}/0/dialogue.jsonl": b"dialogue",
+        f"tasks/{SIMPLEST_NAME}/0/.render.done": b"",
+        f"reports/{SIMPLEST_NAME}/0.render.json": b"render",
     }
     removed = {
-        "tasks/8-1-latest-0-answerable-0/1/dialogue.jsonl": b"dialogue",
-        "tasks/8-1-latest-0-answerable-0/1/.render.done": b"",
-        "reports/8-1-latest-0-answerable-0/1.render.json": b"render",
+        f"tasks/{SIMPLEST_NAME}/1/dialogue.jsonl": b"dialogue",
+        f"tasks/{SIMPLEST_NAME}/1/.render.done": b"",
+        f"reports/{SIMPLEST_NAME}/1.render.json": b"render",
     }
     write_files(tmp_path, {**kept, **removed})
 
@@ -1078,9 +1077,9 @@ def test_a_tasks_render_is_removed_and_nothing_else(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "present",
     [
-        "tasks/8-1-latest-0-answerable-0/1/dialogue.jsonl",
-        "tasks/8-1-latest-0-answerable-0/1/.render.done",
-        "reports/8-1-latest-0-answerable-0/1.render.json",
+        f"tasks/{SIMPLEST_NAME}/1/dialogue.jsonl",
+        f"tasks/{SIMPLEST_NAME}/1/.render.done",
+        f"reports/{SIMPLEST_NAME}/1.render.json",
     ],
 )
 def test_a_tasks_render_is_removed_whichever_of_its_files_are_present(
@@ -1104,11 +1103,11 @@ def test_removing_the_render_of_a_task_never_rendered_changes_nothing(
 
 def test_the_last_pass_has_nothing_after_it_to_remove(tmp_path: Path) -> None:
     rendered = {
-        "tasks/8-1-latest-0-answerable-0/1/task.json": b"task",
-        "tasks/8-1-latest-0-answerable-0/1/.build.done": b"",
-        "tasks/8-1-latest-0-answerable-0/1/dialogue.jsonl": b"dialogue",
-        "tasks/8-1-latest-0-answerable-0/1/.render.done": b"",
-        "reports/8-1-latest-0-answerable-0/1.render.json": b"render",
+        f"tasks/{SIMPLEST_NAME}/1/task.json": b"task",
+        f"tasks/{SIMPLEST_NAME}/1/.build.done": b"",
+        f"tasks/{SIMPLEST_NAME}/1/dialogue.jsonl": b"dialogue",
+        f"tasks/{SIMPLEST_NAME}/1/.render.done": b"",
+        f"reports/{SIMPLEST_NAME}/1.render.json": b"render",
     }
     write_files(tmp_path, rendered)
 
@@ -1151,9 +1150,9 @@ def test_a_render_is_removed_marker_first_then_in_the_reverse_of_its_writing(
         remove_later(tmp_path, place, Pass.BUILD)
 
     assert written == [
-        "reports/8-1-latest-0-answerable-0/1.render.json",
-        "tasks/8-1-latest-0-answerable-0/1/dialogue.jsonl",
-        "tasks/8-1-latest-0-answerable-0/1/.render.done",
+        f"reports/{SIMPLEST_NAME}/1.render.json",
+        f"tasks/{SIMPLEST_NAME}/1/dialogue.jsonl",
+        f"tasks/{SIMPLEST_NAME}/1/.render.done",
     ]
     assert removed == written[::-1]
     assert files(tmp_path) == {}
@@ -1167,7 +1166,7 @@ def test_a_render_failed_task_is_written_its_report_alone(
     write_render(tmp_path, place, task.parameters, ["b", "a", "b"], (), None)
 
     assert files(tmp_path) == {
-        "reports/8-1-latest-0-answerable-0/1.render.json": (
+        f"reports/{SIMPLEST_NAME}/1.render.json": (
             b'{\n  "render_failed": true,\n  "models": [\n    "a",\n'
             b'    "b"\n  ],\n  "regeneration": []\n}\n'
         )
@@ -1175,7 +1174,7 @@ def test_a_render_failed_task_is_written_its_report_alone(
 
 
 # The simplest cell's task of index 1, under the batch.
-_TASK = "tasks/8-1-latest-0-answerable-0/1"
+_TASK = f"tasks/{SIMPLEST_NAME}/1"
 
 
 def _rendered(benchmark: Benchmark, task: Task, batch: Path) -> TaskPlace:
@@ -1187,7 +1186,7 @@ def _rendered(benchmark: Benchmark, task: Task, batch: Path) -> TaskPlace:
     # The first session's turns quote and span lines, which its JSON string
     # escapes.
     turns = ['user: I said "hello"\nagent: Hi.'] + [
-        f"user: turn {index}" for index in range(2, 9)
+        f"user: turn {index}" for index in range(2, LEVEL + 1)
     ]
     lines = dialogue_lines(task.challenge.merged_log.sessions, turns)
     write_render(batch, place, task.parameters, ["m"], (), lines)
@@ -1217,7 +1216,7 @@ def test_a_rendered_tasks_twins_read_back_as_the_lines_written(
             for index, line in enumerate(dialogue.split("\n")[:-1], start=1)
         }
     )
-    assert len(graph_texts.texts) == len(dialogue_texts.texts) == 8
+    assert len(graph_texts.texts) == len(dialogue_texts.texts) == LEVEL
 
 
 def test_a_dialogue_text_is_plain_and_opens_with_its_sessions_header(
@@ -1225,11 +1224,11 @@ def test_a_dialogue_text_is_plain_and_opens_with_its_sessions_header(
 ) -> None:
     place = _rendered(benchmark, task, tmp_path)
 
-    texts = read_dialogue_twin(tmp_path, place).texts_for([1, 8])
+    texts = read_dialogue_twin(tmp_path, place).texts_for([1, LEVEL])
 
     assert texts == (
         'S-01 · 20 June 2024\nuser: I said "hello"\nagent: Hi.',
-        "S-08 · 27 July 2024\nuser: turn 8",
+        f"S-{LEVEL:02} · 27 July 2024\nuser: turn {LEVEL}",
     )
 
 
@@ -1536,10 +1535,10 @@ def test_a_written_task_is_left_for_the_run_to_mark(
 
     # Every file of a filled task is written, and no marker.
     assert sorted(files(tmp_path)) == [
-        "reports/8-1-latest-0-answerable-0/1.json",
-        "tasks/8-1-latest-0-answerable-0/1/graph.jsonl",
-        "tasks/8-1-latest-0-answerable-0/1/question.json",
-        "tasks/8-1-latest-0-answerable-0/1/task.json",
+        f"reports/{SIMPLEST_NAME}/1.json",
+        f"tasks/{SIMPLEST_NAME}/1/graph.jsonl",
+        f"tasks/{SIMPLEST_NAME}/1/question.json",
+        f"tasks/{SIMPLEST_NAME}/1/task.json",
     ]
 
 
@@ -1556,10 +1555,10 @@ def test_every_task_filled_or_not_has_a_report_per_backbone_draw(
 ) -> None:
     # The refused cell's tasks drew the committed config's cap of 5.
     draws = {
-        ("8-1-latest-0-answerable-0", 0): 1,
-        ("8-1-latest-0-answerable-0", 1): 1,
-        ("8-2-latest-0-answerable-0", 0): 5,
-        ("8-2-latest-0-answerable-0", 1): 5,
+        (SIMPLEST_NAME, 0): 1,
+        (SIMPLEST_NAME, 1): 1,
+        (REFUSED_NAME, 0): 5,
+        (REFUSED_NAME, 1): 5,
     }
 
     retries: list[dict[str, Any]] = []
@@ -1610,7 +1609,7 @@ def test_a_task_that_redrew_has_a_report_entry_per_draw(
     )
 
     saved = _filled(read_task(benchmark, tmp_path, TaskPlace(SIMPLEST, 0)))
-    report = _report(tmp_path, "8-1-latest-0-answerable-0", 0)
+    report = _report(tmp_path, SIMPLEST_NAME, 0)
     assert saved.metadata.backbone_draws == 2
     assert len(report["draws"]) == 2
     # The first draw's backbone and the one the task ended on.
@@ -1663,7 +1662,7 @@ def test_a_writer_failing_after_the_report_leaves_no_task_file_or_marker(
             benchmark, tmp_path, BATCH_SEED, TaskPlace(SIMPLEST, 1), task, ()
         )
 
-    assert list(files(tmp_path)) == ["reports/8-1-latest-0-answerable-0/1.json"]
+    assert list(files(tmp_path)) == [f"reports/{SIMPLEST_NAME}/1.json"]
 
 
 def test_a_batch_without_its_reports_still_reads_back_and_lists(
@@ -1711,7 +1710,7 @@ def test_a_tasks_report_holds_its_regeneration_records_in_the_order_logged(
         benchmark, task_parameters(BATCH_SEED, REFUSED, 0)
     )
 
-    written = _report(batch, "8-2-latest-0-answerable-0", 0)["regeneration"]
+    written = _report(batch, REFUSED_NAME, 0)["regeneration"]
 
     assert [
         (
@@ -1727,7 +1726,7 @@ def test_a_tasks_report_holds_its_regeneration_records_in_the_order_logged(
     # The cap's last draw, after that draw's construction retries.
     assert written[-1] == {
         "cell": {
-            "num_sessions": 8,
+            "num_sessions": LEVEL,
             "versions": 2,
             "mode": "latest",
             "lures": 0,
@@ -1771,7 +1770,7 @@ def test_a_built_batchs_log_is_its_build_reports_records_line_by_line(
 ) -> None:
     records = [
         record
-        for cell in ("8-1-latest-0-answerable-0", "8-2-latest-0-answerable-0")
+        for cell in (SIMPLEST_NAME, REFUSED_NAME)
         for index in range(2)
         for record in _report(batch, cell, index)["regeneration"]
     ]
@@ -1787,11 +1786,11 @@ def test_a_built_batchs_log_is_its_build_reports_records_line_by_line(
     )
     # The last task's last record, byte for byte, as such a batch wrote it.
     assert written.endswith(
-        b'\n{"cell": {"num_sessions": 8, "versions": 2, "mode": "latest",'
+        b'\n{"cell": {"num_sessions": %d, "versions": 2, "mode": "latest",'
         b' "lures": 0, "status": "answerable", "hops": 0}, "index": 1,'
         b' "stage": "task_builder", "level": "backbone", "reason":'
         b' {"enumeration": "RedrawReason", "value": "no_candidate_left"},'
-        b' "outcome": "failed", "changes_content": true}\n'
+        b' "outcome": "failed", "changes_content": true}\n' % LEVEL
     )
 
 

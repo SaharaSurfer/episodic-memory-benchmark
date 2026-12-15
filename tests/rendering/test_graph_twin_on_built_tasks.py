@@ -7,6 +7,7 @@ import pytest
 from mbench.rendering.graph_twin import graph_twin
 from mbench.startup import Benchmark
 from mbench.task_builder import Task
+from tests.batches import SESSION_LABELS
 from tests.rendering.built_tasks import PLACES
 from tests.rendering.graph_twin_parser import (
     assert_round_trips,
@@ -68,14 +69,5 @@ def test_every_session_of_the_table_has_a_block_in_index_order(
 ) -> None:
     labels = [json.loads(line)["id"] for line in _lines(built[name])]
 
-    # Every task here is at the smallest number of sessions, eight.
-    assert labels == [
-        "S-01",
-        "S-02",
-        "S-03",
-        "S-04",
-        "S-05",
-        "S-06",
-        "S-07",
-        "S-08",
-    ]
+    # Every task here is at the tests' level.
+    assert tuple(labels) == SESSION_LABELS

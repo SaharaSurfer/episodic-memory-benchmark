@@ -23,7 +23,7 @@ from mbench.startup import (
     reload_benchmark,
     start_benchmark,
 )
-from tests.benchmark_config import FINANCE_DISABLED, SMALL, write_config
+from tests.benchmark_config import FINANCE_DISABLED, LEVEL, SMALL, write_config
 
 
 def _refused(path: Path) -> BenchmarkLoadError:
@@ -56,9 +56,11 @@ def test_a_config_not_toml_names_the_file(tmp_path: Path) -> None:
 
 
 # An unknown pack is the config's mistake too, refused as the config loads.
+# SMALL writes "[LEVEL]" once, as its num_sessions levels, so the bad level
+# replaces that alone.
 @pytest.mark.parametrize(
     ("old", "new"),
-    [('"finance"', '"kites"'), ("[8]", "[7]")],
+    [('"finance"', '"kites"'), (f"[{LEVEL}]", "[7]")],
     ids=["unknown_pack", "bad_level"],
 )
 def test_a_bad_config_puts_the_file_before_its_message(

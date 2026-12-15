@@ -40,6 +40,7 @@ from tests.batches import (
     REFUSED,
     SIMPLEST,
 )
+from tests.benchmark_config import LEVEL
 
 BATCH_SEED = 7
 
@@ -88,7 +89,7 @@ def test_a_tasks_document_holds_its_metadata_target_spec_and_key(
     assert list(written) == ["metadata", "target_spec", "evaluation_key"]
     assert written["metadata"] == {
         "cell": {
-            "num_sessions": 8,
+            "num_sessions": LEVEL,
             "versions": 1,
             "mode": "latest",
             "lures": 0,

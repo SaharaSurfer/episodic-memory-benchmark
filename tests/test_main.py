@@ -49,8 +49,14 @@ from mbench.startup import (
 )
 from mbench.task import BatchParameters, TaskParameters, TaskPlace
 from mbench.task_builder import Task, UnfilledTask
-from tests.batches import SIMPLEST
-from tests.benchmark_config import FINANCE_LINE, write_config
+from tests.batches import (
+    SIMPLEST,
+    SIMPLEST_ABSENT_NAME,
+    SIMPLEST_NAME,
+    SIMPLEST_PLACES,
+    SIMPLEST_TASKS,
+)
+from tests.benchmark_config import FINANCE_LINE, LEVEL, write_config
 from tests.core.llm_client.fake_batch_transport import (
     FakeBatchTransport,
     rows_answering,
@@ -254,7 +260,8 @@ def test_the_challenge_command_builds_one_cell_per_status_by_default(
     assert "Challenge report: 3 tasks in 3 cells\n" in out
     # The grid's first cell, at each status in the grid's order.
     blocks = [
-        f"\nnum_sessions 8, versions 1, latest, lures 0, {status}, hops 0\n"
+        f"\nnum_sessions {LEVEL}, versions 1, latest, lures 0, {status},"
+        " hops 0\n"
         for status in ("answerable", "conflicting", "absent")
     ]
     at = [out.index(block) for block in blocks]
@@ -272,7 +279,7 @@ def test_options_choose_the_cells_the_tasks_and_the_seed(
         "--cell",
         "versions=2",
         "--cell",
-        "num_sessions=8, versions=4",
+        f"num_sessions={LEVEL}, versions=4",
         "--tasks",
         "2",
         "--seed",
@@ -288,7 +295,7 @@ def test_options_choose_the_cells_the_tasks_and_the_seed(
     assert "Challenge report: 4 tasks in 2 cells\n" in out
     for versions in (2, 4):
         assert (
-            f"\nnum_sessions 8, versions {versions}, latest, lures 0,"
+            f"\nnum_sessions {LEVEL}, versions {versions}, latest, lures 0,"
             " answerable, hops 0\n  tasks: 2, "
         ) in out
 
@@ -499,8 +506,7 @@ def test_build_resume_of_a_complete_batch_says_so(
             TaskFailedError(
                 SECOND, place_name(SECOND), RuntimeError("no backbone")
             ),
-            "error: task 8-1-latest-0-answerable-0 index 1:"
-            " RuntimeError: no backbone",
+            f"error: task {SIMPLEST_NAME} index 1: RuntimeError: no backbone",
         ),
         (
             PassStoppedError("reports/0.json: No such file or directory"),
@@ -541,7 +547,7 @@ def test_build_interrupted_names_resume(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.splitlines()[-1] == (
-        "error: task 8-1-latest-0-answerable-0 index 1: interrupted; the tasks"
+        f"error: task {SIMPLEST_NAME} index 1: interrupted; the tasks"
         f" before it stay in {out}, and --resume builds the rest"
     )
 
@@ -702,9 +708,9 @@ def test_the_resume_help_says_a_release_is_built_from_clean(
     assert "a release is built from clean" in out
 
 
-# The render command's batch: two tasks of the simplest cell, all filled.
+# The render command's batch: two tasks of the simplest cell, all filled,
+# at SIMPLEST_PLACES.
 RENDER_ARGS = ["--cell", "status=answerable", "--tasks", "2", "--seed", "7"]
-RENDER_PLACES = tuple(TaskPlace(SIMPLEST, index) for index in range(2))
 
 
 @dataclass(frozen=True)
@@ -751,7 +757,7 @@ def first_render(tmp_path_factory: pytest.TempPathFactory) -> FirstRender:
 
     benchmark = start_benchmark(config)
     rebuilt = [
-        checked_rebuild(benchmark, built, place) for place in RENDER_PLACES
+        checked_rebuild(benchmark, built, place) for place in SIMPLEST_PLACES
     ]
     per_turn = benchmark.config.broker.disclosures_per_turn
     script = [
@@ -795,7 +801,7 @@ def test_render_gives_every_task_its_dialogue_and_its_marker(
         f" in {batch}\n"
     )
     for index in range(2):
-        task = batch / "tasks/8-1-latest-0-answerable-0" / str(index)
+        task = batch / f"tasks/{SIMPLEST_NAME}" / str(index)
         assert (task / "dialogue.jsonl").read_text()
         assert (task / ".render.done").exists()
 
@@ -840,10 +846,10 @@ def test_strict_on_a_fresh_store_names_the_cassette_and_builds_no_client(
     assert captured.out == ""
     line = captured.err.splitlines()[-1]
     assert line.startswith(
-        "error: task 8-1-latest-0-answerable-0 index 0: MissingRecordingError:"
+        f"error: task {SIMPLEST_NAME} index 0: MissingRecordingError:"
     )
     benchmark = start_benchmark(first_render.config)
-    first = checked_rebuild(benchmark, first_render.built, RENDER_PLACES[0])
+    first = checked_rebuild(benchmark, first_render.built, SIMPLEST_PLACES[0])
     assert f"cassette {cassette_label(first.parameters)!r}" in line
     # Strict replay writes nothing to the store, not even its directory.
     assert not store.exists()
@@ -954,8 +960,7 @@ def test_render_stopped_says_why_in_one_line(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.endswith(
-        "\nerror: task 8-1-latest-0-answerable-0 index 1:"
-        " RuntimeError: no reply\n"
+        f"\nerror: task {SIMPLEST_NAME} index 1: RuntimeError: no reply\n"
     )
 
 
@@ -975,7 +980,7 @@ def test_render_interrupted_says_a_rerun_renders_the_rest(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.splitlines()[-1] == (
-        "error: task 8-1-latest-0-answerable-0 index 1: interrupted; the"
+        f"error: task {SIMPLEST_NAME} index 1: interrupted; the"
         f" tasks before it stay rendered in {batch}, and a rerun renders the"
         " rest"
     )
@@ -988,7 +993,7 @@ def test_render_refuses_a_batch_whose_build_is_unfinished(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     batch = Path(shutil.copytree(first_render.built, tmp_path / "batch"))
-    (batch / "tasks/8-1-latest-0-answerable-0/1/.build.done").unlink()
+    (batch / f"tasks/{SIMPLEST_NAME}/1/.build.done").unlink()
     monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
 
     status = command.main(
@@ -998,7 +1003,7 @@ def test_render_refuses_a_batch_whose_build_is_unfinished(
     assert status == 1
     assert capsys.readouterr().err.endswith(
         f"\nerror: {batch}: holds tasks without a build marker:"
-        " task 8-1-latest-0-answerable-0 index 1; resume the build first\n"
+        f" task {SIMPLEST_NAME} index 1; resume the build first\n"
     )
 
 
@@ -1191,10 +1196,10 @@ def test_a_place_not_of_the_batch_is_refused_naming_every_one(
     assert status == 1
     assert capsys.readouterr().err.splitlines()[-1] == (
         f"error: {batch}: can't render"
-        " task 8-1-latest-0-absent-0 index 0, which is not of the batch;"
-        " task 8-1-latest-0-absent-0 index 1, which is not of the batch;"
-        " task 8-1-latest-0-absent-0 index 2, which is not of the batch;"
-        " task 8-1-latest-0-answerable-0 index 2, which is not of the batch"
+        f" task {SIMPLEST_ABSENT_NAME} index 0, which is not of the batch;"
+        f" task {SIMPLEST_ABSENT_NAME} index 1, which is not of the batch;"
+        f" task {SIMPLEST_ABSENT_NAME} index 2, which is not of the batch;"
+        f" task {SIMPLEST_NAME} index 2, which is not of the batch"
     )
     assert _rendered(batch) == set()
 
@@ -1331,12 +1336,6 @@ alpha = 0.05
 gap = 10
 """
 
-# Each rendered task's directory under the batch's and the run's.
-EVALUATED_TASKS = (
-    "8-1-latest-0-answerable-0/0",
-    "8-1-latest-0-answerable-0/1",
-)
-
 
 @dataclass(frozen=True)
 class FirstEvaluation:
@@ -1411,7 +1410,7 @@ def test_evaluate_answers_each_task_with_each_subject_and_says_so(
     )
     assert sorted(files(run)) == [
         f"answers/{task}/{subject}.jsonl"
-        for task in EVALUATED_TASKS
+        for task in SIMPLEST_TASKS
         for subject in ("big", "small-1")
     ] + ["run.json"]
 
@@ -1459,10 +1458,10 @@ def test_strict_on_a_fresh_store_names_the_cassette_with_no_key(
     assert captured.out == ""
     line = captured.err.splitlines()[-1]
     assert line.startswith(
-        "error: task 8-1-latest-0-answerable-0 index 0 subject small-1:"
+        f"error: task {SIMPLEST_NAME} index 0 subject small-1:"
         " MissingRecordingError:"
     )
-    task = first_evaluation.batch / "tasks" / EVALUATED_TASKS[0] / "task.json"
+    task = first_evaluation.batch / "tasks" / SIMPLEST_TASKS[0] / "task.json"
     seed = json.loads(task.read_text())["metadata"]["task_seed"]
     assert f"cassette '{seed}/evaluate/small-1'" in line
     assert not store.exists()
@@ -1489,7 +1488,7 @@ def test_a_subject_option_answers_only_that_subject(
         f" render-failed; in {run}\n"
     )
     assert sorted(files(run)) == [
-        f"answers/{task}/big.jsonl" for task in EVALUATED_TASKS
+        f"answers/{task}/big.jsonl" for task in SIMPLEST_TASKS
     ] + ["run.json"]
     first = files(first_evaluation.run)
     assert all(data == first[name] for name, data in files(run).items())
@@ -1545,7 +1544,7 @@ def test_evaluate_stopped_says_how_to_go_on(
     run = tmp_path / "run"
     error = TaskFailedError(
         SECOND,
-        "task 8-1-latest-0-answerable-0 index 1 subject big",
+        f"task {SIMPLEST_NAME} index 1 subject big",
         RuntimeError("no reply"),
     )
     monkeypatch.setattr(command, "evaluate_batch", _raising(error))
@@ -1557,7 +1556,7 @@ def test_evaluate_stopped_says_how_to_go_on(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.splitlines()[-1] == (
-        "error: task 8-1-latest-0-answerable-0 index 1 subject big:"
+        f"error: task {SIMPLEST_NAME} index 1 subject big:"
         f" RuntimeError: no reply; the units answered stay in {run}, and a"
         " rerun answers the rest"
     )
@@ -1571,7 +1570,7 @@ def test_evaluate_interrupted_says_a_rerun_answers_the_rest(
 ) -> None:
     run = tmp_path / "run"
     interrupt = TaskInterruptedError(
-        SECOND, "task 8-1-latest-0-answerable-0 index 1 subject big"
+        SECOND, f"task {SIMPLEST_NAME} index 1 subject big"
     )
     monkeypatch.setattr(command, "evaluate_batch", _raising(interrupt))
     monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
@@ -1582,7 +1581,7 @@ def test_evaluate_interrupted_says_a_rerun_answers_the_rest(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.splitlines()[-1] == (
-        "error: task 8-1-latest-0-answerable-0 index 1 subject big:"
+        f"error: task {SIMPLEST_NAME} index 1 subject big:"
         f" interrupted; the units answered stay in {run}, and a rerun answers"
         " the rest"
     )
@@ -1629,7 +1628,7 @@ def test_a_batch_subject_is_submitted_and_the_command_exits_pending(
         " finishes, rerun the command to collect it\n"
     )
     assert sorted(files(run)) == [
-        f"answers/{task}/small-1.jsonl" for task in EVALUATED_TASKS
+        f"answers/{task}/small-1.jsonl" for task in SIMPLEST_TASKS
     ] + ["batches/big.json", "run.json"]
 
 
@@ -1667,7 +1666,7 @@ def test_a_rerun_says_a_batch_is_pending_and_collects_it_once_finished(
     assert list(transport.batches) == ["batch-1"]
     assert sorted(files(run)) == sorted(
         f"answers/{task}/{subject}.jsonl"
-        for task in EVALUATED_TASKS
+        for task in SIMPLEST_TASKS
         for subject in ("small-1", "big")
     ) + ["run.json"]
 
@@ -1909,9 +1908,9 @@ def test_a_dry_run_over_a_subjects_limit_is_refused_and_fails(
     assert captured.out == ""
     assert captured.err.splitlines()[-1] == (
         f"error: {first.batch}: holds requests over their Subject's byte"
-        " limit: task 8-1-latest-0-answerable-0 index 0 subject small-1"
+        f" limit: task {SIMPLEST_NAME} index 0 subject small-1"
         " graph_full is 15,329 bytes, over 15,000;"
-        " task 8-1-latest-0-answerable-0 index 1 subject small-1"
+        f" task {SIMPLEST_NAME} index 1 subject small-1"
         " graph_full is 17,944 bytes, over 15,000"
     )
     assert not run.exists()
@@ -2059,7 +2058,7 @@ def test_cost_prints_and_projects_the_cost_per_task_of_an_evaluated_batch(
         "Subject  Condition        num_sessions  tasks  input  output"
         "  reasoning  context   dollars\n"
         + "".join(
-            f"{subject:<7}  {condition:<15}             8      2   12.0"
+            f"{subject:<7}  {condition:<15}  {LEVEL:>12}      2   12.0"
             "     7.0          -      0.0  0.000420\n"
             for subject in ("small-1", "big")
             for condition in (
@@ -2083,19 +2082,19 @@ def test_cost_prints_and_projects_the_cost_per_task_of_an_evaluated_batch(
         " a call reporting no cost adds no dollars)\n"
         "num_sessions  tasks  sessions per task  calls  no cost"
         "  dollars per task  dollars per session\n"
-        "8                 2                8.0    248        0"
+        f"{LEVEL:<12}      2  {LEVEL:>17.1f}    248        0"
         "          0.052080             0.006510\n"
-        "all               2                8.0    248        0"
+        f"all               2  {LEVEL:>17.1f}    248        0"
         "          0.052080             0.006510\n"
         "\n"
         "Rendered tasks with no render cassette: none\n"
         "\n"
         "Projection basis per Subject and condition, over the num_sessions"
-        " levels measured (8) in the runs named below: input tokens taken as"
-        " linear in num_sessions, closed book's input plus the context tokens"
-        " per session; output and reasoning held at their means; the price"
-        " ratio is the calls' dollars over their tokens' at the evaluation"
-        " config's prices\n"
+        f" levels measured ({LEVEL}) in the runs named below: input tokens"
+        " taken as linear in num_sessions, closed book's input plus the"
+        " context tokens per session; output and reasoning held at their"
+        " means; the price ratio is the calls' dollars over their tokens' at"
+        " the evaluation config's prices\n"
         "Subject  Condition        tasks  closed book input"
         "  context per session  output  reasoning  price ratio\n"
         + "".join(
@@ -2116,10 +2115,10 @@ def test_cost_prints_and_projects_the_cost_per_task_of_an_evaluated_batch(
         " the evaluation config's prices (batch-path Subjects at half) times"
         " the price ratio\n"
         "Subject  num_sessions  input per task  dollars per task  dollars\n"
-        "small-1             8            60.0          0.002100     0.23\n"
+        f"small-1  {LEVEL:>12}            60.0          0.002100     0.23\n"
         "small-1            16            60.0          0.002100     0.23\n"
         "small-1           all                                       0.45\n"
-        "big                 8            60.0          0.002100     0.23\n"
+        f"big      {LEVEL:>12}            60.0          0.002100     0.23\n"
         "big                16            60.0          0.002100     0.23\n"
         "big               all                                       0.45\n"
         "\n"

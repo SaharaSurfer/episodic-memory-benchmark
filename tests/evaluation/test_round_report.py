@@ -41,11 +41,11 @@ from mbench.pass_run import BatchRefusedError
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
 from mbench.written_form import written_form
-from tests.batches import SIMPLEST, metadata_batch
+from tests.batches import SIMPLEST, SIMPLEST_NAME, metadata_batch
 
 BATCH_SEED = 7
 # The directory of the batch's one cell under the run's answers.
-CELL = "8-1-latest-0-answerable-0"
+CELL = SIMPLEST_NAME
 
 
 def _subject(name: str) -> SubjectSettings:
@@ -412,10 +412,13 @@ def test_a_run_of_another_batch_is_refused_naming_it(
 
 
 # A batch of an answerable cell and an absent one at the smallest level, and
-# the answerable cell again at a larger one, two tasks each.
-ANSWERABLE_8 = SIMPLEST
-ABSENT_8 = replace(SIMPLEST, spec=replace(SIMPLEST.spec, status=Status.ABSENT))
-ANSWERABLE_20 = replace(SIMPLEST, num_sessions=20)
+# the answerable cell again at a larger one, two tasks each. Their levels are
+# their own: the batch is metadata alone, so nothing is built at them.
+ANSWERABLE_8 = Cell(8, SIMPLEST.spec)
+ABSENT_8 = replace(
+    ANSWERABLE_8, spec=replace(ANSWERABLE_8.spec, status=Status.ABSENT)
+)
+ANSWERABLE_20 = Cell(20, SIMPLEST.spec)
 MIXED = BatchParameters(BATCH_SEED, (ANSWERABLE_8, ABSENT_8, ANSWERABLE_20), 2)
 
 
@@ -1116,8 +1119,8 @@ def test_a_run_missing_a_unit_is_partial_naming_it(
     )
     assert text.endswith(
         "\n\nUnits not yet answered\n"
-        f"{'Run':<{len(str(run))}}  Task                         Subject\n"
-        f"{run}  8-1-latest-0-answerable-0/2  big\n"
+        f"{'Run':<{len(str(run))}}  {'Task':<{len(CELL) + 2}}  Subject\n"
+        f"{run}  {CELL}/2  big\n"
     )
 
 

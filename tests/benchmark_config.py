@@ -2,9 +2,12 @@ from pathlib import Path
 
 from tests.packs.finance.shapes import DISABLED, DISABLED_MUTATES
 
-# The committed config with one num_sessions level below any of its own,
+# The tests' one num_sessions level, below any of the committed config's,
 # so a run takes a second.
-SMALL = """\
+LEVEL = 8
+
+# The committed config with LEVEL as its only num_sessions level.
+SMALL = f"""\
 pack = "finance"
 
 [tiers]
@@ -14,14 +17,14 @@ mix = [1, 2, 1]
 [broker]
 model = "lab/model-1"
 provider = "host/fp8"
-sampling = {}
+sampling = {{}}
 disclosures_per_turn = 3
 turn_regenerations = 3
 session_rerenders = 2
 soft_retries = 2
 
 [grid]
-num_sessions = [8]
+num_sessions = [{LEVEL}]
 versions = [1, 2, 4]
 mode = ["latest", "dated"]
 lures = [0, 1, 2]

@@ -9,34 +9,37 @@ const { loadScript, plain } = require("./load.js");
 const { PageAddress } = loadScript("address.js", "PageAddress",
   { URLSearchParams });
 
+// A num_sessions level, plain data: these tests read no config, so it is
+// not the Python tests' LEVEL.
+const SESSIONS = 8;
 // A cell as the challenge export writes it.
 const CELL = { versions: 3, mode: "dated", lures: 1, status: "conflicting",
   hops: 1 };
 const CELL_QUERY = "versions=3&mode=dated&lures=1&status=conflicting&hops=1";
 // A saved task as the page keeps it on screen: its batch directory, its
 // cell's sessions and levels, and its index.
-const SAVED = { dir: "/runs/b 1", cell: { num_sessions: 8, ...CELL },
+const SAVED = { dir: "/runs/b 1", cell: { num_sessions: SESSIONS, ...CELL },
   index: 4 };
 // A backbone's meta as the page parses it: a seed past 2^53 stays text.
-const META = { pack: "finance", seed: "10090048240918203643", num_sessions: 8,
-  levels: [8, 20, 32] };
+const META = { pack: "finance", seed: "10090048240918203643",
+  num_sessions: SESSIONS, levels: [SESSIONS, 20, 32] };
 
 // What a task's form says, every field blank.
 const BLANK = { seed: "", level: "", taskSeed: "", draws: "",
   levelOf: () => "" };
 
 test("a backbone's query leaves out what is blank", () => {
-  assert.equal(String(PageAddress.scenarioQuery("7", "8")),
-    "seed=7&num_sessions=8");
+  assert.equal(String(PageAddress.scenarioQuery("7", String(SESSIONS))),
+    `seed=7&num_sessions=${SESSIONS}`);
   assert.equal(String(PageAddress.scenarioQuery("", "")), "");
 });
 
 test("a task's query names its backbone, task seed, levels and draws", () => {
-  const query = PageAddress.taskQuery({ seed: "7", level: "8",
+  const query = PageAddress.taskQuery({ seed: "7", level: String(SESSIONS),
     taskSeed: "3", draws: "5", levelOf: (axis) => String(CELL[axis]) });
 
   assert.equal(String(query),
-    `seed=7&num_sessions=8&task_seed=3&${CELL_QUERY}&draws=5`);
+    `seed=7&num_sessions=${SESSIONS}&task_seed=3&${CELL_QUERY}&draws=5`);
 });
 
 test("a task's query leaves out what is blank", () => {
@@ -66,22 +69,23 @@ test("a backbone's address holds its seed and sessions alone", () => {
   const drawn = { meta: META, taskSeed: null, cell: null, draws: null };
 
   assert.equal(String(PageAddress.addressOf(drawn)),
-    "seed=10090048240918203643&num_sessions=8");
+    `seed=10090048240918203643&num_sessions=${SESSIONS}`);
 });
 
 test("a challenge's address adds its task seed, levels and draws", () => {
   const drawn = { meta: META, taskSeed: "3", cell: CELL, draws: 5 };
 
   assert.equal(String(PageAddress.addressOf(drawn)),
-    `seed=10090048240918203643&num_sessions=8&task_seed=3&${CELL_QUERY}` +
-    "&draws=5");
+    `seed=10090048240918203643&num_sessions=${SESSIONS}` +
+    `&task_seed=3&${CELL_QUERY}&draws=5`);
 });
 
 test("a challenge's address leaves out draws at 1", () => {
   const drawn = { meta: META, taskSeed: "3", cell: CELL, draws: 1 };
 
   assert.equal(String(PageAddress.addressOf(drawn)),
-    `seed=10090048240918203643&num_sessions=8&task_seed=3&${CELL_QUERY}`);
+    `seed=10090048240918203643&num_sessions=${SESSIONS}` +
+    `&task_seed=3&${CELL_QUERY}`);
 });
 
 test("a seed is read as the server reads it", () => {
@@ -102,22 +106,23 @@ test("draws are read as the server reads them, 1 when none are asked", () => {
 test("a saved task's query names its batch, its cell's levels and its index",
   () => {
     assert.equal(String(PageAddress.savedQuery(SAVED)),
-      "dir=%2Fruns%2Fb+1&num_sessions=8&" + CELL_QUERY + "&index=4");
+      `dir=%2Fruns%2Fb+1&num_sessions=${SESSIONS}&` + CELL_QUERY + "&index=4");
   });
 
 test("a saved task's address holds its batch, cell and index, and reads " +
   "back as the same three", () => {
   const drawn = { meta: META, taskSeed: "3", cell: CELL, draws: 1,
-    saved: { ...SAVED, name: "8-3-dated-1-conflicting-1/4",
+    saved: { ...SAVED, name: `${SESSIONS}-3-dated-1-conflicting-1/4`,
       comparison: { matches: true } } };
 
   const address = PageAddress.addressOf(drawn);
 
   assert.equal(String(address),
-    "dir=%2Fruns%2Fb+1&num_sessions=8&" + CELL_QUERY + "&index=4");
+    `dir=%2Fruns%2Fb+1&num_sessions=${SESSIONS}&` + CELL_QUERY + "&index=4");
   assert.deepEqual(plain(PageAddress.savedAsked(address)),
-    { dir: "/runs/b 1", index: "4", cell: { num_sessions: "8", versions: "3",
-      mode: "dated", lures: "1", status: "conflicting", hops: "1" } });
+    { dir: "/runs/b 1", index: "4", cell: { num_sessions: String(SESSIONS),
+      versions: "3", mode: "dated", lures: "1", status: "conflicting",
+      hops: "1" } });
 });
 
 test("a batch path with spaces and non-ASCII characters survives the " +
@@ -147,12 +152,13 @@ test("an address with no batch names no saved task", () => {
 test("after a control's answer the address holds the generation and no " +
   "saved task", () => {
   const savedShown = { meta: META, taskSeed: "3", cell: CELL, draws: 1,
-    saved: { ...SAVED, name: "8-3-dated-1-conflicting-1/4",
+    saved: { ...SAVED, name: `${SESSIONS}-3-dated-1-conflicting-1/4`,
       comparison: { matches: true } } };
 
   const address = PageAddress.addressOf({ ...savedShown, saved: null });
 
   assert.equal(String(address),
-    `seed=10090048240918203643&num_sessions=8&task_seed=3&${CELL_QUERY}`);
+    `seed=10090048240918203643&num_sessions=${SESSIONS}` +
+    `&task_seed=3&${CELL_QUERY}`);
   assert.equal(PageAddress.savedAsked(address), null);
 });

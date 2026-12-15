@@ -9,16 +9,19 @@ const { loadScript } = require("./load.js");
 const loadChips = () => loadScript("chips.js", "TopChips");
 const { TopChips } = loadChips();
 
+// A num_sessions level, plain data: these tests read no config, so it is
+// not the Python tests' LEVEL.
+const SESSIONS = 8;
 // A cell as the challenge export writes it.
 const CELL = { versions: 3, mode: "dated", lures: 1, status: "conflicting",
   hops: 1 };
 
 test("the backbone chip gives the pack and the seed, then the sessions",
   () => {
-    const meta = { pack: "finance", seed: 958577, num_sessions: 8 };
+    const meta = { pack: "finance", seed: 958577, num_sessions: SESSIONS };
 
     assert.equal(TopChips.backboneText(meta),
-      "finance · seed 958577 │ 8 sessions");
+      `finance · seed 958577 │ ${SESSIONS} sessions`);
   });
 
 test("the challenge chip gives the task seed, then the cell's levels", () => {
@@ -134,7 +137,7 @@ test("closing for Load or Build keeps what the form says", () => {
 });
 
 // A cell as the list route writes it: its six levels by name.
-const listedCell = (versions) => ({ num_sessions: 8, versions,
+const listedCell = (versions) => ({ num_sessions: SESSIONS, versions,
   mode: "latest", lures: 0, status: "answerable", hops: 0 });
 
 // The list route's answer for a batch of seed 7: two cells, the second's
@@ -164,7 +167,7 @@ function answering(status, body) {
 test("a task is named by its cell's levels in axis order and its index",
   () => {
     assert.equal(TopChips.taskName(listedCell(2), 1),
-      "8-2-latest-0-answerable-0/1");
+      `${SESSIONS}-2-latest-0-answerable-0/1`);
   });
 
 test("a batch lists its tasks by cell, then by index", async () => {
@@ -176,8 +179,8 @@ test("a batch lists its tasks by cell, then by index", async () => {
   const groups = JSON.parse(JSON.stringify(shown.groups));
   assert.deepEqual(groups.map(({ name, tasks }) =>
     [name, tasks.map(({ index }) => index)]), [
-    ["8-1-latest-0-answerable-0", [0, 1]],
-    ["8-2-latest-0-answerable-0", [0, 1]],
+    [`${SESSIONS}-1-latest-0-answerable-0`, [0, 1]],
+    [`${SESSIONS}-2-latest-0-answerable-0`, [0, 1]],
   ]);
 });
 
@@ -189,10 +192,11 @@ test("an unfilled task is marked in the list, a filled one is not",
 
     const [filled, unfilled] = [groups[0].tasks[0], groups[1].tasks[1]];
     assert.equal(filled.filled, true);
-    assert.equal(filled.title, "task 8-1-latest-0-answerable-0/0");
+    assert.equal(filled.title, `task ${SESSIONS}-1-latest-0-answerable-0/0`);
     assert.equal(unfilled.filled, false);
     assert.equal(unfilled.title,
-      "task 8-2-latest-0-answerable-0/1: unfilled, no backbone took it");
+      `task ${SESSIONS}-2-latest-0-answerable-0/1: ` +
+      "unfilled, no backbone took it");
   });
 
 test("a complete batch's note gives its seed and its tasks", async () => {

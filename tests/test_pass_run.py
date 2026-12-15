@@ -19,7 +19,7 @@ from mbench.pass_run import (
     run_pass,
 )
 from mbench.task import TaskPlace
-from tests.batches import SIMPLEST
+from tests.batches import SIMPLEST, SIMPLEST_NAME
 from tests.directory import files, write_files
 
 FIRST = TaskPlace(SIMPLEST, 0)
@@ -66,9 +66,9 @@ def test_the_job_runs_on_each_place_in_order_and_each_is_marked(
 
     assert ran == [FIRST, SECOND, THIRD]
     assert files(tmp_path) == {
-        "tasks/8-1-latest-0-answerable-0/0/.render.done": b"",
-        "tasks/8-1-latest-0-answerable-0/1/.render.done": b"",
-        "tasks/8-1-latest-0-answerable-0/2/.render.done": b"",
+        f"tasks/{SIMPLEST_NAME}/0/.render.done": b"",
+        f"tasks/{SIMPLEST_NAME}/1/.render.done": b"",
+        f"tasks/{SIMPLEST_NAME}/2/.render.done": b"",
     }
 
 
@@ -88,17 +88,17 @@ def test_a_place_done_for_the_pass_is_skipped(
 # The first place's render and its build file, as a build stopped after its
 # files but before its marker would leave them beside an earlier render.
 UNMARKED_RENDER = {
-    "tasks/8-1-latest-0-answerable-0/0/.render.done": b"",
-    "tasks/8-1-latest-0-answerable-0/0/dialogue.jsonl": b"dialogue",
-    "reports/8-1-latest-0-answerable-0/0.render.json": b"render",
+    f"tasks/{SIMPLEST_NAME}/0/.render.done": b"",
+    f"tasks/{SIMPLEST_NAME}/0/dialogue.jsonl": b"dialogue",
+    f"reports/{SIMPLEST_NAME}/0.render.json": b"render",
 }
-UNMARKED_BUILD = {"tasks/8-1-latest-0-answerable-0/0/task.json": b"task"}
+UNMARKED_BUILD = {f"tasks/{SIMPLEST_NAME}/0/task.json": b"task"}
 # The second place's render and its build marker.
 MARKED = {
-    "tasks/8-1-latest-0-answerable-0/1/.build.done": b"",
-    "tasks/8-1-latest-0-answerable-0/1/.render.done": b"",
-    "tasks/8-1-latest-0-answerable-0/1/dialogue.jsonl": b"dialogue",
-    "reports/8-1-latest-0-answerable-0/1.render.json": b"render",
+    f"tasks/{SIMPLEST_NAME}/1/.build.done": b"",
+    f"tasks/{SIMPLEST_NAME}/1/.render.done": b"",
+    f"tasks/{SIMPLEST_NAME}/1/dialogue.jsonl": b"dialogue",
+    f"reports/{SIMPLEST_NAME}/1.render.json": b"render",
 }
 
 
@@ -120,7 +120,7 @@ def test_a_build_run_removes_the_render_of_each_place_to_do_first(
     assert seen == [{**UNMARKED_BUILD, **MARKED}]
     assert files(tmp_path) == {
         **UNMARKED_BUILD,
-        "tasks/8-1-latest-0-answerable-0/0/.build.done": b"",
+        f"tasks/{SIMPLEST_NAME}/0/.build.done": b"",
         **MARKED,
     }
 
@@ -130,7 +130,7 @@ def test_a_render_run_removes_nothing(
 ) -> None:
     # A built place, and an unrendered one beside a render's leftover files.
     write_files(tmp_path, {**UNMARKED_RENDER, **UNMARKED_BUILD, **MARKED})
-    (tmp_path / "tasks/8-1-latest-0-answerable-0/0/.render.done").unlink()
+    (tmp_path / f"tasks/{SIMPLEST_NAME}/0/.render.done").unlink()
     before = files(tmp_path)
     seen: list[dict[str, bytes]] = []
 
@@ -145,7 +145,7 @@ def test_a_render_run_removes_nothing(
     assert seen == [before]
     assert files(tmp_path) == {
         **before,
-        "tasks/8-1-latest-0-answerable-0/0/.render.done": b"",
+        f"tasks/{SIMPLEST_NAME}/0/.render.done": b"",
     }
 
 
@@ -191,7 +191,7 @@ def test_a_job_that_raises_stops_the_run_naming_its_place_unmarked(
 
     assert raised.value.place == SECOND
     assert str(raised.value) == (
-        "task 8-1-latest-0-answerable-0 index 1: ValueError: no date"
+        f"task {SIMPLEST_NAME} index 1: ValueError: no date"
     )
     assert ran == [FIRST, SECOND]
     assert [is_done(tmp_path, place, Pass.RENDER) for place in PLACES] == [
@@ -229,9 +229,7 @@ def test_an_interrupt_inside_a_job_names_its_place(
         run_pass(tmp_path, Pass.RENDER, PLACES, job, workers)
 
     assert raised.value.place == SECOND
-    assert str(raised.value) == (
-        "task 8-1-latest-0-answerable-0 index 1: interrupted"
-    )
+    assert str(raised.value) == (f"task {SIMPLEST_NAME} index 1: interrupted")
     assert not is_done(tmp_path, SECOND, Pass.RENDER)
 
 
@@ -258,7 +256,7 @@ def test_an_interrupt_while_a_place_is_marked_names_the_next(
     assert raised.value.place == SECOND
     assert ran == [FIRST]
     assert files(tmp_path) == {
-        "tasks/8-1-latest-0-answerable-0/0/.render.done": b"",
+        f"tasks/{SIMPLEST_NAME}/0/.render.done": b"",
     }
 
 
@@ -303,7 +301,7 @@ def test_the_first_failure_in_batch_order_is_raised_whichever_came_first(
             run_pass(tmp_path, Pass.RENDER, PLACES, job, Workers(pool, 2))
 
     assert str(raised.value) == (
-        "task 8-1-latest-0-answerable-0 index 0: ValueError: no amount"
+        f"task {SIMPLEST_NAME} index 0: ValueError: no amount"
     )
     assert THIRD not in ran
     assert files(tmp_path) == {}
@@ -331,7 +329,7 @@ def test_after_a_failure_none_starts_and_the_running_finish_marked(
     assert raised.value.place == SECOND
     assert set(ran) == {FIRST, SECOND}
     assert files(failed) == {
-        "tasks/8-1-latest-0-answerable-0/0/.render.done": b"",
+        f"tasks/{SIMPLEST_NAME}/0/.render.done": b"",
     }
 
     # Resumed with a later place marked and an earlier one not, it does the
@@ -457,8 +455,8 @@ def test_an_interrupt_while_waiting_names_the_first_place_not_started(
 
     assert raised.value.place == THIRD
     assert files(tmp_path) == {
-        "tasks/8-1-latest-0-answerable-0/0/.render.done": b"",
-        "tasks/8-1-latest-0-answerable-0/1/.render.done": b"",
+        f"tasks/{SIMPLEST_NAME}/0/.render.done": b"",
+        f"tasks/{SIMPLEST_NAME}/1/.render.done": b"",
     }
 
 
@@ -475,8 +473,8 @@ def test_an_interrupt_once_every_place_has_started_stops_nothing(
 
     assert interrupt_handled.is_set()
     assert files(tmp_path) == {
-        "tasks/8-1-latest-0-answerable-0/0/.render.done": b"",
-        "tasks/8-1-latest-0-answerable-0/1/.render.done": b"",
+        f"tasks/{SIMPLEST_NAME}/0/.render.done": b"",
+        f"tasks/{SIMPLEST_NAME}/1/.render.done": b"",
     }
 
 
@@ -498,9 +496,9 @@ def test_a_spawned_process_pool_does_and_marks_each_place(
         "ran-0": b"",
         "ran-1": b"",
         "ran-2": b"",
-        "tasks/8-1-latest-0-answerable-0/0/.render.done": b"",
-        "tasks/8-1-latest-0-answerable-0/1/.render.done": b"",
-        "tasks/8-1-latest-0-answerable-0/2/.render.done": b"",
+        f"tasks/{SIMPLEST_NAME}/0/.render.done": b"",
+        f"tasks/{SIMPLEST_NAME}/1/.render.done": b"",
+        f"tasks/{SIMPLEST_NAME}/2/.render.done": b"",
     }
 
 
