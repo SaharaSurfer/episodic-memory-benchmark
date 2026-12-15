@@ -30,7 +30,9 @@ from mbench.evaluation.evaluation_config import (
     EvaluationConfig,
     load_evaluation_config,
 )
+from mbench.evaluation.round_report import report_text, round_report
 from mbench.evaluation.run import (
+    AnswerFileError,
     UnknownSubjectError,
     choose_subjects,
     evaluate_batch,
@@ -71,6 +73,7 @@ CHALLENGE = "challenge"
 BUILD = "build"
 RENDER = "render"
 EVALUATE = "evaluate"
+REPORT = "report"
 
 FAILED = 1
 # The shell's status for a command stopped by Ctrl-C (128 + SIGINT).
@@ -110,6 +113,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _render(benchmark, options)
     if options.subcommand == EVALUATE:
         return _evaluate(benchmark, options)
+    if options.subcommand == REPORT:
+        return _report(options)
 
     return _catalogue(benchmark, options)
 
@@ -121,7 +126,16 @@ def _with_subcommand(argv: Sequence[str] | None) -> list[str]:
 
     # The command took no subcommand before the challenge one, so its
     # invocations still run; only a named subcommand or help passes as is.
-    named = [CATALOGUE, CHALLENGE, BUILD, RENDER, EVALUATE, "-h", "--help"]
+    named = [
+        CATALOGUE,
+        CHALLENGE,
+        BUILD,
+        RENDER,
+        EVALUATE,
+        REPORT,
+        "-h",
+        "--help",
+    ]
     if args[:1] in [[name] for name in named]:
         return args
 
@@ -312,6 +326,20 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
     return 0
 
 
+def _report(options: Namespace) -> int:
+    """Print how the Subjects answered in an evaluation run; the status."""
+
+    try:
+        config = _evaluation_config(options.evaluation_config)
+        report = round_report(config, options.batch, options.run)
+    except (StartError, PassStoppedError, AnswerFileError) as error:
+        return _fail(str(error))
+
+    print(report_text(report), end="")
+
+    return 0
+
+
 def _places(options: Namespace, grid: Grid) -> CellsAndCount | None:
     """The tasks the cell and count options choose; None for every one."""
 
@@ -438,8 +466,8 @@ def _parser() -> ArgumentParser:
         prog="python -m mbench",
         description=(
             "Measure the benchmark config's pack, build a batch of tasks and"
-            " save it, render a saved batch, or evaluate a rendered one. With"
-            f" no subcommand, runs {CATALOGUE}."
+            " save it, render a saved batch, evaluate a rendered one, or"
+            f" report an evaluation. With no subcommand, runs {CATALOGUE}."
         ),
     )
     subcommands = parser.add_subparsers(dest="subcommand", required=True)
@@ -601,13 +629,34 @@ def _parser() -> ArgumentParser:
             f" (default {DEFAULT_JOBS}, in this thread)"
         ),
     )
-    evaluate_parser.add_argument(
-        "--evaluation-config",
-        type=Path,
-        default=COMMITTED_EVALUATION_CONFIG,
-        help=("the evaluation config (default: the committed evaluation.toml)"),
-    )
+    _evaluation_config_option(evaluate_parser)
     _config_option(evaluate_parser)
+
+    report_parser = subcommands.add_parser(
+        REPORT,
+        description=(
+            "Print how each Subject of the evaluation config answered an"
+            " evaluation run's tasks: accuracy, and the share of each answer"
+            " class, per condition. Reads the run's answer files and calls"
+            " nothing."
+        ),
+    )
+    report_parser.add_argument(
+        "--batch",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help="the directory of the batch the run answers",
+    )
+    report_parser.add_argument(
+        "--run",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help="the run directory, as evaluate left it",
+    )
+    _evaluation_config_option(report_parser)
+    _config_option(report_parser)
 
     return parser
 
@@ -667,6 +716,17 @@ def _cell_option(parser: ArgumentParser, verb: str, default: str) -> None:
             f" grid's first level (axes: {', '.join(CELL_AXES)}; default:"
             f" {default})"
         ),
+    )
+
+
+def _evaluation_config_option(parser: ArgumentParser) -> None:
+    """Add the option naming the evaluation config."""
+
+    parser.add_argument(
+        "--evaluation-config",
+        type=Path,
+        default=COMMITTED_EVALUATION_CONFIG,
+        help="the evaluation config (default: the committed evaluation.toml)",
     )
 
 

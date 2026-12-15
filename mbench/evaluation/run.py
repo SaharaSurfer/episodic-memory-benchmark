@@ -330,6 +330,17 @@ def _refuse_foreign(
         raise BatchRefusedError(f"{batch}: can't evaluate {'; '.join(foreign)}")
 
 
+def check_run_of(run: Path, parameters: BatchParameters) -> None:
+    """Refuse a directory that holds no run, or a run of another batch."""
+
+    # An evaluation run writes the file before its first unit, so a
+    # directory without it has no answers to read.
+    if not (run / _RUN_FILE).is_file():
+        raise BatchRefusedError(f"{run}: holds no run; evaluate the batch")
+
+    _check_run_file(run, parameters)
+
+
 def _check_run_file(run: Path, parameters: BatchParameters) -> None:
     """Refuse a run whose earlier run named another batch."""
 
@@ -501,7 +512,7 @@ def _answer(
                 )
             )
 
-    _write_whole(_answer_path(run, unit), answer_file_text(records))
+    _write_whole(answer_path(run, unit), answer_file_text(records))
 
 
 def cassette_label(task_seed: int, subject: SubjectSettings) -> str:
@@ -512,7 +523,7 @@ def cassette_label(task_seed: int, subject: SubjectSettings) -> str:
     return f"{task_seed}/evaluate/{subject.name}"
 
 
-def _answer_path(run: Path, unit: Unit) -> Path:
+def answer_path(run: Path, unit: Unit) -> Path:
     """Where the run saves the unit's answer file."""
 
     place = unit.place
@@ -524,7 +535,7 @@ def _answer_path(run: Path, unit: Unit) -> Path:
 def _is_answered(run: Path, unit: Unit) -> bool:
     """Whether the unit's answer file exists: its done mark."""
 
-    return _answer_path(run, unit).is_file()
+    return answer_path(run, unit).is_file()
 
 
 def _unit_name(unit: Unit) -> str:

@@ -1572,3 +1572,70 @@ def test_evaluate_interrupted_says_a_rerun_answers_the_rest(
         f" interrupted; the units answered stay in {run}, and a rerun answers"
         " the rest"
     )
+
+
+def _report(first: FirstEvaluation, run: Path) -> list[str]:
+    """The report command's arguments over the first's batch and configs."""
+
+    return [
+        "report",
+        "--config",
+        str(first.config),
+        "--evaluation-config",
+        str(first.evaluation_config),
+        "--batch",
+        str(first.batch),
+        "--run",
+        str(run),
+    ]
+
+
+def test_report_prints_both_tables_of_an_evaluated_batch(
+    first_evaluation: FirstEvaluation, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status = command.main(_report(first_evaluation, first_evaluation.run))
+
+    # The fake client's text is no JSON, so every answer is invalid.
+    assert status == 0
+    assert capsys.readouterr().out == (
+        "Accuracy per Subject and condition (correct of answered)\n"
+        "Subject  closed_book  graph_oracle  dialogue_oracle  graph_full"
+        "  dialogue_full\n"
+        "small-1     0/2 0.0%      0/2 0.0%         0/2 0.0%    0/2 0.0%"
+        "       0/2 0.0%\n"
+        "big         0/2 0.0%      0/2 0.0%         0/2 0.0%    0/2 0.0%"
+        "       0/2 0.0%\n"
+        "\n"
+        "Answer class shares per Subject and condition (% of answered)\n"
+        "Subject  Condition        Answers  invalid  correct  false_rejection"
+        "  hedge  side_picked  over_inclusive  ambiguous  wrong_version"
+        "  lure_capture  other_entity  other\n"
+        + "".join(
+            f"{subject:<7}  {condition:<15}        2    100.0      0.0"
+            "              0.0    0.0          0.0             0.0"
+            "        0.0            0.0           0.0           0.0    0.0\n"
+            for subject in ("small-1", "big")
+            for condition in (
+                "closed_book",
+                "graph_oracle",
+                "dialogue_oracle",
+                "graph_full",
+                "dialogue_full",
+            )
+        )
+    )
+
+
+def test_report_on_a_directory_holding_no_run_fails_naming_it(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status = command.main(_report(first_evaluation, tmp_path))
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        f"error: {tmp_path}: holds no run; evaluate the batch"
+    )
