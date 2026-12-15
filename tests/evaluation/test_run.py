@@ -441,11 +441,12 @@ def _evaluate(
     run: Path,
     store: Path,
     fake: FakeClient,
+    config: EvaluationConfig = CONFIG,
 ) -> EvaluationSummary:
     """Evaluate the batch on the test's Subjects into the run, via the fake."""
 
     return evaluate_batch(
-        benchmark, CONFIG, texts, batch, run, RecordingClient(fake, store)
+        benchmark, config, texts, batch, run, RecordingClient(fake, store)
     )
 
 
@@ -926,3 +927,77 @@ def test_unfilled_and_render_failed_tasks_are_left_out_and_named(
         "run.json",
     ]
     assert len(fake.calls) == 10
+
+
+# Below each task's full graph context and the second task's graph oracle
+# one, above every other request.
+SMALL_LIMIT = 5_000
+BIG_CAPPED = replace(
+    CONFIG,
+    subjects=(
+        CONFIG.subjects[0],
+        replace(CONFIG.subjects[1], request_bytes=SMALL_LIMIT),
+    ),
+)
+
+
+def test_requests_over_a_subjects_limit_are_refused_naming_each(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    fake = FakeClient(echo)
+
+    with pytest.raises(BatchRefusedError) as refused:
+        _evaluate(benchmark, texts, batch, run, store, fake, BIG_CAPPED)
+
+    assert str(refused.value) == (
+        f"{batch}: holds requests over their Subject's byte limit:"
+        " task 8-1-latest-0-answerable-0 index 0 subject big graph_full"
+        " is 25,889 bytes, over 5,000;"
+        " task 8-1-latest-0-answerable-0 index 1 subject big graph_oracle"
+        " is 7,534 bytes, over 5,000;"
+        " task 8-1-latest-0-answerable-0 index 1 subject big graph_full"
+        " is 25,277 bytes, over 5,000"
+    )
+    assert fake.calls == []
+    assert not run.exists()
+    assert not store.exists()
+
+
+def test_a_resumed_run_refused_for_size_changes_no_file(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
+    (run / f"answers/{TASKS[1]}/big.jsonl").unlink()
+    (run / f"answers/{TASKS[1]}/big.jsonl.tmp").write_text("{")
+    before = files(run)
+    fake = FakeClient(echo)
+
+    with pytest.raises(BatchRefusedError) as refused:
+        _evaluate(benchmark, texts, batch, run, store, fake, BIG_CAPPED)
+
+    # Only the pending unit is named; the first task's are answered.
+    assert str(refused.value) == (
+        f"{batch}: holds requests over their Subject's byte limit:"
+        " task 8-1-latest-0-answerable-0 index 1 subject big graph_oracle"
+        " is 7,534 bytes, over 5,000;"
+        " task 8-1-latest-0-answerable-0 index 1 subject big graph_full"
+        " is 25,277 bytes, over 5,000"
+    )
+    assert fake.calls == []
+    assert files(run) == before
+
+
+def test_a_unit_already_answered_is_not_measured(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
+    (run / f"answers/{TASKS[1]}/small-1.jsonl").unlink()
+
+    summary = _evaluate(
+        benchmark, texts, batch, run, store, FakeClient(no_call), BIG_CAPPED
+    )
+
+    assert summary.answered == (Unit(PLACES[1], "small-1"),)

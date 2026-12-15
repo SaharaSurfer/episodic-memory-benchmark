@@ -3,6 +3,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import partial
+from itertools import groupby
 from pathlib import Path
 from typing import cast
 
@@ -19,9 +20,10 @@ from mbench.batch_directory import (
     read_graph_twin,
     read_question,
 )
+from mbench.challenge.construction import EvaluationKey
 from mbench.core.llm_client.client import LlmResponse
 from mbench.core.llm_client.recording import RecordingClient
-from mbench.evaluation.conditions import Condition
+from mbench.evaluation.conditions import Condition, Material, user_message
 from mbench.evaluation.evaluation_config import (
     EvaluationConfig,
     SubjectSettings,
@@ -39,6 +41,7 @@ from mbench.pass_run import (
     refusing,
     run_items,
 )
+from mbench.questions.formulation import FormulatedQuestion
 from mbench.startup import Benchmark
 from mbench.task import BatchParameters, TaskPlace
 from mbench.written_form import FormError, Json, read_form, written_form
@@ -190,12 +193,10 @@ def evaluate_batch(
         parameters = complete_batch(batch)
         chosen = _chosen_tasks(batch, parameters)
 
-    # Before any unit starts, so a run that can't write it, or that answers
-    # another batch, is refused before any unit's work. What a stopped run
-    # left half written goes only once the run is known to be this batch's.
+    # Before any unit starts, so a run that answers another batch is refused
+    # before its answer files are read as this batch's.
     with refusing(run):
-        _write_run_file(run, parameters)
-        _remove_temporary_files(run)
+        _check_run_file(run, parameters)
 
     seeds = chosen.seeds
     units = [
@@ -205,6 +206,19 @@ def evaluate_batch(
     ]
     subjects = {subject.name: subject for subject in config.subjects}
 
+    # Before anything is written or paid, so a run that must stop for size
+    # costs nothing.
+    pending = [unit for unit in units if not _is_answered(run, unit)]
+    with refusing(batch):
+        _refuse_oversized(benchmark, texts, batch, pending, subjects)
+
+    # A run that can't write it is refused before any unit's work. What a
+    # stopped run left half written goes only once the run is known to be
+    # this batch's.
+    with refusing(run):
+        _write_run_file(run, parameters)
+        _remove_temporary_files(run)
+
     # The answer file is the unit's done mark, written whole by its job, so
     # there is nothing left to mark once the job returns.
     job = partial(
@@ -212,7 +226,7 @@ def evaluate_batch(
     )
     result = run_items(
         units,
-        lambda unit: _answer_path(run, unit).is_file(),
+        partial(_is_answered, run),
         lambda unit: None,
         job,
         None,
@@ -261,21 +275,28 @@ def _chosen_tasks(batch: Path, parameters: BatchParameters) -> _Chosen:
     )
 
 
-def _write_run_file(run: Path, parameters: BatchParameters) -> None:
-    """Write which batch the run answers, refusing one an earlier run named."""
+def _check_run_file(run: Path, parameters: BatchParameters) -> None:
+    """Refuse a run whose earlier run named another batch."""
 
     path = run / _RUN_FILE
     if not path.exists():
-        form = written_form(parameters)
-        _write_whole(
-            path, json.dumps(form, indent=2, ensure_ascii=False) + "\n"
-        )
         return
 
     differences = batch_differences(_read_run_file(path), parameters)
     if differences:
         raise BatchRefusedError(
             f"{run}: answers another batch: {'; '.join(differences)}"
+        )
+
+
+def _write_run_file(run: Path, parameters: BatchParameters) -> None:
+    """Write which batch the run answers, unless an earlier run wrote it."""
+
+    path = run / _RUN_FILE
+    if not path.exists():
+        form = written_form(parameters)
+        _write_whole(
+            path, json.dumps(form, indent=2, ensure_ascii=False) + "\n"
         )
 
 
@@ -306,6 +327,85 @@ def _remove_temporary_files(run: Path) -> None:
                 path.unlink()
 
 
+@dataclass(frozen=True)
+class _TaskInputs:
+    """A task's key and question, and what each condition shows of it."""
+
+    key: EvaluationKey
+    question: FormulatedQuestion
+    # In condition order.
+    materials: dict[Condition, Material]
+
+
+def _task_inputs(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, place: TaskPlace
+) -> _TaskInputs:
+    """The task's key, question and material under each condition."""
+
+    # Read by place, so the run rebuilds no task.
+    key = read_evaluation_key(benchmark, batch, place)
+    graph = read_graph_twin(batch, place)
+    dialogue = read_dialogue_twin(batch, place)
+
+    return _TaskInputs(
+        key=key,
+        question=read_question(batch, place),
+        materials={
+            condition: condition.material(
+                texts, graph, dialogue, key.oracle_sessions
+            )
+            for condition in Condition
+        },
+    )
+
+
+def _refuse_oversized(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    units: Sequence[Unit],
+    subjects: dict[str, SubjectSettings],
+) -> None:
+    """Refuse the run if a unit's request is over its Subject's limit."""
+
+    # A task's messages are the same for every Subject, so the units, which
+    # come task by task, are measured a task at a time, holding one task's
+    # material at once.
+    over: list[str] = []
+    for place, task_units in groupby(units, key=lambda unit: unit.place):
+        inputs = _task_inputs(benchmark, texts, batch, place)
+        sizes = _request_sizes(texts, inputs)
+        for unit in task_units:
+            limit = subjects[unit.subject].request_bytes
+            over.extend(
+                f"{_unit_name(unit)} {condition.value} is {size:,} bytes,"
+                f" over {limit:,}"
+                for condition, size in sizes.items()
+                if size > limit
+            )
+
+    if over:
+        raise BatchRefusedError(
+            f"{batch}: holds requests over their Subject's byte limit: "
+            + "; ".join(over)
+        )
+
+
+def _request_sizes(
+    texts: SubjectTexts, inputs: _TaskInputs
+) -> dict[Condition, int]:
+    """Each condition's request size: its one user message's UTF-8 bytes."""
+
+    return {
+        condition: len(
+            user_message(
+                material, inputs.question.question, texts.answer_instruction
+            ).encode("utf-8")
+        )
+        for condition, material in inputs.materials.items()
+    }
+
+
 def _answer(
     benchmark: Benchmark,
     texts: SubjectTexts,
@@ -321,21 +421,15 @@ def _answer(
     place = unit.place
     settings = subjects[unit.subject]
 
-    # Read by place, so the run rebuilds no task.
-    key = read_evaluation_key(benchmark, batch, place)
-    question = read_question(batch, place)
-    graph = read_graph_twin(batch, place)
-    dialogue = read_dialogue_twin(batch, place)
+    inputs = _task_inputs(benchmark, texts, batch, place)
+    key, question = inputs.key, inputs.question
     schema = answer_response_schema(benchmark.pack, question.asked)
 
     records = []
     label = cassette_label(seeds[place], settings)
     with client.cassette(label) as cassette:
         subject: Subject = LongContextSubject(settings, cassette)
-        for condition in Condition:
-            material = condition.material(
-                texts, graph, dialogue, key.oracle_sessions
-            )
+        for condition, material in inputs.materials.items():
             reading = subject.open_reading(material.preface)
             for session in material.sessions:
                 reading.ingest(session)
@@ -370,6 +464,12 @@ def _answer_path(run: Path, unit: Unit) -> Path:
     cell, index = cell_name(place.cell), str(place.index)
 
     return run / _ANSWERS / cell / index / f"{unit.subject}.jsonl"
+
+
+def _is_answered(run: Path, unit: Unit) -> bool:
+    """Whether the unit's answer file exists: its done mark."""
+
+    return _answer_path(run, unit).is_file()
 
 
 def _unit_name(unit: Unit) -> str:
