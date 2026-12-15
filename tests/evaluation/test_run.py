@@ -1,5 +1,8 @@
 import json
 import shutil
+import threading
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
@@ -42,7 +45,12 @@ from mbench.evaluation.run import (
 )
 from mbench.evaluation.scoring import AnswerClass, ElementLabel, Score
 from mbench.evaluation.subject_texts import SubjectTexts, load_subject_texts
-from mbench.pass_run import BatchRefusedError, TaskFailedError
+from mbench.pass_run import (
+    BatchRefusedError,
+    TaskFailedError,
+    TaskInterruptedError,
+    Workers,
+)
 from mbench.render_pass import render_batch
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
@@ -442,11 +450,18 @@ def _evaluate(
     store: Path,
     fake: FakeClient,
     config: EvaluationConfig = CONFIG,
+    workers: Workers | None = None,
 ) -> EvaluationSummary:
     """Evaluate the batch on the test's Subjects into the run, via the fake."""
 
     return evaluate_batch(
-        benchmark, config, texts, batch, run, RecordingClient(fake, store)
+        benchmark,
+        config,
+        texts,
+        batch,
+        run,
+        RecordingClient(fake, store),
+        workers,
     )
 
 
@@ -1001,3 +1016,255 @@ def test_a_unit_already_answered_is_not_measured(
     )
 
     assert summary.answered == (Unit(PLACES[1], "small-1"),)
+
+
+# How long a unit waits on the others before its test fails.
+GATE_TIMEOUT = 10
+# The batch's units, in batch order and the config's within a task, and
+# each one's answer file below the run's answers.
+UNITS = tuple(Unit(place, subject) for place in PLACES for subject in SUBJECTS)
+UNIT_FILES = tuple(
+    f"{task}/{subject}.jsonl" for task in TASKS for subject in SUBJECTS
+)
+
+
+@pytest.fixture
+def four_threads() -> Iterator[Workers]:
+    """A pool of four threads, each a slot: one for each of the units."""
+
+    with ThreadPoolExecutor(4) as pool:
+        yield Workers(pool, 4)
+
+
+def _unit_and_condition_by_request(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path
+) -> dict[tuple[str, str], tuple[Unit, Condition]]:
+    """Each request's unit and condition, by its model and its message."""
+
+    # No two of the batch's messages are the same, so a request is told
+    # apart by its model and its message alone.
+    return {
+        (f"maker/{subject}", message): (Unit(place, subject), condition)
+        for place in PLACES
+        for subject in SUBJECTS
+        for condition, message in zip(
+            Condition,
+            _messages(texts, batch, benchmark, place),
+            strict=True,
+        )
+    }
+
+
+def _answer_files(run: Path) -> list[str]:
+    """Each file under the run's answers, by its path below them."""
+
+    return sorted(files(run / "answers"))
+
+
+def _all_running_first(
+    by_request: dict[tuple[str, str], tuple[Unit, Condition]],
+    respond: Responder,
+) -> Responder:
+    """The responder, once every unit has made its first request.
+
+    So every unit is running at once; one thread at a time would break it on
+    its timeout.
+    """
+
+    all_running = threading.Barrier(len(UNITS), timeout=GATE_TIMEOUT)
+
+    def waiting(request: LlmRequest) -> LlmResponse | Exception:
+        """The responder's outcome, after the others at a unit's first."""
+
+        _, condition = by_request[request.model, request.messages[0].content]
+        if condition is Condition.CLOSED_BOOK:
+            all_running.wait()
+        return respond(request)
+
+    return waiting
+
+
+def test_four_threads_write_the_same_run_and_store_as_one(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    tmp_path: Path,
+    four_threads: Workers,
+) -> None:
+    _evaluate(
+        benchmark,
+        texts,
+        batch,
+        tmp_path / "one-run",
+        tmp_path / "one-store",
+        FakeClient(echo),
+    )
+    by_request = _unit_and_condition_by_request(benchmark, texts, batch)
+
+    summary = _evaluate(
+        benchmark,
+        texts,
+        batch,
+        tmp_path / "four-run",
+        tmp_path / "four-store",
+        FakeClient(_all_running_first(by_request, echo)),
+        workers=four_threads,
+    )
+
+    assert summary.answered == UNITS
+    assert files(tmp_path / "four-run") == files(tmp_path / "one-run")
+    # Each cassette's lines in the same order, as each unit has its own.
+    assert files(tmp_path / "four-store") == files(tmp_path / "one-store")
+
+
+def test_a_unit_whose_call_fails_stops_the_run_naming_it_and_its_cassette(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+    by_request = _unit_and_condition_by_request(benchmark, texts, batch)
+    failing = UNITS[1]
+
+    def failing_the_second(request: LlmRequest) -> LlmResponse | Exception:
+        """A client error for the second unit's requests, else echo's."""
+
+        unit, _ = by_request[request.model, request.messages[0].content]
+        if unit == failing:
+            return LlmClientError(503, "upstream overloaded")
+        return echo(request)
+
+    with pytest.raises(TaskFailedError) as raised:
+        _evaluate(
+            benchmark,
+            texts,
+            batch,
+            run,
+            tmp_path / "store",
+            FakeClient(failing_the_second),
+        )
+
+    label = f"{_task_seed(batch, TASKS[0])}/evaluate/big"
+    assert str(raised.value) == (
+        "task 8-1-latest-0-answerable-0 index 0 subject big: LlmClientError:"
+        f" LLM call failed with status 503 on cassette {label!r}:"
+        " upstream overloaded"
+    )
+    # The first unit keeps its file; the third and fourth never started.
+    assert _answer_files(run) == [UNIT_FILES[0]]
+
+
+def test_the_error_raised_is_the_first_failure_in_order_on_threads(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    tmp_path: Path,
+    four_threads: Workers,
+) -> None:
+    run = tmp_path / "run"
+    by_request = _unit_and_condition_by_request(benchmark, texts, batch)
+    second, fourth = UNITS[1], UNITS[3]
+    fourth_failed = threading.Event()
+
+    def failing_the_fourth_then_the_second(
+        request: LlmRequest,
+    ) -> LlmResponse | Exception:
+        """Echo's response, but the fourth unit fails, then the second."""
+
+        unit, _ = by_request[request.model, request.messages[0].content]
+        if unit == fourth:
+            fourth_failed.set()
+            return LlmClientError(503, "fourth broke")
+        if unit == second:
+            assert fourth_failed.wait(GATE_TIMEOUT)
+            return LlmClientError(503, "second broke")
+        return echo(request)
+
+    with pytest.raises(TaskFailedError) as raised:
+        _evaluate(
+            benchmark,
+            texts,
+            batch,
+            run,
+            tmp_path / "store",
+            # All four are running when the failures come.
+            FakeClient(
+                _all_running_first(
+                    by_request, failing_the_fourth_then_the_second
+                )
+            ),
+            workers=four_threads,
+        )
+
+    assert raised.value.item == second
+    assert str(raised.value).endswith(": second broke")
+    # Running beside the failures, so finished and written.
+    assert _answer_files(run) == sorted([UNIT_FILES[0], UNIT_FILES[2]])
+
+
+@pytest.mark.parametrize(
+    ("threads", "written"),
+    [(False, (0, 1)), (True, (0, 1, 3))],
+    ids=["one thread", "four threads"],
+)
+def test_an_interrupt_leaves_no_partial_file_and_the_rerun_resumes(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    tmp_path: Path,
+    four_threads: Workers,
+    threads: bool,
+    written: tuple[int, ...],
+) -> None:
+    _evaluate(
+        benchmark,
+        texts,
+        batch,
+        tmp_path / "whole",
+        tmp_path / "whole-store",
+        FakeClient(echo),
+    )
+    run, store = tmp_path / "run", tmp_path / "store"
+    workers = four_threads if threads else None
+    by_request = _unit_and_condition_by_request(benchmark, texts, batch)
+    interrupted = UNITS[2]
+
+    def interrupting_the_third(request: LlmRequest) -> LlmResponse:
+        """Echo's response, but the third unit is interrupted part-way."""
+
+        unit, condition = by_request[request.model, request.messages[0].content]
+        if unit == interrupted and condition is Condition.DIALOGUE_ORACLE:
+            raise KeyboardInterrupt
+        return echo(request)
+
+    with pytest.raises(TaskInterruptedError) as raised:
+        _evaluate(
+            benchmark,
+            texts,
+            batch,
+            run,
+            store,
+            # On threads, the other three are running when the interrupt comes.
+            FakeClient(
+                _all_running_first(by_request, interrupting_the_third)
+                if threads
+                else interrupting_the_third
+            ),
+            workers=workers,
+        )
+
+    assert str(raised.value) == (
+        "task 8-1-latest-0-answerable-0 index 1 subject small-1: interrupted"
+    )
+    # Every file there is whole: none of the third unit's, not even a
+    # temporary one.
+    assert _answer_files(run) == sorted(UNIT_FILES[index] for index in written)
+    for path in (run / "answers").rglob("*.jsonl"):
+        read_answer_file(path)
+
+    summary = _evaluate(
+        benchmark, texts, batch, run, store, FakeClient(echo), workers=workers
+    )
+
+    assert summary.answered == tuple(
+        unit for index, unit in enumerate(UNITS) if index not in written
+    )
+    assert files(run) == files(tmp_path / "whole")

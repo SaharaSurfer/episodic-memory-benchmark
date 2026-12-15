@@ -37,6 +37,7 @@ from mbench.evaluation.subjects import (
 )
 from mbench.pass_run import (
     BatchRefusedError,
+    Workers,
     complete_batch,
     refusing,
     run_items,
@@ -179,6 +180,7 @@ def evaluate_batch(
     batch: Path,
     run: Path,
     client: RecordingClient,
+    workers: Workers | None = None,
 ) -> EvaluationSummary:
     """Have each Subject answer each of the batch's tasks into the run."""
 
@@ -220,7 +222,8 @@ def evaluate_batch(
         _remove_temporary_files(run)
 
     # The answer file is the unit's done mark, written whole by its job, so
-    # there is nothing left to mark once the job returns.
+    # there is nothing left to mark once the job returns. On threads, each
+    # unit answers on a cassette of its own, so no two share a recording.
     job = partial(
         _answer, benchmark, texts, batch, run, client, seeds, subjects
     )
@@ -229,7 +232,7 @@ def evaluate_batch(
         partial(_is_answered, run),
         lambda unit: None,
         job,
-        None,
+        workers,
         _unit_name,
     )
 
