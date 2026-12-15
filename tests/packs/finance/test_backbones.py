@@ -22,10 +22,14 @@ COMMITTED = Path(__file__).resolve().parents[3] / "benchmark.toml"
 # committed config has some, and between them every intent starts. A change to
 # how values or picks are drawn shifts every backbone at once, and may mean
 # picking the seeds again.
-BATCH = {8: (0, 6), 20: (0, 4), 32: (0,)}
+BATCH = {16: (0, 7), 40: (0, 7), 64: (0,)}
 
 # The cheapest level, for the properties: each example is a generation.
-PROPERTY_KEYS = st.builds(ScenarioKey, seed=SEEDS, num_sessions=st.just(8))
+PROPERTY_KEYS = st.builds(
+    ScenarioKey,
+    seed=SEEDS,
+    num_sessions=st.just(load_config(COMMITTED).grid.num_sessions[0]),
+)
 FEW_EXAMPLES = settings(max_examples=4, deadline=None)
 
 type Outputs = tuple[Log, ChooserLog, GenerationReport]
@@ -83,6 +87,21 @@ def test_every_intent_starts_somewhere_in_the_batch(
     }
 
     assert set(loaded.intents) - started == set()
+
+
+def test_every_session_of_the_batch_reaches_its_band(
+    batch: dict[ScenarioKey, Outputs],
+) -> None:
+    # The short band's upper edge must exceed the largest opening step
+    # group, or a short session, the first among them, can start nothing.
+    short = [
+        (key, session.index)
+        for key, (_, _, report) in batch.items()
+        for session in report.sessions
+        if session.shortfall
+    ]
+
+    assert short == []
 
 
 @FEW_EXAMPLES

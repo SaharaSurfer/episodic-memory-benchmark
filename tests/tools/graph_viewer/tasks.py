@@ -17,10 +17,12 @@ def filled_task(benchmark: Benchmark, parameters: TaskParameters) -> Task:
     return task
 
 
-def worked_example_as(benchmark: Benchmark, status: Status) -> Task:
-    """A task of the worked example's cell under another status."""
+def worked_example_as(
+    benchmark: Benchmark, status: Status, index: int = 0
+) -> Task:
+    """A task of the worked example's cell under another status, by index."""
 
     sessions = benchmark.config.grid.num_sessions[0]
     cell = Cell(sessions, replace(WORKED_EXAMPLE, status=status))
 
-    return filled_task(benchmark, task_parameters(BATCH_SEED, cell, 0))
+    return filled_task(benchmark, task_parameters(BATCH_SEED, cell, index))

@@ -676,14 +676,54 @@ def _forced_tail(intent: LoadedIntent) -> tuple[int, ...]:
     return intent.forced_tail(1)
 
 
+# Which kind of command opened an injected instance.
+type _Opener = type[InitCommand] | type[MutateCommand]
+
+
+def _opened_by(case: Case) -> Mapping[tuple[str, int], _Opener]:
+    """Per instance whose first step an INIT or a MUTATE mirrors, which."""
+
+    opened: dict[tuple[str, int], _Opener] = {}
+    for injection in case.challenge.injection_log:
+        command = injection.accepted.command
+        kind: _Opener
+        # An agreeing double disclosure is one MUTATE, stated twice.
+        if isinstance(command, InitCommand):
+            kind = InitCommand
+        elif isinstance(
+            command, MutateCommand | AgreeingDoubleDisclosureCommand
+        ):
+            kind = MutateCommand
+        else:
+            continue
+        for mirrored in injection.mirrored:
+            if mirrored.step == 0:
+                opened[mirrored.intent, mirrored.instance] = kind
+
+    return opened
+
+
+def every_injected_mutate_opening_a_longer_arc_logs_it_unfinished(
+    case: Case,
+) -> None:
+    # A MUTATE recipe carries no tail, which would write its pair again, so
+    # a lone first step of a longer arc is logged as leaving it unfinished.
+    for (name, instance), kind in _opened_by(case).items():
+        if kind is MutateCommand and len(case.pack.intents[name].steps) > 1:
+            first = IntentStep(name, 0, instance)
+            assert first in case.challenge.report.unfinished_arcs, first
+
+
 def every_injected_init_carries_its_forced_tail(case: Case) -> None:
     log = case.challenge.merged_log
     # Sessions are numbered from 1, so the highest is the scenario's length.
     last = max(log.sessions)
+    # A MUTATE's arc and a status conflict's moves carry no tail.
+    opened = _opened_by(case)
 
-    for (name, _), started in _ran_per_instance(case).items():
+    for (name, instance), started in _ran_per_instance(case).items():
         intent = case.pack.intents[name]
-        if 0 not in started:
+        if opened.get((name, instance)) is not InitCommand:
             continue
         previous = started[0]
         for group in _forced_tail(intent):
@@ -1384,6 +1424,7 @@ PROPERTIES: tuple[Callable[[Case], None], ...] = (
     every_injection_lands_in_its_mirrored_steps_window,
     a_lone_step_counts_from_its_entitys_latest_write_when_placed,
     every_injected_init_carries_its_forced_tail,
+    every_injected_mutate_opening_a_longer_arc_logs_it_unfinished,
     the_slots_used_stay_within_the_budget,
     used_and_empty_slots_fill_the_budget,
     no_decoy_touches_a_path,

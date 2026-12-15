@@ -34,10 +34,10 @@ TASKS = ("8-1-latest-0-answerable-0/0", "8-1-latest-0-answerable-0/1")
 PLACES = (TaskPlace(SIMPLEST, 0), TaskPlace(SIMPLEST, 1))
 
 # Each task's five user messages, in condition order, are of these sizes:
-# the first's 418, 3,755, 588, 25,889 and 903 bytes, the second's 414,
-# 7,534, 580, 25,277 and 887.
-BATCH_BYTES = 66_245
-LARGEST = 25_889
+# the first's 418, 2,983, 588, 15,329 and 905 bytes, the second's 418,
+# 4,213, 584, 17,944 and 891.
+BATCH_BYTES = 44_273
+LARGEST = 17_944
 LIMIT = 400_000
 
 
@@ -201,11 +201,11 @@ def test_calls_its_cassette_holds_are_recorded_and_the_rest_to_make(
 
     estimate = dry_run(benchmark, CONFIG, texts, batch, run, store)
 
-    # The graph and dialogue full contexts are left: 25,277 and 887 bytes.
+    # The graph and dialogue full contexts are left: 17,944 and 891 bytes.
     assert estimate.subjects == (
         _estimate("small-1", done=2),
         _estimate(
-            "big", done=1, recorded=3, to_make=2, sent=26_164, largest=25_277
+            "big", done=1, recorded=3, to_make=2, sent=18_835, largest=17_944
         ),
     )
     assert files(tmp_path) == before
@@ -275,7 +275,8 @@ def test_the_tasks_left_out_are_named_and_not_counted(
 
     assert estimate == DryRun(
         subjects=tuple(
-            _estimate(name, to_make=5, sent=31_553, largest=LARGEST)
+            # The first task's five messages alone.
+            _estimate(name, to_make=5, sent=20_223, largest=15_329)
             for name in ("small-1", "big")
         ),
         unfilled=(TaskPlace(REFUSED, 0), TaskPlace(REFUSED, 1)),

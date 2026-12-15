@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, cast
 
@@ -5,6 +6,7 @@ import pytest
 
 from mbench.challenge.construction import (
     Challenge,
+    EvaluationKey,
     NoCandidateLeft,
     construct_challenge,
 )
@@ -205,27 +207,43 @@ def test_a_full_rebuild_ending_on_another_backbone_names_the_metadata(
             "gold_sessions",
             "oracle_sessions",
             "other_holders",
-            "covariates",
             "named",
         ),
         metadata=("ended_on_scenario_seed", "backbone_draws"),
     )
 
 
+@pytest.mark.parametrize(
+    ("field", "alter"),
+    [
+        ("gold", lambda key: replace(key, gold=None)),
+        # A nested record is named as the key's field that holds it.
+        (
+            "covariates",
+            lambda key: replace(
+                key,
+                covariates=replace(
+                    key.covariates,
+                    hop_filter_reads=not key.covariates.hop_filter_reads,
+                ),
+            ),
+        ),
+    ],
+)
 def test_a_rebuild_differing_in_a_key_field_names_it(
     task: Task,
+    field: str,
+    alter: Callable[[EvaluationKey], EvaluationKey],
 ) -> None:
     saved = _filled(document(BATCH_SEED, TaskPlace(SIMPLEST, 1), task))
     built = task.challenge
     rekeyed = replace(
         task,
-        challenge=replace(
-            built, evaluation_key=replace(built.evaluation_key, gold=None)
-        ),
+        challenge=replace(built, evaluation_key=alter(built.evaluation_key)),
     )
 
     assert saved.compare(saved.metadata.quick_rebuild, rekeyed) == Comparison(
-        Agreement.DIFFERS, evaluation_key=("gold",)
+        Agreement.DIFFERS, evaluation_key=(field,)
     )
 
 

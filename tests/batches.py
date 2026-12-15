@@ -63,7 +63,7 @@ ABSENT = (
         DATED_HOP_LURES,
         spec=replace(DATED_HOP_LURES.spec, status=Status.ABSENT),
     ),
-    0,
+    3,
 )
 
 
@@ -83,14 +83,29 @@ def refusing_one_cell(
     return outcome
 
 
+def mixed_cells(level: int) -> tuple[Cell, Cell]:
+    """SIMPLEST and REFUSED at the level: a mixed batch's two cells."""
+
+    return (
+        replace(SIMPLEST, num_sessions=level),
+        replace(REFUSED, num_sessions=level),
+    )
+
+
 def write_mixed_batch(
-    benchmark: Benchmark, out: Path, seed: int, resume: bool = False
+    benchmark: Benchmark,
+    out: Path,
+    seed: int,
+    resume: bool = False,
+    level: int = SIMPLEST.num_sessions,
 ) -> BuildSummary | CompleteAlready:
     """Write a batch of a filled cell and an unfilled one, two tasks each."""
 
+    # A batch read under a config opens only its levels, so a caller may
+    # write it at another than SIMPLEST's.
     return write_batch(
         benchmark,
-        BatchParameters(seed, (SIMPLEST, REFUSED), 2),
+        BatchParameters(seed, mixed_cells(level), 2),
         out,
         builder=TaskBuilder(construction=refusing_one_cell),
         resume=resume,

@@ -51,11 +51,10 @@ def _gold_output(key: EvaluationKey) -> str:
 @pytest.mark.parametrize(
     ("place", "labels", "evidence"),
     [
-        # At hops 1: gold written in S-01, said again in S-02; the link
-        # said in S-04.
-        ("answerable-dated-hop-lures", (), {1, 2, 4}),
+        # At hops 1: gold written in S-01; the link said in S-02.
+        ("answerable-dated-hop-lures", (), {1, 2}),
         # At hops 0: the conflict's session alone.
-        ("conflicting", (ElementLabel.GOLD, ElementLabel.GOLD), {3}),
+        ("conflicting", (ElementLabel.GOLD, ElementLabel.GOLD), {6}),
     ],
 )
 def test_a_built_tasks_gold_citing_its_evidence_is_correct_and_supported(

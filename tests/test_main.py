@@ -1875,10 +1875,10 @@ def test_a_dry_run_prints_what_a_run_would_call_and_writes_nothing(
         "What a run would call, per Subject (sizes in UTF-8 bytes)\n"
         "Subject  units done  calls recorded  calls to make  bytes to send"
         "  largest request    limit\n"
-        "small-1           0               0             10         84,929"
-        "           25,889  400,000\n"
-        "big               0               0             10         84,929"
-        "           25,889  400,000\n"
+        "small-1           0               0             10         56,331"
+        "           17,944  400,000\n"
+        "big               0               0             10         56,331"
+        "           17,944  400,000\n"
         "Tasks left out: none\n"
     )
     assert not run.exists()
@@ -1894,7 +1894,7 @@ def test_a_dry_run_over_a_subjects_limit_is_refused_and_fails(
     capped = tmp_path / "evaluation.toml"
     capped.write_text(
         EVALUATION_CONFIG.replace(
-            "request_bytes = 400_000", "request_bytes = 25_000", 1
+            "request_bytes = 400_000", "request_bytes = 15_000", 1
         )
     )
     first = replace(first_evaluation, evaluation_config=capped)
@@ -1910,9 +1910,9 @@ def test_a_dry_run_over_a_subjects_limit_is_refused_and_fails(
     assert captured.err.splitlines()[-1] == (
         f"error: {first.batch}: holds requests over their Subject's byte"
         " limit: task 8-1-latest-0-answerable-0 index 0 subject small-1"
-        " graph_full is 25,889 bytes, over 25,000;"
+        " graph_full is 15,329 bytes, over 15,000;"
         " task 8-1-latest-0-answerable-0 index 1 subject small-1"
-        " graph_full is 25,277 bytes, over 25,000"
+        " graph_full is 17,944 bytes, over 15,000"
     )
     assert not run.exists()
     assert not store.exists()
@@ -2047,10 +2047,10 @@ def test_cost_prints_and_projects_the_cost_per_task_of_an_evaluated_batch(
     )
 
     # Every call of the fake client reports 12 tokens in and 7 out, at
-    # $0.00042, and no reasoning tokens; the render made 342 such calls.
+    # $0.00042, and no reasoning tokens; the render made 248 such calls.
     # The config's prices make $0.00000172 of a call for small-1 and
     # $0.000094 for big, so the projection scales them up to what the calls
-    # cost; a session renders at $0.0089775.
+    # cost; a session renders at $0.00651.
     assert status == 0
     assert capsys.readouterr().out == (
         "Cost per task per Subject, condition and num_sessions level"
@@ -2083,10 +2083,10 @@ def test_cost_prints_and_projects_the_cost_per_task_of_an_evaluated_batch(
         " a call reporting no cost adds no dollars)\n"
         "num_sessions  tasks  sessions per task  calls  no cost"
         "  dollars per task  dollars per session\n"
-        "8                 2                8.0    342        0"
-        "          0.071820             0.008977\n"
-        "all               2                8.0    342        0"
-        "          0.071820             0.008977\n"
+        "8                 2                8.0    248        0"
+        "          0.052080             0.006510\n"
+        "all               2                8.0    248        0"
+        "          0.052080             0.006510\n"
         "\n"
         "Rendered tasks with no render cassette: none\n"
         "\n"
@@ -2124,25 +2124,25 @@ def test_cost_prints_and_projects_the_cost_per_task_of_an_evaluated_batch(
         "big               all                                       0.45\n"
         "\n"
         "Projected cost per num_sessions level in dollars: the evaluation by"
-        " every Subject, and the render at 0.008977 per session, measured"
-        " over 2 rendered tasks (0 of 342 calls reporting no cost, so adding"
+        " every Subject, and the render at 0.006510 per session, measured"
+        " over 2 rendered tasks (0 of 248 calls reporting no cost, so adding"
         " no dollars)\n"
         "num_sessions  tasks  evaluation  render  total\n"
-        "8               108        0.45    7.76   8.21\n"
-        "16              108        0.45   15.51  15.97\n"
-        "all             216        0.91   23.27  24.18\n"
+        "8               108        0.45    5.62   6.08\n"
+        "16              108        0.45   11.25  11.70\n"
+        "all             216        0.91   16.87  17.78\n"
         "\n"
         "The projection rests on these runs\n"
         "Batch" + " " * (len(str(first_evaluation.batch)) - 3) + "Run\n"
         f"{first_evaluation.batch}  {first_evaluation.run}\n"
         "\n"
-        "Budget left: 1.00 dollars. The projected total, 24.18, is over it by"
-        " 23.18. The Subjects' shares of the total, largest first, and the"
+        "Budget left: 1.00 dollars. The projected total, 17.78, is over it by"
+        " 16.78. The Subjects' shares of the total, largest first, and the"
         " render's:\n"
         "Subject   dollars  share\n"
-        "small-1      0.45   1.9%\n"
-        "big          0.45   1.9%\n"
-        "(render)    23.27  96.2%\n"
+        "small-1      0.45   2.6%\n"
+        "big          0.45   2.6%\n"
+        "(render)    16.87  94.9%\n"
     )
 
 

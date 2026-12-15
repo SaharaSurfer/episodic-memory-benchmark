@@ -1071,7 +1071,7 @@ def test_a_subject_the_config_does_not_list_is_refused_naming_the_listed(
 
 # Below each task's full graph context and the second task's graph oracle
 # one, above every other request.
-SMALL_LIMIT = 5_000
+SMALL_LIMIT = 4_000
 BIG_CAPPED = replace(
     CONFIG,
     subjects=(
@@ -1093,11 +1093,11 @@ def test_requests_over_a_subjects_limit_are_refused_naming_each(
     assert str(refused.value) == (
         f"{batch}: holds requests over their Subject's byte limit:"
         " task 8-1-latest-0-answerable-0 index 0 subject big graph_full"
-        " is 25,889 bytes, over 5,000;"
+        " is 15,329 bytes, over 4,000;"
         " task 8-1-latest-0-answerable-0 index 1 subject big graph_oracle"
-        " is 7,534 bytes, over 5,000;"
+        " is 4,213 bytes, over 4,000;"
         " task 8-1-latest-0-answerable-0 index 1 subject big graph_full"
-        " is 25,277 bytes, over 5,000"
+        " is 17,944 bytes, over 4,000"
     )
     assert fake.calls == []
     assert not run.exists()
@@ -1121,9 +1121,9 @@ def test_a_resumed_run_refused_for_size_changes_no_file(
     assert str(refused.value) == (
         f"{batch}: holds requests over their Subject's byte limit:"
         " task 8-1-latest-0-answerable-0 index 1 subject big graph_oracle"
-        " is 7,534 bytes, over 5,000;"
+        " is 4,213 bytes, over 4,000;"
         " task 8-1-latest-0-answerable-0 index 1 subject big graph_full"
-        " is 25,277 bytes, over 5,000"
+        " is 17,944 bytes, over 4,000"
     )
     assert fake.calls == []
     assert files(run) == before

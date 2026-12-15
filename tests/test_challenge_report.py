@@ -371,7 +371,7 @@ def test_an_empty_batch_prints_its_heading_alone() -> None:
 def test_each_levels_total_matches_the_regeneration_logs_records(
     tmp_path: Path,
 ) -> None:
-    # A cell whose batch at seed 0 reaches every ladder level, the backbone
+    # A cell whose batch at seed 4 reaches every ladder level, the backbone
     # included, in under a second.
     benchmark = load_benchmark(write_config(tmp_path))
     first = benchmark.config.grid.cells()[0]
@@ -387,7 +387,7 @@ def test_each_levels_total_matches_the_regeneration_logs_records(
         ),
     )
     tasks, regeneration_log = build_batch(
-        benchmark, BatchParameters(0, (cell,), 2)
+        benchmark, BatchParameters(4, (cell,), 2)
     )
 
     report = challenge_report(

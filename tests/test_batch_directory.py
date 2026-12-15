@@ -5,7 +5,6 @@ import re
 import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import fields, is_dataclass, replace
-from decimal import Decimal
 from enum import Enum, StrEnum, auto
 from pathlib import Path
 from typing import Any, cast, get_args, get_type_hints
@@ -59,7 +58,7 @@ from mbench.core.regeneration_log import (
     Stage,
 )
 from mbench.core.values.calendar_date import CalendarDate
-from mbench.packs.finance.values import MonetaryAmount
+from mbench.packs.finance.values import MonetaryAmount, ProductName
 from mbench.packs.finance.world import (
     EFFECTIVE_DATE,
     IS_ABOUT,
@@ -164,7 +163,7 @@ def test_a_saved_task_reads_back_equal(
     assert saved.metadata.full_rebuild.parameters == task.parameters
     assert saved.target_spec == task.challenge.target_spec
     assert saved.evaluation_key == task.challenge.evaluation_key
-    assert saved.evaluation_key.gold == MonetaryAmount(Decimal("0.00"))
+    assert saved.evaluation_key.gold == ProductName("Cash Back Card")
 
 
 def test_a_saved_key_holds_the_asked_type_and_relation_by_name(
@@ -177,8 +176,8 @@ def test_a_saved_key_holds_the_asked_type_and_relation_by_name(
     written = json.loads(path.read_text())["evaluation_key"]
 
     assert written["asked"] == {
-        "type": "DEPOSIT_ACCOUNT",
-        "relation": "hasMonthlyFee",
+        "type": "CARD_ACCOUNT",
+        "relation": "productName",
     }
 
 
@@ -244,8 +243,8 @@ def test_a_writer_failing_part_way_leaves_no_task_file(
     assert list(tmp_path.rglob("task.json")) == []
 
 
-# The plainest dated cell, whose task of index 31 is the batch's first
-# with a coarse cue: the finance pack's months rarely hold one session.
+# The plainest dated cell, whose task of index 0 has a coarse cue: the
+# finance pack's months rarely hold one session.
 DATED = replace(SIMPLEST, spec=replace(SIMPLEST.spec, mode=Mode.DATED))
 
 # A task of each cue form the finance pack gives, by its cell and index.
@@ -254,19 +253,19 @@ DATED = replace(SIMPLEST, spec=replace(SIMPLEST.spec, mode=Mode.DATED))
 # a conflicting or an absent task:
 # - event_own (DATED_HOP_LURES, 6): the selector's path, the cue's own
 #   event, the lookalikes with their recipes and ends, the appearances,
-#   the lure values, the other versions, the other holders of either
-#   origin, the hop filter covariate, the named entity, hops.
+#   the lure values, the other versions, the hop filter covariate, the
+#   named entity, hops.
 # - event_other (DATED_HOP_LURES, 3): a cue event's entity, relation and
-#   status value.
-# - exact (DATED_HOP_LURES, 2): the cue fallbacks.
-# - coarse (DATED, 31): the coarse form.
+#   status value, the other holders of either origin.
+# - exact (DATED_HOP_LURES, 7): the cue fallbacks.
+# - coarse (DATED, 0): the coarse form.
 # - a conflicting task (CONFLICTING): a gold set; an absent task (ABSENT):
 #   the absence, its edit and its lure relations.
 CUE_FORMS = {
     CueForm.EVENT_OWN: (DATED_HOP_LURES, 6),
     CueForm.EVENT_OTHER: (DATED_HOP_LURES, 3),
-    CueForm.EXACT: (DATED_HOP_LURES, 2),
-    CueForm.COARSE: (DATED, 31),
+    CueForm.EXACT: (DATED_HOP_LURES, 7),
+    CueForm.COARSE: (DATED, 0),
 }
 
 
@@ -487,14 +486,14 @@ def test_an_absent_task_reads_back_equal(
     assert key["gold"] is None
     assert key["named"] is None
     assert key["absence"] == {
-        "source_lure": "wnerc",
+        "source_lure": "ec3l3",
         "edit": {
             "part": "lastFour",
-            "value": {"class": "last_four", "payload": "0000"},
+            "value": {"class": "last_four", "payload": "9142"},
         },
         "lure_relations": [
-            {"lure": "prsub", "relation": "far"},
-            {"lure": "td8bz", "relation": "far"},
+            {"lure": "5qtfx", "relation": "far"},
+            {"lure": "tbepd", "relation": "near"},
         ],
     }
     assert saved.target_spec == challenge.target_spec
@@ -986,9 +985,9 @@ def test_a_filled_task_has_its_question_beside_its_marker(
     unfilled = batch / "tasks" / "8-2-latest-0-answerable-0"
 
     assert json.loads((filled / "1" / "question.json").read_text()) == {
-        "question": "What is the monthly fee on the checking account ending "
-        "9552?",
-        "asked": {"type": "DEPOSIT_ACCOUNT", "relation": "hasMonthlyFee"},
+        "question": "What is the product name of the credit card account"
+        " ending 7668?",
+        "asked": {"type": "CARD_ACCOUNT", "relation": "productName"},
     }
     for index in ("0", "1"):
         assert (filled / index / "question.json").is_file()
@@ -1230,7 +1229,7 @@ def test_a_dialogue_text_is_plain_and_opens_with_its_sessions_header(
 
     assert texts == (
         'S-01 · 20 June 2024\nuser: I said "hello"\nagent: Hi.',
-        "S-08 · 17 July 2024\nuser: turn 8",
+        "S-08 · 27 July 2024\nuser: turn 8",
     )
 
 
@@ -1414,7 +1413,7 @@ def test_a_built_tasks_key_reads_back_equal_to_the_one_written(
 
     assert key == task.challenge.evaluation_key
     # Typed through the pack's value classes, not left as its written form.
-    assert key.gold == MonetaryAmount(Decimal("0.00"))
+    assert key.gold == ProductName("Cash Back Card")
 
 
 def test_a_tasks_key_is_read_alone_whatever_its_target_spec(
@@ -1452,8 +1451,8 @@ def test_a_built_tasks_question_reads_back_as_written(
     question = read_question(tmp_path, place)
 
     assert question == FormulatedQuestion(
-        "What is the monthly fee on the checking account ending 9552?",
-        AskedRelation("DEPOSIT_ACCOUNT", "hasMonthlyFee"),
+        "What is the product name of the credit card account ending 7668?",
+        AskedRelation("CARD_ACCOUNT", "productName"),
     )
 
 
@@ -1986,11 +1985,11 @@ def test_every_listed_reason_reads_back_equal(
     ]
 
 
-# A hops 1 cell whose task of index 2 asks the effective date of the
+# A hops 1 cell whose task of index 9 asks the effective date of the
 # transaction a service case is about: a `DayOffset` relation.
 EFFECTIVE_DATE_ASKED = (
     replace(SIMPLEST, spec=replace(SIMPLEST.spec, hops=1)),
-    2,
+    9,
 )
 
 

@@ -64,31 +64,34 @@ def _dated_task(
     return task
 
 
+@pytest.mark.parametrize(
+    ("batch_seed", "form"),
+    [
+        (1, CueForm.EXACT),
+        # A month names one session only where no other falls in it, which
+        # few draws give.
+        (28, CueForm.COARSE),
+    ],
+)
 def test_a_date_cued_task_is_asked_in_the_month_and_year_of_its_cue(
-    benchmark: Benchmark,
+    benchmark: Benchmark, batch_seed: int, form: CueForm
 ) -> None:
     # No event weighs, so a cue is an event only where no date names its
     # session: where another session shares its date.
     weights = CueWeights(event=0, coarse=1, exact=1, exact_share=0)
     dated = _weighted(benchmark, weights)
-    forms = set()
-    for batch_seed in range(1, 7):
-        task = _dated_task(dated, batch_seed)
-        cue = task.challenge.target_spec.cue
-        assert cue is not None
-        if cue.form not in {CueForm.COARSE, CueForm.EXACT}:
-            continue
-        forms.add(cue.form)
+    task = _dated_task(dated, batch_seed)
+    cue = task.challenge.target_spec.cue
+    assert cue is not None
+    assert cue.form is form
 
-        question = formulate(task.challenge.target_spec, dated.pack)
+    question = formulate(task.challenge.target_spec, dated.pack)
 
-        # Written by the C locale's month names, not the core's table.
-        month_and_year = f"{cue.date:%B %Y}?"
-        assert question.question.startswith("What was ")
-        assert question.question.endswith(month_and_year)
-        assert question.asked == task.challenge.evaluation_key.asked
-
-    assert forms == {CueForm.COARSE, CueForm.EXACT}
+    # Written by the C locale's month names, not the core's table.
+    month_and_year = f"{cue.date:%B %Y}?"
+    assert question.question.startswith("What was ")
+    assert question.question.endswith(month_and_year)
+    assert question.asked == task.challenge.evaluation_key.asked
 
 
 # Each cue's shape, the same under every status: one differing would tell

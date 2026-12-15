@@ -23,6 +23,7 @@ from mbench.config import (
     parse_config,
 )
 from mbench.packs.lookup import UnknownPack
+from tests.benchmark_config import SMALL
 
 COMMITTED = Path(__file__).resolve().parent.parent / "benchmark.toml"
 
@@ -195,6 +196,26 @@ def test_the_committed_broker_names_its_model_sampling_and_counts() -> None:
         session_rerenders=2,
         soft_retries=2,
     )
+
+
+def test_the_tests_config_is_the_committed_one_but_its_level_and_broker() -> (
+    None
+):
+    committed = load_config(COMMITTED)
+    small = parse_config(SMALL)
+
+    # A fake broker's names, and one level cheaper than the committed grid's.
+    assert small == replace(
+        committed,
+        broker=replace(
+            committed.broker,
+            model=small.broker.model,
+            provider=small.broker.provider,
+            sampling=small.broker.sampling,
+        ),
+        grid=replace(committed.grid, num_sessions=small.grid.num_sessions),
+    )
+    assert max(small.grid.num_sessions) < min(committed.grid.num_sessions)
 
 
 def test_a_text_gives_its_config() -> None:

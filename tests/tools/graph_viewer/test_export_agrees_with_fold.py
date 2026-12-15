@@ -44,7 +44,8 @@ def conflicting() -> Exported:
     """The worked example's cell under conflicting, with a decoy conflict."""
 
     benchmark = load_benchmark(COMMITTED_CONFIG)
-    task = worked_example_as(benchmark, Status.CONFLICTING)
+    # The batch's first task of the cell with a decoy conflict.
+    task = worked_example_as(benchmark, Status.CONFLICTING, index=1)
     export = challenge_export(
         task.challenge, task.parameters.spec, benchmark.pack, FACTS
     )

@@ -3,9 +3,10 @@ pack = "finance"
 
 [tiers]
 # Tier k takes sessions whose backbone disclosures end in [edges[k],
-# edges[k+1]). The short band's upper edge must exceed the largest opening
-# step group (6-7 disclosures), or the first session can start nothing.
-edges = [8, 16, 28, 44]
+# edges[k+1]). The short band's upper edge, 8, must exceed the largest
+# opening step group (6-7 disclosures), or the first session can start
+# nothing.
+edges = [4, 8, 14, 22]
 # Integer shares of the sessions, one per tier: short, medium, long.
 mix = [1, 2, 1]
 
@@ -28,7 +29,7 @@ soft_retries = 2
 [grid]
 # Every level must be a positive multiple of the mix's sum, so each tier gets
 # a whole number of sessions.
-num_sessions = [8, 20, 32]
+num_sessions = [16, 40, 64]
 # Value nodes on the held pair before the question. Only 1, 2 and 4 are
 # known: the dated position is first at 1, first or last at 2, and first,
 # middle or last at 4.

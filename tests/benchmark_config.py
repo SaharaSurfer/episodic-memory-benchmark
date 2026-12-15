@@ -2,13 +2,13 @@ from pathlib import Path
 
 from tests.packs.finance.shapes import DISABLED, DISABLED_MUTATES
 
-# The committed config with only its cheapest num_sessions level, so a run
-# takes a second.
+# The committed config with one num_sessions level below any of its own,
+# so a run takes a second.
 SMALL = """\
 pack = "finance"
 
 [tiers]
-edges = [8, 16, 28, 44]
+edges = [4, 8, 14, 22]
 mix = [1, 2, 1]
 
 [broker]

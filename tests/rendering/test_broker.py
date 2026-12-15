@@ -245,11 +245,11 @@ def test_a_retry_shows_only_the_last_rejected_reply_and_why_it_failed(
             id="state-citing-a-later-label",
         ),
         pytest.param(
-            # The second session's first raise, about its d6.
-            (1, 3),
-            json.dumps({"text": "And what is it on?", "cited": ["d6"]}),
+            # The second session's first raise, about its case's link, d4.
+            (1, 1),
+            json.dumps({"text": "And what is it on?", "cited": ["d4"]}),
             RenderingFailure.DISCLOSURE_OFF_TURN,
-            "it cited d6, which belong to another turn: state and cite only"
+            "it cited d4, which belong to another turn: state and cite only"
             " the facts listed for this turn.",
             id="raise-citing-its-topic",
         ),
@@ -276,9 +276,10 @@ def test_a_retry_shows_only_the_last_rejected_reply_and_why_it_failed(
             id="anchor-at-first-naming",
         ),
         pytest.param(
-            # The first session's link to the checking account ending 3511.
-            (0, 11),
-            json.dumps({"text": "So, checking.", "cited": ["d18"]}),
+            # The second session's link from a purchase to the checking
+            # account ending 3511.
+            (1, 10),
+            json.dumps({"text": "So, checking.", "cited": ["d17"]}),
             RenderingFailure.VALUE_NOT_VERBATIM,
             'the turn does not contain "ending 3511" exactly as given.',
             id="link-target",

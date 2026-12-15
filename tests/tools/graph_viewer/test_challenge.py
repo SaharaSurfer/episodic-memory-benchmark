@@ -306,12 +306,12 @@ def test_the_worked_examples_selector_and_cue_appear_as_text(
 
     assert row is not None
     assert row["selector"] == (
-        "PAYMENT_CARD (cardType credit · lastFour ending 1892)"
+        "PAYMENT_CARD (cardType credit · lastFour ending 5684)"
         " → hasCorrespondingAccount · hasInterestRate"
     )
     assert row["cue"] == (
-        "event_other: SERVICE_CASE (kind dispute · caseNumber case 73171)"
-        " created"
+        "event_other: TRANSACTION (counterparty Cooper LLC · amount"
+        " $1,212.45) created"
     )
 
 
