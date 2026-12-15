@@ -24,6 +24,7 @@ from mbench.core.llm_client.recording import (
     RecordingClient,
     RecordingStoreError,
 )
+from mbench.evaluation.cost_report import cost_report, cost_text
 from mbench.evaluation.evaluation_config import (
     COMMITTED_EVALUATION_CONFIG,
     BadEvaluationConfig,
@@ -80,6 +81,7 @@ BUILD = "build"
 RENDER = "render"
 EVALUATE = "evaluate"
 REPORT = "report"
+COST = "cost"
 
 FAILED = 1
 # The shell's status for a command stopped by Ctrl-C (128 + SIGINT).
@@ -121,6 +123,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _evaluate(benchmark, options)
     if options.subcommand == REPORT:
         return _report(options)
+    if options.subcommand == COST:
+        return _cost(options)
 
     return _catalogue(benchmark, options)
 
@@ -139,6 +143,7 @@ def _with_subcommand(argv: Sequence[str] | None) -> list[str]:
         RENDER,
         EVALUATE,
         REPORT,
+        COST,
         "-h",
         "--help",
     ]
@@ -352,6 +357,21 @@ def _report(options: Namespace) -> int:
     return 0
 
 
+def _cost(options: Namespace) -> int:
+    """Print what the runs' answers cost per task, pooled; the status."""
+
+    try:
+        pairs = _batch_runs(options.batch, options.run)
+        config = _evaluation_config(options.evaluation_config)
+        report = cost_report(config, pairs)
+    except (StartError, PassStoppedError, AnswerFileError) as error:
+        return _fail(str(error))
+
+    print(cost_text(report), end="")
+
+    return 0
+
+
 def _batch_runs(
     batches: Sequence[Path], runs: Sequence[Path]
 ) -> list[BatchRun]:
@@ -502,7 +522,8 @@ def _parser() -> ArgumentParser:
         description=(
             "Measure the benchmark config's pack, build a batch of tasks and"
             " save it, render a saved batch, evaluate a rendered one, or"
-            f" report an evaluation. With no subcommand, runs {CATALOGUE}."
+            " report an evaluation and what it cost. With no subcommand,"
+            f" runs {CATALOGUE}."
         ),
     )
     subcommands = parser.add_subparsers(dest="subcommand", required=True)
@@ -678,7 +699,30 @@ def _parser() -> ArgumentParser:
             f" numbers to {REPORT_FILE} in the first run."
         ),
     )
-    report_parser.add_argument(
+    _pair_options(report_parser)
+
+    cost_parser = subcommands.add_parser(
+        COST,
+        description=(
+            "Print what each Subject of the evaluation config's answers to"
+            " the tasks of one or more evaluation runs cost, pooled: per"
+            " condition and num_sessions level, the mean input, output,"
+            " reasoning and context tokens and dollars per task, and how many"
+            " calls reported no cost and were priced from the config, at half"
+            " for a batch-path Subject, or reported no usage and were left"
+            " out. Reads the runs' answer files and calls nothing. Writes"
+            " nothing."
+        ),
+    )
+    _pair_options(cost_parser)
+
+    return parser
+
+
+def _pair_options(parser: ArgumentParser) -> None:
+    """Add the options naming the batches, their runs and both configs."""
+
+    parser.add_argument(
         "--batch",
         type=Path,
         action="append",
@@ -689,7 +733,7 @@ def _parser() -> ArgumentParser:
             " batch pooled, such as an extension"
         ),
     )
-    report_parser.add_argument(
+    parser.add_argument(
         "--run",
         type=Path,
         action="append",
@@ -700,10 +744,8 @@ def _parser() -> ArgumentParser:
             " same order"
         ),
     )
-    _evaluation_config_option(report_parser)
-    _config_option(report_parser)
-
-    return parser
+    _evaluation_config_option(parser)
+    _config_option(parser)
 
 
 def _recording_options(parser: ArgumentParser) -> None:

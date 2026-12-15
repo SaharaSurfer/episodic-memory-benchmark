@@ -647,7 +647,7 @@ def test_build_interrupted_in_jobs_resumes_to_one_built_in_one_go(
     assert files(out) == files(whole)
 
 
-@pytest.mark.parametrize("subcommand", ["catalogue", "challenge"])
+@pytest.mark.parametrize("subcommand", ["catalogue", "challenge", "cost"])
 def test_the_subcommands_that_write_nothing_say_so(
     capsys: pytest.CaptureFixture[str], subcommand: str
 ) -> None:
@@ -1574,11 +1574,13 @@ def test_evaluate_interrupted_says_a_rerun_answers_the_rest(
     )
 
 
-def _report(first: FirstEvaluation, run: Path, *options: str) -> list[str]:
-    """The report command's arguments over the first's batch and configs."""
+def _pooling(
+    subcommand: str, first: FirstEvaluation, run: Path, *options: str
+) -> list[str]:
+    """A pooling command's arguments over the first's batch and configs."""
 
     return [
-        "report",
+        subcommand,
         "--config",
         str(first.config),
         "--evaluation-config",
@@ -1599,7 +1601,7 @@ def test_report_prints_the_tables_of_an_evaluated_batch_and_saves_them(
     # A copy, since the report writes its file into the run.
     run = shutil.copytree(first_evaluation.run, tmp_path / "run")
 
-    status = command.main(_report(first_evaluation, run))
+    status = command.main(_pooling("report", first_evaluation, run))
 
     # The fake client's text is no JSON, so every answer is invalid. The
     # later tables' lines are the report's tests'; here, that all eleven
@@ -1646,7 +1648,8 @@ def test_report_given_a_batch_without_its_run_fails_saying_so(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    arguments = _report(
+    arguments = _pooling(
+        "report",
         first_evaluation,
         first_evaluation.run,
         "--batch",
@@ -1669,11 +1672,49 @@ def test_report_on_a_directory_holding_no_run_fails_naming_it(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    status = command.main(_report(first_evaluation, tmp_path))
+    status = command.main(_pooling("report", first_evaluation, tmp_path))
 
     assert status == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.splitlines()[-1] == (
         f"error: {tmp_path}: holds no run; evaluate the batch"
+    )
+
+
+def test_cost_prints_the_tokens_and_dollars_per_task_of_an_evaluated_batch(
+    first_evaluation: FirstEvaluation, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status = command.main(
+        _pooling("cost", first_evaluation, first_evaluation.run)
+    )
+
+    # Every call of the fake client reports 12 tokens in and 7 out, at
+    # $0.00042, and no reasoning tokens.
+    assert status == 0
+    assert capsys.readouterr().out == (
+        "Cost per task per Subject, condition and num_sessions level"
+        " (means over the tasks answered with usage; tokens and dollars;"
+        " reasoning over the tasks reporting it, of all, where some don't)\n"
+        "Subject  Condition        num_sessions  tasks  input  output"
+        "  reasoning  context   dollars\n"
+        + "".join(
+            f"{subject:<7}  {condition:<15}             8      2   12.0"
+            "     7.0          -      0.0  0.000420\n"
+            for subject in ("small-1", "big")
+            for condition in (
+                "closed_book",
+                "graph_oracle",
+                "dialogue_oracle",
+                "graph_full",
+                "dialogue_full",
+            )
+        )
+        + "\n"
+        "Calls per Subject: priced from the evaluation config for reporting"
+        " no cost (batch-path Subjects at half), and left out of the means"
+        " for reporting no usage\n"
+        "Subject  calls  priced  no usage\n"
+        "small-1     10       0         0\n"
+        "big         10       0         0\n"
     )

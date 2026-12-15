@@ -28,7 +28,7 @@ from mbench.task import BatchParameters, TaskPlace
 from mbench.written_form import Json
 
 # Printed in place of a number with no answers under it.
-_NONE = "-"
+NONE = "-"
 # The report's numbers, saved in the first run directory.
 REPORT_FILE = "report.json"
 
@@ -177,7 +177,7 @@ class Readings:
     def separated(self) -> bool:
         """Whether the sign test's p is below alpha against every small one."""
 
-        alpha = _decimal(self.rule.alpha)
+        alpha = as_written(self.rule.alpha)
 
         return all(pairs.p < alpha for pairs in self.separation.values())
 
@@ -193,12 +193,12 @@ def sign_test(only_one: int, only_other: int) -> Fraction:
     return min(Fraction(1), Fraction(2 * tail, 2**pairs))
 
 
-def _decimal(threshold: float) -> Fraction:
-    """The threshold as the decimal the config writes."""
+def as_written(number: float) -> Fraction:
+    """The number as the decimal it is written as, exactly."""
 
     # As a binary float 0.1 is a little above a tenth, so 1/10 compared
     # with it would fall below the floor it sits on.
-    return Fraction(repr(threshold))
+    return Fraction(repr(number))
 
 
 @dataclass(frozen=True)
@@ -238,7 +238,7 @@ class RoundReport:
 
 
 @dataclass(frozen=True)
-class _Answer:
+class PooledAnswer:
     """One record of a run, with the task it answers and who answered."""
 
     # The place of its batch among those given: two batches' places may
@@ -255,13 +255,7 @@ def round_report(
     """Count the pairs' runs' answers, pooled, per Subject and condition."""
 
     names = [subject.name for subject in config.subjects]
-    read = _Read()
-    levels: set[int] = set()
-    batches: dict[BatchParameters, Path] = {}
-    for at, pair in enumerate(pairs):
-        parameters = _parameters(pair, batches)
-        levels.update(cell.num_sessions for cell in parameters.cells)
-        _read_pair(names, at, pair, parameters, read)
+    read = read_pairs(config, pairs)
 
     answers = read.answers
     tallies = _per_condition(names, Condition, answers, _tally)
@@ -279,7 +273,7 @@ def round_report(
             ],
             _tally,
         )
-        for level in sorted(levels)
+        for level in read.levels
     }
 
     return RoundReport(
@@ -307,6 +301,37 @@ def round_report(
     )
 
 
+@dataclass
+class PooledRuns:
+    """What the pairs' runs hold: answers, tasks left out and units owed."""
+
+    # In the pairs' order, then batch order, then the config's Subject order.
+    answers: list[PooledAnswer] = field(default_factory=list)
+    left_out: list[LeftOutTask] = field(default_factory=list)
+    not_answered: list[RunUnit] = field(default_factory=list)
+    units: int = 0
+    # The batches' `num_sessions` levels, smallest first.
+    levels: tuple[int, ...] = ()
+
+
+def read_pairs(
+    config: EvaluationConfig, pairs: Sequence[BatchRun]
+) -> PooledRuns:
+    """The config's Subjects' answers in the pairs' runs, each run checked."""
+
+    names = [subject.name for subject in config.subjects]
+    read = PooledRuns()
+    levels: set[int] = set()
+    batches: dict[BatchParameters, Path] = {}
+    for at, pair in enumerate(pairs):
+        parameters = _parameters(pair, batches)
+        levels.update(cell.num_sessions for cell in parameters.cells)
+        _read_pair(names, at, pair, parameters, read)
+    read.levels = tuple(sorted(levels))
+
+    return read
+
+
 def _parameters(
     pair: BatchRun, batches: dict[BatchParameters, Path]
 ) -> BatchParameters:
@@ -328,22 +353,12 @@ def _parameters(
     return parameters
 
 
-@dataclass
-class _Read:
-    """What the pairs read so far hold: answers, tasks left out, units owed."""
-
-    answers: list[_Answer] = field(default_factory=list)
-    left_out: list[LeftOutTask] = field(default_factory=list)
-    not_answered: list[RunUnit] = field(default_factory=list)
-    units: int = 0
-
-
 def _read_pair(
     names: Sequence[str],
     at: int,
     pair: BatchRun,
     parameters: BatchParameters,
-    read: _Read,
+    read: PooledRuns,
 ) -> None:
     """Add the pair's records, left-out tasks and units owed, in batch order."""
 
@@ -362,12 +377,12 @@ def _read_pair(
                 read.not_answered.append(RunUnit(pair.run, unit))
                 continue
             read.answers.extend(
-                _Answer(at, place, name, record)
+                PooledAnswer(at, place, name, record)
                 for record in read_answer_file(path)
             )
 
 
-def _is_absent(answer: _Answer) -> bool:
+def _is_absent(answer: PooledAnswer) -> bool:
     """Whether the answer is to a task whose gold is that nothing is held."""
 
     return answer.place.cell.spec.status is Status.ABSENT
@@ -376,7 +391,7 @@ def _is_absent(answer: _Answer) -> bool:
 def _per_condition[T](
     names: Sequence[str],
     conditions: Iterable[Condition],
-    answers: Sequence[_Answer],
+    answers: Sequence[PooledAnswer],
     measure: Callable[[Sequence[Score]], T],
 ) -> dict[str, dict[Condition, T]]:
     """The measure of each Subject's scores under each condition."""
@@ -435,7 +450,7 @@ def _invalid(scores: Iterable[Score]) -> dict[InvalidReason, int]:
 def _readings(
     rule: StoppingRule,
     tallies: Mapping[str, Mapping[Condition, Tally]],
-    answers: Sequence[_Answer],
+    answers: Sequence[PooledAnswer],
 ) -> Readings:
     """The stopping rule's readings of the tallies and the answers."""
 
@@ -502,9 +517,9 @@ def _off_scale(
 
     if accuracy is None:
         return None
-    if accuracy < _decimal(rule.floor):
+    if accuracy < as_written(rule.floor):
         return OffScale.BELOW_FLOOR
-    if accuracy > _decimal(rule.ceiling):
+    if accuracy > as_written(rule.ceiling):
         return OffScale.ABOVE_CEILING
 
     return None
@@ -585,7 +600,7 @@ def _accuracy_table(report: RoundReport) -> str:
 
     return (
         "Accuracy per Subject and condition (correct of answered)\n"
-        + _table(header, rows, label_columns=1)
+        + table_text(header, rows, label_columns=1)
     )
 
 
@@ -599,7 +614,7 @@ def _count_of(count: int, total: int) -> str:
     """The count of the total and its percentage; a dash for no total."""
 
     if not total:
-        return _NONE
+        return NONE
 
     return f"{count}/{total} {count / total:.1%}"
 
@@ -608,7 +623,7 @@ def _percentage(share: Fraction | None) -> str:
     """The share as a percentage; a dash for None."""
 
     if share is None:
-        return _NONE
+        return NONE
 
     return f"{float(share):.1%}"
 
@@ -630,7 +645,7 @@ def _shares_table(report: RoundReport) -> str:
 
     return (
         "Answer class shares per Subject and condition (% of answered)\n"
-        + _table(header, rows, label_columns=2)
+        + table_text(header, rows, label_columns=2)
     )
 
 
@@ -638,7 +653,7 @@ def _percentages(tally: Tally) -> list[str]:
     """Each class's share in tenths of a percent, the row summing to 100.0."""
 
     if not tally.answers:
-        return [_NONE] * len(AnswerClass)
+        return [NONE] * len(AnswerClass)
 
     # Largest remainder: each share rounded down, and the tenths that leaves
     # given to the largest remainders, the earlier class first on a tie. A
@@ -664,7 +679,7 @@ def _invalid_table(report: RoundReport) -> str:
         for name, by_reason in report.invalid.items()
     ]
 
-    return "Invalid answers per Subject, by reason\n" + _table(
+    return "Invalid answers per Subject, by reason\n" + table_text(
         header, rows, label_columns=1
     )
 
@@ -689,7 +704,7 @@ def _absent_table(report: RoundReport) -> str:
 
     return (
         "Absent accuracy beside false rejection on tasks with gold\n"
-        + _table(header, rows, label_columns=2)
+        + table_text(header, rows, label_columns=2)
     )
 
 
@@ -712,7 +727,7 @@ def _citations_table(report: RoundReport) -> str:
     return (
         "Citations per Subject and condition"
         " (valid answers to tasks with gold)\n"
-        + _table(header, rows, label_columns=2)
+        + table_text(header, rows, label_columns=2)
     )
 
 
@@ -732,11 +747,11 @@ def _levels_table(report: RoundReport) -> str:
 
     return (
         "Accuracy per Subject and num_sessions level, full scope"
-        " (correct of answered)\n" + _table(header, rows, label_columns=1)
+        " (correct of answered)\n" + table_text(header, rows, label_columns=1)
     )
 
 
-def _table(
+def table_text(
     header: Sequence[str], rows: Sequence[Sequence[str]], label_columns: int
 ) -> str:
     """The rows under the header in columns, labels left and numbers right."""
@@ -774,9 +789,9 @@ def _off_scale_table(report: RoundReport) -> str:
 
     return (
         "Off the scale: full-scope accuracy below the floor of"
-        f" {_decimal(rule.floor):.1%} or above the ceiling of"
-        f" {_decimal(rule.ceiling):.1%}\n"
-        + _table(header, rows, label_columns=2)
+        f" {as_written(rule.floor):.1%} or above the ceiling of"
+        f" {as_written(rule.ceiling):.1%}\n"
+        + table_text(header, rows, label_columns=2)
     )
 
 
@@ -795,12 +810,12 @@ def _separation_table(readings: Readings) -> str:
         for name, pairs in readings.separation.items()
     ]
     verdict = "separated" if readings.separated else "not separated"
-    gap = _NONE if readings.gap is None else f"{float(readings.gap):.1f}"
+    gap = NONE if readings.gap is None else f"{float(readings.gap):.1f}"
 
     return (
         f"Separation of {rule.big}: full-scope answers paired by task and"
         " twin, right for one alone; two-sided exact sign test\n"
-        + _table(header, rows, label_columns=1)
+        + table_text(header, rows, label_columns=1)
         + f"{verdict} at alpha {rule.alpha:g}, needing every p below it;"
         f" gap {gap} points over their mean, beside gap {rule.gap:g}\n"
     )
@@ -816,7 +831,7 @@ def _order_table(readings: Readings) -> str:
 
     return (
         "Subjects by accuracy on both twins at full scope (no rule reads the"
-        " order)\n" + _table(header, rows, label_columns=1)
+        " order)\n" + table_text(header, rows, label_columns=1)
     )
 
 
@@ -831,7 +846,7 @@ def _left_out_table(left: Sequence[LeftOutTask]) -> str:
         [str(task.batch), _task(task.place), task.reason.value] for task in left
     ]
 
-    return "Tasks left out, with why\n" + _table(
+    return "Tasks left out, with why\n" + table_text(
         header, rows, label_columns=len(header)
     )
 
@@ -848,7 +863,7 @@ def _not_answered_table(units: Sequence[RunUnit]) -> str:
         for owed in units
     ]
 
-    return "Units not yet answered\n" + _table(
+    return "Units not yet answered\n" + table_text(
         header, rows, label_columns=len(header)
     )
 

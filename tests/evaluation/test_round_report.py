@@ -1,18 +1,11 @@
 import json
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
 import pytest
 
-from mbench.batch_directory import (
-    Pass,
-    cell_name,
-    close_batch,
-    mark_done,
-    open_batch,
-)
 from mbench.build_pass import write_batch
 from mbench.challenge.spec import Status
 from mbench.config import Cell
@@ -45,11 +38,10 @@ from mbench.evaluation.run import (
 )
 from mbench.evaluation.scoring import AnswerClass, Score
 from mbench.pass_run import BatchRefusedError
-from mbench.saved_task import Metadata
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
 from mbench.written_form import written_form
-from tests.batches import SIMPLEST
+from tests.batches import SIMPLEST, metadata_batch
 
 BATCH_SEED = 7
 # The directory of the batch's one cell under the run's answers.
@@ -427,46 +419,11 @@ ANSWERABLE_20 = replace(SIMPLEST, num_sessions=20)
 MIXED = BatchParameters(BATCH_SEED, (ANSWERABLE_8, ABSENT_8, ANSWERABLE_20), 2)
 
 
-def _complete_batch(
-    path: Path,
-    parameters: BatchParameters,
-    unfilled: Collection[TaskPlace] = (),
-    render_failed: Collection[TaskPlace] = (),
-) -> Path:
-    """A complete batch of the parameters, its task files metadata alone."""
-
-    # The report reads only the batch's parameters, its markers and each
-    # task's metadata, so nothing is built.
-    open_batch(path, parameters)
-    for place, task in parameters.tasks():
-        metadata = Metadata(
-            cell=place.cell,
-            index=place.index,
-            batch_seed=parameters.batch_seed,
-            task_seed=task.task_seed,
-            first_scenario_seed=1,
-            ended_on_scenario_seed=None if place in unfilled else 1,
-            backbone_draws=1,
-        )
-        task_file = path / "tasks" / cell_name(place.cell) / str(place.index)
-        task_file.mkdir(parents=True)
-        (task_file / "task.json").write_text(
-            json.dumps({"metadata": written_form(metadata)})
-        )
-        mark_done(path, place, Pass.BUILD)
-        # A render marker with no dialogue is a failed render.
-        if place in render_failed:
-            mark_done(path, place, Pass.RENDER)
-    close_batch(path)
-
-    return path
-
-
 @pytest.fixture
 def mixed_batch(tmp_path: Path) -> Path:
     """A complete batch of the mixed cells, with no task file written."""
 
-    return _complete_batch(tmp_path / "mixed", MIXED)
+    return metadata_batch(tmp_path / "mixed", MIXED)
 
 
 def _mixed_run(
@@ -852,7 +809,7 @@ CLASSES = {"C": C, "O": O, "H": H}
 def wide_batch(tmp_path: Path) -> Path:
     """A complete batch of the mixed cells at four tasks each."""
 
-    return _complete_batch(tmp_path / "wide", WIDE)
+    return metadata_batch(tmp_path / "wide", WIDE)
 
 
 def _ruled_run(path: Path, answered: Mapping[str, tuple[str, str]]) -> Path:
@@ -1076,8 +1033,8 @@ def test_two_pairs_give_the_tables_of_their_union(tmp_path: Path) -> None:
     # Two batches of the same cells: their places coincide, their tasks
     # don't.
     extension = replace(MIXED, batch_seed=BATCH_SEED + 1)
-    first = _complete_batch(tmp_path / "first", MIXED)
-    second = _complete_batch(tmp_path / "second", extension)
+    first = metadata_batch(tmp_path / "first", MIXED)
+    second = metadata_batch(tmp_path / "second", extension)
     right, wrong = _five(Score(C)), _five(Score(O))
     first_run = _mixed_run(
         tmp_path / "first-run",
@@ -1122,7 +1079,7 @@ def test_a_batch_given_twice_is_refused_naming_it(
     mixed_batch: Path, tmp_path: Path
 ) -> None:
     run = _mixed_run(tmp_path / "run", {})
-    copy = _complete_batch(tmp_path / "copy", MIXED)
+    copy = metadata_batch(tmp_path / "copy", MIXED)
 
     with pytest.raises(
         BatchRefusedError,
@@ -1182,7 +1139,7 @@ def test_tasks_left_out_are_listed_with_their_reason_and_await_nothing(
 ) -> None:
     unfilled = [TaskPlace(ABSENT_8, 0), TaskPlace(ABSENT_8, 1)]
     failed = TaskPlace(ANSWERABLE_20, 1)
-    batch = _complete_batch(tmp_path / "batch", MIXED, unfilled, [failed])
+    batch = metadata_batch(tmp_path / "batch", MIXED, unfilled, [failed])
     answered = [TaskPlace(ANSWERABLE_8, 0), TaskPlace(ANSWERABLE_8, 1)]
     answered.append(TaskPlace(ANSWERABLE_20, 0))
     run = _mixed_run(

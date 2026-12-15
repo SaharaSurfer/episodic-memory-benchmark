@@ -1,6 +1,15 @@
+import json
+from collections.abc import Collection
 from dataclasses import replace
 from pathlib import Path
 
+from mbench.batch_directory import (
+    Pass,
+    cell_name,
+    close_batch,
+    mark_done,
+    open_batch,
+)
 from mbench.build_pass import BuildSummary, CompleteAlready, write_batch
 from mbench.challenge.construction import (
     Challenge,
@@ -11,9 +20,11 @@ from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.config import BenchmarkConfig, Cell
 from mbench.core.records.log import Log
 from mbench.packs.spec import LoadedPack
+from mbench.saved_task import Metadata
 from mbench.startup import Benchmark
-from mbench.task import BatchParameters
+from mbench.task import BatchParameters, TaskPlace
 from mbench.task_builder import TaskBuilder
+from mbench.written_form import written_form
 
 # The simplest cell: one version, asked with no time, no lures, no hop.
 SIMPLEST = Cell(
@@ -84,3 +95,38 @@ def write_mixed_batch(
         builder=TaskBuilder(construction=refusing_one_cell),
         resume=resume,
     )
+
+
+def metadata_batch(
+    path: Path,
+    parameters: BatchParameters,
+    unfilled: Collection[TaskPlace] = (),
+    render_failed: Collection[TaskPlace] = (),
+) -> Path:
+    """A complete batch of the parameters, its task files metadata alone."""
+
+    # A report reads only the batch's parameters, its markers and each
+    # task's metadata, so nothing is built.
+    open_batch(path, parameters)
+    for place, task in parameters.tasks():
+        metadata = Metadata(
+            cell=place.cell,
+            index=place.index,
+            batch_seed=parameters.batch_seed,
+            task_seed=task.task_seed,
+            first_scenario_seed=1,
+            ended_on_scenario_seed=None if place in unfilled else 1,
+            backbone_draws=1,
+        )
+        task_file = path / "tasks" / cell_name(place.cell) / str(place.index)
+        task_file.mkdir(parents=True)
+        (task_file / "task.json").write_text(
+            json.dumps({"metadata": written_form(metadata)})
+        )
+        mark_done(path, place, Pass.BUILD)
+        # A render marker with no dialogue is a failed render.
+        if place in render_failed:
+            mark_done(path, place, Pass.RENDER)
+    close_batch(path)
+
+    return path
