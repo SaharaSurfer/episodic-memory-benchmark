@@ -1596,10 +1596,10 @@ def test_report_prints_the_tables_of_an_evaluated_batch(
     status = command.main(_report(first_evaluation, first_evaluation.run))
 
     # The fake client's text is no JSON, so every answer is invalid. The
-    # later tables' lines are the report's tests'; here, that all six print.
+    # later tables' lines are the report's tests'; here, that all nine print.
     assert status == 0
     tables = capsys.readouterr().out.split("\n\n")
-    assert len(tables) == 6
+    assert len(tables) == 9
     assert "\n\n".join(tables[:2]) + "\n" == (
         "Accuracy per Subject and condition (correct of answered)\n"
         "Subject  closed_book  graph_oracle  dialogue_oracle  graph_full"

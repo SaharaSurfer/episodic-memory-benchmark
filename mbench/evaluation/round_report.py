@@ -1,13 +1,15 @@
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum, auto
 from fractions import Fraction
+from math import comb
 from pathlib import Path
 
 from mbench.challenge.spec import Status
 from mbench.core.answer_schema import InvalidReason
 from mbench.evaluation.conditions import Condition
-from mbench.evaluation.evaluation_config import EvaluationConfig
+from mbench.evaluation.evaluation_config import EvaluationConfig, StoppingRule
 from mbench.evaluation.run import (
     AnswerRecord,
     Unit,
@@ -97,9 +99,73 @@ def _mean(values: Sequence[int | Fraction]) -> Fraction | None:
     return Fraction(sum(values), len(values))
 
 
-# The conditions accuracy per level is read under: a twin each, every
-# session given.
+# The conditions accuracy per level and the stopping rule read: a twin
+# each, every session given.
 _FULL_SCOPE = (Condition.GRAPH_FULL, Condition.DIALOGUE_FULL)
+
+
+class OffScale(StrEnum):
+    """Which side of the stopping rule's scale an accuracy falls off."""
+
+    BELOW_FLOOR = auto()
+    ABOVE_CEILING = auto()
+
+
+@dataclass(frozen=True)
+class Pairs:
+    """The (task, twin) pairs on which exactly one of two Subjects was right."""
+
+    only_big: int
+    only_small: int
+
+    @property
+    def p(self) -> Fraction:
+        """The two-sided exact sign test's p on the pairs."""
+
+        return sign_test(self.only_big, self.only_small)
+
+
+@dataclass(frozen=True)
+class Readings:
+    """What the stopping rule reads off a round's full-scope answers."""
+
+    rule: StoppingRule
+    # Each Subject's flag per twin; None on the scale or with no answers.
+    off_scale: Mapping[str, Mapping[Condition, OffScale | None]]
+    # Against each Subject the rule calls small, in the rule's order.
+    separation: Mapping[str, Pairs]
+    # Accuracy points between the rule's big Subject and the mean of its
+    # small ones'; None when one of them has no answers.
+    gap: Fraction | None
+    # Every Subject's pooled full-scope tally, the most accurate first.
+    by_accuracy: Mapping[str, Tally]
+
+    @property
+    def separated(self) -> bool:
+        """Whether the sign test's p is below alpha against every small one."""
+
+        alpha = _decimal(self.rule.alpha)
+
+        return all(pairs.p < alpha for pairs in self.separation.values())
+
+
+def sign_test(only_one: int, only_other: int) -> Fraction:
+    """The two-sided exact sign test's p for the pairs only each got right."""
+
+    # Under the null each differing pair goes either way with even odds;
+    # the tail as far out as the smaller count is doubled, at most to one.
+    pairs = only_one + only_other
+    tail = sum(comb(pairs, k) for k in range(min(only_one, only_other) + 1))
+
+    return min(Fraction(1), Fraction(2 * tail, 2**pairs))
+
+
+def _decimal(threshold: float) -> Fraction:
+    """The threshold as the decimal the config writes."""
+
+    # As a binary float 0.1 is a little above a tenth, so 1/10 compared
+    # with it would fall below the floor it sits on.
+    return Fraction(repr(threshold))
 
 
 @dataclass(frozen=True)
@@ -121,6 +187,7 @@ class RoundReport:
     invalid: Mapping[str, Mapping[InvalidReason, int]]
     # The full-scope tallies per `num_sessions` level, smallest first.
     levels: Mapping[str, Mapping[int, Mapping[Condition, Tally]]]
+    readings: Readings
 
 
 @dataclass(frozen=True)
@@ -144,6 +211,7 @@ def round_report(
 
     names = [subject.name for subject in config.subjects]
     answers = _answers(names, parameters, run)
+    tallies = _per_condition(names, Condition, answers, _tally)
     # The task's cell gives its status and level, so no task file is read.
     absent = [answer for answer in answers if _is_absent(answer)]
     with_gold = [answer for answer in answers if not _is_absent(answer)]
@@ -162,7 +230,7 @@ def round_report(
     }
 
     return RoundReport(
-        tallies=_per_condition(names, Condition, answers, _tally),
+        tallies=tallies,
         absent=_per_condition(names, Condition, absent, _tally),
         with_gold=_per_condition(names, Condition, with_gold, _tally),
         citations=_per_condition(names, Condition, with_gold, _citations),
@@ -178,6 +246,7 @@ def round_report(
             name: {level: by_name[name] for level, by_name in by_level.items()}
             for name in names
         },
+        readings=_readings(config.stopping_rule, tallies, answers),
     )
 
 
@@ -235,7 +304,11 @@ def _per_condition[T](
 def _tally(scores: Iterable[Score]) -> Tally:
     """How many of the scores fell in each class."""
 
-    counter = Counter(score.answer_class for score in scores)
+    return _tally_of(Counter(score.answer_class for score in scores))
+
+
+def _tally_of(counter: Counter[AnswerClass]) -> Tally:
+    """The counter's counts as a tally of every class, zero included."""
 
     return Tally(
         {answer_class: counter[answer_class] for answer_class in AnswerClass}
@@ -263,6 +336,117 @@ def _invalid(scores: Iterable[Score]) -> dict[InvalidReason, int]:
     return {reason: counter[reason] for reason in InvalidReason}
 
 
+def _readings(
+    rule: StoppingRule,
+    tallies: Mapping[str, Mapping[Condition, Tally]],
+    answers: Sequence[_Answer],
+) -> Readings:
+    """The stopping rule's readings of the tallies and the answers."""
+
+    pooled = {
+        name: _pooled(by_condition[condition] for condition in _FULL_SCOPE)
+        for name, by_condition in tallies.items()
+    }
+    # Stable, so Subjects of one accuracy keep the config's order.
+    order = sorted(pooled, key=lambda name: _descending(pooled[name].accuracy))
+    right = {
+        (answer.subject, answer.place, answer.record.condition): (
+            answer.record.score.answer_class is AnswerClass.CORRECT
+        )
+        for answer in answers
+        if answer.record.condition in _FULL_SCOPE
+    }
+
+    return Readings(
+        rule=rule,
+        off_scale={
+            name: {
+                condition: _off_scale(rule, by_condition[condition].accuracy)
+                for condition in _FULL_SCOPE
+            }
+            for name, by_condition in tallies.items()
+        },
+        separation={
+            small: _pairs(right, rule.big, small) for small in rule.small
+        },
+        gap=_gap(
+            pooled[rule.big].accuracy,
+            [pooled[small].accuracy for small in rule.small],
+        ),
+        by_accuracy={name: pooled[name] for name in order},
+    )
+
+
+def _pooled(tallies: Iterable[Tally]) -> Tally:
+    """The tallies' counts added class by class."""
+
+    counter: Counter[AnswerClass] = Counter()
+    for tally in tallies:
+        counter.update(tally.counts)
+
+    return _tally_of(counter)
+
+
+def _descending(accuracy: Fraction | None) -> tuple[bool, Fraction]:
+    """A sort key putting the higher accuracy first and None last."""
+
+    if accuracy is None:
+        return (True, Fraction(0))
+
+    return (False, -accuracy)
+
+
+def _off_scale(
+    rule: StoppingRule, accuracy: Fraction | None
+) -> OffScale | None:
+    """Which side of the rule's scale the accuracy falls off, if either."""
+
+    if accuracy is None:
+        return None
+    if accuracy < _decimal(rule.floor):
+        return OffScale.BELOW_FLOOR
+    if accuracy > _decimal(rule.ceiling):
+        return OffScale.ABOVE_CEILING
+
+    return None
+
+
+def _pairs(
+    right: Mapping[tuple[str, TaskPlace, Condition], bool],
+    big: str,
+    small: str,
+) -> Pairs:
+    """The pairs one Subject got right and the other not, each way."""
+
+    only_big = only_small = 0
+    for (subject, place, condition), big_right in right.items():
+        if subject != big:
+            continue
+        # A task the other has not answered makes no pair.
+        small_right = right.get((small, place, condition))
+        if small_right is None or small_right == big_right:
+            continue
+        if big_right:
+            only_big += 1
+        else:
+            only_small += 1
+
+    return Pairs(only_big, only_small)
+
+
+def _gap(
+    big: Fraction | None, small: Sequence[Fraction | None]
+) -> Fraction | None:
+    """Accuracy points from the small Subjects' mean up to the big one's."""
+
+    known = [accuracy for accuracy in small if accuracy is not None]
+    mean = _mean(known)
+    if big is None or mean is None or len(known) < len(small):
+        return None
+
+    return 100 * (big - mean)
+
+
 def report_text(report: RoundReport) -> str:
     """The report's tables as plain text, each under its title."""
 
@@ -274,6 +458,9 @@ def report_text(report: RoundReport) -> str:
             _absent_table(report),
             _citations_table(report),
             _levels_table(report),
+            _off_scale_table(report),
+            _separation_table(report.readings),
+            _order_table(report.readings),
         ]
     )
 
@@ -458,3 +645,67 @@ def _table(
     ]
 
     return "".join(line + "\n" for line in lines)
+
+
+def _off_scale_table(report: RoundReport) -> str:
+    """Each Subject's full-scope accuracy per twin, flagged off the scale."""
+
+    rule = report.readings.rule
+    header = ["Subject", "Condition", "accuracy", "off the scale"]
+    rows = [
+        [
+            name,
+            condition.value,
+            _accuracy(report.tallies[name][condition]),
+            "" if flag is None else flag.value,
+        ]
+        for name, flags in report.readings.off_scale.items()
+        for condition, flag in flags.items()
+    ]
+
+    return (
+        "Off the scale: full-scope accuracy below the floor of"
+        f" {_decimal(rule.floor):.1%} or above the ceiling of"
+        f" {_decimal(rule.ceiling):.1%}\n"
+        + _table(header, rows, label_columns=2)
+    )
+
+
+def _separation_table(readings: Readings) -> str:
+    """The pairs each way and the p against each Subject, then the verdict."""
+
+    rule = readings.rule
+    header = ["Against", f"{rule.big} alone", "it alone", "p"]
+    rows = [
+        [
+            name,
+            str(pairs.only_big),
+            str(pairs.only_small),
+            f"{float(pairs.p):.4g}",
+        ]
+        for name, pairs in readings.separation.items()
+    ]
+    verdict = "separated" if readings.separated else "not separated"
+    gap = _NONE if readings.gap is None else f"{float(readings.gap):.1f}"
+
+    return (
+        f"Separation of {rule.big}: full-scope answers paired by task and"
+        " twin, right for one alone; two-sided exact sign test\n"
+        + _table(header, rows, label_columns=1)
+        + f"{verdict} at alpha {rule.alpha:g}, needing every p below it;"
+        f" gap {gap} points over their mean, beside gap {rule.gap:g}\n"
+    )
+
+
+def _order_table(readings: Readings) -> str:
+    """The Subjects from the most accurate on pooled full-scope answers."""
+
+    header = ["Subject", "accuracy"]
+    rows = [
+        [name, _accuracy(tally)] for name, tally in readings.by_accuracy.items()
+    ]
+
+    return (
+        "Subjects by accuracy on both twins at full scope (no rule reads the"
+        " order)\n" + _table(header, rows, label_columns=1)
+    )

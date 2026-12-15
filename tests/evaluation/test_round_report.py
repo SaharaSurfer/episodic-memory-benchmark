@@ -19,7 +19,12 @@ from mbench.evaluation.evaluation_config import (
     StoppingRule,
     SubjectSettings,
 )
-from mbench.evaluation.round_report import report_text, round_report
+from mbench.evaluation.round_report import (
+    OffScale,
+    report_text,
+    round_report,
+    sign_test,
+)
 from mbench.evaluation.run import (
     AnswerRecord,
     Unit,
@@ -399,28 +404,35 @@ ANSWERABLE_20 = replace(SIMPLEST, num_sessions=20)
 MIXED = BatchParameters(BATCH_SEED, (ANSWERABLE_8, ABSENT_8, ANSWERABLE_20), 2)
 
 
+def _complete_batch(path: Path, parameters: BatchParameters) -> Path:
+    """A complete batch of the parameters, with no task file written."""
+
+    # The report reads only the batch's parameters and build markers, so
+    # nothing is built.
+    open_batch(path, parameters)
+    for place, _ in parameters.tasks():
+        mark_done(path, place, Pass.BUILD)
+    close_batch(path)
+
+    return path
+
+
 @pytest.fixture
 def mixed_batch(tmp_path: Path) -> Path:
     """A complete batch of the mixed cells, with no task file written."""
 
-    # The report reads only the batch's parameters and build markers, so
-    # nothing is built.
-    batch = tmp_path / "mixed"
-    open_batch(batch, MIXED)
-    for place, _ in MIXED.tasks():
-        mark_done(batch, place, Pass.BUILD)
-    close_batch(batch)
-
-    return batch
+    return _complete_batch(tmp_path / "mixed", MIXED)
 
 
 def _mixed_run(
-    path: Path, answered: Mapping[tuple[Cell, int, str], Sequence[Score]]
+    path: Path,
+    answered: Mapping[tuple[Cell, int, str], Sequence[Score]],
+    parameters: BatchParameters = MIXED,
 ) -> Path:
-    """A run of the mixed batch: each unit's five scores in condition order."""
+    """A run of the batch: each unit's five scores in condition order."""
 
     path.mkdir()
-    (path / "run.json").write_text(json.dumps(written_form(MIXED)))
+    (path / "run.json").write_text(json.dumps(written_form(parameters)))
 
     for (cell, index, subject), scores in answered.items():
         records = [
@@ -703,7 +715,7 @@ def test_the_text_prints_the_tables_after_the_class_shares(
 
     text = report_text(round_report(CONFIG, mixed_batch, run))
 
-    assert "\n\n".join(text.split("\n\n")[2:]) == (
+    assert "\n\n".join(text.split("\n\n")[2:6]) + "\n" == (
         "Invalid answers per Subject, by reason\n"
         "Subject  invalid  not_json  not_finite  not_an_object"
         "  not_answer_and_sessions  not_session_labels  not_a_value"
@@ -749,4 +761,251 @@ def test_the_text_prints_the_tables_after_the_class_shares(
         "small-1            20  1/1 100.0%     1/1 100.0%\n"
         "big                 8           -              -\n"
         "big                20           -              -\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("only_one", "only_other", "p"),
+    [
+        (5, 0, Fraction(1, 16)),
+        (0, 5, Fraction(1, 16)),
+        (6, 1, Fraction(1, 8)),
+        (3, 3, Fraction(1)),
+        (0, 0, Fraction(1)),
+    ],
+)
+def test_the_sign_test_is_two_sided_and_exact(
+    only_one: int, only_other: int, p: Fraction
+) -> None:
+    assert sign_test(only_one, only_other) == p
+
+
+# Three Subjects, the first two to be told apart from the third, on the
+# committed thresholds; named so no size word in the text is a name.
+RULED = replace(
+    CONFIG,
+    subjects=(_subject("ash"), _subject("birch"), _subject("cedar")),
+    stopping_rule=StoppingRule(
+        big="cedar",
+        small=("ash", "birch"),
+        floor=0.1,
+        ceiling=0.9,
+        alpha=0.05,
+        gap=20,
+    ),
+)
+# The mixed cells with four tasks each, so ten answered tasks can sit on
+# the floor or the ceiling.
+WIDE = replace(MIXED, tasks_per_cell=4)
+TASKS = [place for place, _ in WIDE.tasks()]
+CLASSES = {"C": C, "O": O, "H": H}
+
+
+@pytest.fixture
+def wide_batch(tmp_path: Path) -> Path:
+    """A complete batch of the mixed cells at four tasks each."""
+
+    return _complete_batch(tmp_path / "wide", WIDE)
+
+
+def _ruled_run(path: Path, answered: Mapping[str, tuple[str, str]]) -> Path:
+    """A run of the wide batch: each Subject's classes on the full twins."""
+
+    # A letter per task from the first; closed book and the oracles answer
+    # wrong.
+    return _mixed_run(
+        path,
+        {
+            (place.cell, place.index, subject): (
+                Score(O),
+                Score(O),
+                Score(O),
+                Score(CLASSES[on_graph]),
+                Score(CLASSES[on_dialogue]),
+            )
+            for subject, (graph, dialogue) in answered.items()
+            for place, on_graph, on_dialogue in zip(
+                TASKS[: len(graph)], graph, dialogue, strict=True
+            )
+        },
+        WIDE,
+    )
+
+
+def test_a_subject_exactly_at_the_floor_or_ceiling_is_not_off_the_scale(
+    wide_batch: Path, tmp_path: Path
+) -> None:
+    # Of ten: 1/10 and 9/10 sit on the floor and ceiling of 0.1 and 0.9;
+    # 0/10 and 10/10 are past them.
+    run = _ruled_run(
+        tmp_path / "run",
+        {
+            "ash": ("COOOOOOOOO", "CCCCCCCCCO"),
+            "birch": ("OOOOOOOOOO", "CCCCCCCCCC"),
+            "cedar": ("CCCCCOOOOO", "OOOOOOOOOO"),
+        },
+    )
+
+    off_scale = round_report(RULED, wide_batch, run).readings.off_scale
+
+    assert {
+        subject: {condition.value: flag for condition, flag in flags.items()}
+        for subject, flags in off_scale.items()
+    } == {
+        "ash": {"graph_full": None, "dialogue_full": None},
+        "birch": {
+            "graph_full": OffScale.BELOW_FLOOR,
+            "dialogue_full": OffScale.ABOVE_CEILING,
+        },
+        "cedar": {"graph_full": None, "dialogue_full": OffScale.BELOW_FLOOR},
+    }
+
+
+def test_separation_pairs_each_task_and_twin_and_leaves_ties_out(
+    wide_batch: Path, tmp_path: Path
+) -> None:
+    run = _ruled_run(
+        tmp_path / "run",
+        {
+            # Right on every pair but the last dialogue one.
+            "cedar": ("CCCCCC", "CCCCCO"),
+            # Right with cedar on one pair, and alone on the last.
+            "ash": ("COOOOO", "OOOOOC"),
+            # A hedge is as wrong as any other wrong answer.
+            "birch": ("CCCCCC", "CCCCHO"),
+        },
+    )
+
+    separation = round_report(RULED, wide_batch, run).readings.separation
+
+    # ash: 11 pairs differ, 10 of them cedar's, so p is 2 * 12 / 2048.
+    assert {
+        subject: (pairs.only_big, pairs.only_small, pairs.p)
+        for subject, pairs in separation.items()
+    } == {
+        "ash": (10, 1, Fraction(3, 256)),
+        "birch": (1, 0, Fraction(1)),
+    }
+
+
+def test_a_task_one_subject_has_not_answered_is_no_pair(
+    wide_batch: Path, tmp_path: Path
+) -> None:
+    run = _ruled_run(
+        tmp_path / "run",
+        {"cedar": ("CCCC", "CCCC"), "ash": ("OO", "OO")},
+    )
+
+    separation = round_report(RULED, wide_batch, run).readings.separation
+
+    assert {
+        subject: (pairs.only_big, pairs.only_small)
+        for subject, pairs in separation.items()
+    } == {"ash": (4, 0), "birch": (0, 0)}
+
+
+def test_separated_needs_every_small_subject_below_alpha(
+    wide_batch: Path, tmp_path: Path
+) -> None:
+    cedar = ("CCCCCC", "CCCCCC")
+    # Six pairs only cedar got right: p is 1/32, below 0.05.
+    six = ("OOOOOO", "CCCCCC")
+    # Five: p is 1/16, not below it.
+    five = ("OOOOOC", "CCCCCC")
+
+    separated = {
+        second: round_report(
+            RULED,
+            wide_batch,
+            _ruled_run(
+                tmp_path / second,
+                {
+                    "ash": ("OOOOOO", "OOOOOO"),
+                    "birch": answers,
+                    "cedar": cedar,
+                },
+            ),
+        ).readings.separated
+        for second, answers in (("six", six), ("five", five))
+    }
+
+    assert separated == {"six": True, "five": False}
+
+
+def test_the_gap_is_in_points_against_the_small_subjects_mean(
+    wide_batch: Path, tmp_path: Path
+) -> None:
+    # Pooled over both twins: cedar 9/12, ash 6/12 and birch 1/4.
+    run = _ruled_run(
+        tmp_path / "run",
+        {
+            "cedar": ("CCCCCO", "CCCCOO"),
+            "ash": ("CCCOOO", "CCCOOO"),
+            "birch": ("CO", "OO"),
+        },
+    )
+
+    # The small ones' mean is 3/8, so the gap is 37.5 points; their answers
+    # pooled together would give 7/16 and 31.25.
+    assert round_report(RULED, wide_batch, run).readings.gap == Fraction(75, 2)
+
+
+def test_the_order_is_by_pooled_full_scope_accuracy_the_unanswered_last(
+    wide_batch: Path, tmp_path: Path
+) -> None:
+    run = _ruled_run(
+        tmp_path / "run",
+        {
+            "ash": ("CCCOOO", "CCCCCO"),
+            "cedar": ("CCCCCO", "CCCCOO"),
+        },
+    )
+
+    order = round_report(RULED, wide_batch, run).readings.by_accuracy
+
+    assert [
+        (subject, tally.correct, tally.answers)
+        for subject, tally in order.items()
+    ] == [("cedar", 9, 12), ("ash", 8, 12), ("birch", 0, 0)]
+
+
+def test_the_text_prints_the_stopping_rules_readings_last(
+    wide_batch: Path, tmp_path: Path
+) -> None:
+    run = _ruled_run(
+        tmp_path / "run",
+        {
+            "cedar": ("CCCCCC", "CCCCCO"),
+            "ash": ("COOOOO", "OOOOOC"),
+            "birch": ("CCCCCC", "CCCCHO"),
+        },
+    )
+
+    text = report_text(round_report(RULED, wide_batch, run))
+
+    assert "\n\n".join(text.split("\n\n")[6:]) == (
+        "Off the scale: full-scope accuracy below the floor of 10.0% or above"
+        " the ceiling of 90.0%\n"
+        "Subject  Condition        accuracy  off the scale\n"
+        "ash      graph_full      1/6 16.7%\n"
+        "ash      dialogue_full   1/6 16.7%\n"
+        "birch    graph_full     6/6 100.0%  above_ceiling\n"
+        "birch    dialogue_full   4/6 66.7%\n"
+        "cedar    graph_full     6/6 100.0%  above_ceiling\n"
+        "cedar    dialogue_full   5/6 83.3%\n"
+        "\n"
+        "Separation of cedar: full-scope answers paired by task and twin,"
+        " right for one alone; two-sided exact sign test\n"
+        "Against  cedar alone  it alone        p\n"
+        "ash               10         1  0.01172\n"
+        "birch              1         0        1\n"
+        "not separated at alpha 0.05, needing every p below it; gap 41.7"
+        " points over their mean, beside gap 20\n"
+        "\n"
+        "Subjects by accuracy on both twins at full scope (no rule reads the"
+        " order)\n"
+        "Subject     accuracy\n"
+        "cedar    11/12 91.7%\n"
+        "birch    10/12 83.3%\n"
+        "ash       2/12 16.7%\n"
     )
