@@ -45,7 +45,10 @@ from mbench.task import BatchParameters, TaskParameters, TaskPlace
 from mbench.task_builder import Task, UnfilledTask
 from tests.batches import SIMPLEST
 from tests.benchmark_config import FINANCE_LINE, write_config
-from tests.core.llm_client.fake_batch_transport import FakeBatchTransport
+from tests.core.llm_client.fake_batch_transport import (
+    FakeBatchTransport,
+    rows_answering,
+)
 from tests.core.llm_client.fake_client import (
     FakeClient,
     echo,
@@ -1579,6 +1582,25 @@ def test_evaluate_interrupted_says_a_rerun_answers_the_rest(
     )
 
 
+def _big_batched(first: FirstEvaluation, tmp_path: Path) -> FirstEvaluation:
+    """The first evaluation's, with the big Subject on the batch path."""
+
+    # The big Subject is listed second.
+    head, _, tail = EVALUATION_CONFIG.rpartition('path = "sync"')
+    evaluation_config = tmp_path / "evaluation.toml"
+    evaluation_config.write_text(head + 'path = "batch"' + tail)
+
+    return replace(first, evaluation_config=evaluation_config)
+
+
+def _finish(transport: FakeBatchTransport, batch_id: str) -> None:
+    """Finish the fake's batch with echo's answer to each request."""
+
+    transport.finish(
+        batch_id, rows_answering(transport.batches[batch_id], echo)
+    )
+
+
 def test_a_batch_subject_is_submitted_and_the_command_exits_pending(
     first_evaluation: FirstEvaluation,
     tmp_path: Path,
@@ -1586,21 +1608,12 @@ def test_a_batch_subject_is_submitted_and_the_command_exits_pending(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     run, store = tmp_path / "run", tmp_path / "store"
-    # The big Subject, listed second, takes the batch path.
-    head, _, tail = EVALUATION_CONFIG.rpartition('path = "sync"')
-    evaluation_config = tmp_path / "evaluation.toml"
-    evaluation_config.write_text(head + 'path = "batch"' + tail)
+    first = _big_batched(first_evaluation, tmp_path)
     transport = FakeBatchTransport()
     monkeypatch.setattr(command, "real_client", lambda: FakeClient(echo))
     monkeypatch.setattr(command, "real_batch_transport", lambda: transport)
 
-    status = command.main(
-        [
-            *_evaluate(first_evaluation, run, store),
-            "--evaluation-config",
-            str(evaluation_config),
-        ]
-    )
+    status = command.main(_evaluate(first, run, store))
 
     assert status == 75
     assert capsys.readouterr().out == (
@@ -1614,6 +1627,81 @@ def test_a_batch_subject_is_submitted_and_the_command_exits_pending(
     ] + ["batches/big.json", "run.json"]
 
 
+def test_a_rerun_says_a_batch_is_pending_and_collects_it_once_finished(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    first = _big_batched(first_evaluation, tmp_path)
+    transport = FakeBatchTransport()
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(echo))
+    monkeypatch.setattr(command, "real_batch_transport", lambda: transport)
+    command.main(_evaluate(first, run, store))
+    capsys.readouterr()
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
+
+    unfinished = command.main(_evaluate(first, run, store))
+    unfinished_out = capsys.readouterr().out
+    _finish(transport, "batch-1")
+    finished = command.main(_evaluate(first, run, store))
+
+    assert unfinished == 75
+    assert unfinished_out.splitlines()[-1] == (
+        "Subject big's batch batch-1 is pending; once it finishes, rerun the"
+        " command to collect it"
+    )
+    assert finished == 0
+    assert capsys.readouterr().out == (
+        "Answered 2 units, 2 done already; left out 0 unfilled tasks and 0"
+        f" render-failed; in {run}\n"
+        "Collected subject big's batch batch-1 into its cassettes\n"
+    )
+    assert list(transport.batches) == ["batch-1"]
+    assert sorted(files(run)) == sorted(
+        f"answers/{task}/{subject}.jsonl"
+        for task in EVALUATED_TASKS
+        for subject in ("small-1", "big")
+    ) + ["run.json"]
+
+
+def test_wait_looks_at_the_batch_every_minute_and_collects_it(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    first = _big_batched(first_evaluation, tmp_path)
+    transport = FakeBatchTransport()
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(echo))
+    monkeypatch.setattr(command, "real_batch_transport", lambda: transport)
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        # Finished by the second look.
+        _finish(transport, "batch-1")
+
+    monkeypatch.setattr(command, "sleep", sleep)
+
+    status = command.main(_evaluate(first, run, store, "--wait"))
+
+    assert status == 0
+    assert slept == [60]
+    # The waits are said as they happen, the batches once the run is done.
+    assert capsys.readouterr().out == (
+        "Subject big's batch batch-1 is still running; looking again in 60"
+        " seconds\n"
+        "Answered 4 units, 0 done already; left out 0 unfilled tasks and 0"
+        f" render-failed; in {run}\n"
+        "Submitted subject big's 10 requests as batch batch-1\n"
+        "Collected subject big's batch batch-1 into its cassettes\n"
+    )
+    assert len(files(run)) == 5
+
+
 def test_a_failed_sync_unit_still_names_the_batch_submitted(
     first_evaluation: FirstEvaluation,
     tmp_path: Path,
@@ -1621,22 +1709,14 @@ def test_a_failed_sync_unit_still_names_the_batch_submitted(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     run, store = tmp_path / "run", tmp_path / "store"
-    head, _, tail = EVALUATION_CONFIG.rpartition('path = "sync"')
-    evaluation_config = tmp_path / "evaluation.toml"
-    evaluation_config.write_text(head + 'path = "batch"' + tail)
+    first = _big_batched(first_evaluation, tmp_path)
     down = LlmClientError(503, "upstream overloaded")
     monkeypatch.setattr(
         command, "real_client", lambda: FakeClient(lambda request: down)
     )
     monkeypatch.setattr(command, "real_batch_transport", FakeBatchTransport)
 
-    status = command.main(
-        [
-            *_evaluate(first_evaluation, run, store),
-            "--evaluation-config",
-            str(evaluation_config),
-        ]
-    )
+    status = command.main(_evaluate(first, run, store))
 
     assert status == 1
     assert (

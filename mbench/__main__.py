@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
+from time import sleep
 
 from dotenv import load_dotenv
 
@@ -53,6 +54,7 @@ from mbench.evaluation.round_report import (
 from mbench.evaluation.run import (
     AnswerFileError,
     EvaluationSummary,
+    PendingBatch,
     PendingBatchError,
     UnknownSubjectError,
     choose_subjects,
@@ -105,6 +107,8 @@ INTERRUPTED = 130
 # An evaluation that did all it can while a batch is pending: a rerun once
 # the batch finishes goes on (sysexits' "try again later").
 BATCH_PENDING = 75
+# How long `evaluate --wait` waits between looks at a pending batch.
+POLL_SECONDS = 60
 
 # Read from the working directory, where the command is run: dotenv's own
 # search starts beside this file, or in the working directory under a tracer.
@@ -351,6 +355,7 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
                 places=places,
                 subjects=options.subject,
                 transport=transport,
+                between_polls=_say_and_wait if options.wait else None,
             )
     # Each stop names the batches pending, so a paid one is never only in
     # its file.
@@ -360,9 +365,9 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
         return _fail(f"{error}{_pending_note(out, chosen)}")
     except LlmClientError as error:
         return _fail(
-            f"submitting a batch failed: {error}; the batches submitted"
-            f" before it are saved in {out}, and a rerun submits what is"
-            f" still missing{_pending_note(out, chosen)}"
+            f"the Batch API failed: {error}; every batch submitted is saved"
+            f" in {out}, and a rerun goes on from there"
+            f"{_pending_note(out, chosen)}"
         )
     # A unit's answer file is its done mark, so a rerun is the resume.
     except TaskInterruptedError as interrupt:
@@ -370,7 +375,8 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
             f"{interrupt}; {resume_hint}{_pending_note(out, chosen)}",
             status=INTERRUPTED,
         )
-    # Outside the units, while the batches are submitted.
+    # Outside the units, while the batches are submitted, collected or
+    # waited on.
     except KeyboardInterrupt:
         return _fail(
             f"interrupted; {resume_hint}{_pending_note(out, chosen)}",
@@ -410,22 +416,43 @@ def _pending_note(out: Path, chosen: Sequence[SubjectSettings]) -> str:
 
 
 def _batches_status(summary: EvaluationSummary) -> int:
-    """Say which batches are pending and how to collect them; the status."""
+    """Say what became of the batches and how to collect any; the status."""
 
     collect = "once it finishes, rerun the command to collect it"
     for pending in summary.submitted:
-        print(
+        submitted = (
             f"Submitted subject {pending.subject}'s"
-            f" {len(pending.custom_ids)} requests as batch {pending.batch_id};"
-            f" {collect}"
+            f" {len(pending.custom_ids)} requests as batch {pending.batch_id}"
+        )
+        print(
+            f"{submitted}; {collect}"
+            if pending in summary.waiting
+            else submitted
+        )
+    for pending in summary.collected:
+        print(
+            f"Collected subject {pending.subject}'s batch {pending.batch_id}"
+            " into its cassettes"
         )
     for pending in summary.waiting:
-        print(
-            f"Subject {pending.subject}'s batch {pending.batch_id} is pending;"
-            f" {collect}"
-        )
+        if pending not in summary.submitted:
+            print(
+                f"Subject {pending.subject}'s batch {pending.batch_id} is"
+                f" pending; {collect}"
+            )
 
-    return BATCH_PENDING if summary.submitted or summary.waiting else 0
+    return BATCH_PENDING if summary.waiting else 0
+
+
+def _say_and_wait(pending: PendingBatch) -> None:
+    """Say the batch is still running, and wait before it is looked at again."""
+
+    print(
+        f"Subject {pending.subject}'s batch {pending.batch_id} is still"
+        f" running; looking again in {POLL_SECONDS} seconds",
+        flush=True,
+    )
+    sleep(POLL_SECONDS)
 
 
 def _dry_run(
@@ -838,6 +865,16 @@ def _parser() -> ArgumentParser:
             " done, the calls recorded and to make, the bytes to send and the"
             " largest request against its limit; writes nothing, calls"
             " nothing and needs no key"
+        ),
+    )
+    evaluate_parser.add_argument(
+        "--wait",
+        action="store_true",
+        help=(
+            "once the sync Subjects are answered, wait for each batch pending,"
+            f" looking every {POLL_SECONDS} seconds, then collect it and"
+            " answer its Subject's tasks; Ctrl-C stops the wait and leaves the"
+            " batch to a later run (default: leave it to a later run)"
         ),
     )
     _evaluation_config_option(evaluate_parser)

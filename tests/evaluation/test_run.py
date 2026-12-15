@@ -1,7 +1,7 @@
 import json
 import shutil
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from fractions import Fraction
@@ -19,6 +19,7 @@ from mbench.batch_directory import (
 from mbench.build_pass import write_batch
 from mbench.config import Cell
 from mbench.core.answer_schema import InvalidReason
+from mbench.core.llm_client.batch_transport import BatchRow, BatchStatus
 from mbench.core.llm_client.client import (
     LlmClientError,
     LlmRequest,
@@ -59,7 +60,10 @@ from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, CellsAndCount, TaskPlace
 from mbench.written_form import written_form
 from tests.batches import REFUSED, SIMPLEST, write_mixed_batch
-from tests.core.llm_client.fake_batch_transport import FakeBatchTransport
+from tests.core.llm_client.fake_batch_transport import (
+    FakeBatchTransport,
+    rows_answering,
+)
 from tests.core.llm_client.fake_client import (
     FakeClient,
     Responder,
@@ -1421,6 +1425,7 @@ def _evaluate_batched(
     fake: FakeClient,
     transport: FakeBatchTransport,
     config: EvaluationConfig = BIG_BATCHED,
+    between_polls: Callable[[PendingBatch], None] | None = None,
 ) -> EvaluationSummary:
     """Evaluate the batch with a transport for the batch-path Subjects."""
 
@@ -1432,6 +1437,7 @@ def _evaluate_batched(
         run,
         RecordingClient(fake, store),
         transport=transport,
+        between_polls=between_polls,
     )
 
 
@@ -1483,6 +1489,7 @@ def test_a_batch_subjects_requests_go_out_as_one_batch_and_sync_ones_answer(
         unfilled=(),
         render_failed=(),
         submitted=(PendingBatch("big", batch_id, tuple(expected_ids)),),
+        waiting=(PendingBatch("big", batch_id, tuple(expected_ids)),),
     )
 
 
@@ -1537,16 +1544,17 @@ def test_a_rerun_with_a_batch_pending_submits_nothing_more(
     first = _evaluate_batched(
         benchmark, texts, batch, run, store, FakeClient(echo), transport
     )
-    before = files(run)
+    before_run, before_store = files(run), files(store)
 
     summary = _evaluate_batched(
         benchmark, texts, batch, run, store, FakeClient(no_call), transport
     )
 
     assert list(transport.batches) == ["batch-1"]
-    assert summary.submitted == ()
+    assert summary.answered == ()
+    assert summary.submitted == summary.collected == ()
     assert summary.waiting == first.submitted
-    assert files(run) == before
+    assert (files(run), files(store)) == (before_run, before_store)
 
 
 def test_a_run_refused_for_size_submits_nothing(
@@ -1608,3 +1616,238 @@ def test_a_refused_pending_file_stops_the_run_before_any_submission(
         f"{run / 'batches/big.json'}: not JSON:"
     )
     assert transport.batches == {}
+
+
+def _finish(transport: FakeBatchTransport, batch_id: str) -> None:
+    """Finish the batch with echo's rows, in the reverse of submitted order."""
+
+    rows = rows_answering(transport.batches[batch_id], echo)
+    transport.finish(batch_id, reversed(rows))
+
+
+def _sync_run(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> tuple[Path, Path]:
+    """The run and store every Subject's sync answers give, under echo."""
+
+    run, store = tmp_path / "sync-run", tmp_path / "sync-store"
+    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
+
+    return run, store
+
+
+def test_a_finished_batch_ends_in_the_files_the_sync_path_writes(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    transport = FakeBatchTransport()
+    first = _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(echo), transport
+    )
+    _finish(transport, "batch-1")
+
+    summary = _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+
+    sync_run, sync_store = _sync_run(benchmark, texts, batch, tmp_path)
+    # The rows came back reversed and were kept in condition order, so even
+    # the cassettes are the sync path's, byte for byte.
+    assert files(run) == files(sync_run)
+    assert files(store) == files(sync_store)
+    assert not (run / "batches/big.json").exists()
+    assert summary == EvaluationSummary(
+        answered=(Unit(PLACES[0], "big"), Unit(PLACES[1], "big")),
+        skipped=(Unit(PLACES[0], "small-1"), Unit(PLACES[1], "small-1")),
+        unfilled=(),
+        render_failed=(),
+        collected=first.submitted,
+    )
+
+
+def test_after_collection_a_rerun_makes_no_call_and_no_submission(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    transport = FakeBatchTransport()
+    _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(echo), transport
+    )
+    _finish(transport, "batch-1")
+    _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+    before_run, before_store = files(run), files(store)
+
+    summary = _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+
+    assert list(transport.batches) == ["batch-1"]
+    assert summary.answered == ()
+    assert summary.submitted == summary.collected == summary.waiting == ()
+    assert (files(run), files(store)) == (before_run, before_store)
+
+
+def test_a_deleted_answer_file_after_collection_is_rewritten_from_the_store(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    transport = FakeBatchTransport()
+    _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(echo), transport
+    )
+    _finish(transport, "batch-1")
+    _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+    before = files(run)
+    (run / f"answers/{TASKS[1]}/big.jsonl").unlink()
+
+    summary = _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+
+    assert list(transport.batches) == ["batch-1"]
+    assert summary.answered == (Unit(PLACES[1], "big"),)
+    assert files(run) == before
+
+
+def test_a_collect_stopped_part_way_keeps_each_row_once_when_run_again(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    transport = FakeBatchTransport()
+    _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(echo), transport
+    )
+    _finish(transport, "batch-1")
+    pending = (run / "batches/big.json").read_bytes()
+    _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+    # As if the run stopped after keeping the rows, before the pending file
+    # went, and before any answer file was written.
+    (run / "batches/big.json").write_bytes(pending)
+    for task in TASKS:
+        (run / f"answers/{task}/big.jsonl").unlink()
+
+    _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+
+    sync_run, sync_store = _sync_run(benchmark, texts, batch, tmp_path)
+    assert files(run) == files(sync_run)
+    assert files(store) == files(sync_store)
+
+
+def test_a_row_the_pending_file_does_not_hold_is_refused_naming_it(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    transport = FakeBatchTransport()
+    _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(echo), transport
+    )
+    before_store = files(store)
+    rows = rows_answering(transport.batches["batch-1"], echo)
+    stranger = BatchRow(f"{TASKS[0]}/big/elsewhere", rows[0].outcome)
+    transport.finish("batch-1", (*rows, stranger))
+
+    with pytest.raises(PendingBatchError) as refused:
+        _evaluate_batched(
+            benchmark, texts, batch, run, store, FakeClient(no_call), transport
+        )
+
+    assert str(refused.value) == (
+        f"{run / 'batches/big.json'}: batch batch-1 returned a row the file"
+        f" doesn't hold: {TASKS[0]}/big/elsewhere"
+    )
+    # Nothing is kept from a batch whose rows can't all be placed.
+    assert files(store) == before_store
+    assert (run / "batches/big.json").exists()
+
+
+def test_waiting_polls_until_the_batch_finishes_then_collects(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    transport = FakeBatchTransport()
+    polls: list[PendingBatch] = []
+
+    def between_polls(pending: PendingBatch) -> None:
+        polls.append(pending)
+        # Still running at the first look, finished by the second.
+        if len(polls) == 2:
+            _finish(transport, pending.batch_id)
+
+    summary = _evaluate_batched(
+        benchmark,
+        texts,
+        batch,
+        run,
+        store,
+        FakeClient(echo),
+        transport,
+        between_polls=between_polls,
+    )
+
+    [submitted] = summary.submitted
+    assert polls == [submitted, submitted]
+    assert summary.collected == (submitted,)
+    assert summary.waiting == ()
+    assert summary.answered == (
+        Unit(PLACES[0], "small-1"),
+        Unit(PLACES[1], "small-1"),
+        Unit(PLACES[0], "big"),
+        Unit(PLACES[1], "big"),
+    )
+    sync_run, sync_store = _sync_run(benchmark, texts, batch, tmp_path)
+    assert files(run) == files(sync_run)
+    assert files(store) == files(sync_store)
+
+
+def test_waiting_on_an_earlier_runs_batch_collects_it(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    transport = FakeBatchTransport()
+    first = _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(echo), transport
+    )
+
+    summary = _evaluate_batched(
+        benchmark,
+        texts,
+        batch,
+        run,
+        store,
+        FakeClient(no_call),
+        transport,
+        between_polls=lambda pending: _finish(transport, pending.batch_id),
+    )
+
+    assert list(transport.batches) == ["batch-1"]
+    assert summary.collected == first.submitted
+    assert summary.waiting == ()
+    assert summary.answered == (Unit(PLACES[0], "big"), Unit(PLACES[1], "big"))
+
+
+def test_a_batch_that_ended_without_rows_stops_the_run_naming_it(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    transport = FakeBatchTransport()
+    _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(echo), transport
+    )
+    transport.end("batch-1", BatchStatus.EXPIRED)
+
+    with pytest.raises(PendingBatchError) as stopped:
+        _evaluate_batched(
+            benchmark, texts, batch, run, store, FakeClient(no_call), transport
+        )
+
+    assert str(stopped.value).startswith(
+        f"{run / 'batches/big.json'}: batch batch-1 ended expired"
+    )

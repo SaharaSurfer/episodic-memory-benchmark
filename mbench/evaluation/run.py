@@ -1,6 +1,6 @@
 import json
 import os
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum, auto
 from functools import partial
@@ -22,7 +22,12 @@ from mbench.batch_directory import (
     read_question,
 )
 from mbench.challenge.construction import EvaluationKey
-from mbench.core.llm_client.batch_transport import BatchItem, BatchTransport
+from mbench.core.llm_client.batch_transport import (
+    BatchItem,
+    BatchStatus,
+    BatchTransport,
+    RowError,
+)
 from mbench.core.llm_client.client import LlmRequest, LlmResponse
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.evaluation.conditions import Condition, Material, user_message
@@ -203,10 +208,12 @@ class EvaluationSummary:
     # their render failed, so they have no dialogue twin.
     unfilled: tuple[TaskPlace, ...]
     render_failed: tuple[TaskPlace, ...]
-    # The batches this run submitted, and those an earlier run submitted
-    # that are still pending, each in the config's Subject order. Their
-    # Subjects' units without an answer file wait for them.
+    # The batches this run submitted, and those it collected, each in the
+    # order it did so; and every batch still pending when it returned, its
+    # own or an earlier run's, in the config's Subject order. A pending
+    # batch's Subject's units without an answer file wait for it.
     submitted: tuple[PendingBatch, ...] = ()
+    collected: tuple[PendingBatch, ...] = ()
     waiting: tuple[PendingBatch, ...] = ()
 
 
@@ -252,11 +259,13 @@ def evaluate_batch(
     places: CellsAndCount | None = None,
     subjects: Collection[str] | None = None,
     transport: BatchTransport | None = None,
+    between_polls: Callable[[PendingBatch], None] | None = None,
 ) -> EvaluationSummary:
     """Have the Subjects answer the batch's tasks into the run; all for None."""
 
-    # With no transport, as under strict replay, a batch-path Subject is
-    # answered through the client like any other.
+    # With `between_polls`, the run waits on each pending batch, calling it
+    # between looks, and collects the batch once it ends; without, a run
+    # leaves a batch still running to a later one.
     plan = plan_run(
         benchmark, config, texts, batch, run, places=places, subjects=subjects
     )
@@ -268,23 +277,58 @@ def evaluate_batch(
         _write_run_file(run, plan.parameters)
         _remove_temporary_files(run)
 
-    # Before the sync units, so the batch runs while they are answered.
-    submitted: tuple[PendingBatch, ...] = ()
-    waiting: tuple[PendingBatch, ...] = ()
-    if transport is not None:
-        submitted, waiting = _start_batches(
-            benchmark, texts, batch, run, client, transport, plan
+    run_units = partial(
+        _run_units, benchmark, texts, batch, run, client, workers, plan
+    )
+    # With no transport, as under strict replay, a batch-path Subject is
+    # answered through the client like any other.
+    if transport is None:
+        answered, skipped = run_units(plan.units)
+        return EvaluationSummary(
+            answered=answered,
+            skipped=skipped,
+            unfilled=plan.unfilled,
+            render_failed=plan.render_failed,
         )
 
-    # A batch's Subject answers none of its pending units until the batch
-    # is collected; those answered already are skipped as ever.
-    batched = {pending.subject for pending in (*submitted, *waiting)}
-    unanswered = set(plan.pending)
-    units = tuple(
-        unit
-        for unit in plan.units
-        if unit.subject not in batched or unit not in unanswered
+    batches = _Batches(benchmark, texts, batch, run, client, transport, plan)
+    # Before the sync units, so a batch submitted runs while they are
+    # answered.
+    batches.settle()
+    answered, skipped = run_units(batches.ready())
+
+    # A Subject's units wait on its batch alone, so the sync ones are
+    # answered first, whatever the batch takes. Those answered above are
+    # skipped again, not counted twice.
+    while between_polls is not None and batches.waiting:
+        for pending in batches.waiting:
+            batches.wait(pending, between_polls)
+        batches.settle()
+        newly, _ = run_units(batches.ready())
+        answered += newly
+
+    return EvaluationSummary(
+        answered=answered,
+        skipped=skipped,
+        unfilled=plan.unfilled,
+        render_failed=plan.render_failed,
+        submitted=tuple(batches.submitted),
+        collected=tuple(batches.collected),
+        waiting=tuple(batches.waiting),
     )
+
+
+def _run_units(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    run: Path,
+    client: RecordingClient,
+    workers: Workers | None,
+    plan: RunPlan,
+    units: Sequence[Unit],
+) -> tuple[tuple[Unit, ...], tuple[Unit, ...]]:
+    """Answer the units without an answer file; those answered, and skipped."""
 
     # The answer file is the unit's done mark, written whole by its job, so
     # there is nothing left to mark once the job returns. On threads, each
@@ -301,56 +345,187 @@ def evaluate_batch(
         _unit_name,
     )
 
-    return EvaluationSummary(
-        answered=tuple(unit for unit, _ in result.done),
-        skipped=result.skipped,
-        unfilled=plan.unfilled,
-        render_failed=plan.render_failed,
-        submitted=submitted,
-        waiting=waiting,
-    )
+    return tuple(unit for unit, _ in result.done), result.skipped
 
 
-def _start_batches(
-    benchmark: Benchmark,
-    texts: SubjectTexts,
-    batch: Path,
-    run: Path,
-    client: RecordingClient,
-    transport: BatchTransport,
-    plan: RunPlan,
-) -> tuple[tuple[PendingBatch, ...], tuple[PendingBatch, ...]]:
-    """Submit each batch Subject's missing requests; the new, the waiting."""
+class _Batches:
+    """The batch-path Subjects' batches over one run, and what each awaits."""
 
-    # Every Subject's file and requests are read before the first submit, so
-    # a run refused for any of them has paid for no batch.
-    waiting: list[PendingBatch] = []
-    to_submit: list[tuple[str, list[BatchItem]]] = []
-    for settings in plan.subjects.values():
-        if settings.path is not CallPath.BATCH:
-            continue
-        pending = read_pending_batch(run, settings.name)
-        if pending is not None:
-            waiting.append(pending)
-            continue
-        with refusing(batch):
-            items = _missing_items(
-                benchmark, texts, batch, client, settings, plan
+    def __init__(
+        self,
+        benchmark: Benchmark,
+        texts: SubjectTexts,
+        batch: Path,
+        run: Path,
+        client: RecordingClient,
+        transport: BatchTransport,
+        plan: RunPlan,
+    ) -> None:
+        """Hold no batch yet."""
+
+        self._benchmark = benchmark
+        self._texts = texts
+        self._batch = batch
+        self._run = run
+        self._client = client
+        self._transport = transport
+        self._plan = plan
+        self._subjects = [
+            settings
+            for settings in plan.subjects.values()
+            if settings.path is CallPath.BATCH
+        ]
+        # Each in the order its batch was submitted, collected or found.
+        self.submitted: list[PendingBatch] = []
+        self.collected: list[PendingBatch] = []
+        # Pending when last settled, in the config's Subject order.
+        self.waiting: list[PendingBatch] = []
+
+    def settle(self) -> None:
+        """Collect each finished batch, then submit what is still missing."""
+
+        # Every Subject's file is read before any batch is asked about, so a
+        # file refused stops the run before anything is kept or paid.
+        found = [
+            (settings, read_pending_batch(self._run, settings.name))
+            for settings in self._subjects
+        ]
+
+        self.waiting = []
+        for settings, pending in found:
+            if pending is None:
+                continue
+            status = self._transport.status(pending.batch_id)
+            if status is BatchStatus.IN_PROGRESS:
+                self.waiting.append(pending)
+            else:
+                self._collect(settings, pending, status)
+
+        # Every Subject's requests are read before the first submit, so a
+        # run refused for any of them has paid for no batch.
+        waiting = {pending.subject for pending in self.waiting}
+        to_submit: list[tuple[str, list[BatchItem]]] = []
+        for settings in self._subjects:
+            if settings.name in waiting:
+                continue
+            with refusing(self._batch):
+                items = _missing_items(
+                    self._benchmark,
+                    self._texts,
+                    self._batch,
+                    self._client,
+                    settings,
+                    self._plan,
+                )
+            # A Subject with every request recorded is answered from its
+            # store, by the ordinary run.
+            if items:
+                to_submit.append((settings.name, items))
+
+        if to_submit:
+            with refusing(self._run):
+                (self._run / _BATCHES).mkdir(exist_ok=True)
+
+        for subject, items in to_submit:
+            pending = _submit(self._run, self._transport, subject, items)
+            self.submitted.append(pending)
+            self.waiting.append(pending)
+
+        order = list(self._plan.subjects)
+        self.waiting.sort(key=lambda pending: order.index(pending.subject))
+
+    def ready(self) -> tuple[Unit, ...]:
+        """The run's units, less those waiting on their Subject's batch."""
+
+        # Those answered already are skipped as ever.
+        waiting = {pending.subject for pending in self.waiting}
+        unanswered = set(self._plan.pending)
+
+        return tuple(
+            unit
+            for unit in self._plan.units
+            if unit.subject not in waiting or unit not in unanswered
+        )
+
+    def wait(
+        self, pending: PendingBatch, between: Callable[[PendingBatch], None]
+    ) -> None:
+        """Look at the batch until it has ended, calling `between` between."""
+
+        while (
+            self._transport.status(pending.batch_id) is BatchStatus.IN_PROGRESS
+        ):
+            between(pending)
+
+    def _collect(
+        self,
+        settings: SubjectSettings,
+        pending: PendingBatch,
+        status: BatchStatus,
+    ) -> None:
+        """Keep the ended batch's rows into their cassettes; drop its file."""
+
+        path = pending_batch_path(self._run, settings.name)
+        if status is not BatchStatus.FINISHED:
+            raise PendingBatchError(
+                f"{path}: batch {pending.batch_id} ended {status} with no rows;"
+                " delete the file, and a rerun submits its requests again"
             )
-        # A Subject with every request recorded is answered from its store,
-        # by the ordinary run.
-        if items:
-            to_submit.append((settings.name, items))
 
-    if to_submit:
-        with refusing(run):
-            (run / _BATCHES).mkdir(exist_ok=True)
+        rows = self._transport.rows(pending.batch_id, settings.provider)
+        # Every row is placed before any is kept, so a batch with a row of
+        # unknown place keeps nothing.
+        held = set(pending.custom_ids)
+        for row in rows:
+            if row.custom_id not in held:
+                raise PendingBatchError(
+                    f"{path}: batch {pending.batch_id} returned a row the"
+                    f" file doesn't hold: {row.custom_id}"
+                )
+        responses = {
+            row.custom_id: row.outcome
+            for row in rows
+            if isinstance(row.outcome, LlmResponse)
+        }
 
-    submitted = tuple(
-        _submit(run, transport, subject, items) for subject, items in to_submit
-    )
+        for place, task in self._plan.parameters.tasks():
+            unit = Unit(place, settings.name)
+            ids = {
+                condition: custom_id(unit, condition) for condition in Condition
+            }
+            if not responses.keys() & set(ids.values()):
+                continue
+            with refusing(self._batch):
+                requests = _unit_requests(
+                    self._benchmark, self._texts, self._batch, settings, place
+                )
+            label = cassette_label(task.task_seed, settings)
+            with self._client.cassette(label) as cassette:
+                conditions = list(requests)
+                # Only what is still missing, in condition order, so a
+                # collect run again keeps each row once, at the attempt
+                # index the run's calls read it at.
+                for position in cassette.missing(requests.values()):
+                    condition = conditions[position]
+                    response = responses.get(ids[condition])
+                    if response is not None:
+                        cassette.keep(requests[condition], response)
 
-    return submitted, tuple(waiting)
+        failed = [
+            row.custom_id for row in rows if isinstance(row.outcome, RowError)
+        ]
+        if failed:
+            raise PendingBatchError(
+                f"{path}: batch {pending.batch_id} returned rows that failed:"
+                f" {', '.join(failed)}; its good rows are kept: delete the"
+                " file, and a rerun submits the failed ones again"
+            )
+
+        try:
+            path.unlink()
+        except OSError as error:
+            raise PendingBatchError(f"{path}: {error}") from error
+        self.collected.append(pending)
 
 
 def _missing_items(
