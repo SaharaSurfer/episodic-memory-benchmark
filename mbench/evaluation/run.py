@@ -6,7 +6,7 @@ from pathlib import Path
 
 from mbench.batch_directory import place_name, task_name
 from mbench.core.llm_client.batch_transport import BatchTransport
-from mbench.core.llm_client.client import LlmRequest
+from mbench.core.llm_client.client import LlmClientError, LlmRequest
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.evaluation.batch_path import (
     BatchOutcome,
@@ -30,6 +30,7 @@ from mbench.evaluation.run_directory import (
     WalkedTask,
     check_earlier_run,
     is_answered,
+    read_pending_batches,
     remove_temporary_files,
     walk,
     write_answers,
@@ -40,6 +41,9 @@ from mbench.evaluation.subject_texts import SubjectTexts
 from mbench.evaluation.units import EvaluationInputs, Unit
 from mbench.pass_run import (
     BatchRefusedError,
+    PassStoppedError,
+    TaskFailedError,
+    TaskInterruptedError,
     Workers,
     complete_batch,
     refusing,
@@ -51,6 +55,47 @@ from mbench.task import BatchParameters, CellsAndCount, TaskPlace
 
 class UnknownSubjectError(ValueError):
     """A Subject named for a run that the evaluation config doesn't list."""
+
+
+# Both hand their parts to the base class, as the pass's errors do. Neither
+# is a pass's stop, so a caller's clause for one doesn't take the other.
+class RunStoppedError(Exception):
+    """A run that stopped short of its end; why, what is paid, how to go on."""
+
+    def __init__(
+        self, reason: str, hint: str | None, pending: tuple[PendingBatch, ...]
+    ) -> None:
+        """Hold why the run stopped, how to go on and the batches pending."""
+
+        super().__init__(reason, hint, pending)
+        self.reason = reason
+        self.hint = hint
+        self.pending = pending
+
+    def __str__(self) -> str:
+        """Why, how to go on, and each batch pending."""
+
+        return _stop_message(self.reason, self.hint, self.pending)
+
+
+# Still an interrupt, so no caller's clause for errors takes a Ctrl-C.
+class RunInterruptedError(KeyboardInterrupt):
+    """An interrupt that stopped a run; where, what is paid, how to go on."""
+
+    def __init__(
+        self, reason: str, hint: str | None, pending: tuple[PendingBatch, ...]
+    ) -> None:
+        """Hold where the run was stopped, how to go on and the batches."""
+
+        super().__init__(reason, hint, pending)
+        self.reason = reason
+        self.hint = hint
+        self.pending = pending
+
+    def __str__(self) -> str:
+        """Where, how to go on, and each batch pending."""
+
+        return _stop_message(self.reason, self.hint, self.pending)
 
 
 @dataclass(frozen=True)
@@ -104,6 +149,72 @@ def evaluate_batch(
     between_polls: Callable[[PendingBatch], None] | None = None,
 ) -> EvaluationSummary:
     """Have the Subjects answer the batch's tasks into the run; all for None."""
+
+    # A Subject the config doesn't list is the caller's to check, so it is
+    # raised as it is.
+    names = [settings.name for settings in choose_subjects(config, subjects)]
+    resume = f"the units answered stay in {run}, and a rerun answers the rest"
+    # Strict replay leaves a batch pending alone, so a stop names none.
+    read_pending = partial(
+        read_pending_batches, run, () if client.strict else names
+    )
+
+    # Every stop names the batches pending, read from their files, which a
+    # run writes as soon as a batch is paid for; a refusal names an earlier
+    # run's too.
+    try:
+        return _evaluate_batch(
+            benchmark,
+            config,
+            texts,
+            batch,
+            run,
+            client,
+            workers,
+            places=places,
+            subjects=subjects,
+            transport=transport,
+            between_polls=between_polls,
+        )
+    except TaskFailedError as error:
+        raise RunStoppedError(str(error), resume, read_pending()) from error
+    except (PassStoppedError, PendingBatchError) as error:
+        raise RunStoppedError(str(error), None, read_pending()) from error
+    except LlmClientError as error:
+        raise RunStoppedError(
+            f"the Batch API failed: {error}",
+            f"every batch submitted is saved in {run}, and a rerun goes on"
+            " from there",
+            read_pending(),
+        ) from error
+    # A unit's answer file is its done mark, so a rerun is the resume.
+    except TaskInterruptedError as interrupt:
+        raise RunInterruptedError(
+            str(interrupt), resume, read_pending()
+        ) from interrupt
+    # Outside the units, while the batches are submitted, collected or
+    # waited on.
+    except KeyboardInterrupt as interrupt:
+        raise RunInterruptedError(
+            "interrupted", resume, read_pending()
+        ) from interrupt
+
+
+def _evaluate_batch(
+    benchmark: Benchmark,
+    config: EvaluationConfig,
+    texts: SubjectTexts,
+    batch: Path,
+    run: Path,
+    client: RecordingClient,
+    workers: Workers | None,
+    *,
+    places: CellsAndCount | None,
+    subjects: Collection[str] | None,
+    transport: BatchTransport | None,
+    between_polls: Callable[[PendingBatch], None] | None,
+) -> EvaluationSummary:
+    """The run `evaluate_batch` makes, raising its stops as they come."""
 
     # With `between_polls`, the run waits on each pending batch, calling it
     # between looks, and collects the batch once it ends; without, a run
@@ -164,7 +275,7 @@ def evaluate_batch(
     # any batch that ended too, as its file is gone.
     outcome = path.outcome
     if outcome.failed:
-        raise PendingBatchError(_stop_text(outcome))
+        raise PendingBatchError(_rows_text(outcome))
 
     return _summary(plan, answered, skipped, outcome)
 
@@ -199,7 +310,25 @@ def _ready(plan: RunPlan, blocked: Collection[str]) -> tuple[Unit, ...]:
     )
 
 
-def _stop_text(outcome: BatchOutcome) -> str:
+def _stop_message(
+    reason: str, hint: str | None, pending: Sequence[PendingBatch]
+) -> str:
+    """A stop's text: why, how to go on, then each batch pending."""
+
+    parts = [reason] if hint is None else [reason, hint]
+    if pending:
+        batches = ", ".join(
+            f"subject {batch.subject}'s {batch.batch_id}" for batch in pending
+        )
+        parts.append(
+            f"batches pending: {batches}; once they finish, a rerun collects"
+            " them"
+        )
+
+    return "; ".join(parts)
+
+
+def _rows_text(outcome: BatchOutcome) -> str:
     """What a stop for failed rows says: each one, then each batch ended."""
 
     failed = [

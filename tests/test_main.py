@@ -42,6 +42,7 @@ from mbench.core.llm_client.client import (
 from mbench.core.llm_client.real_client import API_KEY_VARIABLE
 from mbench.core.llm_client.recording import cassette_file
 from mbench.core.regeneration_log import RegenerationLog
+from mbench.evaluation.run import RunInterruptedError, RunStoppedError
 from mbench.evaluation.run_directory import (
     PendingBatch,
     read_pending_batch,
@@ -1724,56 +1725,49 @@ def test_an_evaluation_config_that_fails_to_load_stops_before_the_key(
     )
 
 
-def test_evaluate_stopped_says_how_to_go_on(
+def test_an_evaluation_stopped_fails_with_the_stops_text(
     first_evaluation: FirstEvaluation,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    run = tmp_path / "run"
-    error = TaskFailedError(
-        SECOND,
-        f"task {SIMPLEST_NAME} index 1 subject big",
-        RuntimeError("no reply"),
+    stop = RunStoppedError(
+        "why", "how to go on", (PendingBatch("big", "batch-1", ()),)
     )
-    monkeypatch.setattr(command, "evaluate_batch", _raising(error))
+    monkeypatch.setattr(command, "evaluate_batch", _raising(stop))
     monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
 
-    status = command.main(_evaluate(first_evaluation, run, tmp_path / "s"))
+    status = command.main(
+        _evaluate(first_evaluation, tmp_path / "run", tmp_path / "s")
+    )
 
     assert status == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.splitlines()[-1] == (
-        f"error: task {SIMPLEST_NAME} index 1 subject big:"
-        f" RuntimeError: no reply; the units answered stay in {run}, and a"
-        " rerun answers the rest"
+        "error: why; how to go on; batches pending: subject big's batch-1;"
+        " once they finish, a rerun collects them"
     )
 
 
-def test_evaluate_interrupted_says_a_rerun_answers_the_rest(
+def test_an_evaluation_interrupted_fails_as_ctrl_c_with_the_stops_text(
     first_evaluation: FirstEvaluation,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    run = tmp_path / "run"
-    interrupt = TaskInterruptedError(
-        SECOND, f"task {SIMPLEST_NAME} index 1 subject big"
-    )
+    interrupt = RunInterruptedError("interrupted", "how to go on", ())
     monkeypatch.setattr(command, "evaluate_batch", _raising(interrupt))
     monkeypatch.setattr(command, "real_client", lambda: FakeClient(no_call))
 
-    status = command.main(_evaluate(first_evaluation, run, tmp_path / "s"))
+    status = command.main(
+        _evaluate(first_evaluation, tmp_path / "run", tmp_path / "s")
+    )
 
     assert status == 130
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err.splitlines()[-1] == (
-        f"error: task {SIMPLEST_NAME} index 1 subject big:"
-        f" interrupted; the units answered stay in {run}, and a rerun answers"
-        " the rest"
-    )
+    assert captured.err.splitlines()[-1] == ("error: interrupted; how to go on")
 
 
 def _big_batched(first: FirstEvaluation, tmp_path: Path) -> FirstEvaluation:
@@ -2137,12 +2131,10 @@ def test_a_dry_run_over_a_subjects_limit_is_refused_and_fails(
 def _pooling(
     subcommand: str, first: FirstEvaluation, run: Path, *options: str
 ) -> list[str]:
-    """A pooling command's arguments over the first's batch and configs."""
+    """A pooling command's arguments over the first's batch and its config."""
 
     return [
         subcommand,
-        "--config",
-        str(first.config),
         "--evaluation-config",
         str(first.evaluation_config),
         "--batch",
@@ -2153,13 +2145,25 @@ def _pooling(
     ]
 
 
+def _no_benchmark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make any start of the benchmark fail, as a broken config would."""
+
+    def refused(path: Path) -> None:
+        raise BenchmarkLoadError(f"{path}: not loaded")
+
+    monkeypatch.setattr(command, "start_benchmark", refused)
+
+
 def test_report_prints_the_tables_of_an_evaluated_batch_and_saves_them(
     first_evaluation: FirstEvaluation,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     # A copy, since the report writes its file into the run.
     run = shutil.copytree(first_evaluation.run, tmp_path / "run")
+    # The report reads the runs alone, so it needs no benchmark.
+    _no_benchmark(monkeypatch)
 
     status = command.main(_pooling("report", first_evaluation, run))
 
@@ -2247,8 +2251,12 @@ def test_report_on_a_directory_holding_no_run_fails_naming_it(
 def test_cost_prints_and_projects_the_cost_per_task_of_an_evaluated_batch(
     first_render: FirstRender,
     first_evaluation: FirstEvaluation,
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    # The cost reads the runs and the store alone, so it needs no benchmark.
+    _no_benchmark(monkeypatch)
+
     status = command.main(
         _pooling(
             "cost",

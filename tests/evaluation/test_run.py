@@ -28,7 +28,6 @@ from mbench.core.llm_client.recording import RecordingClient, cassette_file
 from mbench.evaluation.batch_path import (
     BatchOutcome,
     Collected,
-    PendingBatchError,
     SeenBatch,
     Waiting,
 )
@@ -41,6 +40,8 @@ from mbench.evaluation.evaluation_config import (
 )
 from mbench.evaluation.run import (
     EvaluationSummary,
+    RunInterruptedError,
+    RunStoppedError,
     UnknownSubjectError,
     evaluate_batch,
 )
@@ -49,6 +50,7 @@ from mbench.evaluation.run_directory import (
     RunFileError,
     check_run_of,
     is_answered,
+    pending_name,
     read_answers,
     read_pending_batch,
     remove_answers,
@@ -61,7 +63,6 @@ from mbench.evaluation.units import EvaluationInputs, Unit
 from mbench.pass_run import (
     BatchRefusedError,
     TaskFailedError,
-    TaskInterruptedError,
     Workers,
 )
 from mbench.render_pass import render_batch
@@ -386,7 +387,7 @@ def test_a_run_directory_inside_the_batch_is_refused(
     fake = FakeClient(echo)
     before = files(batch)
 
-    with pytest.raises(BatchRefusedError, match="inside the batch"):
+    with pytest.raises(RunStoppedError, match="inside the batch"):
         _evaluate(benchmark, texts, batch, batch / inside, tmp_path / "s", fake)
 
     assert fake.calls == []
@@ -416,7 +417,7 @@ def test_a_rerun_after_a_failure_calls_only_for_the_units_without_a_file(
     run, store = tmp_path / "run", tmp_path / "store"
     # The first task's two units answer; the second task's first one fails
     # at its first request.
-    with pytest.raises(TaskFailedError):
+    with pytest.raises(RunStoppedError):
         _evaluate(
             benchmark, texts, batch, run, store, FakeClient(_failing_from(10))
         )
@@ -554,7 +555,7 @@ def test_a_run_of_another_batch_is_refused_saying_what_differs(
     before = files(run)
     fake = FakeClient(echo)
 
-    with pytest.raises(BatchRefusedError) as refused:
+    with pytest.raises(RunStoppedError) as refused:
         _evaluate(benchmark, texts, batch, run, store, fake)
 
     assert str(refused.value) == f"{run}: answers another batch: {differs}"
@@ -571,8 +572,10 @@ def test_a_run_json_that_is_no_batch_stops_the_run_before_any_call(
     (run / run_file).write_text("{")
     fake = FakeClient(echo)
 
-    with pytest.raises(RunFileError):
+    with pytest.raises(RunStoppedError) as stopped:
         _evaluate(benchmark, texts, batch, run, tmp_path / "store", fake)
+
+    assert isinstance(stopped.value.__cause__, RunFileError)
 
     assert fake.calls == []
     assert files(run) == {run_file: b"{"}
@@ -585,7 +588,7 @@ def test_a_batch_whose_build_stopped_part_way_is_refused(
     run, store = tmp_path / "run", tmp_path / "store"
     fake = FakeClient(echo)
 
-    with pytest.raises(BatchRefusedError) as refused:
+    with pytest.raises(RunStoppedError) as refused:
         _evaluate(benchmark, texts, batch, run, store, fake)
 
     assert str(refused.value) == (
@@ -603,7 +606,7 @@ def test_a_built_but_unrendered_batch_is_refused_naming_its_tasks(
     run, store = tmp_path / "run", tmp_path / "store"
     fake = FakeClient(echo)
 
-    with pytest.raises(BatchRefusedError) as refused:
+    with pytest.raises(RunStoppedError) as refused:
         _evaluate(benchmark, texts, built, run, store, fake)
 
     assert str(refused.value) == (
@@ -624,7 +627,7 @@ def test_one_unrendered_task_refuses_the_run_before_any_call(
     (batch / "tasks" / SIMPLEST_TASKS[1] / ".render.done").unlink()
     fake = FakeClient(echo)
 
-    with pytest.raises(BatchRefusedError) as refused:
+    with pytest.raises(RunStoppedError) as refused:
         _evaluate(benchmark, texts, batch, run, store, fake)
 
     assert str(refused.value) == (
@@ -731,7 +734,7 @@ def test_places_not_of_the_batch_are_refused_naming_each(
     fake = FakeClient(echo)
     beyond = CellsAndCount(cells=(REFUSED, SIMPLEST), tasks_per_cell=3)
 
-    with pytest.raises(BatchRefusedError) as refused:
+    with pytest.raises(RunStoppedError) as refused:
         _evaluate(benchmark, texts, batch, run, store, fake, places=beyond)
 
     assert str(refused.value) == (
@@ -813,7 +816,7 @@ def test_requests_over_a_subjects_limit_are_refused_naming_each(
     run, store = tmp_path / "run", tmp_path / "store"
     fake = FakeClient(echo)
 
-    with pytest.raises(BatchRefusedError) as refused:
+    with pytest.raises(RunStoppedError) as refused:
         _evaluate(benchmark, texts, batch, run, store, fake, BIG_CAPPED)
 
     assert str(refused.value) == (
@@ -844,7 +847,7 @@ def test_a_resumed_run_refused_for_size_changes_no_file(
     before = files(run)
     fake = FakeClient(echo)
 
-    with pytest.raises(BatchRefusedError) as refused:
+    with pytest.raises(RunStoppedError) as refused:
         _evaluate(benchmark, texts, batch, run, store, fake, BIG_CAPPED)
 
     # Only the pending unit is named; the first task's are answered.
@@ -982,7 +985,7 @@ def test_a_unit_whose_call_fails_stops_the_run_naming_it_and_its_cassette(
             return LlmClientError(503, "upstream overloaded")
         return echo(request)
 
-    with pytest.raises(TaskFailedError) as raised:
+    with pytest.raises(RunStoppedError) as raised:
         _evaluate(
             benchmark,
             texts,
@@ -993,7 +996,7 @@ def test_a_unit_whose_call_fails_stops_the_run_naming_it_and_its_cassette(
         )
 
     label = f"{_task_seed(batch, SIMPLEST_TASKS[0])}/evaluate/big"
-    assert str(raised.value) == (
+    assert str(raised.value.__cause__) == (
         f"task {SIMPLEST_NAME} index 0 subject big: LlmClientError:"
         f" LLM call failed with status 503 on cassette {label!r}:"
         " upstream overloaded"
@@ -1028,7 +1031,7 @@ def test_the_error_raised_is_the_first_failure_in_order_on_threads(
             return LlmClientError(503, "second broke")
         return echo(request)
 
-    with pytest.raises(TaskFailedError) as raised:
+    with pytest.raises(RunStoppedError) as raised:
         _evaluate(
             benchmark,
             texts,
@@ -1044,8 +1047,10 @@ def test_the_error_raised_is_the_first_failure_in_order_on_threads(
             workers=four_threads,
         )
 
-    assert raised.value.item == second
-    assert str(raised.value).endswith(": second broke")
+    cause = raised.value.__cause__
+    assert isinstance(cause, TaskFailedError)
+    assert cause.item == second
+    assert str(cause).endswith(": second broke")
     # Running beside the failures, so finished and written.
     assert answered_units(batch, run, SUBJECTS) == [UNITS[0], UNITS[2]]
 
@@ -1085,7 +1090,7 @@ def test_an_interrupt_leaves_no_partial_file_and_the_rerun_resumes(
             raise KeyboardInterrupt
         return echo(request)
 
-    with pytest.raises(TaskInterruptedError) as raised:
+    with pytest.raises(RunInterruptedError) as raised:
         _evaluate(
             benchmark,
             texts,
@@ -1102,7 +1107,8 @@ def test_an_interrupt_leaves_no_partial_file_and_the_rerun_resumes(
         )
 
     assert str(raised.value) == (
-        f"task {SIMPLEST_NAME} index 1 subject small-1: interrupted"
+        f"task {SIMPLEST_NAME} index 1 subject small-1: interrupted; the units"
+        f" answered stay in {run}, and a rerun answers the rest"
     )
     # Every file there is whole: none of the third unit's, not even a
     # temporary one.
@@ -1254,7 +1260,7 @@ def test_a_run_refused_for_size_submits_nothing(
         ),
     )
 
-    with pytest.raises(BatchRefusedError):
+    with pytest.raises(RunStoppedError):
         _evaluate_batched(
             benchmark,
             texts,
@@ -1410,7 +1416,7 @@ def test_an_error_row_stops_the_run_after_the_sync_units_naming_it(
     # A sync unit still to answer is answered before the run stops.
     remove_answers(run, Unit(SIMPLEST_PLACES[0], "small-1"))
 
-    with pytest.raises(PendingBatchError) as stopped:
+    with pytest.raises(RunStoppedError) as stopped:
         _evaluate_batched(
             benchmark, texts, batch, run, store, FakeClient(echo), transport
         )
@@ -1451,7 +1457,7 @@ def test_a_stop_for_a_failed_row_also_names_a_batch_that_ended(
         "batch-2", (BatchRow(first.custom_id, RowError(None, "bad")), *rest)
     )
 
-    with pytest.raises(PendingBatchError) as stopped:
+    with pytest.raises(RunStoppedError) as stopped:
         _evaluate_batched(
             benchmark,
             texts,
@@ -1582,3 +1588,200 @@ def test_a_run_of_chosen_places_submits_nothing_for_the_others(
     assert [custom_id for custom_id, _ in items] == _custom_ids(
         SIMPLEST_TASKS[0], "big", CONDITION_IDS
     )
+
+
+RESUME = "the units answered stay in {run}, and a rerun answers the rest"
+
+
+def test_a_failed_sync_unit_gives_the_resume_hint_and_the_batch_submitted(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+    down = LlmClientError(503, "upstream overloaded")
+
+    with pytest.raises(RunStoppedError) as stopped:
+        _evaluate_batched(
+            benchmark,
+            texts,
+            batch,
+            run,
+            tmp_path / "store",
+            FakeClient(lambda request: down),
+            FakeBatchTransport(),
+        )
+
+    # Submitted before the sync units, so paid for when the first fails.
+    assert stopped.value.pending == (
+        PendingBatch(
+            "big",
+            "batch-1",
+            tuple(
+                custom_id
+                for task in SIMPLEST_TASKS
+                for custom_id in _custom_ids(task, "big", CONDITION_IDS)
+            ),
+        ),
+    )
+    label = f"{_task_seed(batch, SIMPLEST_TASKS[0])}/evaluate/small-1"
+    assert str(stopped.value) == (
+        f"task {SIMPLEST_NAME} index 0 subject small-1: LlmClientError:"
+        f" LLM call failed with status 503 on cassette {label!r}: upstream"
+        f" overloaded; {RESUME.format(run=run)}; batches pending: subject"
+        " big's batch-1; once they finish, a rerun collects them"
+    )
+
+
+def _earlier_runs_batch(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    run: Path,
+    store: Path,
+) -> PendingBatch:
+    """Answer every unit, then leave the big ones to a batch saved pending."""
+
+    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
+    for place in SIMPLEST_PLACES:
+        remove_answers(run, Unit(place, "big"))
+    pending = PendingBatch("big", "batch-9", ())
+    write_pending(run, pending)
+
+    return pending
+
+
+def test_a_refused_run_gives_no_hint_and_names_an_earlier_runs_batch(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    pending = _earlier_runs_batch(benchmark, texts, batch, run, store)
+    beyond = CellsAndCount(cells=(REFUSED,), tasks_per_cell=1)
+
+    with pytest.raises(RunStoppedError) as stopped:
+        _evaluate(
+            benchmark,
+            texts,
+            batch,
+            run,
+            store,
+            FakeClient(no_call),
+            places=beyond,
+        )
+
+    assert stopped.value.hint is None
+    assert stopped.value.pending == (pending,)
+    assert isinstance(stopped.value.__cause__, BatchRefusedError)
+    assert str(stopped.value) == (
+        f"{batch}: can't evaluate task {REFUSED_NAME} index 0, which is not of"
+        " the batch; batches pending: subject big's batch-9; once they"
+        " finish, a rerun collects them"
+    )
+
+
+def test_a_failed_batch_api_call_says_every_batch_submitted_is_saved(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    _earlier_runs_batch(benchmark, texts, batch, run, store)
+
+    # The fake never gave the earlier run's id, so asking about it fails.
+    with pytest.raises(RunStoppedError) as stopped:
+        _evaluate_batched(
+            benchmark,
+            texts,
+            batch,
+            run,
+            store,
+            FakeClient(no_call),
+            FakeBatchTransport(),
+        )
+
+    assert isinstance(stopped.value.__cause__, LlmClientError)
+    assert str(stopped.value) == (
+        "the Batch API failed: LLM call failed with status 404: no batch"
+        f" batch-9; every batch submitted is saved in {run}, and a rerun goes"
+        " on from there; batches pending: subject big's batch-9; once they"
+        " finish, a rerun collects them"
+    )
+
+
+def test_an_interrupt_while_waiting_on_a_batch_says_a_rerun_goes_on(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+
+    def interrupting(pending: PendingBatch) -> None:
+        """Ctrl-C, as the wait between looks takes it."""
+
+        raise KeyboardInterrupt
+
+    with pytest.raises(RunInterruptedError) as interrupted:
+        _evaluate_batched(
+            benchmark,
+            texts,
+            batch,
+            run,
+            tmp_path / "store",
+            FakeClient(echo),
+            FakeBatchTransport(),
+            between_polls=interrupting,
+        )
+
+    assert str(interrupted.value) == (
+        f"interrupted; {RESUME.format(run=run)}; batches pending: subject"
+        " big's batch-1; once they finish, a rerun collects them"
+    )
+    # The sync Subject's units were answered before the wait.
+    assert answered_units(batch, run, SUBJECTS) == [
+        Unit(place, "small-1") for place in SIMPLEST_PLACES
+    ]
+
+
+def test_a_strict_replay_stop_names_no_pending_batch(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+    _earlier_runs_batch(benchmark, texts, batch, run, tmp_path / "store")
+
+    store = tmp_path / "empty-store"
+
+    # A store with no recording, so the first big unit fails.
+    with pytest.raises(RunStoppedError) as stopped:
+        evaluate_batch(
+            benchmark,
+            BIG_BATCHED,
+            texts,
+            batch,
+            run,
+            RecordingClient(None, store),
+        )
+
+    label = f"{_task_seed(batch, SIMPLEST_TASKS[0])}/evaluate/big"
+    assert stopped.value.pending == ()
+    assert str(stopped.value) == (
+        f"task {SIMPLEST_NAME} index 0 subject big: MissingRecordingError:"
+        f" strict replay: cassette {label!r}"
+        f" ({cassette_file(store, label).name}) holds no recording of this"
+        f" request at attempt 0; {RESUME.format(run=run)}"
+    )
+
+
+def test_a_pending_file_that_cant_be_read_is_left_out_of_the_stop(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    pending = _earlier_runs_batch(benchmark, texts, batch, run, store)
+    Path(pending_name(run, "small-1")).write_text("{")
+    beyond = CellsAndCount(cells=(REFUSED,), tasks_per_cell=1)
+
+    with pytest.raises(RunStoppedError) as stopped:
+        _evaluate(
+            benchmark,
+            texts,
+            batch,
+            run,
+            store,
+            FakeClient(no_call),
+            places=beyond,
+        )
+
+    assert stopped.value.pending == (pending,)

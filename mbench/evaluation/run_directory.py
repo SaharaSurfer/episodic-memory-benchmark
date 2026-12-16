@@ -334,6 +334,25 @@ def read_pending_batch(run: Path, subject: str) -> PendingBatch | None:
     return PendingBatch(subject, written.batch_id, written.custom_ids)
 
 
+def read_pending_batches(
+    run: Path, subjects: Sequence[str]
+) -> tuple[PendingBatch, ...]:
+    """The Subjects' batches the run is waiting on, each file that reads."""
+
+    # Best effort, for a stop's message: the stop matters more than a file
+    # that can't be read.
+    batches = []
+    for subject in subjects:
+        try:
+            batch = read_pending_batch(run, subject)
+        except RunFileError:
+            continue
+        if batch is not None:
+            batches.append(batch)
+
+    return tuple(batches)
+
+
 def remove_pending(run: Path, subject: str) -> None:
     """Remove a batch's file once nothing more is to come of the batch."""
 

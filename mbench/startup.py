@@ -1,6 +1,8 @@
 import sys
 import tomllib
 import warnings
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,20 +36,30 @@ def load_benchmark(path: Path) -> Benchmark:
 
     # A mistake in the config or its pack ends with its message, not a
     # traceback: the reader fixes the file, not the code. The first line says
-    # what went wrong and where; any lines after it are the details.
-    try:
+    # what went wrong and where; any lines after it are the details. An
+    # unknown pack name is the config's mistake, refused as it loads.
+    with saying_file_faults(path, BadConfig, BenchmarkLoadError):
         config = load_config(path)
-    except OSError as error:
-        raise BenchmarkLoadError(
-            f"{path}: {error.strerror or error}"
-        ) from error
-    except tomllib.TOMLDecodeError as error:
-        raise BenchmarkLoadError(f"{path}: not TOML: {error}") from error
-    except BadConfig as error:
-        # An unknown pack name is the config's mistake, refused as it loads.
-        raise BenchmarkLoadError(f"{path}: {error}") from error
 
     return Benchmark(config, _pack(config))
+
+
+@contextmanager
+def saying_file_faults(
+    path: Path,
+    bad: type[Exception],
+    raising: Callable[[str], Exception],
+) -> Iterator[None]:
+    """Raise a TOML file's faults, and its own `bad` ones, naming the file."""
+
+    try:
+        yield
+    except OSError as error:
+        raise raising(f"{path}: {error.strerror or error}") from error
+    except tomllib.TOMLDecodeError as error:
+        raise raising(f"{path}: not TOML: {error}") from error
+    except bad as error:
+        raise raising(f"{path}: {error}") from error
 
 
 def reload_benchmark(config: BenchmarkConfig) -> Benchmark:

@@ -1,5 +1,4 @@
 import sys
-import tomllib
 from argparse import ArgumentParser, ArgumentTypeError, Namespace
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -21,19 +20,14 @@ from mbench.config import (
     UnknownLevel,
 )
 from mbench.core.llm_client.batch_transport import BatchTransport
-from mbench.core.llm_client.client import LlmClient, LlmClientError
+from mbench.core.llm_client.client import LlmClient
 from mbench.core.llm_client.real_batch_transport import RealBatchTransport
 from mbench.core.llm_client.real_client import MissingApiKeyError, RealClient
 from mbench.core.llm_client.recording import (
     RecordingClient,
     RecordingStoreError,
 )
-from mbench.evaluation.batch_path import (
-    Collected,
-    Ended,
-    PendingBatchError,
-    Waiting,
-)
+from mbench.evaluation.batch_path import Collected, Ended, Waiting
 from mbench.evaluation.cost_report import (
     TASKS_PER_LEVEL,
     cost_report,
@@ -48,7 +42,6 @@ from mbench.evaluation.evaluation_config import (
     BadEvaluationConfig,
     CallPath,
     EvaluationConfig,
-    SubjectSettings,
     load_evaluation_config,
 )
 from mbench.evaluation.pooled_runs import BatchRun, read_runs
@@ -59,16 +52,13 @@ from mbench.evaluation.round_report import (
 )
 from mbench.evaluation.run import (
     EvaluationSummary,
+    RunInterruptedError,
+    RunStoppedError,
     UnknownSubjectError,
     choose_subjects,
     evaluate_batch,
 )
-from mbench.evaluation.run_directory import (
-    REPORT_FILE,
-    PendingBatch,
-    RunFileError,
-    read_pending_batch,
-)
+from mbench.evaluation.run_directory import REPORT_FILE, PendingBatch
 from mbench.evaluation.subject_texts import (
     SubjectTextError,
     SubjectTexts,
@@ -77,7 +67,6 @@ from mbench.evaluation.subject_texts import (
 from mbench.packs.spec import LoadedPack
 from mbench.pass_run import (
     PassStoppedError,
-    TaskFailedError,
     TaskInterruptedError,
     Workers,
 )
@@ -91,6 +80,7 @@ from mbench.startup import (
     COMMITTED_CONFIG,
     Benchmark,
     BenchmarkLoadError,
+    saying_file_faults,
     start_benchmark,
 )
 from mbench.task import BatchParameters, CellsAndCount
@@ -146,12 +136,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     load_dotenv(DOTENV)
     parser = _parser()
     options = parser.parse_args(_with_subcommand(argv))
-    config_path: Path = options.config
     if options.subcommand == BUILD:
         _refuse_options_beside_the_tuning_list(parser, options)
+    # The pooling commands read the runs and the evaluation config alone, so
+    # a benchmark config that can't load doesn't stop them.
+    if options.subcommand == REPORT:
+        return _report(options)
+    if options.subcommand == COST:
+        return _cost(options)
 
     try:
-        benchmark = start_benchmark(config_path)
+        benchmark = start_benchmark(options.config)
     except BenchmarkLoadError as error:
         return _fail(str(error))
 
@@ -163,10 +158,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _render(benchmark, options)
     if options.subcommand == EVALUATE:
         return _evaluate(benchmark, options)
-    if options.subcommand == REPORT:
-        return _report(options)
-    if options.subcommand == COST:
-        return _cost(options)
 
     return _catalogue(benchmark, options)
 
@@ -350,9 +341,6 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
     """Have the Subjects answer a rendered batch into a run; the status."""
 
     out: Path = options.out
-    resume_hint = (
-        f"the units answered stay in {out}, and a rerun answers the rest"
-    )
 
     # Every option, both configs, the key and the store before the batch is
     # read, so a run that can't start says so before any unit's work.
@@ -383,8 +371,6 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
     except StartError as error:
         return _fail(str(error))
 
-    # Strict replay leaves a batch pending alone, so a stop names none.
-    with_pending = () if options.strict else chosen
     try:
         with _threads(options.jobs) as workers:
             summary = evaluate_batch(
@@ -400,33 +386,12 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
                 transport=transport,
                 between_polls=_say_and_wait if options.wait else None,
             )
-    # Each stop names the batches pending, so a paid one is never only in
-    # its file.
-    except TaskFailedError as error:
-        return _fail(
-            f"{error}; {resume_hint}{_pending_note(out, with_pending)}"
-        )
-    except (PassStoppedError, PendingBatchError) as error:
-        return _fail(f"{error}{_pending_note(out, with_pending)}")
-    except LlmClientError as error:
-        return _fail(
-            f"the Batch API failed: {error}; every batch submitted is saved"
-            f" in {out}, and a rerun goes on from there"
-            f"{_pending_note(out, with_pending)}"
-        )
-    # A unit's answer file is its done mark, so a rerun is the resume.
-    except TaskInterruptedError as interrupt:
-        return _fail(
-            f"{interrupt}; {resume_hint}{_pending_note(out, with_pending)}",
-            status=INTERRUPTED,
-        )
-    # Outside the units, while the batches are submitted, collected or
-    # waited on.
-    except KeyboardInterrupt:
-        return _fail(
-            f"interrupted; {resume_hint}{_pending_note(out, with_pending)}",
-            status=INTERRUPTED,
-        )
+    # Each stop says how to go on and names the batches pending, so a paid
+    # one is never only in its file.
+    except RunStoppedError as error:
+        return _fail(str(error))
+    except RunInterruptedError as interrupt:
+        return _fail(str(interrupt), status=INTERRUPTED)
 
     print(
         f"Answered {len(summary.answered)} units,"
@@ -436,28 +401,6 @@ def _evaluate(benchmark: Benchmark, options: Namespace) -> int:
     )
 
     return _batches_status(summary)
-
-
-def _pending_note(out: Path, chosen: Sequence[SubjectSettings]) -> str:
-    """The batches the run holds pending, for a stop's message; or nothing."""
-
-    pending = []
-    for subject in chosen:
-        # Best effort: the stop being reported matters more than a file
-        # that can't be read.
-        try:
-            batch = read_pending_batch(out, subject.name)
-        except RunFileError:
-            continue
-        if batch is not None:
-            pending.append(f"subject {batch.subject}'s {batch.batch_id}")
-    if not pending:
-        return ""
-
-    return (
-        f"; batches pending: {', '.join(pending)}; once they finish, a rerun"
-        " collects them"
-    )
 
 
 def _batches_status(summary: EvaluationSummary) -> int:
@@ -636,14 +579,8 @@ def _recording_client(strict: bool, recordings: Path) -> RecordingClient:
 def _evaluation_config(path: Path) -> EvaluationConfig:
     """The evaluation config in the file, or why it can't be read."""
 
-    try:
+    with saying_file_faults(path, BadEvaluationConfig, StartError):
         return load_evaluation_config(path)
-    except OSError as error:
-        raise StartError(f"{path}: {error.strerror or error}") from error
-    except tomllib.TOMLDecodeError as error:
-        raise StartError(f"{path}: not TOML: {error}") from error
-    except BadEvaluationConfig as error:
-        raise StartError(f"{path}: {error}") from error
 
 
 def real_client() -> LlmClient:
@@ -713,14 +650,8 @@ def _tuning_cells(path: Path, grid: Grid) -> tuple[Cell, ...]:
     """The cells of the tuning list at the path, at the grid's levels."""
 
     # Said as the config's own faults are: the file, then what is wrong.
-    try:
+    with saying_file_faults(path, BadTuningList, CellError):
         return load_tuning_list(path, grid)
-    except OSError as error:
-        raise CellError(f"{path}: {error.strerror or error}") from error
-    except tomllib.TOMLDecodeError as error:
-        raise CellError(f"{path}: not TOML: {error}") from error
-    except BadTuningList as error:
-        raise CellError(f"{path}: {error}") from error
 
 
 def _tasks_per_cell(options: Namespace) -> int:
@@ -1038,7 +969,7 @@ def _parser() -> ArgumentParser:
 
 
 def _pair_options(parser: ArgumentParser) -> None:
-    """Add the options naming the batches, their runs and both configs."""
+    """Add the options naming the batches pooled, their runs and the config."""
 
     parser.add_argument(
         "--batch",
@@ -1063,7 +994,6 @@ def _pair_options(parser: ArgumentParser) -> None:
         ),
     )
     _evaluation_config_option(parser)
-    _config_option(parser)
 
 
 def _recording_options(parser: ArgumentParser) -> None:
