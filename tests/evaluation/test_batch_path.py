@@ -14,7 +14,7 @@ from mbench.core.llm_client.client import (
     Message,
     Role,
 )
-from mbench.core.llm_client.recording import RecordingClient
+from mbench.core.llm_client.recording import RecordingClient, cassette_file
 from mbench.evaluation.batch_path import (
     BatchOutcome,
     BatchPath,
@@ -34,6 +34,7 @@ from mbench.evaluation.run_directory import (
     read_pending_batch,
     write_pending,
 )
+from mbench.pass_run import BatchRefusedError
 from tests.core.llm_client.fake_batch_transport import FakeBatchTransport
 from tests.core.llm_client.fake_client import FakeClient, answered, no_call
 from tests.directory import files
@@ -317,6 +318,56 @@ def test_a_pending_files_id_of_no_unit_is_refused_as_an_unknown_row(
     )
     assert not (tmp_path / "store").exists()
     assert read_pending_batch(run, "big") is not None
+
+
+def _break_cassette(store: Path, label: str) -> Path:
+    """Give the labelled cassette a first line that isn't whole JSON."""
+
+    cassette = cassette_file(store, label)
+    cassette.parent.mkdir(parents=True, exist_ok=True)
+    # The last line, torn, is dropped as a crash's; the first is broken.
+    cassette.write_text("{\n{\n")
+
+    return cassette
+
+
+def test_a_broken_cassette_owed_a_request_is_refused_naming_it(
+    tmp_path: Path,
+) -> None:
+    # The second unit's, so the first's requests are read and still not
+    # submitted.
+    cassette = _break_cassette(tmp_path / "store", "label u1/big")
+    transport = FakeBatchTransport()
+    path = _path(tmp_path, transport)
+
+    with pytest.raises(BatchRefusedError) as refused:
+        path.settle()
+
+    assert str(refused.value) == (
+        f"cassette {cassette}: line 1 is not whole JSON"
+    )
+    assert transport.batches == {}
+
+
+def test_a_finished_batch_into_a_broken_cassette_is_refused_left_pending(
+    tmp_path: Path,
+) -> None:
+    run = tmp_path / "run"
+    transport = FakeBatchTransport()
+    _path(tmp_path, transport).settle()
+    _finish(transport, "batch-1")
+    cassette = _break_cassette(tmp_path / "store", "label u1/big")
+    path = _path(tmp_path, transport)
+
+    with pytest.raises(BatchRefusedError) as refused:
+        path.settle()
+
+    assert str(refused.value) == (
+        f"cassette {cassette}: line 1 is not whole JSON"
+    )
+    # So a rerun collects the batch again once the cassette is mended.
+    assert read_pending_batch(run, "big") == FIRST
+    assert list(transport.batches) == ["batch-1"]
 
 
 def test_wait_polls_until_the_batch_finishes_then_it_is_collected(

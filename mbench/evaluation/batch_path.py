@@ -1,4 +1,5 @@
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -10,7 +11,10 @@ from mbench.core.llm_client.batch_transport import (
     RowError,
 )
 from mbench.core.llm_client.client import LlmRequest, LlmResponse
-from mbench.core.llm_client.recording import RecordingClient
+from mbench.core.llm_client.recording import (
+    BrokenCassetteError,
+    RecordingClient,
+)
 from mbench.evaluation.run_directory import (
     PendingBatch,
     make_batches_directory,
@@ -19,7 +23,7 @@ from mbench.evaluation.run_directory import (
     remove_pending,
     write_pending,
 )
-from mbench.pass_run import refusing
+from mbench.pass_run import BatchRefusedError, refusing
 
 
 class PendingBatchError(Exception):
@@ -239,7 +243,10 @@ class BatchPath:
             if not unit.owed:
                 continue
             requests = unit.requests()
-            with self._client.cassette(unit.label) as cassette:
+            with (
+                _refusing_broken_cassette(),
+                self._client.cassette(unit.label) as cassette,
+            ):
                 missing = cassette.missing(requests)
             items.extend((unit.ids[at], requests[at]) for at in missing)
 
@@ -280,7 +287,12 @@ class BatchPath:
             if not responses.keys() & set(unit.ids):
                 continue
             requests = unit.requests()
-            with self._client.cassette(unit.label) as cassette:
+            # Before the pending file goes, so a rerun collects the batch
+            # again once the cassette is mended.
+            with (
+                _refusing_broken_cassette(),
+                self._client.cassette(unit.label) as cassette,
+            ):
                 # Only what is still missing, all five asked in order, so a
                 # collect run again keeps each row once, at the attempt
                 # index the run's calls read it at.
@@ -331,6 +343,18 @@ class BatchPath:
                     f"{file}: batch {pending.batch_id} returned a row of no"
                     f" unit of the batch: {row.custom_id}"
                 )
+
+
+@contextmanager
+def _refusing_broken_cassette() -> Iterator[None]:
+    """Raise a broken cassette as a refusal, with the cassette's message."""
+
+    # The path opens its cassettes outside any unit's job, so nothing else
+    # would turn the error into a stop.
+    try:
+        yield
+    except BrokenCassetteError as error:
+        raise BatchRefusedError(str(error)) from error
 
 
 def _row_error_text(error: RowError) -> str:

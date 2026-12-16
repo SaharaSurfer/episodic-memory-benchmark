@@ -17,7 +17,13 @@ from typing import NoReturn
 import pytest
 
 from mbench import __main__ as command
-from mbench.batch_directory import Pass, is_done, list_batch, place_name
+from mbench.batch_directory import (
+    Pass,
+    is_done,
+    list_batch,
+    metadata,
+    place_name,
+)
 from mbench.build_pass import BuildSummary, CompleteAlready
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
 from mbench.checked_rebuild import checked_rebuild
@@ -34,6 +40,7 @@ from mbench.core.llm_client.client import (
     LlmResponse,
 )
 from mbench.core.llm_client.real_client import API_KEY_VARIABLE
+from mbench.core.llm_client.recording import cassette_file
 from mbench.core.regeneration_log import RegenerationLog
 from mbench.evaluation.run_directory import (
     PendingBatch,
@@ -1977,6 +1984,35 @@ def test_a_failed_row_stops_the_command_naming_it(
         "error: subject big's batch batch-1 returned rows that failed"
     )
     assert read_pending_batch(run, "big") is None
+
+
+def test_a_broken_cassette_of_a_batch_subject_is_refused_naming_it(
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    first = _big_batched(first_evaluation, tmp_path)
+    seed = metadata(first.batch, SIMPLEST_PLACES[1]).task_seed
+    cassette = cassette_file(store, f"{seed}/evaluate/big")
+    cassette.parent.mkdir(parents=True)
+    # The last line, torn, is dropped as a crash's; the first is broken.
+    cassette.write_text("{\n{\n")
+    transport = FakeBatchTransport()
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(echo))
+    monkeypatch.setattr(command, "real_batch_transport", lambda: transport)
+
+    status = command.main(_evaluate(first, run, store))
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[-1] == (
+        f"error: cassette {cassette}: line 1 is not whole JSON"
+    )
+    assert "Traceback" not in captured.err
+    assert transport.batches == {}
 
 
 class _RefusingTransport:
