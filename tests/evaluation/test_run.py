@@ -23,10 +23,8 @@ from mbench.core.llm_client.client import (
     LlmClientError,
     LlmRequest,
     LlmResponse,
-    Usage,
 )
 from mbench.core.llm_client.recording import RecordingClient, cassette_file
-from mbench.core.records.ids import NodeId
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import (
     CallPath,
@@ -35,18 +33,24 @@ from mbench.evaluation.evaluation_config import (
     SubjectSettings,
 )
 from mbench.evaluation.run import (
-    AnswerFileError,
-    AnswerRecord,
     EndedBatch,
     EvaluationSummary,
-    PendingBatch,
     PendingBatchError,
     UnknownSubjectError,
-    answer_file_text,
     evaluate_batch,
-    read_answer_file,
 )
-from mbench.evaluation.scoring import AnswerClass, ElementLabel, Score
+from mbench.evaluation.run_directory import (
+    PendingBatch,
+    RunFileError,
+    check_run_of,
+    is_answered,
+    read_answers,
+    read_pending_batch,
+    remove_answers,
+    write_pending,
+    write_run_file,
+)
+from mbench.evaluation.scoring import AnswerClass, Score
 from mbench.evaluation.subject_texts import SubjectTexts, load_subject_texts
 from mbench.evaluation.units import EvaluationInputs, Unit
 from mbench.pass_run import (
@@ -58,7 +62,6 @@ from mbench.pass_run import (
 from mbench.render_pass import render_batch
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, CellsAndCount, TaskPlace
-from mbench.written_form import written_form
 from tests.batches import (
     REFUSED,
     REFUSED_NAME,
@@ -81,290 +84,7 @@ from tests.core.llm_client.fake_client import (
 )
 from tests.directory import files
 from tests.renderers import FailingStubRenderer, StubRenderer
-
-# One score of each class, each with the fields its class fills.
-SCORES = {
-    AnswerClass.INVALID: Score(AnswerClass.INVALID, InvalidReason.NOT_JSON),
-    AnswerClass.CORRECT: Score(
-        AnswerClass.CORRECT,
-        cited=frozenset({3, 11}),
-        support=0,
-        precision=Fraction(1, 2),
-        right_for_wrong_reason=True,
-    ),
-    AnswerClass.FALSE_REJECTION: Score(AnswerClass.FALSE_REJECTION, support=0),
-    AnswerClass.HEDGE: Score(
-        AnswerClass.HEDGE,
-        labels=(ElementLabel.GOLD, ElementLabel.LURE, ElementLabel.GOLD),
-        cited=frozenset({2}),
-        support=1,
-        precision=Fraction(1),
-    ),
-    AnswerClass.SIDE_PICKED: Score(
-        AnswerClass.SIDE_PICKED, cited=frozenset({4}), support=1
-    ),
-    AnswerClass.OVER_INCLUSIVE: Score(
-        AnswerClass.OVER_INCLUSIVE,
-        labels=(
-            ElementLabel.GOLD,
-            ElementLabel.GOLD,
-            ElementLabel.OTHER_ENTITY,
-            ElementLabel.UNKNOWN,
-            ElementLabel.OTHER_VERSION,
-        ),
-        support=0,
-    ),
-    AnswerClass.AMBIGUOUS: Score(
-        AnswerClass.AMBIGUOUS,
-        captures=frozenset(
-            {AnswerClass.WRONG_VERSION, AnswerClass.LURE_CAPTURE}
-        ),
-        entities=frozenset({NodeId("e10"), NodeId("e2")}),
-        support=0,
-    ),
-    AnswerClass.WRONG_VERSION: Score(
-        AnswerClass.WRONG_VERSION,
-        latest_given=True,
-        cited=frozenset({0, 5, 9}),
-        support=0,
-        precision=Fraction(1, 3),
-    ),
-    AnswerClass.LURE_CAPTURE: Score(
-        AnswerClass.LURE_CAPTURE, entities=frozenset({NodeId("e7")})
-    ),
-    AnswerClass.OTHER_ENTITY: Score(
-        AnswerClass.OTHER_ENTITY,
-        entities=frozenset({NodeId("e3"), NodeId("e4")}),
-        support=0,
-    ),
-    AnswerClass.OTHER: Score(AnswerClass.OTHER, support=0),
-}
-
-USAGE = Usage(
-    input_tokens=1200,
-    output_tokens=40,
-    cost=0.000123456789,
-    reasoning_tokens=12,
-    cached_input_tokens=1024,
-)
-
-
-def _record(
-    condition: Condition = Condition.CLOSED_BOOK,
-    score: Score = SCORES[AnswerClass.CORRECT],
-) -> AnswerRecord:
-    """A record of the condition, scored as given."""
-
-    return AnswerRecord(
-        condition=condition,
-        response=LlmResponse(
-            text='{"answer": "$5.00", "sessions": ["S-03"]}',
-            model="maker/model-1",
-            provider="maker",
-            usage=USAGE,
-        ),
-        constrained=True,
-        score=score,
-    )
-
-
-def _records() -> list[AnswerRecord]:
-    """One record per condition, in condition order."""
-
-    return [_record(condition) for condition in Condition]
-
-
-def _written(path: Path, records: list[AnswerRecord]) -> Path:
-    """The path, holding the records as an answer file."""
-
-    path.write_text(answer_file_text(records), encoding="utf-8")
-    return path
-
-
-def test_every_answer_class_has_a_score_here() -> None:
-    assert set(SCORES) == set(AnswerClass)
-
-
-@pytest.mark.parametrize("answer_class", list(AnswerClass), ids=str)
-def test_a_record_of_each_answer_class_reads_back_equal(
-    tmp_path: Path, answer_class: AnswerClass
-) -> None:
-    records = _records()
-    records[2] = _record(Condition.DIALOGUE_ORACLE, SCORES[answer_class])
-
-    read = read_answer_file(_written(tmp_path / "s.jsonl", records))
-
-    assert list(read) == records
-
-
-def test_a_record_holds_its_fields_on_one_line() -> None:
-    text = answer_file_text(_records())
-
-    lines = text.splitlines(keepends=True)
-    first = json.loads(lines[0])
-
-    assert len(lines) == 5
-    assert all(line.endswith("}\n") for line in lines)
-    assert list(first) == [
-        "condition",
-        "text",
-        "model",
-        "provider",
-        "usage",
-        "constrained",
-        "score",
-    ]
-    assert first["condition"] == "closed_book"
-    assert first["usage"] == {
-        "input_tokens": 1200,
-        "output_tokens": 40,
-        "cost": 0.000123456789,
-        "reasoning_tokens": 12,
-        "cached_input_tokens": 1024,
-    }
-    assert list(first["score"]) == [
-        "answer_class",
-        "invalid_reason",
-        "captures",
-        "entities",
-        "latest_given",
-        "right_for_wrong_reason",
-        "labels",
-        "cited",
-        "support",
-        "precision",
-    ]
-
-
-def test_a_precision_of_a_third_survives_the_round_trip_exactly(
-    tmp_path: Path,
-) -> None:
-    records = [
-        _record(condition, SCORES[AnswerClass.WRONG_VERSION])
-        for condition in Condition
-    ]
-
-    path = _written(tmp_path / "s.jsonl", records)
-    read = read_answer_file(path)
-
-    assert json.loads(path.read_text().splitlines()[0])["score"][
-        "precision"
-    ] == {"numerator": 1, "denominator": 3}
-    assert {record.score.precision for record in read} == {Fraction(1, 3)}
-
-
-def test_an_unreported_usage_reads_back_unreported(tmp_path: Path) -> None:
-    unreported = Usage(input_tokens=0, output_tokens=0, cost=None)
-    records = [
-        replace(record, response=replace(record.response, usage=unreported))
-        for record in _records()
-    ]
-
-    read = read_answer_file(_written(tmp_path / "s.jsonl", records))
-
-    assert {record.response.usage for record in read} == {unreported}
-
-
-@pytest.mark.parametrize(
-    "breaking", ["\u2028", "\u2029", "\x85", "\r", "\x0b"], ids=repr
-)
-def test_an_output_holding_what_python_breaks_lines_at_reads_back(
-    tmp_path: Path, breaking: str
-) -> None:
-    records = [
-        replace(
-            record,
-            response=replace(record.response, text=f"one{breaking}two"),
-        )
-        for record in _records()
-    ]
-
-    read = read_answer_file(_written(tmp_path / "s.jsonl", records))
-
-    assert list(read) == records
-
-
-def _file_of_lines(path: Path, conditions: list[Condition]) -> Path:
-    """The path holding the conditions' lines, whatever their count or order."""
-
-    lines = answer_file_text(_records()).splitlines(keepends=True)
-    by_condition = dict(zip(Condition, lines, strict=True))
-    path.write_text(
-        "".join(by_condition[condition] for condition in conditions),
-        encoding="utf-8",
-    )
-    return path
-
-
-@pytest.mark.parametrize(
-    ("conditions", "problem"),
-    [
-        (list(Condition)[:4], "holds 4 records, not 5"),
-        ([*Condition, Condition.CLOSED_BOOK], "holds 6 records, not 5"),
-        ([], "holds 0 records, not 5"),
-        (
-            [
-                Condition.CLOSED_BOOK,
-                Condition.GRAPH_FULL,
-                Condition.DIALOGUE_ORACLE,
-                Condition.GRAPH_ORACLE,
-                Condition.DIALOGUE_FULL,
-            ],
-            "line 2 is graph_full, not graph_oracle",
-        ),
-    ],
-    ids=["four", "six", "none", "out of order"],
-)
-def test_a_file_of_another_count_or_order_is_refused_naming_it(
-    tmp_path: Path, conditions: list[Condition], problem: str
-) -> None:
-    path = _file_of_lines(tmp_path / "s.jsonl", conditions)
-
-    with pytest.raises(AnswerFileError) as refused:
-        read_answer_file(path)
-
-    assert str(refused.value) == f"{path}: {problem}"
-
-
-@pytest.mark.parametrize(
-    ("line", "problem"),
-    [
-        ("not json\n", "line 1 is not JSON"),
-        ('{"condition": "closed_book"}\n', "line 1 text is missing"),
-        ("[]\n", "line 1 needs an object"),
-    ],
-    ids=["not json", "missing field", "not an object"],
-)
-def test_a_line_that_is_no_record_is_refused_naming_file_and_line(
-    tmp_path: Path, line: str, problem: str
-) -> None:
-    path = tmp_path / "s.jsonl"
-    path.write_text(line, encoding="utf-8")
-
-    with pytest.raises(AnswerFileError) as refused:
-        read_answer_file(path)
-
-    assert str(refused.value).startswith(f"{path}: {problem}")
-
-
-def test_a_missing_file_is_refused_naming_it(tmp_path: Path) -> None:
-    path = tmp_path / "s.jsonl"
-
-    with pytest.raises(AnswerFileError, match=rf"^{path}: "):
-        read_answer_file(path)
-
-
-@pytest.mark.parametrize(
-    "records",
-    [_records()[:4], list(reversed(_records()))],
-    ids=["four", "reversed"],
-)
-def test_records_of_another_count_or_order_are_never_written(
-    records: list[AnswerRecord],
-) -> None:
-    with pytest.raises(ValueError, match="conditions"):
-        answer_file_text(records)
-
+from tests.runs import answered_units
 
 BATCH_SEED = 7
 
@@ -526,22 +246,18 @@ def test_each_task_and_subject_has_an_answer_file_of_five_records(
     assert summary == EvaluationSummary(
         answered=tuple(units), skipped=(), unfilled=(), render_failed=()
     )
-    assert sorted(files(run)) == [
-        f"answers/{task}/{subject}.jsonl"
-        for task in SIMPLEST_TASKS
-        for subject in sorted(SUBJECTS)
-    ] + ["run.json"]
-    for task in SIMPLEST_TASKS:
-        for subject in SUBJECTS:
-            records = read_answer_file(run / f"answers/{task}/{subject}.jsonl")
-            assert [record.condition for record in records] == list(Condition)
-            assert {record.response.model for record in records} == {
-                "fake/echo-model"
-            }
-            assert all(record.constrained for record in records)
+    assert answered_units(batch, run, SUBJECTS) == units
+    # The answer files and the run's own file, nothing more.
+    assert len(files(run)) == len(units) + 1
+    for unit in units:
+        records = read_answers(run, unit)
+        assert {record.response.model for record in records} == {
+            "fake/echo-model"
+        }
+        assert all(record.constrained for record in records)
 
 
-def test_run_json_holds_the_batch_seed_cells_and_tasks_per_cell(
+def test_a_run_names_the_batch_it_answers(
     benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
 ) -> None:
     run = tmp_path / "run"
@@ -550,13 +266,9 @@ def test_run_json_holds_the_batch_seed_cells_and_tasks_per_cell(
         benchmark, texts, batch, run, tmp_path / "store", FakeClient(echo)
     )
 
-    written = json.loads((run / "run.json").read_text())
-    assert written["batch_seed"] == BATCH_SEED
-    assert written["tasks_per_cell"] == 2
-    assert (
-        written["cells"]
-        == json.loads((batch / "batch.json").read_text())["cells"]
-    )
+    check_run_of(run, BatchParameters(BATCH_SEED, (SIMPLEST,), 2))
+    with pytest.raises(BatchRefusedError, match="answers another batch"):
+        check_run_of(run, BatchParameters(BATCH_SEED, (SIMPLEST,), 3))
 
 
 def test_each_unit_sends_its_five_requests_in_order_on_its_own_cassette(
@@ -621,24 +333,24 @@ def test_each_record_is_scored_against_its_tasks_key(
     # first's evidence is S-02, among those cited, the second's S-08.
     cited = frozenset({1, 2, 3, 4})
     closed_book = {
-        SIMPLEST_TASKS[0]: Score(
+        SIMPLEST_PLACES[0]: Score(
             AnswerClass.FALSE_REJECTION,
             cited=cited,
             support=1,
             precision=Fraction(1, 4),
         ),
-        SIMPLEST_TASKS[1]: Score(
+        SIMPLEST_PLACES[1]: Score(
             AnswerClass.FALSE_REJECTION,
             cited=cited,
             support=0,
             precision=Fraction(0),
         ),
     }
-    for task in SIMPLEST_TASKS:
+    for place in SIMPLEST_PLACES:
         for subject in SUBJECTS:
-            records = read_answer_file(run / f"answers/{task}/{subject}.jsonl")
+            records = read_answers(run, Unit(place, subject))
             assert [record.score for record in records] == [
-                closed_book[task],
+                closed_book[place],
                 *[Score(AnswerClass.INVALID, InvalidReason.NOT_JSON)] * 4,
             ]
 
@@ -726,10 +438,10 @@ def test_a_rerun_after_a_failure_calls_only_for_the_units_without_a_file(
             benchmark, texts, batch, SIMPLEST_PLACES[1], subject
         )
     ]
-    assert sorted(files(run / "answers")) == [
-        f"{task}/{subject}.jsonl"
-        for task in SIMPLEST_TASKS
-        for subject in sorted(SUBJECTS)
+    assert answered_units(batch, run, SUBJECTS) == [
+        Unit(place, subject)
+        for place in SIMPLEST_PLACES
+        for subject in SUBJECTS
     ]
 
 
@@ -774,7 +486,7 @@ def test_a_deleted_answer_file_is_rewritten_the_same_with_no_call(
     run, store = tmp_path / "run", tmp_path / "store"
     _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
     before = files(run)
-    (run / f"answers/{SIMPLEST_TASKS[1]}/big.jsonl").unlink()
+    remove_answers(run, Unit(SIMPLEST_PLACES[1], "big"))
     fake = FakeClient(no_call)
 
     summary = _evaluate(benchmark, texts, batch, run, store, fake)
@@ -790,14 +502,13 @@ def test_what_a_stopped_run_left_under_temporary_names_is_removed(
     run, store = tmp_path / "run", tmp_path / "store"
     _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
     before = files(run)
-    (run / "run.json.tmp").write_text("{")
-    (run / f"answers/{SIMPLEST_TASKS[0]}/big.jsonl.tmp").write_text("{")
-    # Not a name the run writes, so it stays.
-    (run / "notes.tmp").write_text("mine")
+    # Each file the run wrote, under its temporary name too.
+    for name in before:
+        (run / f"{name}.tmp").write_text("{")
 
     _evaluate(benchmark, texts, batch, run, store, FakeClient(no_call))
 
-    assert files(run) == {**before, "notes.tmp": b"mine"}
+    assert files(run) == before
 
 
 # REFUSED is a cell the rendered batch doesn't hold.
@@ -831,10 +542,10 @@ def test_a_run_of_another_batch_is_refused_saying_what_differs(
     differs: str,
 ) -> None:
     run, store = tmp_path / "run", tmp_path / "store"
-    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
-    (run / f"answers/{SIMPLEST_TASKS[1]}/big.jsonl").unlink()
-    (run / "run.json").write_text(json.dumps(written_form(answered)))
-    (run / "run.json.tmp").write_text("{")
+    write_run_file(run, answered)
+    # Left in place: the run is refused before it removes anything.
+    [run_file] = files(run)
+    (run / f"{run_file}.tmp").write_text("{")
     before = files(run)
     fake = FakeClient(echo)
 
@@ -846,19 +557,20 @@ def test_a_run_of_another_batch_is_refused_saying_what_differs(
     assert files(run) == before
 
 
-def test_a_run_json_that_is_no_batch_is_refused_naming_it(
+def test_a_run_json_that_is_no_batch_stops_the_run_before_any_call(
     benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
 ) -> None:
     run = tmp_path / "run"
-    run.mkdir()
-    (run / "run.json").write_text("{")
+    write_run_file(run, BatchParameters(BATCH_SEED, (SIMPLEST,), 2))
+    [run_file] = files(run)
+    (run / run_file).write_text("{")
     fake = FakeClient(echo)
 
-    with pytest.raises(BatchRefusedError, match=rf"^{run / 'run.json'}: "):
+    with pytest.raises(RunFileError):
         _evaluate(benchmark, texts, batch, run, tmp_path / "store", fake)
 
     assert fake.calls == []
-    assert files(run) == {"run.json": b"{"}
+    assert files(run) == {run_file: b"{"}
 
 
 def test_a_batch_whose_build_stopped_part_way_is_refused(
@@ -959,10 +671,9 @@ def test_unfilled_and_render_failed_tasks_are_left_out_and_named(
         unfilled=(TaskPlace(REFUSED, 0), TaskPlace(REFUSED, 1)),
         render_failed=(SIMPLEST_PLACES[1],),
     )
-    assert sorted(files(run)) == [
-        f"answers/{SIMPLEST_NAME}/0/big.jsonl",
-        f"answers/{SIMPLEST_NAME}/0/small-1.jsonl",
-        "run.json",
+    assert answered_units(mixed, run, SUBJECTS) == [
+        Unit(SIMPLEST_PLACES[0], "small-1"),
+        Unit(SIMPLEST_PLACES[0], "big"),
     ]
     assert len(fake.calls) == 10
 
@@ -1049,9 +760,11 @@ def test_the_subjects_named_answer_alone_in_the_configs_order(
         Unit(SIMPLEST_PLACES[0], "big"),
         Unit(SIMPLEST_PLACES[1], "big"),
     )
-    assert sorted(files(run)) == [
-        f"answers/{task}/big.jsonl" for task in SIMPLEST_TASKS
-    ] + ["run.json"]
+    assert answered_units(batch, run, SUBJECTS) == [
+        Unit(place, "big") for place in SIMPLEST_PLACES
+    ]
+    # Their files and the run's own, nothing more.
+    assert len(files(run)) == len(SIMPLEST_PLACES) + 1
     assert {request.model for request in fake.calls} == {"maker/big"}
 
 
@@ -1117,8 +830,12 @@ def test_a_resumed_run_refused_for_size_changes_no_file(
 ) -> None:
     run, store = tmp_path / "run", tmp_path / "store"
     _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
-    (run / f"answers/{SIMPLEST_TASKS[1]}/big.jsonl").unlink()
-    (run / f"answers/{SIMPLEST_TASKS[1]}/big.jsonl.tmp").write_text("{")
+    # The second task's big unit pending, its file left as a stopped write
+    # leaves it: under its temporary name alone.
+    answered = set(files(run))
+    remove_answers(run, Unit(SIMPLEST_PLACES[1], "big"))
+    [answer_file] = answered - set(files(run))
+    (run / f"{answer_file}.tmp").write_text("{")
     before = files(run)
     fake = FakeClient(echo)
 
@@ -1142,7 +859,7 @@ def test_a_unit_already_answered_is_not_measured(
 ) -> None:
     run, store = tmp_path / "run", tmp_path / "store"
     _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
-    (run / f"answers/{SIMPLEST_TASKS[1]}/small-1.jsonl").unlink()
+    remove_answers(run, Unit(SIMPLEST_PLACES[1], "small-1"))
 
     summary = _evaluate(
         benchmark, texts, batch, run, store, FakeClient(no_call), BIG_CAPPED
@@ -1153,13 +870,9 @@ def test_a_unit_already_answered_is_not_measured(
 
 # How long a unit waits on the others before its test fails.
 GATE_TIMEOUT = 10
-# The batch's units, in batch order and the config's within a task, and
-# each one's answer file below the run's answers.
+# The batch's units, in batch order and the config's within a task.
 UNITS = tuple(
     Unit(place, subject) for place in SIMPLEST_PLACES for subject in SUBJECTS
-)
-UNIT_FILES = tuple(
-    f"{task}/{subject}.jsonl" for task in SIMPLEST_TASKS for subject in SUBJECTS
 )
 
 
@@ -1191,12 +904,6 @@ def _unit_and_condition_by_request(
             strict=True,
         )
     }
-
-
-def _answer_files(run: Path) -> list[str]:
-    """Each file under the run's answers, by its path below them."""
-
-    return sorted(files(run / "answers"))
 
 
 def _all_running_first(
@@ -1287,7 +994,7 @@ def test_a_unit_whose_call_fails_stops_the_run_naming_it_and_its_cassette(
         " upstream overloaded"
     )
     # The first unit keeps its file; the third and fourth never started.
-    assert _answer_files(run) == [UNIT_FILES[0]]
+    assert answered_units(batch, run, SUBJECTS) == [UNITS[0]]
 
 
 def test_the_error_raised_is_the_first_failure_in_order_on_threads(
@@ -1335,7 +1042,7 @@ def test_the_error_raised_is_the_first_failure_in_order_on_threads(
     assert raised.value.item == second
     assert str(raised.value).endswith(": second broke")
     # Running beside the failures, so finished and written.
-    assert _answer_files(run) == sorted([UNIT_FILES[0], UNIT_FILES[2]])
+    assert answered_units(batch, run, SUBJECTS) == [UNITS[0], UNITS[2]]
 
 
 @pytest.mark.parametrize(
@@ -1394,9 +1101,13 @@ def test_an_interrupt_leaves_no_partial_file_and_the_rerun_resumes(
     )
     # Every file there is whole: none of the third unit's, not even a
     # temporary one.
-    assert _answer_files(run) == sorted(UNIT_FILES[index] for index in written)
-    for path in (run / "answers").rglob("*.jsonl"):
-        read_answer_file(path)
+    assert answered_units(batch, run, SUBJECTS) == [
+        UNITS[index] for index in written
+    ]
+    # Their files and the run's own, nothing more.
+    assert len(files(run)) == len(written) + 1
+    for index in written:
+        read_answers(run, UNITS[index])
 
     summary = _evaluate(
         benchmark, texts, batch, run, store, FakeClient(echo), workers=workers
@@ -1493,13 +1204,14 @@ def test_a_batch_subjects_requests_go_out_as_one_batch_and_sync_ones_answer(
         subjects=["big"],
     )
     assert [request for _, request in items] == sync.calls
-    assert json.loads((run / "batches/big.json").read_text()) == {
-        "batch_id": batch_id,
-        "custom_ids": expected_ids,
-    }
-    assert sorted(files(run)) == [
-        f"answers/{task}/small-1.jsonl" for task in SIMPLEST_TASKS
-    ] + ["batches/big.json", "run.json"]
+    assert read_pending_batch(run, "big") == PendingBatch(
+        "big", batch_id, tuple(expected_ids)
+    )
+    assert answered_units(batch, run, SUBJECTS) == [
+        Unit(place, "small-1") for place in SIMPLEST_PLACES
+    ]
+    # Their files, the pending batch's and the run's own, nothing more.
+    assert len(files(run)) == len(SIMPLEST_PLACES) + 2
     assert {call.model for call in fake.calls} == {"maker/small-1"}
     assert summary == EvaluationSummary(
         answered=(
@@ -1519,8 +1231,8 @@ def test_only_the_requests_without_a_recording_are_submitted(
 ) -> None:
     run, store = tmp_path / "run", tmp_path / "store"
     _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
-    for task in SIMPLEST_TASKS:
-        (run / f"answers/{task}/big.jsonl").unlink()
+    for place in SIMPLEST_PLACES:
+        remove_answers(run, Unit(place, "big"))
     # The first task's big cassette keeps its first two recordings, the
     # second's none.
     first = cassette_file(
@@ -1549,7 +1261,7 @@ def test_a_batch_subject_with_nothing_missing_is_answered_from_its_store(
     run, store = tmp_path / "run", tmp_path / "store"
     _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
     before = files(run)
-    (run / f"answers/{SIMPLEST_TASKS[0]}/big.jsonl").unlink()
+    remove_answers(run, Unit(SIMPLEST_PLACES[0], "big"))
     transport = FakeBatchTransport()
 
     summary = _evaluate_batched(
@@ -1615,8 +1327,9 @@ def test_a_refused_pending_file_stops_the_run_before_any_submission(
     benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
 ) -> None:
     run = tmp_path / "run"
-    (run / "batches").mkdir(parents=True)
-    (run / "batches/big.json").write_text("{")
+    write_pending(run, PendingBatch("big", "batch-0", ()))
+    [pending_file] = files(run)
+    (run / pending_file).write_text("{")
     transport = FakeBatchTransport()
     both_batched = replace(
         CONFIG,
@@ -1625,7 +1338,7 @@ def test_a_refused_pending_file_stops_the_run_before_any_submission(
         ),
     )
 
-    with pytest.raises(PendingBatchError) as refused:
+    with pytest.raises(RunFileError):
         _evaluate_batched(
             benchmark,
             texts,
@@ -1637,9 +1350,6 @@ def test_a_refused_pending_file_stops_the_run_before_any_submission(
             both_batched,
         )
 
-    assert str(refused.value).startswith(
-        f"{run / 'batches/big.json'}: not JSON:"
-    )
     assert transport.batches == {}
 
 
@@ -1680,7 +1390,7 @@ def test_a_finished_batch_ends_in_the_files_the_sync_path_writes(
     # the cassettes are the sync path's, byte for byte.
     assert files(run) == files(sync_run)
     assert files(store) == files(sync_store)
-    assert not (run / "batches/big.json").exists()
+    assert read_pending_batch(run, "big") is None
     assert summary == EvaluationSummary(
         answered=(
             Unit(SIMPLEST_PLACES[0], "big"),
@@ -1733,7 +1443,7 @@ def test_a_deleted_answer_file_after_collection_is_rewritten_from_the_store(
         benchmark, texts, batch, run, store, FakeClient(no_call), transport
     )
     before = files(run)
-    (run / f"answers/{SIMPLEST_TASKS[1]}/big.jsonl").unlink()
+    remove_answers(run, Unit(SIMPLEST_PLACES[1], "big"))
 
     summary = _evaluate_batched(
         benchmark, texts, batch, run, store, FakeClient(no_call), transport
@@ -1753,15 +1463,16 @@ def test_a_collect_stopped_part_way_keeps_each_row_once_when_run_again(
         benchmark, texts, batch, run, store, FakeClient(echo), transport
     )
     _finish(transport, "batch-1")
-    pending = (run / "batches/big.json").read_bytes()
+    pending = read_pending_batch(run, "big")
+    assert pending is not None
     _evaluate_batched(
         benchmark, texts, batch, run, store, FakeClient(no_call), transport
     )
     # As if the run stopped after keeping the rows, before the pending file
     # went, and before any answer file was written.
-    (run / "batches/big.json").write_bytes(pending)
-    for task in SIMPLEST_TASKS:
-        (run / f"answers/{task}/big.jsonl").unlink()
+    write_pending(run, pending)
+    for place in SIMPLEST_PLACES:
+        remove_answers(run, Unit(place, "big"))
 
     _evaluate_batched(
         benchmark, texts, batch, run, store, FakeClient(no_call), transport
@@ -1776,6 +1487,10 @@ def test_a_row_the_pending_file_does_not_hold_is_refused_naming_it(
     benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
 ) -> None:
     run, store = tmp_path / "run", tmp_path / "store"
+    # Where a run saves big's pending batch, found by saving one elsewhere.
+    probe = tmp_path / "probe"
+    write_pending(probe, PendingBatch("big", "batch-0", ()))
+    [pending_file] = files(probe)
     transport = FakeBatchTransport()
     _evaluate_batched(
         benchmark, texts, batch, run, store, FakeClient(echo), transport
@@ -1791,12 +1506,12 @@ def test_a_row_the_pending_file_does_not_hold_is_refused_naming_it(
         )
 
     assert str(refused.value) == (
-        f"{run / 'batches/big.json'}: batch batch-1 returned a row the file"
+        f"{run / pending_file}: batch batch-1 returned a row the file"
         f" doesn't hold: {SIMPLEST_TASKS[0]}/big/elsewhere"
     )
     # Nothing is kept from a batch whose rows can't all be placed.
     assert files(store) == before_store
-    assert (run / "batches/big.json").exists()
+    assert read_pending_batch(run, "big") is not None
 
 
 def test_waiting_polls_until_the_batch_finishes_then_collects(
@@ -1885,7 +1600,7 @@ def test_a_batch_that_ended_without_rows_is_dropped_and_submitted_again(
     transport.end("batch-1", status)
     before_store = files(store)
     # A sync unit still to answer is answered all the same.
-    (run / f"answers/{SIMPLEST_TASKS[0]}/small-1.jsonl").unlink()
+    remove_answers(run, Unit(SIMPLEST_PLACES[0], "small-1"))
 
     dropped = _evaluate_batched(
         benchmark, texts, batch, run, store, FakeClient(echo), transport
@@ -1942,7 +1657,7 @@ def test_a_batch_that_ends_while_waited_on_is_not_submitted_again(
     assert summary.ended == (EndedBatch(pending, BatchStatus.EXPIRED),)
     assert summary.waiting == summary.collected == ()
     assert list(transport.batches) == ["batch-1"]
-    assert not (run / "batches/big.json").exists()
+    assert read_pending_batch(run, "big") is None
 
 
 def test_an_error_row_keeps_the_good_rows_and_stops_the_run_naming_it(
@@ -1964,7 +1679,7 @@ def test_an_error_row_keeps_the_good_rows_and_stops_the_run_naming_it(
         ),
     )
     # A sync unit still to answer is answered before the run stops.
-    (run / f"answers/{SIMPLEST_TASKS[0]}/small-1.jsonl").unlink()
+    remove_answers(run, Unit(SIMPLEST_PLACES[0], "small-1"))
 
     with pytest.raises(PendingBatchError) as stopped:
         _evaluate_batched(
@@ -1984,7 +1699,7 @@ def test_an_error_row_keeps_the_good_rows_and_stops_the_run_naming_it(
         " big condition graph_oracle: status 500: upstream overloaded; its"
         " good rows are kept, and a rerun submits the failed ones again"
     )
-    assert (run / f"answers/{SIMPLEST_TASKS[0]}/small-1.jsonl").exists()
+    assert is_answered(run, Unit(SIMPLEST_PLACES[0], "small-1"))
     # The good rows were kept, so only the failed request goes out again.
     [pending] = resubmitted.submitted
     assert pending.custom_ids == (bad,)
@@ -2045,4 +1760,5 @@ def test_a_stop_for_a_failed_row_also_names_a_batch_that_ended(
         " submits the failed ones again; subject small-1's batch batch-1"
         " ended expired with no rows, and a rerun submits its requests again"
     )
-    assert list((run / "batches").iterdir()) == []
+    assert read_pending_batch(run, "big") is None
+    assert read_pending_batch(run, "small-1") is None

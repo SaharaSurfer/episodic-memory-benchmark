@@ -9,7 +9,8 @@ from mbench.core.llm_client.recording import (
 )
 from mbench.evaluation.evaluation_config import EvaluationConfig
 from mbench.evaluation.round_report import NONE, table_text, task_name
-from mbench.evaluation.run import LeftOut, plan_run
+from mbench.evaluation.run import plan_run
+from mbench.evaluation.run_directory import LeftOut
 from mbench.evaluation.subject_texts import SubjectTexts
 from mbench.pass_run import BatchRefusedError
 from mbench.startup import Benchmark

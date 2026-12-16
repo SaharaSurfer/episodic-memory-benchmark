@@ -1,4 +1,3 @@
-import json
 from collections.abc import Mapping, Sequence
 from fractions import Fraction
 from pathlib import Path
@@ -35,16 +34,15 @@ from mbench.evaluation.evaluation_config import (
     SubjectSettings,
 )
 from mbench.evaluation.round_report import BatchRun
-from mbench.evaluation.run import (
+from mbench.evaluation.run_directory import (
     AnswerRecord,
-    answer_file_text,
-    answer_path,
+    write_answers,
+    write_run_file,
 )
 from mbench.evaluation.scoring import AnswerClass, Score
 from mbench.evaluation.units import Unit
 from mbench.render_pass import cassette_label
 from mbench.task import BatchParameters, TaskPlace
-from mbench.written_form import written_form
 from tests.batches import SIMPLEST, metadata_batch
 from tests.core.llm_client.fake_client import FakeClient, in_order
 
@@ -105,8 +103,7 @@ def _run(
 ) -> Path:
     """A run of the batch: each unit's five usages in condition order."""
 
-    path.mkdir()
-    (path / "run.json").write_text(json.dumps(written_form(BATCH)))
+    write_run_file(path, BATCH)
 
     for (cell, index, subject), usages in answered.items():
         records = [
@@ -123,9 +120,7 @@ def _run(
             )
             for condition, usage in zip(Condition, usages, strict=True)
         ]
-        answers = answer_path(path, Unit(TaskPlace(cell, index), subject))
-        answers.parent.mkdir(parents=True, exist_ok=True)
-        answers.write_text(answer_file_text(records), encoding="utf-8")
+        write_answers(path, Unit(TaskPlace(cell, index), subject), records)
 
     return path
 
@@ -411,6 +406,30 @@ def test_the_render_cost_per_session_is_the_summed_cost_over_the_sessions(
     )
     assert report.render_total.per_session == Fraction(26, 5600)
     assert report.no_cassette == ()
+
+
+def test_a_task_not_yet_rendered_is_looked_for_in_no_cassette(
+    tmp_path: Path,
+) -> None:
+    batch = metadata_batch(
+        tmp_path / "batch", BATCH, unrendered=[TaskPlace(AT_8, 1)]
+    )
+    store = _rendered(
+        tmp_path / "store",
+        {
+            TaskPlace(AT_8, 0): (0.01,),
+            TaskPlace(AT_20, 0): (0.5,),
+            TaskPlace(AT_20, 1): (0.5,),
+        },
+    )
+    run = _run(tmp_path / "run", {})
+
+    report = cost_report(CONFIG, [BatchRun(batch, run)], store)
+
+    assert report.no_cassette == ()
+    assert report.render_total == RenderCost(
+        tasks=3, sessions=48, calls=3, no_cost=0, dollars=Fraction(101, 100)
+    )
 
 
 def test_a_task_with_no_render_cassette_is_named_and_left_out(

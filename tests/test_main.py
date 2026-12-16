@@ -35,6 +35,12 @@ from mbench.core.llm_client.client import (
 )
 from mbench.core.llm_client.real_client import API_KEY_VARIABLE
 from mbench.core.regeneration_log import RegenerationLog
+from mbench.evaluation.run_directory import (
+    PendingBatch,
+    read_pending_batch,
+    write_pending,
+)
+from mbench.evaluation.units import Unit
 from mbench.pass_run import (
     BatchRefusedError,
     PassStoppedError,
@@ -71,6 +77,7 @@ from tests.core.llm_client.fake_client import (
 )
 from tests.directory import files
 from tests.rendering.scripts import passing_script
+from tests.runs import answered_units
 
 # Runs the command with every open for writing recorded, wherever it points,
 # and lists them on standard error once the command is done. Bytecode is off,
@@ -1579,11 +1586,13 @@ def test_evaluate_answers_each_task_with_each_subject_and_says_so(
         "Answered 4 units, 0 done already; left out 0 unfilled tasks and 0"
         f" render-failed; in {run}\n"
     )
-    assert sorted(files(run)) == [
-        f"answers/{task}/{subject}.jsonl"
-        for task in SIMPLEST_TASKS
-        for subject in ("big", "small-1")
-    ] + ["run.json"]
+    assert answered_units(first_evaluation.batch, run, ("small-1", "big")) == [
+        Unit(place, subject)
+        for place in SIMPLEST_PLACES
+        for subject in ("small-1", "big")
+    ]
+    # Their files and the run's own, nothing more.
+    assert len(files(run)) == 5
 
 
 @pytest.mark.parametrize("jobs", ["1", "2"])
@@ -1636,7 +1645,7 @@ def test_strict_on_a_fresh_store_names_the_cassette_with_no_key(
     seed = json.loads(task.read_text())["metadata"]["task_seed"]
     assert f"cassette '{seed}/evaluate/small-1'" in line
     assert not store.exists()
-    assert not (run / "answers").exists()
+    assert answered_units(first_evaluation.batch, run, ("small-1", "big")) == []
 
 
 def test_a_subject_option_answers_only_that_subject(
@@ -1658,9 +1667,11 @@ def test_a_subject_option_answers_only_that_subject(
         "Answered 2 units, 0 done already; left out 0 unfilled tasks and 0"
         f" render-failed; in {run}\n"
     )
-    assert sorted(files(run)) == [
-        f"answers/{task}/big.jsonl" for task in SIMPLEST_TASKS
-    ] + ["run.json"]
+    assert answered_units(first_evaluation.batch, run, ("small-1", "big")) == [
+        Unit(place, "big") for place in SIMPLEST_PLACES
+    ]
+    # Their files and the run's own, nothing more.
+    assert len(files(run)) == 3
     first = files(first_evaluation.run)
     assert all(data == first[name] for name, data in files(run).items())
 
@@ -1798,9 +1809,12 @@ def test_a_batch_subject_is_submitted_and_the_command_exits_pending(
         "Submitted subject big's 10 requests as batch batch-1; once it"
         " finishes, rerun the command to collect it\n"
     )
-    assert sorted(files(run)) == [
-        f"answers/{task}/small-1.jsonl" for task in SIMPLEST_TASKS
-    ] + ["batches/big.json", "run.json"]
+    assert answered_units(first.batch, run, ("small-1", "big")) == [
+        Unit(place, "small-1") for place in SIMPLEST_PLACES
+    ]
+    assert read_pending_batch(run, "big") is not None
+    # Their files, the pending batch's and the run's own, nothing more.
+    assert len(files(run)) == 4
 
 
 def test_a_rerun_says_a_batch_is_pending_and_collects_it_once_finished(
@@ -1835,11 +1849,13 @@ def test_a_rerun_says_a_batch_is_pending_and_collects_it_once_finished(
         "Collected subject big's batch batch-1 into its cassettes\n"
     )
     assert list(transport.batches) == ["batch-1"]
-    assert sorted(files(run)) == sorted(
-        f"answers/{task}/{subject}.jsonl"
-        for task in SIMPLEST_TASKS
+    assert answered_units(first.batch, run, ("small-1", "big")) == [
+        Unit(place, subject)
+        for place in SIMPLEST_PLACES
         for subject in ("small-1", "big")
-    ) + ["run.json"]
+    ]
+    # Their files and the run's own: the pending batch's is gone.
+    assert len(files(run)) == 5
 
 
 def test_wait_looks_at_the_batch_every_minute_and_collects_it(
@@ -1931,7 +1947,7 @@ def test_a_batch_that_ended_is_dropped_saying_a_rerun_submits_it_again(
         "Subject big's batch batch-1 ended expired with no rows; rerun the"
         " command to submit its requests again\n"
     )
-    assert not (run / "batches/big.json").exists()
+    assert read_pending_batch(run, "big") is None
 
 
 def test_a_failed_row_stops_the_command_naming_it(
@@ -1960,7 +1976,7 @@ def test_a_failed_row_stops_the_command_naming_it(
     assert captured.err.splitlines()[-1].startswith(
         "error: subject big's batch batch-1 returned rows that failed"
     )
-    assert not (run / "batches/big.json").exists()
+    assert read_pending_batch(run, "big") is None
 
 
 class _RefusingTransport:
@@ -1986,9 +2002,8 @@ def test_strict_replay_of_a_batch_subject_uses_no_transport(
     store = Path(shutil.copytree(first_evaluation.store, tmp_path / "store"))
     first = _big_batched(first_evaluation, tmp_path)
     # A batch pending from a run that wasn't strict is left alone.
-    pending = run / "batches/big.json"
-    pending.parent.mkdir(parents=True)
-    pending.write_text('{"batch_id": "batch-1", "custom_ids": []}\n')
+    write_pending(run, PendingBatch("big", "batch-1", ()))
+    pending_files = files(run)
     _without_the_key(monkeypatch)
     monkeypatch.setattr(command, "real_client", _not_built)
     monkeypatch.setattr(command, "real_batch_transport", _RefusingTransport)
@@ -2000,10 +2015,7 @@ def test_strict_replay_of_a_batch_subject_uses_no_transport(
         "Answered 4 units, 0 done already; left out 0 unfilled tasks and 0"
         f" render-failed; in {run}\n"
     )
-    assert files(run) == {
-        **files(first_evaluation.run),
-        "batches/big.json": pending.read_bytes(),
-    }
+    assert files(run) == {**files(first_evaluation.run), **pending_files}
 
 
 def test_a_strict_miss_names_no_pending_batch(
@@ -2014,9 +2026,7 @@ def test_a_strict_miss_names_no_pending_batch(
 ) -> None:
     run, store = tmp_path / "run", tmp_path / "store"
     first = _big_batched(first_evaluation, tmp_path)
-    pending = run / "batches/big.json"
-    pending.parent.mkdir(parents=True)
-    pending.write_text('{"batch_id": "batch-1", "custom_ids": []}\n')
+    write_pending(run, PendingBatch("big", "batch-1", ()))
     monkeypatch.setattr(command, "real_client", _not_built)
     monkeypatch.setattr(command, "real_batch_transport", _RefusingTransport)
 
@@ -2123,7 +2133,9 @@ def test_report_prints_the_tables_of_an_evaluated_batch_and_saves_them(
     assert status == 0
     tables = capsys.readouterr().out.split("\n\n")
     assert len(tables) == 11
-    saved = json.loads((run / "report.json").read_text())
+    # The only file the report adds to the run.
+    [report] = set(files(run)) - set(files(first_evaluation.run))
+    saved = json.loads((run / report).read_text())
     assert saved["pairs"] == [
         {"batch": str(first_evaluation.batch), "run": str(run)}
     ]

@@ -11,6 +11,7 @@ from mbench.challenge.spec import Status
 from mbench.config import Cell
 from mbench.core.answer_schema import InvalidReason
 from mbench.core.llm_client.client import LlmResponse, Usage
+from mbench.core.llm_client.recording import RecordingClient
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import (
     CallPath,
@@ -29,19 +30,23 @@ from mbench.evaluation.round_report import (
     save_report,
     sign_test,
 )
-from mbench.evaluation.run import (
+from mbench.evaluation.run_directory import (
     AnswerRecord,
     LeftOut,
-    answer_file_text,
-    answer_path,
+    write_answers,
+    write_report,
+    write_run_file,
 )
 from mbench.evaluation.scoring import AnswerClass, Score
 from mbench.evaluation.units import Unit
 from mbench.pass_run import BatchRefusedError
+from mbench.render_pass import render_batch
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
-from mbench.written_form import written_form
 from tests.batches import SIMPLEST, SIMPLEST_NAME, metadata_batch
+from tests.core.llm_client.fake_client import FakeClient, echo
+from tests.directory import files
+from tests.renderers import StubRenderer
 
 BATCH_SEED = 7
 # The directory of the batch's one cell under the run's answers.
@@ -119,10 +124,17 @@ def benchmark() -> Benchmark:
 def batch(
     benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
 ) -> Path:
-    """A built batch of one cell's three tasks; the report reads no twin."""
+    """A rendered batch of one cell's three tasks; the report reads no twin."""
 
-    out = tmp_path_factory.mktemp("built") / "batch"
+    out = tmp_path_factory.mktemp("rendered") / "batch"
     write_batch(benchmark, BatchParameters(BATCH_SEED, (SIMPLEST,), 3), out)
+    render_batch(
+        benchmark,
+        out,
+        None,
+        StubRenderer(benchmark.config.broker),
+        RecordingClient(FakeClient(echo), out.parent / "render-store"),
+    )
 
     return out
 
@@ -150,9 +162,7 @@ def _run(
 ) -> Path:
     """A run directory of the batch holding the answers, task by task."""
 
-    parameters = BatchParameters(batch_seed, (SIMPLEST,), 3)
-    path.mkdir()
-    (path / "run.json").write_text(json.dumps(written_form(parameters)))
+    write_run_file(path, BatchParameters(batch_seed, (SIMPLEST,), 3))
 
     for subject, by_condition in answered.items():
         tasks = len(next(iter(by_condition.values())))
@@ -161,9 +171,8 @@ def _run(
                 _record(condition, classes[index])
                 for condition, classes in by_condition.items()
             ]
-            answers = path / "answers" / CELL / str(index) / f"{subject}.jsonl"
-            answers.parent.mkdir(parents=True, exist_ok=True)
-            answers.write_text(answer_file_text(records), encoding="utf-8")
+            unit = Unit(TaskPlace(SIMPLEST, index), subject)
+            write_answers(path, unit, records)
 
     return path
 
@@ -436,17 +445,14 @@ def _mixed_run(
 ) -> Path:
     """A run of the batch: each unit's five scores in condition order."""
 
-    path.mkdir()
-    (path / "run.json").write_text(json.dumps(written_form(parameters)))
+    write_run_file(path, parameters)
 
     for (cell, index, subject), scores in answered.items():
         records = [
             replace(_record(condition, score.answer_class), score=score)
             for condition, score in zip(Condition, scores, strict=True)
         ]
-        answers = answer_path(path, Unit(TaskPlace(cell, index), subject))
-        answers.parent.mkdir(parents=True, exist_ok=True)
-        answers.write_text(answer_file_text(records), encoding="utf-8")
+        write_answers(path, Unit(TaskPlace(cell, index), subject), records)
 
     return path
 
@@ -1140,11 +1146,13 @@ def test_a_whole_run_is_not_partial(batch: Path, tmp_path: Path) -> None:
 def test_tasks_left_out_are_listed_with_their_reason_and_await_nothing(
     tmp_path: Path,
 ) -> None:
+    unrendered = TaskPlace(ANSWERABLE_8, 1)
     unfilled = [TaskPlace(ABSENT_8, 0), TaskPlace(ABSENT_8, 1)]
     failed = TaskPlace(ANSWERABLE_20, 1)
-    batch = metadata_batch(tmp_path / "batch", MIXED, unfilled, [failed])
-    answered = [TaskPlace(ANSWERABLE_8, 0), TaskPlace(ANSWERABLE_8, 1)]
-    answered.append(TaskPlace(ANSWERABLE_20, 0))
+    batch = metadata_batch(
+        tmp_path / "batch", MIXED, unfilled, [failed], [unrendered]
+    )
+    answered = [TaskPlace(ANSWERABLE_8, 0), TaskPlace(ANSWERABLE_20, 0)]
     run = _mixed_run(
         tmp_path / "run",
         {
@@ -1157,14 +1165,18 @@ def test_tasks_left_out_are_listed_with_their_reason_and_await_nothing(
     report = round_report(CONFIG, [BatchRun(batch, run)])
 
     assert report.left_out == (
+        LeftOutTask(batch, unrendered, LeftOut.UNRENDERED),
         LeftOutTask(batch, unfilled[0], LeftOut.UNFILLED),
         LeftOutTask(batch, unfilled[1], LeftOut.UNFILLED),
         LeftOutTask(batch, failed, LeftOut.RENDER_FAILED),
     )
+    # The answered tasks' units alone: one left out owes none.
+    assert report.units == 4
     assert not report.partial
     assert report_text(report).endswith(
         "\n\nTasks left out, with why\n"
         f"{'Batch':<{len(str(batch))}}  Task                          why\n"
+        f"{batch}  8-1-latest-0-answerable-0/1   unrendered\n"
         f"{batch}  8-1-latest-0-absent-0/0       unfilled\n"
         f"{batch}  8-1-latest-0-absent-0/1       unfilled\n"
         f"{batch}  20-1-latest-0-answerable-0/1  render_failed\n"
@@ -1189,12 +1201,15 @@ def test_the_json_file_holds_the_numbers_printed(
             (ANSWERABLE_8, 0, "big"): _five(SUPPORTED),
         },
     )
-    path = run / "report.json"
+    before = set(files(run))
     # Rewritten whole, so nothing of an earlier report stays.
-    path.write_text('{"stale": true, "and longer than the new one": 1}' * 999)
+    write_report(run, '{"stale": true, "and longer than the new one": 1}' * 999)
     report = round_report(CONFIG, [BatchRun(mixed_batch, run)])
 
-    assert save_report(report) == path
+    path = save_report(report)
+
+    # The one file a report adds to the run.
+    assert [path] == [run / name for name in set(files(run)) - before]
 
     form = json.loads(path.read_text())
     assert list(form) == [

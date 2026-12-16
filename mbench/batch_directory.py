@@ -39,6 +39,7 @@ from mbench.session_texts import SessionTexts
 from mbench.startup import Benchmark
 from mbench.task import BatchParameters, TaskParameters, TaskPlace
 from mbench.task_builder import RedrawReason, Task, UnfilledTask
+from mbench.whole_files import remove_temporary, write_whole
 from mbench.written_form import FormError, Json, read_form, written_form
 
 _TASK_FILE = "task.json"
@@ -53,9 +54,6 @@ _DIALOGUE_FILE = "dialogue.jsonl"
 # last task is written, so a batch without the whole one is incomplete.
 _BATCH_FILE = "batch.json"
 _PARTIAL_BATCH_FILE = "batch.partial.json"
-# A file is written under its name with this suffix and then renamed, so a
-# file under its own name is whole.
-_TEMPORARY = ".tmp"
 _REGENERATION_LOG = "reports/regeneration_log.jsonl"
 # The field of a task's file a filled task and an unfilled one hold apart.
 _ENDED_ON = "metadata.ended_on_scenario_seed"
@@ -238,23 +236,17 @@ def batch_file(batch: Path) -> BatchFile | None:
 def remove_temporary_files(batch: Path) -> None:
     """Remove what a stopped run left under the batch's temporary names."""
 
-    # Only the names the batch writes, so a file of the user's that happens
-    # to share the suffix stays.
-    patterns = (
-        _PARTIAL_BATCH_FILE,
-        _REGENERATION_LOG,
-        *(task_file(_ANY_TASK) for task_file in _TASK_FILES),
-        *(_marker(_ANY_TASK, each) for each in Pass),
+    # A report's pattern also matches its render report's name, which
+    # `remove_temporary` removes once.
+    remove_temporary(
+        batch,
+        (
+            _PARTIAL_BATCH_FILE,
+            _REGENERATION_LOG,
+            *(task_file(_ANY_TASK) for task_file in _TASK_FILES),
+            *(_marker(_ANY_TASK, each) for each in Pass),
+        ),
     )
-    # Once each: a report's pattern also matches its render report's name.
-    leftovers = {
-        path
-        for pattern in patterns
-        for path in batch.glob(pattern + _TEMPORARY)
-        if path.is_file()
-    }
-    for path in leftovers:
-        path.unlink()
 
 
 # A task's cell and index as its files' paths name them.
@@ -445,13 +437,13 @@ def not_done(
 def mark_done(batch: Path, place: TaskPlace, pass_: Pass) -> None:
     """Mark the pass done for the batch's task at that place."""
 
-    _write_whole(_marker_path(batch, place, pass_), "")
+    write_whole(_marker_path(batch, place, pass_), "")
 
 
 def open_batch(batch: Path, parameters: BatchParameters) -> None:
     """Write the batch's partial file, which marks it open and incomplete."""
 
-    _write_whole(
+    write_whole(
         batch / _PARTIAL_BATCH_FILE, _json_text(written_form(parameters))
     )
 
@@ -473,7 +465,7 @@ def rebuild_regeneration_log(batch: Path, parameters: BatchParameters) -> None:
 
     # Put together from the report files, never from records in memory, so
     # its bytes don't depend on which run or process did which task.
-    _write_whole(
+    write_whole(
         _regeneration_log_path(batch),
         _regeneration_text(batch, parameters),
     )
@@ -505,22 +497,22 @@ def write_task(
             for record in records
         ],
     }
-    _write_whole(_report_path(batch, place), _json_text(report))
+    write_whole(_report_path(batch, place), _json_text(report))
 
     path = _task_path(batch, place)
 
-    _write_whole(path, _json_text(written_form(saved)))
+    write_whole(path, _json_text(written_form(saved)))
     if isinstance(task, Task):
         # Read back to compose a model's context, so a reader needs no
         # generator; never rebuilt from, since a rebuild gives G_noisy itself.
         challenge = task.challenge
         twin = graph_twin(challenge.g_noisy, challenge.merged_log.sessions)
-        _write_whole(_graph_path(batch, place), "".join(twin.lines))
+        write_whole(_graph_path(batch, place), "".join(twin.lines))
         # From the target spec alone, as a reader of the saved task can
         # formulate it again; the asked pair is what a Subject's answer
         # schema is built from.
         question = formulate(challenge.target_spec, benchmark.pack)
-        _write_whole(
+        write_whole(
             _question_path(batch, place), _json_text(written_form(question))
         )
     # Unmarked: the run marks the task built once its job has returned, so
@@ -549,11 +541,11 @@ def write_render(
             _record_line(place, parameters, record) for record in records
         ),
     )
-    _write_whole(
+    write_whole(
         _render_report_path(batch, place), _json_text(written_form(report))
     )
     if lines is not None:
-        _write_whole(_dialogue_path(batch, place), "".join(lines))
+        write_whole(_dialogue_path(batch, place), "".join(lines))
 
 
 def remove_later(batch: Path, place: TaskPlace, pass_: Pass) -> None:
@@ -785,15 +777,6 @@ def _json_text(document: Json) -> str:
     """The document as written: keys in order, indented, the same each run."""
 
     return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
-
-
-def _write_whole(path: Path, text: str) -> None:
-    """Write the text to the path, which never holds only part of it."""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + _TEMPORARY)
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
 
 
 def _regeneration_text(batch: Path, parameters: BatchParameters) -> str:

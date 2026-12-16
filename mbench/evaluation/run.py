@@ -1,22 +1,10 @@
-import json
-import os
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass, field
-from enum import StrEnum, auto
+from dataclasses import dataclass
 from functools import partial
 from itertools import groupby
 from pathlib import Path
-from typing import cast
 
-from mbench.batch_directory import (
-    Pass,
-    batch_differences,
-    cell_name,
-    is_done,
-    is_filled,
-    is_render_failed,
-    place_name,
-)
+from mbench.batch_directory import cell_name, place_name
 from mbench.core.llm_client.batch_transport import (
     BatchItem,
     BatchStatus,
@@ -31,7 +19,24 @@ from mbench.evaluation.evaluation_config import (
     EvaluationConfig,
     SubjectSettings,
 )
-from mbench.evaluation.scoring import Score, score
+from mbench.evaluation.run_directory import (
+    AnswerRecord,
+    LeftOut,
+    PendingBatch,
+    WalkedTask,
+    check_earlier_run,
+    is_answered,
+    make_batches_directory,
+    pending_name,
+    read_pending_batch,
+    remove_pending,
+    remove_temporary_files,
+    walk,
+    write_answers,
+    write_pending,
+    write_run_file,
+)
+from mbench.evaluation.scoring import score
 from mbench.evaluation.subject_texts import SubjectTexts
 from mbench.evaluation.units import EvaluationInputs, Unit
 from mbench.pass_run import (
@@ -43,21 +48,6 @@ from mbench.pass_run import (
 )
 from mbench.startup import Benchmark
 from mbench.task import BatchParameters, CellsAndCount, TaskPlace
-from mbench.written_form import FormError, Json, read_form, written_form
-
-_RUN_FILE = "run.json"
-# Holds each unit's answer file, at `<cell>/<index>/<subject>.jsonl`.
-_ANSWERS = "answers"
-# Holds each batch-path Subject's submitted batch not yet collected, at
-# `<subject>.json`.
-_BATCHES = "batches"
-# A file is written under its name with this suffix and then renamed, so a
-# file under its own name is whole.
-_TEMPORARY = ".tmp"
-
-
-class AnswerFileError(ValueError):
-    """An answer file that can't be read as one; names the file."""
 
 
 class UnknownSubjectError(ValueError):
@@ -65,107 +55,7 @@ class UnknownSubjectError(ValueError):
 
 
 class PendingBatchError(Exception):
-    """A pending batch's file that can't be written or read; names it."""
-
-
-@dataclass(frozen=True)
-class AnswerRecord:
-    """One Subject's answer to one task under one condition, as scored."""
-
-    condition: Condition
-    # The output text as it came, with the served model, the provider and
-    # the reported usage, written at the record's level.
-    response: LlmResponse = field(metadata={"inline": True})
-    # Whether a response schema constrained the call's decoding.
-    constrained: bool
-    # As scored when the record was written: a scorer fix rewrites the file.
-    score: Score
-
-
-def answer_file_text(records: Sequence[AnswerRecord]) -> str:
-    """The answer file: one line per record, the five in condition order."""
-
-    conditions = [record.condition for record in records]
-    if conditions != list(Condition):
-        raise ValueError(
-            "an answer file holds the five conditions in order, not "
-            f"{[condition.value for condition in conditions]}"
-        )
-
-    return "".join(
-        json.dumps(written_form(record), ensure_ascii=False, allow_nan=False)
-        + "\n"
-        for record in records
-    )
-
-
-def read_answer_file(path: Path) -> tuple[AnswerRecord, ...]:
-    """The answer file's five records, in condition order."""
-
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as error:
-        raise AnswerFileError(f"{path}: {error}") from error
-
-    # Split at newlines alone: JSON leaves some characters unescaped that
-    # `splitlines` would break an output's text at, such as U+2028.
-    lines = text.split("\n")
-    if lines[-1] == "":
-        lines.pop()
-    records = tuple(
-        _record(path, f"line {number}", line)
-        for number, line in enumerate(lines, start=1)
-    )
-
-    if len(records) != len(Condition):
-        raise AnswerFileError(
-            f"{path}: holds {len(records)} records, not {len(Condition)}"
-        )
-    for number, (record, condition) in enumerate(
-        zip(records, Condition, strict=True), start=1
-    ):
-        if record.condition is not condition:
-            raise AnswerFileError(
-                f"{path}: line {number} is {record.condition.value}, "
-                f"not {condition.value}"
-            )
-
-    return records
-
-
-def _record(path: Path, at: str, line: str) -> AnswerRecord:
-    """The record one line of the file holds."""
-
-    try:
-        form = cast(Json, json.loads(line))
-    except json.JSONDecodeError as error:
-        raise AnswerFileError(f"{path}: {at} is not JSON: {error}") from error
-
-    # A record holds no value of a pack's, so no table is needed to read it.
-    try:
-        return read_form(form, AnswerRecord)
-    except FormError as error:
-        raise AnswerFileError(f"{path}: {at} {error}") from error
-
-
-class LeftOut(StrEnum):
-    """Why a task of the batch is answered by no Subject."""
-
-    # No backbone took it, so it has no twins.
-    UNFILLED = auto()
-    # It has no dialogue twin.
-    RENDER_FAILED = auto()
-
-
-@dataclass(frozen=True)
-class PendingBatch:
-    """A Subject's batch submitted and not yet collected."""
-
-    subject: str
-    batch_id: str
-    # One per request, in the order submitted: its task, Subject and
-    # condition, which its row comes back under.
-    custom_ids: tuple[str, ...]
+    """A pending batch whose rows stop the run; says which and why."""
 
 
 @dataclass(frozen=True)
@@ -174,14 +64,6 @@ class EndedBatch:
 
     pending: PendingBatch
     status: BatchStatus
-
-
-@dataclass(frozen=True)
-class _PendingFile:
-    """What a pending batch's file holds: the batch's id and custom ids."""
-
-    batch_id: str
-    custom_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -206,16 +88,6 @@ class EvaluationSummary:
     collected: tuple[PendingBatch, ...] = ()
     waiting: tuple[PendingBatch, ...] = ()
     ended: tuple[EndedBatch, ...] = ()
-
-
-@dataclass(frozen=True)
-class _Chosen:
-    """The batch's tasks the run answers, and those it leaves out by why."""
-
-    # In batch order.
-    answered: tuple[TaskPlace, ...]
-    unfilled: tuple[TaskPlace, ...]
-    render_failed: tuple[TaskPlace, ...]
 
 
 @dataclass(frozen=True)
@@ -262,8 +134,8 @@ def evaluate_batch(
     # stopped run left half written goes only once the run is known to be
     # this batch's.
     with refusing(run):
-        _write_run_file(run, plan.inputs.parameters)
-        _remove_temporary_files(run)
+        write_run_file(run, plan.inputs.parameters)
+        remove_temporary_files(run)
 
     run_units = partial(_run_units, run, client, workers, plan)
     # With no transport, as under strict replay, a batch-path Subject is
@@ -332,7 +204,7 @@ def _run_units(
     job = partial(_answer, run, client, plan)
     result = run_items(
         units,
-        partial(_is_answered, run),
+        partial(is_answered, run),
         lambda unit: None,
         job,
         workers,
@@ -413,7 +285,7 @@ class _Batches:
 
         if to_submit:
             with refusing(self._run):
-                (self._run / _BATCHES).mkdir(exist_ok=True)
+                make_batches_directory(self._run)
 
         for subject, items in to_submit:
             pending = _submit(self._run, self._transport, subject, items)
@@ -461,10 +333,9 @@ class _Batches:
     ) -> None:
         """Keep the ended batch's rows into their cassettes; drop its file."""
 
-        path = pending_batch_path(self._run, settings.name)
         # With no rows, every request is as missing as before it went.
         if status is not BatchStatus.FINISHED:
-            _remove_pending_file(path)
+            remove_pending(self._run, settings.name)
             self._held.add(settings.name)
             self.ended.append(EndedBatch(pending, status))
             return
@@ -476,7 +347,8 @@ class _Batches:
         for row in rows:
             if row.custom_id not in held:
                 raise PendingBatchError(
-                    f"{path}: batch {pending.batch_id} returned a row the"
+                    f"{pending_name(self._run, settings.name)}: batch"
+                    f" {pending.batch_id} returned a row the"
                     f" file doesn't hold: {row.custom_id}"
                 )
         responses = {
@@ -511,7 +383,7 @@ class _Batches:
                         cassette.keep(request, response)
 
         # A failed row kept nothing, so its request is missing again.
-        _remove_pending_file(path)
+        remove_pending(self._run, settings.name)
         failed_rows = [
             f"{names[row.custom_id]}: {_row_error_text(row.outcome)}"
             for row in rows
@@ -527,15 +399,6 @@ class _Batches:
             )
         else:
             self.collected.append(pending)
-
-
-def _remove_pending_file(path: Path) -> None:
-    """Remove a batch's file once nothing more is to come of the batch."""
-
-    try:
-        path.unlink()
-    except OSError as error:
-        raise PendingBatchError(f"{path}: {error}") from error
 
 
 def _row_error_text(error: RowError) -> str:
@@ -583,50 +446,11 @@ def _submit(
 ) -> PendingBatch:
     """Submit the items as one batch, its id saved before this returns."""
 
-    path = pending_batch_path(run, subject)
     batch_id = transport.submit(items)
     pending = PendingBatch(subject, batch_id, tuple(item[0] for item in items))
-    form = written_form(_PendingFile(pending.batch_id, pending.custom_ids))
-    # The batch is paid for, so a file that can't be written still leaves
-    # its id with the user.
-    try:
-        write_whole(path, json.dumps(form, indent=2, ensure_ascii=False) + "\n")
-    except OSError as error:
-        raise PendingBatchError(
-            f"{path}: subject {subject}'s batch {batch_id} was submitted, but"
-            f" its file could not be written: {error}"
-        ) from error
+    write_pending(run, pending)
 
     return pending
-
-
-def pending_batch_path(run: Path, subject: str) -> Path:
-    """Where the run saves the Subject's batch until it is collected."""
-
-    return run / _BATCHES / f"{subject}.json"
-
-
-def read_pending_batch(run: Path, subject: str) -> PendingBatch | None:
-    """The Subject's batch the run is waiting on; None if there is none."""
-
-    path = pending_batch_path(run, subject)
-    if not path.exists():
-        return None
-
-    try:
-        form = cast(Json, json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, UnicodeDecodeError) as error:
-        raise PendingBatchError(f"{path}: {error}") from error
-    except json.JSONDecodeError as error:
-        raise PendingBatchError(f"{path}: not JSON: {error}") from error
-
-    # The file holds no value, so it is read through no value classes.
-    try:
-        written = read_form(form, _PendingFile)
-    except FormError as error:
-        raise PendingBatchError(f"{path}: {error}") from error
-
-    return PendingBatch(subject, written.batch_id, written.custom_ids)
 
 
 def plan_run(
@@ -653,34 +477,48 @@ def plan_run(
 
     with refusing(batch):
         parameters = complete_batch(batch)
-        chosen = _chosen_tasks(batch, parameters, places)
+        chosen = _chosen_places(batch, parameters, places)
 
     # Before any unit starts, so a run that answers another batch is refused
-    # before its answer files are read as this batch's.
+    # before its answer files are taken as this batch's.
     with refusing(run):
-        _check_run_file(run, parameters)
+        check_earlier_run(run, parameters)
 
-    units = tuple(
-        Unit(place, subject.name)
-        for place in chosen.answered
-        for subject in chosen_subjects
-    )
     by_name = {subject.name: subject for subject in chosen_subjects}
+    with refusing(batch):
+        walked = [
+            task
+            for task in walk(batch, parameters, run, list(by_name))
+            if chosen is None or task.place in chosen
+        ]
+
+    # A task not yet rendered would be answered under the graph twin alone,
+    # so the run waits for the render rather than score it on part of its
+    # conditions.
+    unrendered = _left_out(walked, LeftOut.UNRENDERED)
+    if unrendered:
+        names = ", ".join(place_name(place) for place in unrendered)
+        raise BatchRefusedError(
+            f"{batch}: holds filled tasks without a render marker: {names};"
+            " render the batch first"
+        )
 
     # Before anything is written or paid, so a run that must stop for size
     # costs nothing.
     inputs = EvaluationInputs(benchmark, texts, batch, parameters)
-    pending = tuple(unit for unit in units if not _is_answered(run, unit))
+    pending = tuple(
+        unit for task in walked for unit, answered in task.units if not answered
+    )
     with refusing(batch):
         _refuse_oversized(inputs, pending, by_name)
 
     return RunPlan(
         inputs=inputs,
         subjects=by_name,
-        units=units,
+        units=tuple(unit for task in walked for unit, _ in task.units),
         pending=pending,
-        unfilled=chosen.unfilled,
-        render_failed=chosen.render_failed,
+        unfilled=_left_out(walked, LeftOut.UNFILLED),
+        render_failed=_left_out(walked, LeftOut.RENDER_FAILED),
     )
 
 
@@ -705,58 +543,26 @@ def choose_subjects(
     )
 
 
-def _chosen_tasks(
+def _chosen_places(
     batch: Path, parameters: BatchParameters, places: CellsAndCount | None
-) -> _Chosen:
-    """The tasks the run answers and those it leaves out, in batch order."""
+) -> set[TaskPlace] | None:
+    """The places the run may answer, each of the batch's; None for all."""
 
-    tasks = list(parameters.tasks())
-    if places is not None:
-        wanted = places.places(parameters)
-        _refuse_foreign(batch, {place for place, _ in tasks}, wanted)
-        chosen = set(wanted)
-        tasks = [(place, task) for place, task in tasks if place in chosen]
+    if places is None:
+        return None
 
-    answered, unfilled, render_failed, unrendered = [], [], [], []
-    for place, _ in tasks:
-        reason = left_out(batch, place)
-        if reason is LeftOut.UNFILLED:
-            unfilled.append(place)
-        elif reason is LeftOut.RENDER_FAILED:
-            render_failed.append(place)
-        elif not is_done(batch, place, Pass.RENDER):
-            unrendered.append(place)
-        else:
-            answered.append(place)
+    wanted = places.places(parameters)
+    _refuse_foreign(batch, {place for place, _ in parameters.tasks()}, wanted)
 
-    # A task not yet rendered would be answered under the graph twin alone,
-    # so the run waits for the render rather than score it on part of its
-    # conditions.
-    if unrendered:
-        names = ", ".join(place_name(place) for place in unrendered)
-        raise BatchRefusedError(
-            f"{batch}: holds filled tasks without a render marker: {names};"
-            " render the batch first"
-        )
-
-    return _Chosen(
-        answered=tuple(answered),
-        unfilled=tuple(unfilled),
-        render_failed=tuple(render_failed),
-    )
+    return set(wanted)
 
 
-def left_out(batch: Path, place: TaskPlace) -> LeftOut | None:
-    """Why no Subject answers the task at that place; None if one does."""
+def _left_out(
+    walked: Sequence[WalkedTask], reason: LeftOut
+) -> tuple[TaskPlace, ...]:
+    """The tasks walked that are left out for that reason, in their order."""
 
-    # Unfilled first: the render pass never takes one, so it has no render
-    # marker.
-    if not is_filled(batch, place):
-        return LeftOut.UNFILLED
-    if is_render_failed(batch, place):
-        return LeftOut.RENDER_FAILED
-
-    return None
+    return tuple(task.place for task in walked if task.left_out is reason)
 
 
 def _refuse_foreign(
@@ -771,67 +577,6 @@ def _refuse_foreign(
     ]
     if foreign:
         raise BatchRefusedError(f"{batch}: can't evaluate {'; '.join(foreign)}")
-
-
-def check_run_of(run: Path, parameters: BatchParameters) -> None:
-    """Refuse a directory that holds no run, or a run of another batch."""
-
-    # An evaluation run writes the file before its first unit, so a
-    # directory without it has no answers to read.
-    if not (run / _RUN_FILE).is_file():
-        raise BatchRefusedError(f"{run}: holds no run; evaluate the batch")
-
-    _check_run_file(run, parameters)
-
-
-def _check_run_file(run: Path, parameters: BatchParameters) -> None:
-    """Refuse a run whose earlier run named another batch."""
-
-    path = run / _RUN_FILE
-    if not path.exists():
-        return
-
-    differences = batch_differences(_read_run_file(path), parameters)
-    if differences:
-        raise BatchRefusedError(
-            f"{run}: answers another batch: {'; '.join(differences)}"
-        )
-
-
-def _write_run_file(run: Path, parameters: BatchParameters) -> None:
-    """Write which batch the run answers, unless an earlier run wrote it."""
-
-    path = run / _RUN_FILE
-    if not path.exists():
-        form = written_form(parameters)
-        write_whole(path, json.dumps(form, indent=2, ensure_ascii=False) + "\n")
-
-
-def _read_run_file(path: Path) -> BatchParameters:
-    """The batch an earlier run wrote that it answers."""
-
-    try:
-        form = cast(Json, json.loads(path.read_text(encoding="utf-8")))
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
-        raise BatchRefusedError(f"{path}: not JSON: {error}") from error
-
-    # The file holds no value, so it is read through no value classes.
-    try:
-        return read_form(form, BatchParameters)
-    except FormError as error:
-        raise BatchRefusedError(f"{path}: {error}") from error
-
-
-def _remove_temporary_files(run: Path) -> None:
-    """Remove what a stopped run left under the run's temporary names."""
-
-    # Only the names the run writes, so a file of the user's that happens
-    # to share the suffix stays.
-    patterns = (_RUN_FILE, f"{_ANSWERS}/*/*/*.jsonl", f"{_BATCHES}/*.json")
-    for pattern in patterns:
-        for path in run.glob(pattern + _TEMPORARY):
-            if path.is_file():
-                path.unlink()
 
 
 def _refuse_oversized(
@@ -885,34 +630,10 @@ def _answer(
         for condition, response in responses.items()
     ]
 
-    write_whole(answer_path(run, unit), answer_file_text(records))
-
-
-def answer_path(run: Path, unit: Unit) -> Path:
-    """Where the run saves the unit's answer file."""
-
-    place = unit.place
-    cell, index = cell_name(place.cell), str(place.index)
-
-    return run / _ANSWERS / cell / index / f"{unit.subject}.jsonl"
-
-
-def _is_answered(run: Path, unit: Unit) -> bool:
-    """Whether the unit's answer file exists: its done mark."""
-
-    return answer_path(run, unit).is_file()
+    write_answers(run, unit, records)
 
 
 def _unit_name(unit: Unit) -> str:
     """The unit as a message names it: its task and its Subject."""
 
     return f"{place_name(unit.place)} subject {unit.subject}"
-
-
-def write_whole(path: Path, text: str) -> None:
-    """Write the text to the path, which never holds only part of it."""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + _TEMPORARY)
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)

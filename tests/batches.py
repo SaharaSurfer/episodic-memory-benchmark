@@ -9,6 +9,7 @@ from mbench.batch_directory import (
     close_batch,
     mark_done,
     open_batch,
+    write_render,
 )
 from mbench.build_pass import BuildSummary, CompleteAlready, write_batch
 from mbench.challenge.construction import (
@@ -138,11 +139,16 @@ def metadata_batch(
     parameters: BatchParameters,
     unfilled: Collection[TaskPlace] = (),
     render_failed: Collection[TaskPlace] = (),
+    unrendered: Collection[TaskPlace] = (),
 ) -> Path:
     """A complete batch of the parameters, its task files metadata alone."""
 
+    # A task the render pass hasn't taken has no render to fail.
+    assert not set(render_failed) & set(unrendered)
+
     # A report reads only the batch's parameters, its markers and each
-    # task's metadata, so nothing is built.
+    # task's metadata, so nothing is built, and a filled task is rendered
+    # to an empty dialogue unless named otherwise.
     open_batch(path, parameters)
     for place, task in parameters.tasks():
         metadata = Metadata(
@@ -160,9 +166,12 @@ def metadata_batch(
             json.dumps({"metadata": written_form(metadata)})
         )
         mark_done(path, place, Pass.BUILD)
+        if place in unfilled or place in unrendered:
+            continue
         # A render marker with no dialogue is a failed render.
-        if place in render_failed:
-            mark_done(path, place, Pass.RENDER)
+        lines = None if place in render_failed else ()
+        write_render(path, place, task, (), (), lines)
+        mark_done(path, place, Pass.RENDER)
     close_batch(path)
 
     return path

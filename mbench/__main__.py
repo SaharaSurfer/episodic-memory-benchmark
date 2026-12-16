@@ -45,20 +45,22 @@ from mbench.evaluation.evaluation_config import (
     load_evaluation_config,
 )
 from mbench.evaluation.round_report import (
-    REPORT_FILE,
     BatchRun,
     report_text,
     round_report,
     save_report,
 )
 from mbench.evaluation.run import (
-    AnswerFileError,
     EvaluationSummary,
-    PendingBatch,
     PendingBatchError,
     UnknownSubjectError,
     choose_subjects,
     evaluate_batch,
+)
+from mbench.evaluation.run_directory import (
+    REPORT_FILE,
+    PendingBatch,
+    RunFileError,
     read_pending_batch,
 )
 from mbench.evaluation.subject_texts import (
@@ -439,7 +441,7 @@ def _pending_note(out: Path, chosen: Sequence[SubjectSettings]) -> str:
         # that can't be read.
         try:
             batch = read_pending_batch(out, subject.name)
-        except PendingBatchError:
+        except RunFileError:
             continue
         if batch is not None:
             pending.append(f"subject {batch.subject}'s {batch.batch_id}")
@@ -537,7 +539,7 @@ def _report(options: Namespace) -> int:
         pairs = _batch_runs(options.batch, options.run)
         config = _evaluation_config(options.evaluation_config)
         report = round_report(config, pairs)
-    except (StartError, PassStoppedError, AnswerFileError) as error:
+    except (StartError, PassStoppedError) as error:
         return _fail(str(error))
 
     print(report_text(report), end="")
@@ -557,7 +559,7 @@ def _cost(options: Namespace) -> int:
         pairs = _batch_runs(options.batch, options.run)
         config = _evaluation_config(options.evaluation_config)
         report = cost_report(config, pairs, options.recordings)
-    except (StartError, PassStoppedError, AnswerFileError) as error:
+    except (StartError, PassStoppedError) as error:
         return _fail(str(error))
 
     projected = projection(config, report, options.levels or report.levels)

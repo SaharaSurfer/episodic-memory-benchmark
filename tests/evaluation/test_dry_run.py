@@ -19,7 +19,9 @@ from mbench.evaluation.evaluation_config import (
     SubjectSettings,
 )
 from mbench.evaluation.run import evaluate_batch
+from mbench.evaluation.run_directory import remove_answers
 from mbench.evaluation.subject_texts import SubjectTexts, load_subject_texts
+from mbench.evaluation.units import Unit
 from mbench.render_pass import render_batch
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
@@ -29,7 +31,6 @@ from tests.batches import (
     SIMPLEST,
     SIMPLEST_NAME,
     SIMPLEST_PLACES,
-    SIMPLEST_TASKS,
     write_mixed_batch,
 )
 from tests.core.llm_client.fake_client import FakeClient, echo
@@ -197,7 +198,7 @@ def test_calls_its_cassette_holds_are_recorded_and_the_rest_to_make(
     _evaluated(benchmark, texts, batch, run, store)
     # The second task's big unit answered and recorded its first three
     # conditions only: closed book and both oracles.
-    (run / f"answers/{SIMPLEST_TASKS[1]}/big.jsonl").unlink()
+    remove_answers(run, Unit(SIMPLEST_PLACES[1], "big"))
     seed = metadata(batch, SIMPLEST_PLACES[1]).task_seed
     cassette = cassette_file(store, f"{seed}/evaluate/big")
     lines = cassette.read_text().splitlines(keepends=True)

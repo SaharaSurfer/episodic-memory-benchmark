@@ -12,14 +12,13 @@ from mbench.challenge.spec import Status
 from mbench.core.answer_schema import InvalidReason
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import EvaluationConfig, StoppingRule
-from mbench.evaluation.run import (
+from mbench.evaluation.run_directory import (
     AnswerRecord,
     LeftOut,
-    answer_path,
     check_run_of,
-    left_out,
-    read_answer_file,
-    write_whole,
+    read_answers,
+    walk,
+    write_report,
 )
 from mbench.evaluation.scoring import AnswerClass, Score
 from mbench.evaluation.units import Unit
@@ -29,8 +28,6 @@ from mbench.written_form import Json
 
 # Printed in place of a number with no answers under it.
 NONE = "-"
-# The report's numbers, saved in the first run directory.
-REPORT_FILE = "report.json"
 
 
 @dataclass(frozen=True)
@@ -373,24 +370,25 @@ def _read_pair(
 ) -> None:
     """Add the pair's records, tasks rendered or left out and units owed."""
 
-    for place, task in parameters.tasks():
-        with refusing(pair.batch):
-            reason = left_out(pair.batch, place)
-        if reason is not None:
-            read.left_out.append(LeftOutTask(pair.batch, place, reason))
-            continue
-        read.rendered.append(RenderedTask(pair.batch, place, task))
+    with refusing(pair.batch):
+        walked = walk(pair.batch, parameters, pair.run, names)
 
-        for name in names:
-            unit = Unit(place, name)
+    for task in walked:
+        if task.left_out is not None:
+            read.left_out.append(
+                LeftOutTask(pair.batch, task.place, task.left_out)
+            )
+            continue
+        read.rendered.append(RenderedTask(pair.batch, task.place, task.task))
+
+        for unit, answered in task.units:
             read.units += 1
-            path = answer_path(pair.run, unit)
-            if not path.is_file():
+            if not answered:
                 read.not_answered.append(RunUnit(pair.run, unit))
                 continue
             read.answers.extend(
-                PooledAnswer(at, place, name, record)
-                for record in read_answer_file(path)
+                PooledAnswer(at, unit.place, unit.subject, record)
+                for record in read_answers(pair.run, unit)
             )
 
 
@@ -890,12 +888,10 @@ def task_name(place: TaskPlace) -> str:
 def save_report(report: RoundReport) -> Path:
     """Write the report's numbers as JSON in the first run directory; where."""
 
-    path = report.pairs[0].run / REPORT_FILE
-    # Whole, so a reader never finds part of this report or an earlier one.
-    with refusing(path.parent):
-        write_whole(path, json.dumps(report_form(report), indent=2) + "\n")
-
-    return path
+    run = report.pairs[0].run
+    text = json.dumps(report_form(report), indent=2) + "\n"
+    with refusing(run):
+        return write_report(run, text)
 
 
 def report_form(report: RoundReport) -> Json:
