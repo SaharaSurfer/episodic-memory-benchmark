@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
+from mbench.batch_directory import task_name
 from mbench.core.llm_client.client import Usage
 from mbench.core.llm_client.recording import recorded_usage
 from mbench.evaluation.conditions import Condition
@@ -12,15 +13,14 @@ from mbench.evaluation.evaluation_config import (
     EvaluationConfig,
     SubjectSettings,
 )
-from mbench.evaluation.round_report import (
-    NONE,
+from mbench.evaluation.exact_numbers import as_written, mean
+from mbench.evaluation.pooled_runs import (
     BatchRun,
     PooledAnswer,
-    as_written,
-    read_pairs,
-    table_text,
-    task_name,
+    PooledRuns,
+    RenderedTask,
 )
+from mbench.evaluation.text_tables import NONE, table_text
 from mbench.render_pass import cassette_label
 from mbench.task import TaskPlace
 
@@ -152,14 +152,26 @@ class CostReport:
     basis: Mapping[str, Mapping[Condition, Basis]]
 
 
+def render_usages(
+    recordings: Path, rendered: Iterable[RenderedTask]
+) -> dict[RenderedTask, tuple[Usage, ...] | None]:
+    """Each rendered task's render cassette's usages; None for no cassette."""
+
+    # A batch given twice, with two runs, was still rendered once.
+    return {
+        task: recorded_usage(recordings, cassette_label(task.parameters))
+        for task in dict.fromkeys(rendered)
+    }
+
+
 def cost_report(
-    config: EvaluationConfig, pairs: Sequence[BatchRun], recordings: Path
+    config: EvaluationConfig,
+    read: PooledRuns,
+    usages: Mapping[RenderedTask, Sequence[Usage] | None],
 ) -> CostReport:
-    """The tokens and dollars of the pairs' runs' answers and renders."""
+    """The tokens and dollars of the runs' answers and the tasks' renders."""
 
     names = [subject.name for subject in config.subjects]
-    read = read_pairs(config, pairs)
-
     by_subject = {subject.name: subject for subject in config.subjects}
     closed_book = {
         _task_of(answer): answer.record.response.usage.input_tokens
@@ -183,24 +195,20 @@ def cost_report(
         groups[answer.subject, answer.record.condition, level].append(costed)
         priced[answer.subject] += costed.from_prices
 
-    usages_by_level: defaultdict[int, list[tuple[Usage, ...]]] = defaultdict(
-        list
-    )
+    usages_by_level: defaultdict[int, list[Sequence[Usage]]] = defaultdict(list)
     no_cassette = []
-    # A batch given twice, with two runs, was still rendered once.
-    for task in dict.fromkeys(read.rendered):
-        usages = recorded_usage(recordings, cassette_label(task.parameters))
-        if usages is None:
+    for task, task_usages in usages.items():
+        if task_usages is None:
             no_cassette.append(NoCassette(task.batch, task.place))
             continue
-        usages_by_level[task.place.cell.num_sessions].append(usages)
+        usages_by_level[task.place.cell.num_sessions].append(task_usages)
     render = {
         level: _render_cost(level, usages_by_level[level])
         for level in read.levels
     }
 
     return CostReport(
-        pairs=tuple(pairs),
+        pairs=read.pairs,
         levels=read.levels,
         costs={
             name: {
@@ -351,12 +359,12 @@ def _level_cost(group: Sequence[_Costed]) -> LevelCost:
 
     return LevelCost(
         tasks=len(group),
-        input_tokens=_mean([costed.usage.input_tokens for costed in group]),
-        output_tokens=_mean([costed.usage.output_tokens for costed in group]),
-        reasoning_tokens=_mean(reasoning),
+        input_tokens=mean([costed.usage.input_tokens for costed in group]),
+        output_tokens=mean([costed.usage.output_tokens for costed in group]),
+        reasoning_tokens=mean(reasoning),
         reasoning_reported=len(reasoning),
-        context_tokens=_mean(contexts),
-        dollars=_mean([costed.dollars for costed in group]),
+        context_tokens=mean(contexts),
+        dollars=mean([costed.dollars for costed in group]),
     )
 
 
@@ -366,7 +374,7 @@ def _bases(
 ) -> dict[Condition, Basis]:
     """A Subject's projection basis under each condition, from its calls."""
 
-    closed_book_input = _mean(
+    closed_book_input = mean(
         [
             costed.usage.input_tokens
             for (condition, _), group in groups.items()
@@ -422,8 +430,8 @@ def _basis(
         tasks=len(calls),
         closed_book_input=closed_book_input,
         context_per_session=context_per_session,
-        output_tokens=_mean([costed.usage.output_tokens for costed in calls]),
-        reasoning_tokens=_mean(reasoning),
+        output_tokens=mean([costed.usage.output_tokens for costed in calls]),
+        reasoning_tokens=mean(reasoning),
         price_ratio=_price_ratio(subject, calls),
     )
 
@@ -451,15 +459,6 @@ def _price_ratio(
         return Fraction(1) if not dollars else None
 
     return dollars / priced
-
-
-def _mean(values: Sequence[int | Fraction]) -> Fraction | None:
-    """The values' mean; None for none."""
-
-    if not values:
-        return None
-
-    return Fraction(sum(values), len(values))
 
 
 def cost_text(report: CostReport) -> str:

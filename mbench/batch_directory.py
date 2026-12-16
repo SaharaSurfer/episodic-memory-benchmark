@@ -416,6 +416,12 @@ def place_name(place: TaskPlace) -> str:
     return f"task {cell_name(place.cell)} index {place.index}"
 
 
+def task_name(place: TaskPlace) -> str:
+    """The task as its directory under the batch's cell names it."""
+
+    return f"{cell_name(place.cell)}/{place.index}"
+
+
 def is_done(batch: Path, place: TaskPlace, pass_: Pass) -> bool:
     """Whether the pass is done for the batch's task at that place."""
 

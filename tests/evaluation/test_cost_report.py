@@ -26,6 +26,7 @@ from mbench.evaluation.cost_report import (
     cost_text,
     projection,
     projection_text,
+    render_usages,
 )
 from mbench.evaluation.evaluation_config import (
     CallPath,
@@ -33,14 +34,15 @@ from mbench.evaluation.evaluation_config import (
     StoppingRule,
     SubjectSettings,
 )
-from mbench.evaluation.round_report import BatchRun
-from mbench.evaluation.run_directory import (
-    AnswerRecord,
-    write_answers,
-    write_run_file,
+from mbench.evaluation.pooled_runs import (
+    BatchRun,
+    PooledAnswer,
+    PooledRuns,
+    RenderedTask,
+    read_runs,
 )
+from mbench.evaluation.run_directory import AnswerRecord, write_run_file
 from mbench.evaluation.scoring import AnswerClass, Score
-from mbench.evaluation.units import Unit
 from mbench.render_pass import cassette_label
 from mbench.task import BatchParameters, TaskPlace
 from tests.batches import SIMPLEST, metadata_batch
@@ -91,22 +93,25 @@ CONFIG = EvaluationConfig(
 )
 
 
-@pytest.fixture
-def batch(tmp_path: Path) -> Path:
-    """A complete batch of one cell at each of two levels, two tasks each."""
+# The batch and run the pooled runs are of; a report reads no directory.
+BATCH_DIR = Path("/batches/batch")
+RUN = Path("/runs/run")
+# Every task of the batch, rendered.
+RENDERED = tuple(
+    RenderedTask(BATCH_DIR, place, task) for place, task in BATCH.tasks()
+)
 
-    return metadata_batch(tmp_path / "batch", BATCH)
 
+def _read(
+    answered: Mapping[tuple[Cell, int, str], Sequence[Usage]],
+) -> PooledRuns:
+    """The batch and its run read: each unit's usages in condition order."""
 
-def _run(
-    path: Path, answered: Mapping[tuple[Cell, int, str], Sequence[Usage]]
-) -> Path:
-    """A run of the batch: each unit's five usages in condition order."""
-
-    write_run_file(path, BATCH)
-
-    for (cell, index, subject), usages in answered.items():
-        records = [
+    answers = tuple(
+        PooledAnswer(
+            0,
+            TaskPlace(cell, index),
+            subject,
             AnswerRecord(
                 condition=condition,
                 response=LlmResponse(
@@ -117,12 +122,44 @@ def _run(
                 ),
                 constrained=True,
                 score=Score(AnswerClass.OTHER),
-            )
-            for condition, usage in zip(Condition, usages, strict=True)
-        ]
-        write_answers(path, Unit(TaskPlace(cell, index), subject), records)
+            ),
+        )
+        for (cell, index, subject), usages in answered.items()
+        for condition, usage in zip(Condition, usages, strict=True)
+    )
 
-    return path
+    # The cost report reads no unit owed.
+    return PooledRuns(
+        pairs=(BatchRun(BATCH_DIR, RUN),),
+        answers=answers,
+        left_out=(),
+        rendered=RENDERED,
+        not_answered=(),
+        units=len(answered),
+        levels=(8, 20),
+    )
+
+
+def _usages(
+    costs: Mapping[TaskPlace, Sequence[float | None]],
+) -> dict[RenderedTask, tuple[Usage, ...] | None]:
+    """Each rendered task's render calls, a call per cost; else no cassette."""
+
+    given = {
+        place: tuple(Usage(100, 20, cost=cost) for cost in task_costs)
+        for place, task_costs in costs.items()
+    }
+
+    return {task: given.get(task.place) for task in RENDERED}
+
+
+def _report(
+    answered: Mapping[tuple[Cell, int, str], Sequence[Usage]],
+    costs: Mapping[TaskPlace, Sequence[float | None]] | None = None,
+) -> CostReport:
+    """The cost report of the answers and the render calls' costs."""
+
+    return cost_report(CONFIG, _read(answered), _usages(costs or {}))
 
 
 def _same(usage: Usage) -> tuple[Usage, ...]:
@@ -180,25 +217,18 @@ NO_ANSWERS = LevelCost(
 )
 
 
-def test_each_level_has_the_means_over_its_tasks(
-    batch: Path, tmp_path: Path
-) -> None:
-    run = _run(
-        tmp_path / "run",
-        {
-            (AT_8, 0, "cheap"): _same(
-                Usage(100, 10, cost=0.001, reasoning_tokens=4)
-            ),
-            (AT_8, 1, "cheap"): _same(Usage(201, 30, cost=0.003)),
-            (AT_20, 0, "cheap"): _same(
-                Usage(900, 50, cost=0.02, reasoning_tokens=9)
-            ),
-        },
-    )
+def test_each_level_has_the_means_over_its_tasks() -> None:
+    answered = {
+        (AT_8, 0, "cheap"): _same(
+            Usage(100, 10, cost=0.001, reasoning_tokens=4)
+        ),
+        (AT_8, 1, "cheap"): _same(Usage(201, 30, cost=0.003)),
+        (AT_20, 0, "cheap"): _same(
+            Usage(900, 50, cost=0.02, reasoning_tokens=9)
+        ),
+    }
 
-    costs = cost_report(
-        CONFIG, [BatchRun(batch, run)], tmp_path / "store"
-    ).costs
+    costs = _report(answered).costs
 
     # Reasoning tokens are a mean over the answers that report them, as an
     # unknown count is no zero.
@@ -228,26 +258,19 @@ def test_each_level_has_the_means_over_its_tasks(
     }
 
 
-def test_context_tokens_are_the_input_beyond_closed_books_on_the_task(
-    batch: Path, tmp_path: Path
-) -> None:
-    run = _run(
-        tmp_path / "run",
-        {
-            (AT_8, 0, "cheap"): tuple(
-                Usage(input_tokens, 5, cost=0.0)
-                for input_tokens in (100, 300, 500, 1100, 2100)
-            ),
-            (AT_8, 1, "cheap"): tuple(
-                Usage(input_tokens, 5, cost=0.0)
-                for input_tokens in (140, 320, 560, 1240, 2141)
-            ),
-        },
-    )
+def test_context_tokens_are_the_input_beyond_closed_books_on_the_task() -> None:
+    answered = {
+        (AT_8, 0, "cheap"): tuple(
+            Usage(input_tokens, 5, cost=0.0)
+            for input_tokens in (100, 300, 500, 1100, 2100)
+        ),
+        (AT_8, 1, "cheap"): tuple(
+            Usage(input_tokens, 5, cost=0.0)
+            for input_tokens in (140, 320, 560, 1240, 2141)
+        ),
+    }
 
-    costs = cost_report(
-        CONFIG, [BatchRun(batch, run)], tmp_path / "store"
-    ).costs
+    costs = _report(answered).costs
 
     assert {
         condition.value: by_level[8].context_tokens
@@ -261,27 +284,24 @@ def test_context_tokens_are_the_input_beyond_closed_books_on_the_task(
     }
 
 
-def test_a_call_reporting_no_cost_is_priced_from_the_config_and_counted(
-    batch: Path, tmp_path: Path
-) -> None:
+def test_a_call_reporting_no_cost_is_priced_from_the_config_and_counted() -> (
+    None
+):
     unpriced = Usage(1000, 500, cost=None, reasoning_tokens=200)
-    run = _run(
-        tmp_path / "run",
-        {
-            (AT_8, 0, "cheap"): _same(Usage(1000, 500, cost=0.25)),
-            (AT_8, 0, "dear"): (
-                unpriced,
-                *_same(Usage(1000, 500, cost=0.25))[1:4],
-                unpriced,
-            ),
-            (AT_8, 0, "bulk"): (
-                unpriced,
-                *_same(Usage(1000, 500, cost=0.25))[1:],
-            ),
-        },
-    )
+    answered = {
+        (AT_8, 0, "cheap"): _same(Usage(1000, 500, cost=0.25)),
+        (AT_8, 0, "dear"): (
+            unpriced,
+            *_same(Usage(1000, 500, cost=0.25))[1:4],
+            unpriced,
+        ),
+        (AT_8, 0, "bulk"): (
+            unpriced,
+            *_same(Usage(1000, 500, cost=0.25))[1:],
+        ),
+    }
 
-    report = cost_report(CONFIG, [BatchRun(batch, run)], tmp_path / "store")
+    report = _report(answered)
 
     # 1,000 tokens in at $0.50 and 500 out at $40 a million; the reasoning
     # tokens are among those out, so they add nothing.
@@ -300,26 +320,23 @@ def test_a_call_reporting_no_cost_is_priced_from_the_config_and_counted(
     }
 
 
-def test_a_call_reporting_no_usage_is_left_out_of_the_means_and_counted(
-    batch: Path, tmp_path: Path
-) -> None:
+def test_a_call_reporting_no_usage_is_left_out_of_the_means_and_counted() -> (
+    None
+):
     # A response without usage is read back as nothing used and no cost.
     nothing = Usage(0, 0, cost=None)
-    run = _run(
-        tmp_path / "run",
-        {
-            (AT_8, 0, "cheap"): (
-                nothing,
-                *_same(Usage(1000, 10, cost=0.5))[1:],
-            ),
-            (AT_8, 1, "cheap"): (
-                Usage(100, 10, cost=0.25),
-                *_same(Usage(400, 10, cost=0.75))[1:],
-            ),
-        },
-    )
+    answered = {
+        (AT_8, 0, "cheap"): (
+            nothing,
+            *_same(Usage(1000, 10, cost=0.5))[1:],
+        ),
+        (AT_8, 1, "cheap"): (
+            Usage(100, 10, cost=0.25),
+            *_same(Usage(400, 10, cost=0.75))[1:],
+        ),
+    }
 
-    report = cost_report(CONFIG, [BatchRun(batch, run)], tmp_path / "store")
+    report = _report(answered)
 
     # Task 0's closed book is unknown, so its context is too.
     cheap = report.costs["cheap"]
@@ -344,25 +361,20 @@ def test_a_call_reporting_no_usage_is_left_out_of_the_means_and_counted(
     assert report.calls["cheap"] == Calls(calls=10, priced=0, no_usage=1)
 
 
-def test_the_text_says_how_many_tasks_reasoning_is_over_where_some_lack_it(
-    batch: Path, tmp_path: Path
-) -> None:
-    run = _run(
-        tmp_path / "run",
-        {
-            (AT_8, 0, "cheap"): _same(
-                Usage(100, 10, cost=0.001, reasoning_tokens=4)
-            ),
-            (AT_8, 1, "cheap"): _same(Usage(200, 30, cost=0.003)),
-            (AT_20, 0, "cheap"): _same(
-                Usage(900, 50, cost=0.02, reasoning_tokens=9)
-            ),
-        },
-    )
+def test_the_text_says_how_many_tasks_reasoning_is_over_if_some_lack_it() -> (
+    None
+):
+    answered = {
+        (AT_8, 0, "cheap"): _same(
+            Usage(100, 10, cost=0.001, reasoning_tokens=4)
+        ),
+        (AT_8, 1, "cheap"): _same(Usage(200, 30, cost=0.003)),
+        (AT_20, 0, "cheap"): _same(
+            Usage(900, 50, cost=0.02, reasoning_tokens=9)
+        ),
+    }
 
-    text = cost_text(
-        cost_report(CONFIG, [BatchRun(batch, run)], tmp_path / "store")
-    )
+    text = cost_text(_report(answered))
 
     lines = text.splitlines()
     assert [
@@ -375,21 +387,17 @@ def test_the_text_says_how_many_tasks_reasoning_is_over_where_some_lack_it(
     ]
 
 
-def test_the_render_cost_per_session_is_the_summed_cost_over_the_sessions(
-    batch: Path, tmp_path: Path
-) -> None:
-    store = _rendered(
-        tmp_path / "store",
-        {
-            TaskPlace(AT_8, 0): (0.01, 0.03),
-            TaskPlace(AT_8, 1): (0.02, None),
-            TaskPlace(AT_20, 0): (0.1, 0.06),
-            TaskPlace(AT_20, 1): (0.04,),
-        },
-    )
-    run = _run(tmp_path / "run", {})
+def test_the_render_cost_per_session_is_the_summed_cost_over_the_sessions() -> (
+    None
+):
+    costs = {
+        TaskPlace(AT_8, 0): (0.01, 0.03),
+        TaskPlace(AT_8, 1): (0.02, None),
+        TaskPlace(AT_20, 0): (0.1, 0.06),
+        TaskPlace(AT_20, 1): (0.04,),
+    }
 
-    report = cost_report(CONFIG, [BatchRun(batch, run)], store)
+    report = _report({}, costs)
 
     # A call reporting no cost adds no dollars: no config prices the
     # renderer.
@@ -408,6 +416,22 @@ def test_the_render_cost_per_session_is_the_summed_cost_over_the_sessions(
     assert report.no_cassette == ()
 
 
+def _empty_run(path: Path) -> Path:
+    """A run of the batch holding no answer."""
+
+    write_run_file(path, BATCH)
+
+    return path
+
+
+def _by_place(
+    usages: Mapping[RenderedTask, tuple[Usage, ...] | None],
+) -> list[tuple[TaskPlace, tuple[Usage, ...] | None]]:
+    """The render usages by the place of each task, in their order."""
+
+    return [(task.place, task_usages) for task, task_usages in usages.items()]
+
+
 def test_a_task_not_yet_rendered_is_looked_for_in_no_cassette(
     tmp_path: Path,
 ) -> None:
@@ -422,19 +446,18 @@ def test_a_task_not_yet_rendered_is_looked_for_in_no_cassette(
             TaskPlace(AT_20, 1): (0.5,),
         },
     )
-    run = _run(tmp_path / "run", {})
+    read = read_runs(CONFIG, [BatchRun(batch, _empty_run(tmp_path / "run"))])
 
-    report = cost_report(CONFIG, [BatchRun(batch, run)], store)
+    usages = render_usages(store, read.rendered)
 
-    assert report.no_cassette == ()
-    assert report.render_total == RenderCost(
-        tasks=3, sessions=48, calls=3, no_cost=0, dollars=Fraction(101, 100)
-    )
+    assert _by_place(usages) == [
+        (TaskPlace(AT_8, 0), (Usage(100, 20, cost=0.01),)),
+        (TaskPlace(AT_20, 0), (Usage(100, 20, cost=0.5),)),
+        (TaskPlace(AT_20, 1), (Usage(100, 20, cost=0.5),)),
+    ]
 
 
-def test_a_task_with_no_render_cassette_is_named_and_left_out(
-    tmp_path: Path,
-) -> None:
+def test_a_task_with_no_render_cassette_maps_to_none(tmp_path: Path) -> None:
     batch = metadata_batch(
         tmp_path / "batch", BATCH, render_failed=[TaskPlace(AT_20, 0)]
     )
@@ -442,18 +465,55 @@ def test_a_task_with_no_render_cassette_is_named_and_left_out(
         tmp_path / "store",
         {TaskPlace(AT_8, 0): (0.01,), TaskPlace(AT_20, 0): (0.5,)},
     )
-    run = _run(tmp_path / "run", {})
+    read = read_runs(CONFIG, [BatchRun(batch, _empty_run(tmp_path / "run"))])
 
-    report = cost_report(CONFIG, [BatchRun(batch, run)], store)
+    usages = render_usages(store, read.rendered)
 
-    # A render-failed task is no rendered task, so its cassette is left out
-    # unnamed, as the report's tasks left out name it.
+    # A render-failed task is no rendered task, so its cassette is not
+    # looked for.
+    assert _by_place(usages) == [
+        (TaskPlace(AT_8, 0), (Usage(100, 20, cost=0.01),)),
+        (TaskPlace(AT_8, 1), None),
+        (TaskPlace(AT_20, 1), None),
+    ]
+
+
+def test_a_batch_given_with_two_runs_has_its_tasks_once(tmp_path: Path) -> None:
+    batch = metadata_batch(tmp_path / "batch", BATCH)
+    store = _rendered(tmp_path / "store", {TaskPlace(AT_8, 0): (0.01,)})
+    first, second = (
+        _empty_run(tmp_path / "first"),
+        _empty_run(tmp_path / "second"),
+    )
+    read = read_runs(CONFIG, [BatchRun(batch, first), BatchRun(batch, second)])
+
+    usages = render_usages(store, read.rendered)
+
+    # Its two runs answer the same tasks, rendered once on one cassette each.
+    assert _by_place(usages) == [
+        (TaskPlace(AT_8, 0), (Usage(100, 20, cost=0.01),)),
+        (TaskPlace(AT_8, 1), None),
+        (TaskPlace(AT_20, 0), None),
+        (TaskPlace(AT_20, 1), None),
+    ]
+
+
+def test_a_task_with_no_render_cassette_is_named_and_left_out() -> None:
+    at_8_0, at_8_1, _, at_20_1 = RENDERED
+    usages = {
+        at_8_0: (Usage(100, 20, cost=0.01),),
+        at_8_1: None,
+        at_20_1: None,
+    }
+
+    report = cost_report(CONFIG, _read({}), usages)
+
     assert report.render_total == RenderCost(
         tasks=1, sessions=8, calls=1, no_cost=0, dollars=Fraction(1, 100)
     )
     assert report.no_cassette == (
-        NoCassette(batch, TaskPlace(AT_8, 1)),
-        NoCassette(batch, TaskPlace(AT_20, 1)),
+        NoCassette(BATCH_DIR, TaskPlace(AT_8, 1)),
+        NoCassette(BATCH_DIR, TaskPlace(AT_20, 1)),
     )
     lines = cost_text(report).splitlines()
     render_title = lines.index(
@@ -472,54 +532,29 @@ def test_a_task_with_no_render_cassette_is_named_and_left_out(
         "          0.010000             0.001250",
         "",
         "Rendered tasks with no render cassette, left out of the render cost",
-        "Batch" + " " * (len(str(batch)) - 3) + "Task",
-        f"{batch}  8-1-latest-0-answerable-0/1",
-        f"{batch}  20-1-latest-0-answerable-0/1",
+        "Batch" + " " * (len(str(BATCH_DIR)) - 3) + "Task",
+        f"{BATCH_DIR}  8-1-latest-0-answerable-0/1",
+        f"{BATCH_DIR}  20-1-latest-0-answerable-0/1",
     ]
 
 
-def test_a_batch_given_twice_has_its_render_cost_counted_once(
-    batch: Path, tmp_path: Path
-) -> None:
-    store = _rendered(tmp_path / "store", {TaskPlace(AT_8, 0): (0.01,)})
-    first, second = _run(tmp_path / "first", {}), _run(tmp_path / "second", {})
-
-    report = cost_report(
-        CONFIG, [BatchRun(batch, first), BatchRun(batch, second)], store
-    )
-
-    # Its two runs answer the same tasks, rendered once on one cassette each.
-    assert report.render_total == RenderCost(
-        tasks=1, sessions=8, calls=1, no_cost=0, dollars=Fraction(1, 100)
-    )
-    assert len(report.no_cassette) == 3
-
-
-def test_the_projection_takes_input_as_linear_in_the_sessions(
-    batch: Path, tmp_path: Path
-) -> None:
-    store = _rendered(
-        tmp_path / "store",
-        {TaskPlace(AT_8, 0): (0.05, 0.03), TaskPlace(AT_8, 1): (None,)},
-    )
-    run = _run(
-        tmp_path / "run",
-        {
-            (AT_8, 0, "cheap"): tuple(
-                Usage(input_tokens, 10, cost=None)
-                for input_tokens in (100, 260, 340, 900, 1700)
-            ),
-            (AT_8, 1, "cheap"): tuple(
-                Usage(input_tokens, 30, cost=None)
-                for input_tokens in (120, 280, 360, 920, 1720)
-            ),
-            (AT_20, 0, "cheap"): tuple(
-                Usage(input_tokens, 50, cost=None, reasoning_tokens=9)
-                for input_tokens in (110, 510, 710, 2470, 4110)
-            ),
-        },
-    )
-    report = cost_report(CONFIG, [BatchRun(batch, run)], store)
+def test_the_projection_takes_input_as_linear_in_the_sessions() -> None:
+    costs = {TaskPlace(AT_8, 0): (0.05, 0.03), TaskPlace(AT_8, 1): (None,)}
+    answered = {
+        (AT_8, 0, "cheap"): tuple(
+            Usage(input_tokens, 10, cost=None)
+            for input_tokens in (100, 260, 340, 900, 1700)
+        ),
+        (AT_8, 1, "cheap"): tuple(
+            Usage(input_tokens, 30, cost=None)
+            for input_tokens in (120, 280, 360, 920, 1720)
+        ),
+        (AT_20, 0, "cheap"): tuple(
+            Usage(input_tokens, 50, cost=None, reasoning_tokens=9)
+            for input_tokens in (110, 510, 710, 2470, 4110)
+        ),
+    }
+    report = _report(answered, costs)
 
     projected = projection(CONFIG, report, [40])
 
@@ -579,25 +614,21 @@ def _linear(sessions: int, cost: bool) -> tuple[Usage, ...]:
 
 
 @pytest.fixture
-def linear(batch: Path, tmp_path: Path) -> CostReport:
+def linear() -> CostReport:
     """A report of three Subjects whose input is linear in the sessions.
 
     Cheap's calls report their cost; the others' are priced from the config.
     """
 
-    store = _rendered(tmp_path / "store", {TaskPlace(AT_8, 0): (0.0008,)})
-    run = _run(
-        tmp_path / "run",
-        {
-            (cell, index, subject.name): _linear(
-                cell.num_sessions, cost=subject.name == "cheap"
-            )
-            for cell, index in ((AT_8, 0), (AT_8, 1), (AT_20, 0))
-            for subject in CONFIG.subjects
-        },
-    )
+    answered = {
+        (cell, index, subject.name): _linear(
+            cell.num_sessions, cost=subject.name == "cheap"
+        )
+        for cell, index in ((AT_8, 0), (AT_8, 1), (AT_20, 0))
+        for subject in CONFIG.subjects
+    }
 
-    return cost_report(CONFIG, [BatchRun(batch, run)], store)
+    return _report(answered, {TaskPlace(AT_8, 0): (0.0008,)})
 
 
 def test_projecting_to_the_levels_measured_gives_their_figures_108_times(

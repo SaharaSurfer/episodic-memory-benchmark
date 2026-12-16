@@ -31,6 +31,7 @@ from mbench.batch_directory import (
     read_task,
     remove_later,
     remove_temporary_files,
+    task_name,
     write_render,
     write_task,
 )
@@ -48,7 +49,7 @@ from mbench.challenge.construction import (
 )
 from mbench.challenge.cue import CueForm
 from mbench.challenge.spec import ChallengeSpec, Mode, Status
-from mbench.config import BenchmarkConfig
+from mbench.config import BenchmarkConfig, Cell
 from mbench.core.records.log import Log
 from mbench.core.regeneration_log import (
     Level,
@@ -2021,3 +2022,9 @@ def test_a_task_asking_a_day_offset_reads_back_with_calendar_dates(
     assert saved.metadata.full_rebuild.parameters == task.parameters
     assert saved.target_spec == task.challenge.target_spec
     assert saved.evaluation_key == key
+
+
+def test_a_task_is_named_as_its_cells_directory_and_index() -> None:
+    place = TaskPlace(Cell(20, SIMPLEST.spec), 2)
+
+    assert task_name(place) == "20-1-latest-0-answerable-0/2"

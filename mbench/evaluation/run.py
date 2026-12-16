@@ -4,7 +4,7 @@ from functools import partial
 from itertools import groupby
 from pathlib import Path
 
-from mbench.batch_directory import cell_name, place_name
+from mbench.batch_directory import place_name, task_name
 from mbench.core.llm_client.batch_transport import BatchTransport
 from mbench.core.llm_client.client import LlmRequest
 from mbench.core.llm_client.recording import RecordingClient
@@ -304,12 +304,7 @@ def _run_units(
 def custom_id(unit: Unit, condition: Condition) -> str:
     """The id a request goes into a batch under: task, Subject, condition."""
 
-    place = unit.place
-
-    return (
-        f"{cell_name(place.cell)}/{place.index}/{unit.subject}/"
-        f"{condition.value}"
-    )
+    return f"{task_name(unit.place)}/{unit.subject}/{condition.value}"
 
 
 def plan_run(

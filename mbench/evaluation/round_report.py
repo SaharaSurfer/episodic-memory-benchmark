@@ -1,67 +1,31 @@
 import json
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum, auto
 from fractions import Fraction
 from math import comb
 from pathlib import Path
 
-from mbench.batch_directory import cell_name
+from mbench.batch_directory import cell_name, task_name
 from mbench.challenge.spec import Status
 from mbench.core.answer_schema import InvalidReason
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import EvaluationConfig, StoppingRule
-from mbench.evaluation.run_directory import (
-    AnswerRecord,
-    LeftOut,
-    check_run_of,
-    read_answers,
-    walk,
-    write_report,
+from mbench.evaluation.exact_numbers import as_written, mean
+from mbench.evaluation.pooled_runs import (
+    BatchRun,
+    LeftOutTask,
+    PooledAnswer,
+    PooledRuns,
+    RunUnit,
 )
+from mbench.evaluation.run_directory import write_report
 from mbench.evaluation.scoring import AnswerClass, Score
-from mbench.evaluation.units import Unit
-from mbench.pass_run import BatchRefusedError, complete_batch, refusing
-from mbench.task import BatchParameters, TaskParameters, TaskPlace
+from mbench.evaluation.text_tables import NONE, table_text
+from mbench.pass_run import refusing
+from mbench.task import TaskPlace
 from mbench.written_form import Json
-
-# Printed in place of a number with no answers under it.
-NONE = "-"
-
-
-@dataclass(frozen=True)
-class BatchRun:
-    """A batch and an evaluation run of it, pooled with any others given."""
-
-    batch: Path
-    run: Path
-
-
-@dataclass(frozen=True)
-class LeftOutTask:
-    """A task of a batch that no Subject answers, and why."""
-
-    batch: Path
-    place: TaskPlace
-    reason: LeftOut
-
-
-@dataclass(frozen=True)
-class RenderedTask:
-    """A task of a batch that the Subjects answer, so it has a dialogue twin."""
-
-    batch: Path
-    place: TaskPlace
-    parameters: TaskParameters
-
-
-@dataclass(frozen=True)
-class RunUnit:
-    """A unit of a run, named with the run that owes it."""
-
-    run: Path
-    unit: Unit
 
 
 @dataclass(frozen=True)
@@ -120,22 +84,13 @@ class Citations:
     def support(self) -> Fraction | None:
         """The share of the answers supported; None for none."""
 
-        return _mean(self.supports)
+        return mean(self.supports)
 
     @property
     def precision(self) -> Fraction | None:
         """The mean precision of the answers citing; None for none."""
 
-        return _mean(self.precisions)
-
-
-def _mean(values: Sequence[int | Fraction]) -> Fraction | None:
-    """The values' mean; None for none."""
-
-    if not values:
-        return None
-
-    return Fraction(sum(values), len(values))
+        return mean(self.precisions)
 
 
 # The conditions accuracy per level and the stopping rule read: a twin
@@ -199,14 +154,6 @@ def sign_test(only_one: int, only_other: int) -> Fraction:
     return min(Fraction(1), Fraction(2 * tail, 2**pairs))
 
 
-def as_written(number: float) -> Fraction:
-    """The number as the decimal it is written as, exactly."""
-
-    # As a binary float 0.1 is a little above a tenth, so 1/10 compared
-    # with it would fall below the floor it sits on.
-    return Fraction(repr(number))
-
-
 @dataclass(frozen=True)
 class RoundReport:
     """The pairs' runs' answers pooled and counted per Subject and condition."""
@@ -243,26 +190,10 @@ class RoundReport:
         return bool(self.not_answered)
 
 
-@dataclass(frozen=True)
-class PooledAnswer:
-    """One record of a run, with the task it answers and who answered."""
-
-    # The place of its batch among those given: two batches' places may
-    # coincide.
-    batch_at: int
-    place: TaskPlace
-    subject: str
-    record: AnswerRecord
-
-
-def round_report(
-    config: EvaluationConfig, pairs: Sequence[BatchRun]
-) -> RoundReport:
-    """Count the pairs' runs' answers, pooled, per Subject and condition."""
+def round_report(config: EvaluationConfig, read: PooledRuns) -> RoundReport:
+    """Count the runs' answers, pooled, per Subject and condition."""
 
     names = [subject.name for subject in config.subjects]
-    read = read_pairs(config, pairs)
-
     answers = read.answers
     tallies = _per_condition(names, Condition, answers, _tally)
     # The task's cell gives its status and level, so no task file is read.
@@ -283,7 +214,7 @@ def round_report(
     }
 
     return RoundReport(
-        pairs=tuple(pairs),
+        pairs=read.pairs,
         tallies=tallies,
         absent=_per_condition(names, Condition, absent, _tally),
         with_gold=_per_condition(names, Condition, with_gold, _tally),
@@ -301,95 +232,10 @@ def round_report(
             for name in names
         },
         readings=_readings(config.stopping_rule, tallies, answers),
-        left_out=tuple(read.left_out),
-        not_answered=tuple(read.not_answered),
+        left_out=read.left_out,
+        not_answered=read.not_answered,
         units=read.units,
     )
-
-
-@dataclass
-class PooledRuns:
-    """What the pairs' runs hold: answers, tasks left out and units owed."""
-
-    # In the pairs' order, then batch order, then the config's Subject order.
-    answers: list[PooledAnswer] = field(default_factory=list)
-    left_out: list[LeftOutTask] = field(default_factory=list)
-    # In the pairs' order, then batch order.
-    rendered: list[RenderedTask] = field(default_factory=list)
-    not_answered: list[RunUnit] = field(default_factory=list)
-    units: int = 0
-    # The batches' `num_sessions` levels, smallest first.
-    levels: tuple[int, ...] = ()
-
-
-def read_pairs(
-    config: EvaluationConfig, pairs: Sequence[BatchRun]
-) -> PooledRuns:
-    """The config's Subjects' answers in the pairs' runs, each run checked."""
-
-    names = [subject.name for subject in config.subjects]
-    read = PooledRuns()
-    levels: set[int] = set()
-    batches: dict[BatchParameters, Path] = {}
-    for at, pair in enumerate(pairs):
-        parameters = _parameters(pair, batches)
-        levels.update(cell.num_sessions for cell in parameters.cells)
-        _read_pair(names, at, pair, parameters, read)
-    read.levels = tuple(sorted(levels))
-
-    return read
-
-
-def _parameters(
-    pair: BatchRun, batches: dict[BatchParameters, Path]
-) -> BatchParameters:
-    """The pair's batch's parameters, recorded in batches; its run checked."""
-
-    with refusing(pair.batch):
-        parameters = complete_batch(pair.batch)
-    # The same tasks under two directories, a copy say, would count each
-    # answer twice and pair a task with itself.
-    earlier = batches.setdefault(parameters, pair.batch)
-    if earlier != pair.batch:
-        raise BatchRefusedError(
-            f"{pair.batch}: is the batch {earlier} again; its answers would"
-            " count twice"
-        )
-    with refusing(pair.run):
-        check_run_of(pair.run, parameters)
-
-    return parameters
-
-
-def _read_pair(
-    names: Sequence[str],
-    at: int,
-    pair: BatchRun,
-    parameters: BatchParameters,
-    read: PooledRuns,
-) -> None:
-    """Add the pair's records, tasks rendered or left out and units owed."""
-
-    with refusing(pair.batch):
-        walked = walk(pair.batch, parameters, pair.run, names)
-
-    for task in walked:
-        if task.left_out is not None:
-            read.left_out.append(
-                LeftOutTask(pair.batch, task.place, task.left_out)
-            )
-            continue
-        read.rendered.append(RenderedTask(pair.batch, task.place, task.task))
-
-        for unit, answered in task.units:
-            read.units += 1
-            if not answered:
-                read.not_answered.append(RunUnit(pair.run, unit))
-                continue
-            read.answers.extend(
-                PooledAnswer(at, unit.place, unit.subject, record)
-                for record in read_answers(pair.run, unit)
-            )
 
 
 def _is_absent(answer: PooledAnswer) -> bool:
@@ -564,11 +410,11 @@ def _gap(
     """Accuracy points from the small Subjects' mean up to the big one's."""
 
     known = [accuracy for accuracy in small if accuracy is not None]
-    mean = _mean(known)
-    if big is None or mean is None or len(known) < len(small):
+    small_mean = mean(known)
+    if big is None or small_mean is None or len(known) < len(small):
         return None
 
-    return 100 * (big - mean)
+    return 100 * (big - small_mean)
 
 
 def report_text(report: RoundReport) -> str:
@@ -761,26 +607,6 @@ def _levels_table(report: RoundReport) -> str:
     )
 
 
-def table_text(
-    header: Sequence[str], rows: Sequence[Sequence[str]], label_columns: int
-) -> str:
-    """The rows under the header in columns, labels left and numbers right."""
-
-    widths = [
-        max(len(row[at]) for row in [header, *rows])
-        for at in range(len(header))
-    ]
-    lines = [
-        "  ".join(
-            cell.ljust(width) if at < label_columns else cell.rjust(width)
-            for at, (cell, width) in enumerate(zip(row, widths, strict=True))
-        ).rstrip()
-        for row in [header, *rows]
-    ]
-
-    return "".join(line + "\n" for line in lines)
-
-
 def _off_scale_table(report: RoundReport) -> str:
     """Each Subject's full-scope accuracy per twin, flagged off the scale."""
 
@@ -877,12 +703,6 @@ def _not_answered_table(units: Sequence[RunUnit]) -> str:
     return "Units not yet answered\n" + table_text(
         header, rows, label_columns=len(header)
     )
-
-
-def task_name(place: TaskPlace) -> str:
-    """The task as its directory under the batch's cell names it."""
-
-    return f"{cell_name(place.cell)}/{place.index}"
 
 
 def save_report(report: RoundReport) -> Path:

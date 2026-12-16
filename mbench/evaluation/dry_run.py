@@ -3,15 +3,16 @@ from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
 
+from mbench.batch_directory import task_name
 from mbench.core.llm_client.recording import (
     BrokenCassetteError,
     RecordingClient,
 )
 from mbench.evaluation.evaluation_config import EvaluationConfig
-from mbench.evaluation.round_report import NONE, table_text, task_name
 from mbench.evaluation.run import plan_run
 from mbench.evaluation.run_directory import LeftOut
 from mbench.evaluation.subject_texts import SubjectTexts
+from mbench.evaluation.text_tables import NONE, table_text
 from mbench.pass_run import BatchRefusedError
 from mbench.startup import Benchmark
 from mbench.task import CellsAndCount, TaskPlace

@@ -6,12 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from mbench.build_pass import write_batch
 from mbench.challenge.spec import Status
 from mbench.config import Cell
 from mbench.core.answer_schema import InvalidReason
 from mbench.core.llm_client.client import LlmResponse, Usage
-from mbench.core.llm_client.recording import RecordingClient
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import (
     CallPath,
@@ -19,12 +17,17 @@ from mbench.evaluation.evaluation_config import (
     StoppingRule,
     SubjectSettings,
 )
-from mbench.evaluation.round_report import (
+from mbench.evaluation.pooled_runs import (
     BatchRun,
     LeftOutTask,
+    PooledAnswer,
+    PooledRuns,
+    RenderedTask,
+    RunUnit,
+)
+from mbench.evaluation.round_report import (
     OffScale,
     Pairs,
-    RunUnit,
     report_text,
     round_report,
     save_report,
@@ -33,20 +36,14 @@ from mbench.evaluation.round_report import (
 from mbench.evaluation.run_directory import (
     AnswerRecord,
     LeftOut,
-    write_answers,
     write_report,
     write_run_file,
 )
 from mbench.evaluation.scoring import AnswerClass, Score
 from mbench.evaluation.units import Unit
-from mbench.pass_run import BatchRefusedError
-from mbench.render_pass import render_batch
-from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace
-from tests.batches import SIMPLEST, SIMPLEST_NAME, metadata_batch
-from tests.core.llm_client.fake_client import FakeClient, echo
+from tests.batches import SIMPLEST, SIMPLEST_NAME
 from tests.directory import files
-from tests.renderers import StubRenderer
 
 BATCH_SEED = 7
 # The directory of the batch's one cell under the run's answers.
@@ -113,34 +110,15 @@ ANSWERED = {
 }
 
 
-@pytest.fixture(scope="module")
-def benchmark() -> Benchmark:
-    """The committed benchmark, on the finance pack."""
-
-    return load_benchmark(COMMITTED_CONFIG)
-
-
-@pytest.fixture(scope="module")
-def batch(
-    benchmark: Benchmark, tmp_path_factory: pytest.TempPathFactory
-) -> Path:
-    """A rendered batch of one cell's three tasks; the report reads no twin."""
-
-    out = tmp_path_factory.mktemp("rendered") / "batch"
-    write_batch(benchmark, BatchParameters(BATCH_SEED, (SIMPLEST,), 3), out)
-    render_batch(
-        benchmark,
-        out,
-        None,
-        StubRenderer(benchmark.config.broker),
-        RecordingClient(FakeClient(echo), out.parent / "render-store"),
-    )
-
-    return out
+# The batch and run the pooled runs are of; a report reads no directory.
+BATCH = Path("/batches/batch")
+RUN = Path("/runs/run")
+# One cell's three tasks.
+ONE_CELL = BatchParameters(BATCH_SEED, (SIMPLEST,), 3)
 
 
-def _record(condition: Condition, answer_class: AnswerClass) -> AnswerRecord:
-    """A record of the condition, scored in the class."""
+def _record(condition: Condition, score: Score) -> AnswerRecord:
+    """A record of the condition, with the score."""
 
     return AnswerRecord(
         condition=condition,
@@ -151,38 +129,80 @@ def _record(condition: Condition, answer_class: AnswerClass) -> AnswerRecord:
             usage=Usage(input_tokens=1200, output_tokens=40, cost=None),
         ),
         constrained=True,
-        score=Score(answer_class),
+        score=score,
     )
 
 
-def _run(
-    path: Path,
+def _answers(
+    answered: Mapping[tuple[Cell, int, str], Sequence[Score]],
+    batch_at: int = 0,
+) -> tuple[PooledAnswer, ...]:
+    """Each unit's five records, of the batch at that place among the pairs."""
+
+    return tuple(
+        PooledAnswer(
+            batch_at, TaskPlace(cell, index), subject, _record(condition, score)
+        )
+        for (cell, index, subject), scores in answered.items()
+        for condition, score in zip(Condition, scores, strict=True)
+    )
+
+
+def _read(
+    answered: Mapping[tuple[Cell, int, str], Sequence[Score]],
+    parameters: BatchParameters,
+    config: EvaluationConfig = CONFIG,
+    left_out: Mapping[TaskPlace, LeftOut] | None = None,
+    run: Path = RUN,
+) -> PooledRuns:
+    """A batch and its run read: each unit's five scores in condition order.
+
+    Every unit of a task not left out and not answered is not yet answered.
+    """
+
+    left_out = left_out or {}
+    names = [subject.name for subject in config.subjects]
+    rendered = tuple(
+        RenderedTask(BATCH, place, task)
+        for place, task in parameters.tasks()
+        if place not in left_out
+    )
+
+    return PooledRuns(
+        pairs=(BatchRun(BATCH, run),),
+        answers=_answers(answered),
+        left_out=tuple(
+            LeftOutTask(BATCH, place, reason)
+            for place, reason in left_out.items()
+        ),
+        rendered=rendered,
+        not_answered=tuple(
+            RunUnit(run, Unit(task.place, name))
+            for task in rendered
+            for name in names
+            if (task.place.cell, task.place.index, name) not in answered
+        ),
+        units=len(rendered) * len(names),
+        levels=tuple(sorted({cell.num_sessions for cell in parameters.cells})),
+    )
+
+
+def _by_unit(
     answered: Mapping[str, Mapping[Condition, Sequence[AnswerClass]]],
-    batch_seed: int = BATCH_SEED,
-) -> Path:
-    """A run directory of the batch holding the answers, task by task."""
+) -> dict[tuple[Cell, int, str], tuple[Score, ...]]:
+    """Each Subject's classes per condition as the one cell's units' scores."""
 
-    write_run_file(path, BatchParameters(batch_seed, (SIMPLEST,), 3))
-
-    for subject, by_condition in answered.items():
-        tasks = len(next(iter(by_condition.values())))
-        for index in range(tasks):
-            records = [
-                _record(condition, classes[index])
-                for condition, classes in by_condition.items()
-            ]
-            unit = Unit(TaskPlace(SIMPLEST, index), subject)
-            write_answers(path, unit, records)
-
-    return path
+    return {
+        (SIMPLEST, index, subject): tuple(
+            Score(classes[index]) for classes in by_condition.values()
+        )
+        for subject, by_condition in answered.items()
+        for index in range(len(next(iter(by_condition.values()))))
+    }
 
 
-def test_accuracy_per_subject_and_condition_counts_the_correct(
-    batch: Path, tmp_path: Path
-) -> None:
-    report = round_report(
-        CONFIG, [BatchRun(batch, _run(tmp_path / "run", ANSWERED))]
-    )
+def test_accuracy_per_subject_and_condition_counts_the_correct() -> None:
+    report = round_report(CONFIG, _read(_by_unit(ANSWERED), ONE_CELL))
 
     assert {
         subject: {
@@ -208,12 +228,8 @@ def test_accuracy_per_subject_and_condition_counts_the_correct(
     }
 
 
-def test_subjects_come_in_the_configs_order_and_conditions_in_theirs(
-    batch: Path, tmp_path: Path
-) -> None:
-    report = round_report(
-        CONFIG, [BatchRun(batch, _run(tmp_path / "run", ANSWERED))]
-    )
+def test_subjects_come_in_the_configs_order_and_conditions_in_theirs() -> None:
+    report = round_report(CONFIG, _read(_by_unit(ANSWERED), ONE_CELL))
 
     assert list(report.tallies) == ["small-1", "big"]
     assert [list(by_condition) for by_condition in report.tallies.values()] == [
@@ -227,12 +243,8 @@ def test_subjects_come_in_the_configs_order_and_conditions_in_theirs(
     ] * 2
 
 
-def test_class_shares_per_subject_and_condition_are_of_the_answers(
-    batch: Path, tmp_path: Path
-) -> None:
-    report = round_report(
-        CONFIG, [BatchRun(batch, _run(tmp_path / "run", ANSWERED))]
-    )
+def test_class_shares_per_subject_and_condition_are_of_the_answers() -> None:
+    report = round_report(CONFIG, _read(_by_unit(ANSWERED), ONE_CELL))
 
     # Only the classes an answer fell in; every other share is 0.
     assert {
@@ -283,12 +295,10 @@ def test_class_shares_per_subject_and_condition_are_of_the_answers(
     }
 
 
-def test_a_subject_with_no_answers_has_no_accuracy_and_no_shares(
-    batch: Path, tmp_path: Path
-) -> None:
-    run = _run(tmp_path / "run", {"big": ANSWERED["big"]})
+def test_a_subject_with_no_answers_has_no_accuracy_and_no_shares() -> None:
+    read = _read(_by_unit({"big": ANSWERED["big"]}), ONE_CELL)
 
-    report = round_report(CONFIG, [BatchRun(batch, run)])
+    report = round_report(CONFIG, read)
 
     small = report.tallies["small-1"][Condition.GRAPH_FULL]
     assert (small.answers, small.accuracy, small.shares) == (0, None, {})
@@ -305,21 +315,21 @@ def _share_rows(text: str) -> dict[tuple[str, str], list[str]]:
     }
 
 
-def test_the_text_prints_accuracy_then_the_class_shares(
-    batch: Path, tmp_path: Path
-) -> None:
-    run = _run(
-        tmp_path / "run",
-        {
-            "small-1": ANSWERED["small-1"],
-            "big": {
-                **ANSWERED["big"],
-                Condition.DIALOGUE_FULL: (C, C, C),
-            },
-        },
+def test_the_text_prints_accuracy_then_the_class_shares() -> None:
+    read = _read(
+        _by_unit(
+            {
+                "small-1": ANSWERED["small-1"],
+                "big": {
+                    **ANSWERED["big"],
+                    Condition.DIALOGUE_FULL: (C, C, C),
+                },
+            }
+        ),
+        ONE_CELL,
     )
 
-    text = report_text(round_report(CONFIG, [BatchRun(batch, run)]))
+    text = report_text(round_report(CONFIG, read))
 
     assert "\n\n".join(text.split("\n\n")[:2]) + "\n" == (
         "Accuracy per Subject and condition (correct of answered)\n"
@@ -367,29 +377,23 @@ def test_the_text_prints_accuracy_then_the_class_shares(
     )
 
 
-def test_printed_shares_sum_to_a_hundred_in_every_row_even_in_thirds(
-    batch: Path, tmp_path: Path
-) -> None:
+def test_printed_shares_sum_to_a_hundred_in_every_row_even_in_thirds() -> None:
     # Thirds each round down to 33.3, so a row printed as rounded alone
     # would sum to 99.9.
-    run = _run(tmp_path / "run", ANSWERED)
+    read = _read(_by_unit(ANSWERED), ONE_CELL)
 
-    rows = _share_rows(
-        report_text(round_report(CONFIG, [BatchRun(batch, run)]))
-    )
+    rows = _share_rows(report_text(round_report(CONFIG, read)))
 
     assert {
         sum(Fraction(share) for share in shares[1:]) for shares in rows.values()
     } == {100}
 
 
-def test_a_subject_with_no_answers_prints_dashes(
-    batch: Path, tmp_path: Path
-) -> None:
-    run = _run(tmp_path / "run", {"big": ANSWERED["big"]})
+def test_a_subject_with_no_answers_prints_dashes() -> None:
+    read = _read(_by_unit({"big": ANSWERED["big"]}), ONE_CELL)
 
     # After the paragraph saying the run is partial.
-    text = report_text(round_report(CONFIG, [BatchRun(batch, run)]))
+    text = report_text(round_report(CONFIG, read))
     text = text.split("\n\n", 1)[1]
 
     assert text.splitlines()[2] == (
@@ -397,27 +401,6 @@ def test_a_subject_with_no_answers_prints_dashes(
         "              -"
     )
     assert _share_rows(text)["small-1", "closed_book"] == ["0"] + ["-"] * 11
-
-
-def test_a_directory_holding_no_run_is_refused_naming_it(
-    batch: Path, tmp_path: Path
-) -> None:
-    run = tmp_path / "run"
-    run.mkdir()
-
-    with pytest.raises(BatchRefusedError, match=f"^{run}: holds no run"):
-        round_report(CONFIG, [BatchRun(batch, run)])
-
-
-def test_a_run_of_another_batch_is_refused_naming_it(
-    batch: Path, tmp_path: Path
-) -> None:
-    run = _run(tmp_path / "run", ANSWERED, batch_seed=8)
-
-    with pytest.raises(
-        BatchRefusedError, match=f"^{run}: answers another batch: "
-    ):
-        round_report(CONFIG, [BatchRun(batch, run)])
 
 
 # A batch of an answerable cell and an absent one at the smallest level, and
@@ -429,32 +412,6 @@ ABSENT_8 = replace(
 )
 ANSWERABLE_20 = Cell(20, SIMPLEST.spec)
 MIXED = BatchParameters(BATCH_SEED, (ANSWERABLE_8, ABSENT_8, ANSWERABLE_20), 2)
-
-
-@pytest.fixture
-def mixed_batch(tmp_path: Path) -> Path:
-    """A complete batch of the mixed cells, with no task file written."""
-
-    return metadata_batch(tmp_path / "mixed", MIXED)
-
-
-def _mixed_run(
-    path: Path,
-    answered: Mapping[tuple[Cell, int, str], Sequence[Score]],
-    parameters: BatchParameters = MIXED,
-) -> Path:
-    """A run of the batch: each unit's five scores in condition order."""
-
-    write_run_file(path, parameters)
-
-    for (cell, index, subject), scores in answered.items():
-        records = [
-            replace(_record(condition, score.answer_class), score=score)
-            for condition, score in zip(Condition, scores, strict=True)
-        ]
-        write_answers(path, Unit(TaskPlace(cell, index), subject), records)
-
-    return path
 
 
 def _five(score: Score) -> tuple[Score, ...]:
@@ -472,11 +429,8 @@ CITING_NOTHING = Score(O, support=0)
 NOT_JSON = Score(IN, InvalidReason.NOT_JSON)
 
 
-def test_citations_are_means_over_valid_answers_to_tasks_with_gold(
-    mixed_batch: Path, tmp_path: Path
-) -> None:
-    run = _mixed_run(
-        tmp_path / "run",
+def test_citations_are_means_over_valid_answers_to_tasks_with_gold() -> None:
+    read = _read(
         {
             (ANSWERABLE_8, 0, "small-1"): _five(SUPPORTED),
             (ANSWERABLE_8, 1, "small-1"): (
@@ -485,9 +439,10 @@ def test_citations_are_means_over_valid_answers_to_tasks_with_gold(
             ),
             (ANSWERABLE_20, 0, "small-1"): _five(HALF_PRECISE),
         },
+        MIXED,
     )
 
-    report = round_report(CONFIG, [BatchRun(mixed_batch, run)])
+    report = round_report(CONFIG, read)
 
     # The answer citing nothing counts in support as 0 and is left out of
     # precision's mean; the invalid answer is in neither.
@@ -529,25 +484,21 @@ def test_citations_are_means_over_valid_answers_to_tasks_with_gold(
     )
 
 
-def test_an_absent_task_enters_neither_citation_measure(
-    mixed_batch: Path, tmp_path: Path
-) -> None:
+def test_an_absent_task_enters_neither_citation_measure() -> None:
     # The scorer gives an absent task's answer neither measure; scores that
     # carry both show the report leaves the task out by its status.
     cited_absent = Score(
         C, cited=frozenset({2}), support=0, precision=Fraction(0)
     )
-    run = _mixed_run(
-        tmp_path / "run",
+    read = _read(
         {
             (ABSENT_8, 0, "small-1"): _five(cited_absent),
             (ANSWERABLE_8, 0, "small-1"): _five(SUPPORTED),
         },
+        MIXED,
     )
 
-    citations = round_report(CONFIG, [BatchRun(mixed_batch, run)]).citations[
-        "small-1"
-    ]
+    citations = round_report(CONFIG, read).citations["small-1"]
 
     assert {
         (citations.supports, citations.precisions)
@@ -555,12 +506,9 @@ def test_an_absent_task_enters_neither_citation_measure(
     } == {((1,), (Fraction(1),))}
 
 
-def test_invalid_answers_are_counted_per_subject_by_reason(
-    mixed_batch: Path, tmp_path: Path
-) -> None:
+def test_invalid_answers_are_counted_per_subject_by_reason() -> None:
     empty_list = Score(IN, InvalidReason.EMPTY_LIST)
-    run = _mixed_run(
-        tmp_path / "run",
+    read = _read(
         {
             (ANSWERABLE_8, 0, "small-1"): (
                 NOT_JSON,
@@ -575,9 +523,10 @@ def test_invalid_answers_are_counted_per_subject_by_reason(
             ),
             (ANSWERABLE_20, 0, "big"): _five(SUPPORTED),
         },
+        MIXED,
     )
 
-    invalid = round_report(CONFIG, [BatchRun(mixed_batch, run)]).invalid
+    invalid = round_report(CONFIG, read).invalid
 
     # Every reason, in its order, zero included.
     assert {
@@ -609,11 +558,8 @@ def test_invalid_answers_are_counted_per_subject_by_reason(
     }
 
 
-def test_absent_accuracy_is_reported_beside_false_rejection_on_gold(
-    mixed_batch: Path, tmp_path: Path
-) -> None:
-    run = _mixed_run(
-        tmp_path / "run",
+def test_absent_accuracy_is_reported_beside_false_rejection_on_gold() -> None:
+    read = _read(
         {
             # Refusing everything: right on absent, wrong on every other.
             (ABSENT_8, 0, "small-1"): _five(Score(C)),
@@ -629,9 +575,10 @@ def test_absent_accuracy_is_reported_beside_false_rejection_on_gold(
                 NOT_JSON,
             ),
         },
+        MIXED,
     )
 
-    report = round_report(CONFIG, [BatchRun(mixed_batch, run)])
+    report = round_report(CONFIG, read)
 
     assert {
         subject: {
@@ -662,14 +609,11 @@ def test_absent_accuracy_is_reported_beside_false_rejection_on_gold(
     }
 
 
-def test_accuracy_per_level_is_on_full_scope_one_column_per_twin(
-    mixed_batch: Path, tmp_path: Path
-) -> None:
+def test_accuracy_per_level_is_on_full_scope_one_column_per_twin() -> None:
     # Closed book and the oracles answer wrong, so a count holding them
     # shows.
     oracles_wrong = (Score(O), Score(O), Score(O))
-    run = _mixed_run(
-        tmp_path / "run",
+    read = _read(
         {
             (ANSWERABLE_8, 0, "small-1"): (*oracles_wrong, Score(C), Score(C)),
             (ABSENT_8, 1, "small-1"): (*oracles_wrong, Score(C), Score(H)),
@@ -677,9 +621,10 @@ def test_accuracy_per_level_is_on_full_scope_one_column_per_twin(
             (ANSWERABLE_20, 1, "small-1"): (*oracles_wrong, NOT_JSON, Score(C)),
             (ANSWERABLE_20, 1, "big"): (*oracles_wrong, Score(C), Score(C)),
         },
+        MIXED,
     )
 
-    levels = round_report(CONFIG, [BatchRun(mixed_batch, run)]).levels
+    levels = round_report(CONFIG, read).levels
 
     assert {
         subject: {
@@ -702,11 +647,8 @@ def test_accuracy_per_level_is_on_full_scope_one_column_per_twin(
     }
 
 
-def test_the_text_prints_the_tables_after_the_class_shares(
-    mixed_batch: Path, tmp_path: Path
-) -> None:
-    run = _mixed_run(
-        tmp_path / "run",
+def test_the_text_prints_the_tables_after_the_class_shares() -> None:
+    read = _read(
         {
             (ANSWERABLE_8, 0, "small-1"): (
                 NOT_JSON,
@@ -724,9 +666,10 @@ def test_the_text_prints_the_tables_after_the_class_shares(
             ),
             (ANSWERABLE_20, 0, "small-1"): _five(SUPPORTED),
         },
+        MIXED,
     )
 
-    text = report_text(round_report(CONFIG, [BatchRun(mixed_batch, run)]))
+    text = report_text(round_report(CONFIG, read))
 
     assert "\n\n".join(text.split("\n\n")[3:7]) + "\n" == (
         "Invalid answers per Subject, by reason\n"
@@ -814,20 +757,12 @@ TASKS = [place for place, _ in WIDE.tasks()]
 CLASSES = {"C": C, "O": O, "H": H}
 
 
-@pytest.fixture
-def wide_batch(tmp_path: Path) -> Path:
-    """A complete batch of the mixed cells at four tasks each."""
-
-    return metadata_batch(tmp_path / "wide", WIDE)
-
-
-def _ruled_run(path: Path, answered: Mapping[str, tuple[str, str]]) -> Path:
-    """A run of the wide batch: each Subject's classes on the full twins."""
+def _ruled(answered: Mapping[str, tuple[str, str]]) -> PooledRuns:
+    """The wide batch read: each Subject's classes on the full twins."""
 
     # A letter per task from the first; closed book and the oracles answer
     # wrong.
-    return _mixed_run(
-        path,
+    return _read(
         {
             (place.cell, place.index, subject): (
                 Score(O),
@@ -842,16 +777,16 @@ def _ruled_run(path: Path, answered: Mapping[str, tuple[str, str]]) -> Path:
             )
         },
         WIDE,
+        RULED,
     )
 
 
-def test_a_subject_exactly_at_the_floor_or_ceiling_is_not_off_the_scale(
-    wide_batch: Path, tmp_path: Path
-) -> None:
+def test_a_subject_exactly_at_the_floor_or_ceiling_is_not_off_the_scale() -> (
+    None
+):
     # Of ten: 1/10 and 9/10 sit on the floor and ceiling of 0.1 and 0.9;
     # 0/10 and 10/10 are past them.
-    run = _ruled_run(
-        tmp_path / "run",
+    read = _ruled(
         {
             "ash": ("COOOOOOOOO", "CCCCCCCCCO"),
             "birch": ("OOOOOOOOOO", "CCCCCCCCCC"),
@@ -859,9 +794,7 @@ def test_a_subject_exactly_at_the_floor_or_ceiling_is_not_off_the_scale(
         },
     )
 
-    off_scale = round_report(
-        RULED, [BatchRun(wide_batch, run)]
-    ).readings.off_scale
+    off_scale = round_report(RULED, read).readings.off_scale
 
     assert {
         subject: {condition.value: flag for condition, flag in flags.items()}
@@ -876,11 +809,8 @@ def test_a_subject_exactly_at_the_floor_or_ceiling_is_not_off_the_scale(
     }
 
 
-def test_separation_pairs_each_task_and_twin_and_leaves_ties_out(
-    wide_batch: Path, tmp_path: Path
-) -> None:
-    run = _ruled_run(
-        tmp_path / "run",
+def test_separation_pairs_each_task_and_twin_and_leaves_ties_out() -> None:
+    read = _ruled(
         {
             # Right on every pair but the last dialogue one.
             "cedar": ("CCCCCC", "CCCCCO"),
@@ -891,9 +821,7 @@ def test_separation_pairs_each_task_and_twin_and_leaves_ties_out(
         },
     )
 
-    separation = round_report(
-        RULED, [BatchRun(wide_batch, run)]
-    ).readings.separation
+    separation = round_report(RULED, read).readings.separation
 
     # ash: 11 pairs differ, 10 of them cedar's, so p is 2 * 12 / 2048.
     assert {
@@ -905,17 +833,12 @@ def test_separation_pairs_each_task_and_twin_and_leaves_ties_out(
     }
 
 
-def test_a_task_one_subject_has_not_answered_is_no_pair(
-    wide_batch: Path, tmp_path: Path
-) -> None:
-    run = _ruled_run(
-        tmp_path / "run",
+def test_a_task_one_subject_has_not_answered_is_no_pair() -> None:
+    read = _ruled(
         {"cedar": ("CCCC", "CCCC"), "ash": ("OO", "OO")},
     )
 
-    separation = round_report(
-        RULED, [BatchRun(wide_batch, run)]
-    ).readings.separation
+    separation = round_report(RULED, read).readings.separation
 
     assert {
         subject: (pairs.only_big, pairs.only_small)
@@ -923,9 +846,7 @@ def test_a_task_one_subject_has_not_answered_is_no_pair(
     } == {"ash": (4, 0), "birch": (0, 0)}
 
 
-def test_separated_needs_every_small_subject_below_alpha(
-    wide_batch: Path, tmp_path: Path
-) -> None:
+def test_separated_needs_every_small_subject_below_alpha() -> None:
     cedar = ("CCCCCC", "CCCCCC")
     # Six pairs only cedar got right: p is 1/32, below 0.05.
     six = ("OOOOOO", "CCCCCC")
@@ -935,19 +856,13 @@ def test_separated_needs_every_small_subject_below_alpha(
     separated = {
         second: round_report(
             RULED,
-            [
-                BatchRun(
-                    wide_batch,
-                    _ruled_run(
-                        tmp_path / second,
-                        {
-                            "ash": ("OOOOOO", "OOOOOO"),
-                            "birch": answers,
-                            "cedar": cedar,
-                        },
-                    ),
-                )
-            ],
+            _ruled(
+                {
+                    "ash": ("OOOOOO", "OOOOOO"),
+                    "birch": answers,
+                    "cedar": cedar,
+                }
+            ),
         ).readings.separated
         for second, answers in (("six", six), ("five", five))
     }
@@ -955,12 +870,9 @@ def test_separated_needs_every_small_subject_below_alpha(
     assert separated == {"six": True, "five": False}
 
 
-def test_the_gap_is_in_points_against_the_small_subjects_mean(
-    wide_batch: Path, tmp_path: Path
-) -> None:
+def test_the_gap_is_in_points_against_the_small_subjects_mean() -> None:
     # Pooled over both twins: cedar 9/12, ash 6/12 and birch 1/4.
-    run = _ruled_run(
-        tmp_path / "run",
+    read = _ruled(
         {
             "cedar": ("CCCCCO", "CCCCOO"),
             "ash": ("CCCOOO", "CCCOOO"),
@@ -970,25 +882,20 @@ def test_the_gap_is_in_points_against_the_small_subjects_mean(
 
     # The small ones' mean is 3/8, so the gap is 37.5 points; their answers
     # pooled together would give 7/16 and 31.25.
-    assert round_report(
-        RULED, [BatchRun(wide_batch, run)]
-    ).readings.gap == Fraction(75, 2)
+    assert round_report(RULED, read).readings.gap == Fraction(75, 2)
 
 
-def test_the_order_is_by_pooled_full_scope_accuracy_the_unanswered_last(
-    wide_batch: Path, tmp_path: Path
-) -> None:
-    run = _ruled_run(
-        tmp_path / "run",
+def test_the_order_is_by_pooled_full_scope_accuracy_the_unanswered_last() -> (
+    None
+):
+    read = _ruled(
         {
             "ash": ("CCCOOO", "CCCCCO"),
             "cedar": ("CCCCCO", "CCCCOO"),
         },
     )
 
-    order = round_report(
-        RULED, [BatchRun(wide_batch, run)]
-    ).readings.by_accuracy
+    order = round_report(RULED, read).readings.by_accuracy
 
     assert [
         (subject, tally.correct, tally.answers)
@@ -996,11 +903,8 @@ def test_the_order_is_by_pooled_full_scope_accuracy_the_unanswered_last(
     ] == [("cedar", 9, 12), ("ash", 8, 12), ("birch", 0, 0)]
 
 
-def test_the_text_prints_the_stopping_rules_readings_after_the_levels(
-    wide_batch: Path, tmp_path: Path
-) -> None:
-    run = _ruled_run(
-        tmp_path / "run",
+def test_the_text_prints_the_stopping_rules_readings_after_the_levels() -> None:
+    read = _ruled(
         {
             "cedar": ("CCCCCC", "CCCCCO"),
             "ash": ("COOOOO", "OOOOOC"),
@@ -1008,7 +912,7 @@ def test_the_text_prints_the_stopping_rules_readings_after_the_levels(
         },
     )
 
-    text = report_text(round_report(RULED, [BatchRun(wide_batch, run)]))
+    text = report_text(round_report(RULED, read))
 
     assert "\n\n".join(text.split("\n\n")[7:10]) + "\n" == (
         "Off the scale: full-scope accuracy below the floor of 10.0% or above"
@@ -1038,34 +942,34 @@ def test_the_text_prints_the_stopping_rules_readings_after_the_levels(
     )
 
 
-def test_two_pairs_give_the_tables_of_their_union(tmp_path: Path) -> None:
+def test_two_pairs_give_the_tables_of_their_union() -> None:
     # Two batches of the same cells: their places coincide, their tasks
     # don't.
-    extension = replace(MIXED, batch_seed=BATCH_SEED + 1)
-    first = metadata_batch(tmp_path / "first", MIXED)
-    second = metadata_batch(tmp_path / "second", extension)
     right, wrong = _five(Score(C)), _five(Score(O))
-    first_run = _mixed_run(
-        tmp_path / "first-run",
+    first = _answers(
         {
             (ANSWERABLE_8, 0, "small-1"): right,
             (ANSWERABLE_8, 0, "big"): wrong,
         },
+        batch_at=0,
     )
-    second_run = _mixed_run(
-        tmp_path / "second-run",
+    second = _answers(
         {
             (ANSWERABLE_8, 0, "small-1"): wrong,
             (ANSWERABLE_8, 0, "big"): right,
             (ANSWERABLE_20, 1, "big"): right,
         },
-        extension,
+        batch_at=1,
+    )
+    pairs = (
+        BatchRun(Path("/batches/first"), Path("/runs/first")),
+        BatchRun(Path("/batches/second"), Path("/runs/second")),
+    )
+    read = replace(
+        _read({}, MIXED), pairs=pairs, answers=first + second, not_answered=()
     )
 
-    report = round_report(
-        CONFIG,
-        [BatchRun(first, first_run), BatchRun(second, second_run)],
-    )
+    report = round_report(CONFIG, read)
 
     assert {
         subject: (by_condition[Condition.GRAPH_FULL].correct,)
@@ -1084,39 +988,25 @@ def test_two_pairs_give_the_tables_of_their_union(tmp_path: Path) -> None:
     assert report.readings.separation == {"small-1": Pairs(2, 2)}
 
 
-def test_a_batch_given_twice_is_refused_naming_it(
-    mixed_batch: Path, tmp_path: Path
-) -> None:
-    run = _mixed_run(tmp_path / "run", {})
-    copy = metadata_batch(tmp_path / "copy", MIXED)
-
-    with pytest.raises(
-        BatchRefusedError,
-        match=f"^{copy}: is the batch {mixed_batch} again; its answers"
-        " would count twice$",
-    ):
-        round_report(CONFIG, [BatchRun(mixed_batch, run), BatchRun(copy, run)])
-
-
-def test_a_run_missing_a_unit_is_partial_naming_it(
-    batch: Path, tmp_path: Path
-) -> None:
-    run = _run(
-        tmp_path / "run",
-        {
-            "small-1": ANSWERED["small-1"],
-            "big": {
-                condition: classes[:2]
-                for condition, classes in ANSWERED["big"].items()
-            },
-        },
+def test_a_run_missing_a_unit_is_partial_naming_it() -> None:
+    read = _read(
+        _by_unit(
+            {
+                "small-1": ANSWERED["small-1"],
+                "big": {
+                    condition: classes[:2]
+                    for condition, classes in ANSWERED["big"].items()
+                },
+            }
+        ),
+        ONE_CELL,
     )
 
-    report = round_report(CONFIG, [BatchRun(batch, run)])
+    report = round_report(CONFIG, read)
 
     assert report.partial
     assert report.not_answered == (
-        RunUnit(run, Unit(TaskPlace(SIMPLEST, 2), "big")),
+        RunUnit(RUN, Unit(TaskPlace(SIMPLEST, 2), "big")),
     )
     text = report_text(report)
     assert text.startswith(
@@ -1125,15 +1015,13 @@ def test_a_run_missing_a_unit_is_partial_naming_it(
     )
     assert text.endswith(
         "\n\nUnits not yet answered\n"
-        f"{'Run':<{len(str(run))}}  {'Task':<{len(CELL) + 2}}  Subject\n"
-        f"{run}  {CELL}/2  big\n"
+        f"{'Run':<{len(str(RUN))}}  {'Task':<{len(CELL) + 2}}  Subject\n"
+        f"{RUN}  {CELL}/2  big\n"
     )
 
 
-def test_a_whole_run_is_not_partial(batch: Path, tmp_path: Path) -> None:
-    report = round_report(
-        CONFIG, [BatchRun(batch, _run(tmp_path / "run", ANSWERED))]
-    )
+def test_a_whole_run_is_not_partial() -> None:
+    report = round_report(CONFIG, _read(_by_unit(ANSWERED), ONE_CELL))
 
     assert not report.partial
     text = report_text(report)
@@ -1143,53 +1031,52 @@ def test_a_whole_run_is_not_partial(batch: Path, tmp_path: Path) -> None:
     )
 
 
-def test_tasks_left_out_are_listed_with_their_reason_and_await_nothing(
-    tmp_path: Path,
-) -> None:
-    unrendered = TaskPlace(ANSWERABLE_8, 1)
-    unfilled = [TaskPlace(ABSENT_8, 0), TaskPlace(ABSENT_8, 1)]
-    failed = TaskPlace(ANSWERABLE_20, 1)
-    batch = metadata_batch(
-        tmp_path / "batch", MIXED, unfilled, [failed], [unrendered]
-    )
+def test_tasks_left_out_are_listed_with_their_reason_and_await_nothing() -> (
+    None
+):
     answered = [TaskPlace(ANSWERABLE_8, 0), TaskPlace(ANSWERABLE_20, 0)]
-    run = _mixed_run(
-        tmp_path / "run",
+    read = _read(
         {
             (place.cell, place.index, subject): _five(Score(C))
             for place in answered
             for subject in ("small-1", "big")
         },
+        MIXED,
+        left_out={
+            TaskPlace(ANSWERABLE_8, 1): LeftOut.UNRENDERED,
+            TaskPlace(ABSENT_8, 0): LeftOut.UNFILLED,
+            TaskPlace(ABSENT_8, 1): LeftOut.UNFILLED,
+            TaskPlace(ANSWERABLE_20, 1): LeftOut.RENDER_FAILED,
+        },
     )
 
-    report = round_report(CONFIG, [BatchRun(batch, run)])
+    report = round_report(CONFIG, read)
 
     assert report.left_out == (
-        LeftOutTask(batch, unrendered, LeftOut.UNRENDERED),
-        LeftOutTask(batch, unfilled[0], LeftOut.UNFILLED),
-        LeftOutTask(batch, unfilled[1], LeftOut.UNFILLED),
-        LeftOutTask(batch, failed, LeftOut.RENDER_FAILED),
+        LeftOutTask(BATCH, TaskPlace(ANSWERABLE_8, 1), LeftOut.UNRENDERED),
+        LeftOutTask(BATCH, TaskPlace(ABSENT_8, 0), LeftOut.UNFILLED),
+        LeftOutTask(BATCH, TaskPlace(ABSENT_8, 1), LeftOut.UNFILLED),
+        LeftOutTask(BATCH, TaskPlace(ANSWERABLE_20, 1), LeftOut.RENDER_FAILED),
     )
     # The answered tasks' units alone: one left out owes none.
     assert report.units == 4
     assert not report.partial
     assert report_text(report).endswith(
         "\n\nTasks left out, with why\n"
-        f"{'Batch':<{len(str(batch))}}  Task                          why\n"
-        f"{batch}  8-1-latest-0-answerable-0/1   unrendered\n"
-        f"{batch}  8-1-latest-0-absent-0/0       unfilled\n"
-        f"{batch}  8-1-latest-0-absent-0/1       unfilled\n"
-        f"{batch}  20-1-latest-0-answerable-0/1  render_failed\n"
+        f"{'Batch':<{len(str(BATCH))}}  Task                          why\n"
+        f"{BATCH}  8-1-latest-0-answerable-0/1   unrendered\n"
+        f"{BATCH}  8-1-latest-0-absent-0/0       unfilled\n"
+        f"{BATCH}  8-1-latest-0-absent-0/1       unfilled\n"
+        f"{BATCH}  20-1-latest-0-answerable-0/1  render_failed\n"
         "\n"
         "Units not yet answered: none\n"
     )
 
 
-def test_the_json_file_holds_the_numbers_printed(
-    mixed_batch: Path, tmp_path: Path
-) -> None:
-    run = _mixed_run(
-        tmp_path / "run",
+def test_the_json_file_holds_the_numbers_printed(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    write_run_file(run, MIXED)
+    read = _read(
         {
             (ANSWERABLE_8, 0, "small-1"): (
                 NOT_JSON,
@@ -1200,11 +1087,13 @@ def test_the_json_file_holds_the_numbers_printed(
             ),
             (ANSWERABLE_8, 0, "big"): _five(SUPPORTED),
         },
+        MIXED,
+        run=run,
     )
     before = set(files(run))
     # Rewritten whole, so nothing of an earlier report stays.
     write_report(run, '{"stale": true, "and longer than the new one": 1}' * 999)
-    report = round_report(CONFIG, [BatchRun(mixed_batch, run)])
+    report = round_report(CONFIG, read)
 
     path = save_report(report)
 
@@ -1228,7 +1117,7 @@ def test_the_json_file_holds_the_numbers_printed(
         "left_out",
         "not_answered",
     ]
-    assert form["pairs"] == [{"batch": str(mixed_batch), "run": str(run)}]
+    assert form["pairs"] == [{"batch": str(BATCH), "run": str(run)}]
     assert form["partial"] is True
     assert form["units"] == 12
     assert form["tallies"]["small-1"]["graph_full"] == {

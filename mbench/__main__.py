@@ -40,6 +40,7 @@ from mbench.evaluation.cost_report import (
     cost_text,
     projection,
     projection_text,
+    render_usages,
 )
 from mbench.evaluation.dry_run import dry_run, dry_run_text
 from mbench.evaluation.evaluation_config import (
@@ -50,8 +51,8 @@ from mbench.evaluation.evaluation_config import (
     SubjectSettings,
     load_evaluation_config,
 )
+from mbench.evaluation.pooled_runs import BatchRun, read_runs
 from mbench.evaluation.round_report import (
-    BatchRun,
     report_text,
     round_report,
     save_report,
@@ -548,7 +549,8 @@ def _report(options: Namespace) -> int:
     try:
         pairs = _batch_runs(options.batch, options.run)
         config = _evaluation_config(options.evaluation_config)
-        report = round_report(config, pairs)
+        read = read_runs(config, pairs)
+        report = round_report(config, read)
     except (StartError, PassStoppedError) as error:
         return _fail(str(error))
 
@@ -568,7 +570,9 @@ def _cost(options: Namespace) -> int:
     try:
         pairs = _batch_runs(options.batch, options.run)
         config = _evaluation_config(options.evaluation_config)
-        report = cost_report(config, pairs, options.recordings)
+        read = read_runs(config, pairs)
+        usages = render_usages(options.recordings, read.rendered)
+        report = cost_report(config, read, usages)
     except (StartError, PassStoppedError) as error:
         return _fail(str(error))
 
