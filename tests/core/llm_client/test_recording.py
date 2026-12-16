@@ -339,6 +339,13 @@ def test_strict_replay_answers_what_was_recorded_with_no_key_set(
     assert read == [echo(GREETING), echo(TURN)]
 
 
+def test_a_client_is_strict_with_no_inner_client_and_not_with_one(
+    tmp_path: Path,
+) -> None:
+    assert RecordingClient(None, tmp_path).strict
+    assert not RecordingClient(FakeClient(no_call), tmp_path).strict
+
+
 def test_a_response_reporting_reasoning_and_cached_tokens_writes_both(
     tmp_path: Path,
 ) -> None:

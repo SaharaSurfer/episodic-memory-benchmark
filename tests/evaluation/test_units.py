@@ -8,7 +8,7 @@ from mbench.core.llm_client.recording import RecordingClient
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import CallPath, SubjectSettings
 from mbench.evaluation.subject_texts import SubjectTexts, load_subject_texts
-from mbench.evaluation.units import EvaluationInputs, UnitCalls
+from mbench.evaluation.units import EvaluationInputs, Unit, UnitCalls
 from mbench.render_pass import render_batch
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters
@@ -122,3 +122,16 @@ def test_the_label_is_the_task_seed_then_evaluate_then_the_subject(
     seed = json.loads(task.read_text())["metadata"]["task_seed"]
 
     assert calls.label == f"{seed}/evaluate/small-1"
+
+
+def test_a_units_label_is_named_without_reading_its_task(
+    benchmark: Benchmark, texts: SubjectTexts, tmp_path: Path, batch: Path
+) -> None:
+    task = batch / "tasks" / SIMPLEST_TASKS[1] / "task.json"
+    seed = json.loads(task.read_text())["metadata"]["task_seed"]
+    # A batch directory with no task in it, so a read would fail.
+    inputs = EvaluationInputs(benchmark, texts, tmp_path, PARAMETERS)
+
+    label = inputs.label(Unit(SIMPLEST_PLACES[1], "big"))
+
+    assert label == f"{seed}/evaluate/big"

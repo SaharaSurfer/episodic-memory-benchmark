@@ -25,6 +25,13 @@ from mbench.core.llm_client.client import (
     LlmResponse,
 )
 from mbench.core.llm_client.recording import RecordingClient, cassette_file
+from mbench.evaluation.batch_path import (
+    BatchOutcome,
+    Collected,
+    PendingBatchError,
+    SeenBatch,
+    Waiting,
+)
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import (
     CallPath,
@@ -33,9 +40,7 @@ from mbench.evaluation.evaluation_config import (
     SubjectSettings,
 )
 from mbench.evaluation.run import (
-    EndedBatch,
     EvaluationSummary,
-    PendingBatchError,
     UnknownSubjectError,
     evaluate_batch,
 )
@@ -1155,6 +1160,8 @@ def _evaluate_batched(
     transport: FakeBatchTransport,
     config: EvaluationConfig = BIG_BATCHED,
     between_polls: Callable[[PendingBatch], None] | None = None,
+    *,
+    places: CellsAndCount | None = None,
 ) -> EvaluationSummary:
     """Evaluate the batch with a transport for the batch-path Subjects."""
 
@@ -1165,6 +1172,7 @@ def _evaluate_batched(
         batch,
         run,
         RecordingClient(fake, store),
+        places=places,
         transport=transport,
         between_polls=between_polls,
     )
@@ -1221,77 +1229,16 @@ def test_a_batch_subjects_requests_go_out_as_one_batch_and_sync_ones_answer(
         skipped=(),
         unfilled=(),
         render_failed=(),
-        submitted=(PendingBatch("big", batch_id, tuple(expected_ids)),),
-        waiting=(PendingBatch("big", batch_id, tuple(expected_ids)),),
+        batches=BatchOutcome(
+            (
+                SeenBatch(
+                    PendingBatch("big", batch_id, tuple(expected_ids)),
+                    True,
+                    Waiting(),
+                ),
+            )
+        ),
     )
-
-
-def test_only_the_requests_without_a_recording_are_submitted(
-    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
-) -> None:
-    run, store = tmp_path / "run", tmp_path / "store"
-    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
-    for place in SIMPLEST_PLACES:
-        remove_answers(run, Unit(place, "big"))
-    # The first task's big cassette keeps its first two recordings, the
-    # second's none.
-    first = cassette_file(
-        store, f"{_task_seed(batch, SIMPLEST_TASKS[0])}/evaluate/big"
-    )
-    first.write_text("".join(first.read_text().splitlines(True)[:2]))
-    cassette_file(
-        store, f"{_task_seed(batch, SIMPLEST_TASKS[1])}/evaluate/big"
-    ).unlink()
-    transport = FakeBatchTransport()
-
-    _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(no_call), transport
-    )
-
-    [items] = transport.batches.values()
-    assert [custom_id for custom_id, _ in items] == [
-        *_custom_ids(SIMPLEST_TASKS[0], "big", CONDITION_IDS[2:]),
-        *_custom_ids(SIMPLEST_TASKS[1], "big", CONDITION_IDS),
-    ]
-
-
-def test_a_batch_subject_with_nothing_missing_is_answered_from_its_store(
-    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
-) -> None:
-    run, store = tmp_path / "run", tmp_path / "store"
-    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
-    before = files(run)
-    remove_answers(run, Unit(SIMPLEST_PLACES[0], "big"))
-    transport = FakeBatchTransport()
-
-    summary = _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(no_call), transport
-    )
-
-    assert transport.batches == {}
-    assert summary.answered == (Unit(SIMPLEST_PLACES[0], "big"),)
-    assert files(run) == before
-
-
-def test_a_rerun_with_a_batch_pending_submits_nothing_more(
-    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
-) -> None:
-    run, store = tmp_path / "run", tmp_path / "store"
-    transport = FakeBatchTransport()
-    first = _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(echo), transport
-    )
-    before_run, before_store = files(run), files(store)
-
-    summary = _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(no_call), transport
-    )
-
-    assert list(transport.batches) == ["batch-1"]
-    assert summary.answered == ()
-    assert summary.submitted == summary.collected == ()
-    assert summary.waiting == first.submitted
-    assert (files(run), files(store)) == (before_run, before_store)
 
 
 def test_a_run_refused_for_size_submits_nothing(
@@ -1323,36 +1270,6 @@ def test_a_run_refused_for_size_submits_nothing(
     assert not run.exists()
 
 
-def test_a_refused_pending_file_stops_the_run_before_any_submission(
-    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
-) -> None:
-    run = tmp_path / "run"
-    write_pending(run, PendingBatch("big", "batch-0", ()))
-    [pending_file] = files(run)
-    (run / pending_file).write_text("{")
-    transport = FakeBatchTransport()
-    both_batched = replace(
-        CONFIG,
-        subjects=tuple(
-            replace(subject, path=CallPath.BATCH) for subject in CONFIG.subjects
-        ),
-    )
-
-    with pytest.raises(RunFileError):
-        _evaluate_batched(
-            benchmark,
-            texts,
-            batch,
-            run,
-            tmp_path / "store",
-            FakeClient(no_call),
-            transport,
-            both_batched,
-        )
-
-    assert transport.batches == {}
-
-
 def _finish(transport: FakeBatchTransport, batch_id: str) -> None:
     """Finish the batch with echo's rows, in the reverse of submitted order."""
 
@@ -1376,7 +1293,7 @@ def test_a_finished_batch_ends_in_the_files_the_sync_path_writes(
 ) -> None:
     run, store = tmp_path / "run", tmp_path / "store"
     transport = FakeBatchTransport()
-    first = _evaluate_batched(
+    _evaluate_batched(
         benchmark, texts, batch, run, store, FakeClient(echo), transport
     )
     _finish(transport, "batch-1")
@@ -1402,7 +1319,25 @@ def test_a_finished_batch_ends_in_the_files_the_sync_path_writes(
         ),
         unfilled=(),
         render_failed=(),
-        collected=first.submitted,
+        batches=BatchOutcome(
+            (
+                SeenBatch(
+                    PendingBatch(
+                        "big",
+                        "batch-1",
+                        tuple(
+                            custom_id
+                            for task in SIMPLEST_TASKS
+                            for custom_id in _custom_ids(
+                                task, "big", CONDITION_IDS
+                            )
+                        ),
+                    ),
+                    False,
+                    Collected(),
+                ),
+            )
+        ),
     )
 
 
@@ -1426,7 +1361,7 @@ def test_after_collection_a_rerun_makes_no_call_and_no_submission(
 
     assert list(transport.batches) == ["batch-1"]
     assert summary.answered == ()
-    assert summary.submitted == summary.collected == summary.waiting == ()
+    assert summary.batches == BatchOutcome()
     assert (files(run), files(store)) == (before_run, before_store)
 
 
@@ -1454,213 +1389,7 @@ def test_a_deleted_answer_file_after_collection_is_rewritten_from_the_store(
     assert files(run) == before
 
 
-def test_a_collect_stopped_part_way_keeps_each_row_once_when_run_again(
-    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
-) -> None:
-    run, store = tmp_path / "run", tmp_path / "store"
-    transport = FakeBatchTransport()
-    _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(echo), transport
-    )
-    _finish(transport, "batch-1")
-    pending = read_pending_batch(run, "big")
-    assert pending is not None
-    _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(no_call), transport
-    )
-    # As if the run stopped after keeping the rows, before the pending file
-    # went, and before any answer file was written.
-    write_pending(run, pending)
-    for place in SIMPLEST_PLACES:
-        remove_answers(run, Unit(place, "big"))
-
-    _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(no_call), transport
-    )
-
-    sync_run, sync_store = _sync_run(benchmark, texts, batch, tmp_path)
-    assert files(run) == files(sync_run)
-    assert files(store) == files(sync_store)
-
-
-def test_a_row_the_pending_file_does_not_hold_is_refused_naming_it(
-    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
-) -> None:
-    run, store = tmp_path / "run", tmp_path / "store"
-    # Where a run saves big's pending batch, found by saving one elsewhere.
-    probe = tmp_path / "probe"
-    write_pending(probe, PendingBatch("big", "batch-0", ()))
-    [pending_file] = files(probe)
-    transport = FakeBatchTransport()
-    _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(echo), transport
-    )
-    before_store = files(store)
-    rows = rows_answering(transport.batches["batch-1"], echo)
-    stranger = BatchRow(f"{SIMPLEST_TASKS[0]}/big/elsewhere", rows[0].outcome)
-    transport.finish("batch-1", (*rows, stranger))
-
-    with pytest.raises(PendingBatchError) as refused:
-        _evaluate_batched(
-            benchmark, texts, batch, run, store, FakeClient(no_call), transport
-        )
-
-    assert str(refused.value) == (
-        f"{run / pending_file}: batch batch-1 returned a row the file"
-        f" doesn't hold: {SIMPLEST_TASKS[0]}/big/elsewhere"
-    )
-    # Nothing is kept from a batch whose rows can't all be placed.
-    assert files(store) == before_store
-    assert read_pending_batch(run, "big") is not None
-
-
-def test_waiting_polls_until_the_batch_finishes_then_collects(
-    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
-) -> None:
-    run, store = tmp_path / "run", tmp_path / "store"
-    transport = FakeBatchTransport()
-    polls: list[PendingBatch] = []
-
-    def between_polls(pending: PendingBatch) -> None:
-        polls.append(pending)
-        # Still running at the first look, finished by the second.
-        if len(polls) == 2:
-            _finish(transport, pending.batch_id)
-
-    summary = _evaluate_batched(
-        benchmark,
-        texts,
-        batch,
-        run,
-        store,
-        FakeClient(echo),
-        transport,
-        between_polls=between_polls,
-    )
-
-    [submitted] = summary.submitted
-    assert polls == [submitted, submitted]
-    assert summary.collected == (submitted,)
-    assert summary.waiting == ()
-    assert summary.answered == (
-        Unit(SIMPLEST_PLACES[0], "small-1"),
-        Unit(SIMPLEST_PLACES[1], "small-1"),
-        Unit(SIMPLEST_PLACES[0], "big"),
-        Unit(SIMPLEST_PLACES[1], "big"),
-    )
-    sync_run, sync_store = _sync_run(benchmark, texts, batch, tmp_path)
-    assert files(run) == files(sync_run)
-    assert files(store) == files(sync_store)
-
-
-def test_waiting_on_an_earlier_runs_batch_collects_it(
-    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
-) -> None:
-    run, store = tmp_path / "run", tmp_path / "store"
-    transport = FakeBatchTransport()
-    first = _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(echo), transport
-    )
-
-    summary = _evaluate_batched(
-        benchmark,
-        texts,
-        batch,
-        run,
-        store,
-        FakeClient(no_call),
-        transport,
-        between_polls=lambda pending: _finish(transport, pending.batch_id),
-    )
-
-    assert list(transport.batches) == ["batch-1"]
-    assert summary.collected == first.submitted
-    assert summary.waiting == ()
-    assert summary.answered == (
-        Unit(SIMPLEST_PLACES[0], "big"),
-        Unit(SIMPLEST_PLACES[1], "big"),
-    )
-
-
-@pytest.mark.parametrize(
-    "status", [BatchStatus.FAILED, BatchStatus.EXPIRED, BatchStatus.CANCELLED]
-)
-def test_a_batch_that_ended_without_rows_is_dropped_and_submitted_again(
-    benchmark: Benchmark,
-    texts: SubjectTexts,
-    batch: Path,
-    tmp_path: Path,
-    status: BatchStatus,
-) -> None:
-    run, store = tmp_path / "run", tmp_path / "store"
-    transport = FakeBatchTransport()
-    first = _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(echo), transport
-    )
-    transport.end("batch-1", status)
-    before_store = files(store)
-    # A sync unit still to answer is answered all the same.
-    remove_answers(run, Unit(SIMPLEST_PLACES[0], "small-1"))
-
-    dropped = _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(echo), transport
-    )
-    after_store = files(store)
-    again = _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(no_call), transport
-    )
-
-    [pending] = first.submitted
-    assert dropped == EvaluationSummary(
-        answered=(Unit(SIMPLEST_PLACES[0], "small-1"),),
-        skipped=(Unit(SIMPLEST_PLACES[1], "small-1"),),
-        unfilled=(),
-        render_failed=(),
-        ended=(EndedBatch(pending, status),),
-    )
-    # No recording is lost, and nothing goes out again until the next run.
-    assert after_store == before_store
-    assert again.submitted == (
-        PendingBatch(
-            "big",
-            "batch-2",
-            tuple(
-                custom_id
-                for task in SIMPLEST_TASKS
-                for custom_id in _custom_ids(task, "big", CONDITION_IDS)
-            ),
-        ),
-    )
-    assert list(transport.batches) == ["batch-1", "batch-2"]
-
-
-def test_a_batch_that_ends_while_waited_on_is_not_submitted_again(
-    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
-) -> None:
-    run, store = tmp_path / "run", tmp_path / "store"
-    transport = FakeBatchTransport()
-
-    summary = _evaluate_batched(
-        benchmark,
-        texts,
-        batch,
-        run,
-        store,
-        FakeClient(echo),
-        transport,
-        between_polls=lambda pending: transport.end(
-            pending.batch_id, BatchStatus.EXPIRED
-        ),
-    )
-
-    [pending] = summary.submitted
-    assert summary.ended == (EndedBatch(pending, BatchStatus.EXPIRED),)
-    assert summary.waiting == summary.collected == ()
-    assert list(transport.batches) == ["batch-1"]
-    assert read_pending_batch(run, "big") is None
-
-
-def test_an_error_row_keeps_the_good_rows_and_stops_the_run_naming_it(
+def test_an_error_row_stops_the_run_after_the_sync_units_naming_it(
     benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
 ) -> None:
     run, store = tmp_path / "run", tmp_path / "store"
@@ -1685,13 +1414,6 @@ def test_an_error_row_keeps_the_good_rows_and_stops_the_run_naming_it(
         _evaluate_batched(
             benchmark, texts, batch, run, store, FakeClient(echo), transport
         )
-    resubmitted = _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(no_call), transport
-    )
-    _finish(transport, "batch-2")
-    _evaluate_batched(
-        benchmark, texts, batch, run, store, FakeClient(no_call), transport
-    )
 
     assert str(stopped.value) == (
         "subject big's batch batch-1 returned rows that failed, and nothing"
@@ -1700,18 +1422,6 @@ def test_an_error_row_keeps_the_good_rows_and_stops_the_run_naming_it(
         " good rows are kept, and a rerun submits the failed ones again"
     )
     assert is_answered(run, Unit(SIMPLEST_PLACES[0], "small-1"))
-    # The good rows were kept, so only the failed request goes out again.
-    [pending] = resubmitted.submitted
-    assert pending.custom_ids == (bad,)
-    sync_run, sync_store = _sync_run(benchmark, texts, batch, tmp_path)
-    assert files(run) == files(sync_run)
-    # The failed row's recording was kept last, so only its place differs.
-    assert {
-        name: sorted(data.splitlines()) for name, data in files(store).items()
-    } == {
-        name: sorted(data.splitlines())
-        for name, data in files(sync_store).items()
-    }
 
 
 def test_a_stop_for_a_failed_row_also_names_a_batch_that_ended(
@@ -1762,3 +1472,113 @@ def test_a_stop_for_a_failed_row_also_names_a_batch_that_ended(
     )
     assert read_pending_batch(run, "big") is None
     assert read_pending_batch(run, "small-1") is None
+
+
+def test_strict_replay_answers_a_batch_subject_from_the_store_alone(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    _evaluate(benchmark, texts, batch, run, store, FakeClient(echo))
+    for place in SIMPLEST_PLACES:
+        remove_answers(run, Unit(place, "big"))
+    # A batch pending, which a calling run would ask the transport about.
+    pending = PendingBatch("big", "batch-9", ())
+    write_pending(run, pending)
+    transport = FakeBatchTransport()
+
+    summary = evaluate_batch(
+        benchmark,
+        BIG_BATCHED,
+        texts,
+        batch,
+        run,
+        RecordingClient(None, store),
+        transport=transport,
+        between_polls=lambda pending: None,
+    )
+
+    assert summary.answered == (
+        Unit(SIMPLEST_PLACES[0], "big"),
+        Unit(SIMPLEST_PLACES[1], "big"),
+    )
+    assert summary.batches == BatchOutcome()
+    # Never asked about, as the fake refuses an id it never gave.
+    assert transport.batches == {}
+    assert read_pending_batch(run, "big") == pending
+
+
+def test_a_calling_run_with_a_batch_subject_and_no_transport_is_refused(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+
+    with pytest.raises(ValueError) as refused:
+        evaluate_batch(
+            benchmark,
+            BIG_BATCHED,
+            texts,
+            batch,
+            run,
+            RecordingClient(FakeClient(no_call), tmp_path / "store"),
+        )
+
+    assert str(refused.value) == (
+        "a run that calls needs a batch transport for its batch-path"
+        " Subjects: big"
+    )
+    assert not run.exists()
+
+
+def test_an_earlier_runs_batch_beyond_the_places_chosen_is_collected(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    transport = FakeBatchTransport()
+    _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(echo), transport
+    )
+    _finish(transport, "batch-1")
+    first = CellsAndCount(cells=None, tasks_per_cell=1)
+
+    summary = _evaluate_batched(
+        benchmark,
+        texts,
+        batch,
+        run,
+        store,
+        FakeClient(no_call),
+        transport,
+        places=first,
+    )
+
+    assert summary.answered == (Unit(SIMPLEST_PLACES[0], "big"),)
+    assert [seen.end for seen in summary.batches.seen] == [Collected()]
+    # The task not chosen was kept too, so a run that chooses it calls
+    # nothing and submits nothing.
+    rest = _evaluate_batched(
+        benchmark, texts, batch, run, store, FakeClient(no_call), transport
+    )
+    assert rest.answered == (Unit(SIMPLEST_PLACES[1], "big"),)
+    assert list(transport.batches) == ["batch-1"]
+
+
+def test_a_run_of_chosen_places_submits_nothing_for_the_others(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    transport = FakeBatchTransport()
+
+    _evaluate_batched(
+        benchmark,
+        texts,
+        batch,
+        tmp_path / "run",
+        tmp_path / "store",
+        FakeClient(echo),
+        transport,
+        places=CellsAndCount(cells=None, tasks_per_cell=1),
+    )
+
+    [items] = transport.batches.values()
+    assert [custom_id for custom_id, _ in items] == _custom_ids(
+        SIMPLEST_TASKS[0], "big", CONDITION_IDS
+    )

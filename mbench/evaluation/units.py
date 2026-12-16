@@ -55,9 +55,6 @@ class EvaluationInputs:
         question = read_question(self.batch, place)
         graph = read_graph_twin(self.batch, place)
         dialogue = read_dialogue_twin(self.batch, place)
-        seed = task_parameters(
-            self.parameters.batch_seed, place.cell, place.index
-        ).task_seed
 
         return AskedTask(
             key=key,
@@ -70,8 +67,20 @@ class EvaluationInputs:
                 for condition in Condition
             },
             answer_instruction=self.texts.answer_instruction,
-            task_seed=seed,
+            task_seed=self._task_seed(place),
         )
+
+    def label(self, unit: Unit) -> str:
+        """The cassette the unit answers on, named with no file of it read."""
+
+        return _unit_label(self._task_seed(unit.place), unit.subject)
+
+    def _task_seed(self, place: TaskPlace) -> int:
+        """The seed of the task at that place, from the batch's parameters."""
+
+        return task_parameters(
+            self.parameters.batch_seed, place.cell, place.index
+        ).task_seed
 
 
 @dataclass(frozen=True)
@@ -94,6 +103,12 @@ class AskedTask:
         return UnitCalls(self, settings)
 
 
+def _unit_label(task_seed: int, subject: str) -> str:
+    """The label of the cassette a task's Subject answers on."""
+
+    return f"{task_seed}/evaluate/{subject}"
+
+
 class UnitCalls:
     """A unit's five calls: built here alone, whichever path makes them."""
 
@@ -105,7 +120,7 @@ class UnitCalls:
         # One cassette per task and Subject, so no two units share a
         # recording and a Subject added later shares none with those
         # before it.
-        self.label = f"{task.task_seed}/evaluate/{settings.name}"
+        self.label = _unit_label(task.task_seed, settings.name)
 
     @cached_property
     def requests(self) -> dict[Condition, LlmRequest]:

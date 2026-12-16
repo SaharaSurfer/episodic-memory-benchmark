@@ -79,6 +79,12 @@ class RecordingClient:
         self._open_labels: set[str] = set()
         self._open_lock = threading.Lock()
 
+    @property
+    def strict(self) -> bool:
+        """Whether this is strict replay: no inner client, so never a call."""
+
+        return self._inner is None
+
     @contextmanager
     def cassette(self, label: str) -> Iterator["Cassette"]:
         """A client bound to the cassette the label names, while open."""
@@ -93,7 +99,7 @@ class RecordingClient:
 
         try:
             # Strict replay appends nothing, so it leaves a torn line be.
-            recorded = _read_cassette(path, cut_torn=self._inner is not None)
+            recorded = _read_cassette(path, cut_torn=not self.strict)
 
             yield Cassette(self._inner, label, path, recorded)
         finally:

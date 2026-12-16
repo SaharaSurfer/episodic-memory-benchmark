@@ -28,6 +28,12 @@ from mbench.core.llm_client.recording import (
     RecordingClient,
     RecordingStoreError,
 )
+from mbench.evaluation.batch_path import (
+    Collected,
+    Ended,
+    PendingBatchError,
+    Waiting,
+)
 from mbench.evaluation.cost_report import (
     TASKS_PER_LEVEL,
     cost_report,
@@ -52,7 +58,6 @@ from mbench.evaluation.round_report import (
 )
 from mbench.evaluation.run import (
     EvaluationSummary,
-    PendingBatchError,
     UnknownSubjectError,
     choose_subjects,
     evaluate_batch,
@@ -458,37 +463,42 @@ def _batches_status(summary: EvaluationSummary) -> int:
     """Say what became of the batches and how to collect any; the status."""
 
     collect = "once it finishes, rerun the command to collect it"
-    for pending in summary.submitted:
-        submitted = (
-            f"Submitted subject {pending.subject}'s"
-            f" {len(pending.custom_ids)} requests as batch {pending.batch_id}"
-        )
-        print(
-            f"{submitted}; {collect}"
-            if pending in summary.waiting
-            else submitted
-        )
-    for pending in summary.collected:
-        print(
-            f"Collected subject {pending.subject}'s batch {pending.batch_id}"
-            " into its cassettes"
-        )
-    for pending in summary.waiting:
-        if pending not in summary.submitted:
-            print(
-                f"Subject {pending.subject}'s batch {pending.batch_id} is"
-                f" pending; {collect}"
+    outcome = summary.batches
+    for seen in outcome.seen:
+        if seen.submitted:
+            submitted = (
+                f"Submitted subject {seen.pending.subject}'s"
+                f" {len(seen.pending.custom_ids)} requests as batch"
+                f" {seen.pending.batch_id}"
             )
-    for ended in summary.ended:
-        print(
-            f"Subject {ended.pending.subject}'s batch"
-            f" {ended.pending.batch_id} ended {ended.status} with no rows;"
-            " rerun the command to submit its requests again"
-        )
+            print(
+                f"{submitted}; {collect}"
+                if isinstance(seen.end, Waiting)
+                else submitted
+            )
+    for seen in outcome.seen:
+        if isinstance(seen.end, Collected):
+            print(
+                f"Collected subject {seen.pending.subject}'s batch"
+                f" {seen.pending.batch_id} into its cassettes"
+            )
+    for seen in outcome.waiting:
+        if not seen.submitted:
+            print(
+                f"Subject {seen.pending.subject}'s batch"
+                f" {seen.pending.batch_id} is pending; {collect}"
+            )
+    for seen in outcome.seen:
+        if isinstance(seen.end, Ended):
+            print(
+                f"Subject {seen.pending.subject}'s batch"
+                f" {seen.pending.batch_id} ended {seen.end.status} with no"
+                " rows; rerun the command to submit its requests again"
+            )
 
     # An ended batch's units, like a pending one's, are answered only by a
     # later run.
-    return BATCH_PENDING if summary.waiting or summary.ended else 0
+    return BATCH_PENDING if outcome.pending else 0
 
 
 def _say_and_wait(pending: PendingBatch) -> None:
