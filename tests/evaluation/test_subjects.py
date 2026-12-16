@@ -31,13 +31,13 @@ SCHEMA = ResponseSchema(name="answer", schema={"type": "object"})
 
 def test_an_answer_is_one_user_message_under_the_subject_s_settings() -> None:
     client = FakeClient(echo)
-    reading = LongContextSubject(SETTINGS, client).open_reading(
+    reading = LongContextSubject(SETTINGS).open_reading(
         Preface("Read the history.", "\n\n")
     )
 
     reading.ingest("talk 0")
     reading.ingest("talk 1\nmore")
-    reading.answer("When was it?", "Answer in JSON.", SCHEMA)
+    reading.answer("When was it?", "Answer in JSON.", SCHEMA, client)
 
     # The card's `top_k` is only recorded: the sent values go out.
     assert client.calls == [
@@ -60,12 +60,25 @@ def test_an_answer_is_one_user_message_under_the_subject_s_settings() -> None:
 
 def test_an_output_that_is_no_json_comes_back_as_it_is_from_one_call() -> None:
     client = FakeClient(lambda request: answered("I am not sure, sorry."))
-    reading = LongContextSubject(SETTINGS, client).open_reading(None)
+    reading = LongContextSubject(SETTINGS).open_reading(None)
 
-    response = reading.answer("When was it?", "Answer in JSON.", SCHEMA)
+    response = reading.answer("When was it?", "Answer in JSON.", SCHEMA, client)
 
     assert response == answered("I am not sure, sorry.")
     assert len(client.calls) == 1
+
+
+def test_a_reading_s_request_is_the_one_its_answer_sends() -> None:
+    client = FakeClient(echo)
+    reading = LongContextSubject(SETTINGS).open_reading(
+        Preface("Read the history.", "\n")
+    )
+    reading.ingest("talk 0")
+
+    request = reading.request("When was it?", "Answer in JSON.", SCHEMA)
+    reading.answer("When was it?", "Answer in JSON.", SCHEMA, client)
+
+    assert client.calls == [request]
 
 
 def test_the_response_schema_is_the_answer_schema_of_the_asked_relation(

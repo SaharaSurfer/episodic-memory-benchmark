@@ -26,9 +26,23 @@ class Reading(Protocol):
         ...
 
     def answer(
-        self, question: str, answer_instruction: str, schema: ResponseSchema
+        self,
+        question: str,
+        answer_instruction: str,
+        schema: ResponseSchema,
+        client: LlmClient,
     ) -> LlmResponse:
         """The client's response to the question, under the instruction."""
+        ...
+
+
+class OneCallReading(Reading, Protocol):
+    """A reading that answers in one call, which it can say before sending."""
+
+    def request(
+        self, question: str, answer_instruction: str, schema: ResponseSchema
+    ) -> LlmRequest:
+        """The one request `answer` would send, built without a client."""
         ...
 
 
@@ -40,6 +54,23 @@ class Subject(Protocol):
     def open_reading(self, preface: Preface | None) -> Reading:
         """A fresh reading, after the preface if the condition has one."""
         ...
+
+
+class OneCallSubject(Subject, Protocol):
+    """A Subject whose readings each answer in one call they can say."""
+
+    # Only such a Subject's calls can be submitted as a batch or measured
+    # before they are made.
+    def open_reading(self, preface: Preface | None) -> OneCallReading:
+        """A fresh reading, after the preface if the condition has one."""
+        ...
+
+
+def subject_for(settings: SubjectSettings) -> OneCallSubject:
+    """The Subject the config entry describes."""
+
+    # Every Subject the config lists reads the whole context for now.
+    return LongContextSubject(settings)
 
 
 def answer_response_schema(
@@ -56,31 +87,26 @@ def answer_response_schema(
 class LongContextSubject:
     """A Subject that reads the whole context in one call to its model."""
 
-    def __init__(self, settings: SubjectSettings, client: LlmClient) -> None:
-        """Answer as the config entry says, through the client."""
+    def __init__(self, settings: SubjectSettings) -> None:
+        """Answer as the config entry says."""
 
         self._settings = settings
-        self._client = client
 
     def open_reading(self, preface: Preface | None) -> "_LongContextReading":
         """A reading that keeps what it ingests until it answers."""
 
-        return _LongContextReading(self._settings, self._client, preface)
+        return _LongContextReading(self._settings, preface)
 
 
 class _LongContextReading:
     """The sessions a long-context Subject has ingested, before its call."""
 
     def __init__(
-        self,
-        settings: SubjectSettings,
-        client: LlmClient,
-        preface: Preface | None,
+        self, settings: SubjectSettings, preface: Preface | None
     ) -> None:
         """Start with no sessions ingested."""
 
         self._settings = settings
-        self._client = client
         self._preface = preface
         self._sessions: list[str] = []
 
@@ -89,36 +115,33 @@ class _LongContextReading:
 
         self._sessions.append(session)
 
-    def answer(
+    def request(
         self, question: str, answer_instruction: str, schema: ResponseSchema
-    ) -> LlmResponse:
-        """The response to one request of the whole context, as it came."""
+    ) -> LlmRequest:
+        """The one request of the whole context: one user message."""
 
         material = Material(self._preface, tuple(self._sessions))
-        request = long_context_request(
-            self._settings, material, question, answer_instruction, schema
+        message = user_message(material, question, answer_instruction)
+
+        return LlmRequest(
+            model=self._settings.model,
+            provider=self._settings.provider,
+            messages=(Message(Role.USER, message),),
+            sampling=self._settings.sampling,
+            response_schema=schema,
         )
+
+    def answer(
+        self,
+        question: str,
+        answer_instruction: str,
+        schema: ResponseSchema,
+        client: LlmClient,
+    ) -> LlmResponse:
+        """The response to the reading's one request, as it came."""
 
         # One call and no retry: an invalid answer is the condition's answer,
         # and only the scorer reads the text.
-        return self._client.complete(request)
-
-
-def long_context_request(
-    settings: SubjectSettings,
-    material: Material,
-    question: str,
-    answer_instruction: str,
-    schema: ResponseSchema,
-) -> LlmRequest:
-    """The one request a long-context Subject sends to answer under material."""
-
-    message = user_message(material, question, answer_instruction)
-
-    return LlmRequest(
-        model=settings.model,
-        provider=settings.provider,
-        messages=(Message(Role.USER, message),),
-        sampling=settings.sampling,
-        response_schema=schema,
-    )
+        return client.complete(
+            self.request(question, answer_instruction, schema)
+        )

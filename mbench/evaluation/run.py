@@ -16,21 +16,16 @@ from mbench.batch_directory import (
     is_filled,
     is_render_failed,
     place_name,
-    read_dialogue_twin,
-    read_evaluation_key,
-    read_graph_twin,
-    read_question,
 )
-from mbench.challenge.construction import EvaluationKey
 from mbench.core.llm_client.batch_transport import (
     BatchItem,
     BatchStatus,
     BatchTransport,
     RowError,
 )
-from mbench.core.llm_client.client import LlmRequest, LlmResponse
+from mbench.core.llm_client.client import LlmResponse
 from mbench.core.llm_client.recording import RecordingClient
-from mbench.evaluation.conditions import Condition, Material, user_message
+from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import (
     CallPath,
     EvaluationConfig,
@@ -38,12 +33,7 @@ from mbench.evaluation.evaluation_config import (
 )
 from mbench.evaluation.scoring import Score, score
 from mbench.evaluation.subject_texts import SubjectTexts
-from mbench.evaluation.subjects import (
-    LongContextSubject,
-    Subject,
-    answer_response_schema,
-    long_context_request,
-)
+from mbench.evaluation.units import EvaluationInputs, Unit
 from mbench.pass_run import (
     BatchRefusedError,
     Workers,
@@ -51,7 +41,6 @@ from mbench.pass_run import (
     refusing,
     run_items,
 )
-from mbench.questions.formulation import FormulatedQuestion
 from mbench.startup import Benchmark
 from mbench.task import BatchParameters, CellsAndCount, TaskPlace
 from mbench.written_form import FormError, Json, read_form, written_form
@@ -159,15 +148,6 @@ def _record(path: Path, at: str, line: str) -> AnswerRecord:
         raise AnswerFileError(f"{path}: {at} {error}") from error
 
 
-@dataclass(frozen=True)
-class Unit:
-    """One task answered by one Subject: an answer file's worth of work."""
-
-    place: TaskPlace
-    # The Subject's name in the evaluation config.
-    subject: str
-
-
 class LeftOut(StrEnum):
     """Why a task of the batch is answered by no Subject."""
 
@@ -232,9 +212,8 @@ class EvaluationSummary:
 class _Chosen:
     """The batch's tasks the run answers, and those it leaves out by why."""
 
-    # Each answered task's seed, which names the cassettes its units answer
-    # on, in batch order.
-    seeds: dict[TaskPlace, int]
+    # In batch order.
+    answered: tuple[TaskPlace, ...]
     unfilled: tuple[TaskPlace, ...]
     render_failed: tuple[TaskPlace, ...]
 
@@ -243,12 +222,10 @@ class _Chosen:
 class RunPlan:
     """What a run of the batch would answer, checked before its first unit."""
 
-    parameters: BatchParameters
+    # What each unit is asked from, the batch's parameters among it.
+    inputs: EvaluationInputs
     # The Subjects that answer, by name, in the config's order.
     subjects: dict[str, SubjectSettings]
-    # Each answered task's seed, which names the cassettes its units answer
-    # on, in batch order.
-    seeds: dict[TaskPlace, int]
     # In batch order, and within a task in the config's Subject order.
     units: tuple[Unit, ...]
     # Those of the units with no answer file, in the same order.
@@ -285,12 +262,10 @@ def evaluate_batch(
     # stopped run left half written goes only once the run is known to be
     # this batch's.
     with refusing(run):
-        _write_run_file(run, plan.parameters)
+        _write_run_file(run, plan.inputs.parameters)
         _remove_temporary_files(run)
 
-    run_units = partial(
-        _run_units, benchmark, texts, batch, run, client, workers, plan
-    )
+    run_units = partial(_run_units, run, client, workers, plan)
     # With no transport, as under strict replay, a batch-path Subject is
     # answered through the client like any other.
     if transport is None:
@@ -302,7 +277,7 @@ def evaluate_batch(
             render_failed=plan.render_failed,
         )
 
-    batches = _Batches(benchmark, texts, batch, run, client, transport, plan)
+    batches = _Batches(run, client, transport, plan)
     # Before the sync units, so a batch submitted runs while they are
     # answered.
     batches.settle()
@@ -343,9 +318,6 @@ def evaluate_batch(
 
 
 def _run_units(
-    benchmark: Benchmark,
-    texts: SubjectTexts,
-    batch: Path,
     run: Path,
     client: RecordingClient,
     workers: Workers | None,
@@ -357,9 +329,7 @@ def _run_units(
     # The answer file is the unit's done mark, written whole by its job, so
     # there is nothing left to mark once the job returns. On threads, each
     # unit answers on a cassette of its own, so no two share a recording.
-    job = partial(
-        _answer, benchmark, texts, batch, run, client, plan.seeds, plan.subjects
-    )
+    job = partial(_answer, run, client, plan)
     result = run_items(
         units,
         partial(_is_answered, run),
@@ -377,9 +347,6 @@ class _Batches:
 
     def __init__(
         self,
-        benchmark: Benchmark,
-        texts: SubjectTexts,
-        batch: Path,
         run: Path,
         client: RecordingClient,
         transport: BatchTransport,
@@ -387,9 +354,6 @@ class _Batches:
     ) -> None:
         """Hold no batch yet."""
 
-        self._benchmark = benchmark
-        self._texts = texts
-        self._batch = batch
         self._run = run
         self._client = client
         self._transport = transport
@@ -440,15 +404,8 @@ class _Batches:
         for settings in self._subjects:
             if settings.name in held:
                 continue
-            with refusing(self._batch):
-                items = _missing_items(
-                    self._benchmark,
-                    self._texts,
-                    self._batch,
-                    self._client,
-                    settings,
-                    self._plan,
-                )
+            with refusing(self._plan.inputs.batch):
+                items = _missing_items(self._client, settings, self._plan)
             # A Subject with every request recorded is answered from its
             # store, by the ordinary run.
             if items:
@@ -530,7 +487,8 @@ class _Batches:
         # What a failed row is named by in the run's stop.
         names: dict[str, str] = {}
 
-        for place, task in self._plan.parameters.tasks():
+        inputs = self._plan.inputs
+        for place, _ in inputs.parameters.tasks():
             unit = Unit(place, settings.name)
             ids = {
                 condition: custom_id(unit, condition) for condition in Condition
@@ -541,21 +499,16 @@ class _Batches:
             )
             if not responses.keys() & set(ids.values()):
                 continue
-            with refusing(self._batch):
-                requests = _unit_requests(
-                    self._benchmark, self._texts, self._batch, settings, place
-                )
-            label = cassette_label(task.task_seed, settings)
-            with self._client.cassette(label) as cassette:
-                conditions = list(requests)
+            with refusing(inputs.batch):
+                calls = inputs.task(place).unit(settings)
+            with self._client.cassette(calls.label) as cassette:
                 # Only what is still missing, in condition order, so a
                 # collect run again keeps each row once, at the attempt
                 # index the run's calls read it at.
-                for position in cassette.missing(requests.values()):
-                    condition = conditions[position]
+                for condition, request in calls.missing(cassette).items():
                     response = responses.get(ids[condition])
                     if response is not None:
-                        cassette.keep(requests[condition], response)
+                        cassette.keep(request, response)
 
         # A failed row kept nothing, so its request is missing again.
         _remove_pending_file(path)
@@ -595,12 +548,7 @@ def _row_error_text(error: RowError) -> str:
 
 
 def _missing_items(
-    benchmark: Benchmark,
-    texts: SubjectTexts,
-    batch: Path,
-    client: RecordingClient,
-    settings: SubjectSettings,
-    plan: RunPlan,
+    client: RecordingClient, settings: SubjectSettings, plan: RunPlan
 ) -> list[BatchItem]:
     """The Subject's pending requests its cassettes hold no recording of."""
 
@@ -608,43 +556,15 @@ def _missing_items(
     for unit in plan.pending:
         if unit.subject != settings.name:
             continue
-        requests = _unit_requests(benchmark, texts, batch, settings, unit.place)
-        label = cassette_label(plan.seeds[unit.place], settings)
-        with client.cassette(label) as cassette:
-            missing = cassette.missing(requests.values())
-        conditions = list(requests)
+        calls = plan.inputs.task(unit.place).unit(settings)
+        with client.cassette(calls.label) as cassette:
+            missing = calls.missing(cassette)
         items.extend(
-            (custom_id(unit, conditions[i]), requests[conditions[i]])
-            for i in missing
+            (custom_id(unit, condition), request)
+            for condition, request in missing.items()
         )
 
     return items
-
-
-def _unit_requests(
-    benchmark: Benchmark,
-    texts: SubjectTexts,
-    batch: Path,
-    settings: SubjectSettings,
-    place: TaskPlace,
-) -> dict[Condition, LlmRequest]:
-    """The request the Subject sends under each condition, in their order."""
-
-    # Built as the long-context Subject's reading builds its one call, so a
-    # row kept into the cassette is the recording that call reads.
-    inputs = task_inputs(benchmark, texts, batch, place)
-    schema = answer_response_schema(benchmark.pack, inputs.question.asked)
-
-    return {
-        condition: long_context_request(
-            settings,
-            material,
-            inputs.question.question,
-            texts.answer_instruction,
-            schema,
-        )
-        for condition, material in inputs.materials.items()
-    }
 
 
 def custom_id(unit: Unit, condition: Condition) -> str:
@@ -742,21 +662,21 @@ def plan_run(
 
     units = tuple(
         Unit(place, subject.name)
-        for place in chosen.seeds
+        for place in chosen.answered
         for subject in chosen_subjects
     )
     by_name = {subject.name: subject for subject in chosen_subjects}
 
     # Before anything is written or paid, so a run that must stop for size
     # costs nothing.
+    inputs = EvaluationInputs(benchmark, texts, batch, parameters)
     pending = tuple(unit for unit in units if not _is_answered(run, unit))
     with refusing(batch):
-        _refuse_oversized(benchmark, texts, batch, pending, by_name)
+        _refuse_oversized(inputs, pending, by_name)
 
     return RunPlan(
-        parameters=parameters,
+        inputs=inputs,
         subjects=by_name,
-        seeds=chosen.seeds,
         units=units,
         pending=pending,
         unfilled=chosen.unfilled,
@@ -797,9 +717,8 @@ def _chosen_tasks(
         chosen = set(wanted)
         tasks = [(place, task) for place, task in tasks if place in chosen]
 
-    seeds: dict[TaskPlace, int] = {}
-    unfilled, render_failed, unrendered = [], [], []
-    for place, task in tasks:
+    answered, unfilled, render_failed, unrendered = [], [], [], []
+    for place, _ in tasks:
         reason = left_out(batch, place)
         if reason is LeftOut.UNFILLED:
             unfilled.append(place)
@@ -808,7 +727,7 @@ def _chosen_tasks(
         elif not is_done(batch, place, Pass.RENDER):
             unrendered.append(place)
         else:
-            seeds[place] = task.task_seed
+            answered.append(place)
 
     # A task not yet rendered would be answered under the graph twin alone,
     # so the run waits for the render rather than score it on part of its
@@ -821,7 +740,7 @@ def _chosen_tasks(
         )
 
     return _Chosen(
-        seeds=seeds,
+        answered=tuple(answered),
         unfilled=tuple(unfilled),
         render_failed=tuple(render_failed),
     )
@@ -915,134 +834,58 @@ def _remove_temporary_files(run: Path) -> None:
                 path.unlink()
 
 
-@dataclass(frozen=True)
-class TaskInputs:
-    """A task's key and question, and what each condition shows of it."""
-
-    key: EvaluationKey
-    question: FormulatedQuestion
-    # In condition order.
-    materials: dict[Condition, Material]
-
-
-def task_inputs(
-    benchmark: Benchmark, texts: SubjectTexts, batch: Path, place: TaskPlace
-) -> TaskInputs:
-    """The task's key, question and material under each condition."""
-
-    # Read by place, so the run rebuilds no task.
-    key = read_evaluation_key(benchmark, batch, place)
-    graph = read_graph_twin(batch, place)
-    dialogue = read_dialogue_twin(batch, place)
-
-    return TaskInputs(
-        key=key,
-        question=read_question(batch, place),
-        materials={
-            condition: condition.material(
-                texts, graph, dialogue, key.oracle_sessions
-            )
-            for condition in Condition
-        },
-    )
-
-
 def _refuse_oversized(
-    benchmark: Benchmark,
-    texts: SubjectTexts,
-    batch: Path,
+    inputs: EvaluationInputs,
     units: Sequence[Unit],
     subjects: dict[str, SubjectSettings],
 ) -> None:
     """Refuse the run if a unit's request is over its Subject's limit."""
 
-    # A task's messages are the same for every Subject, so the units, which
-    # come task by task, are measured a task at a time, holding one task's
-    # material at once.
+    # The units come task by task, so a task's files are read once for its
+    # units, holding one task's material at once.
     over: list[str] = []
     for place, task_units in groupby(units, key=lambda unit: unit.place):
-        inputs = task_inputs(benchmark, texts, batch, place)
-        sizes = request_sizes(texts, inputs)
+        task = inputs.task(place)
         for unit in task_units:
-            limit = subjects[unit.subject].request_bytes
+            settings = subjects[unit.subject]
+            limit = settings.request_bytes
             over.extend(
                 f"{_unit_name(unit)} {condition.value} is {size:,} bytes,"
                 f" over {limit:,}"
-                for condition, size in sizes.items()
+                for condition, size in task.unit(settings).sizes.items()
                 if size > limit
             )
 
     if over:
         raise BatchRefusedError(
-            f"{batch}: holds requests over their Subject's byte limit: "
+            f"{inputs.batch}: holds requests over their Subject's byte limit: "
             + "; ".join(over)
         )
 
 
-def request_sizes(
-    texts: SubjectTexts, inputs: TaskInputs
-) -> dict[Condition, int]:
-    """Each condition's request size: its one user message's UTF-8 bytes."""
-
-    return {
-        condition: len(
-            user_message(
-                material, inputs.question.question, texts.answer_instruction
-            ).encode("utf-8")
-        )
-        for condition, material in inputs.materials.items()
-    }
-
-
 def _answer(
-    benchmark: Benchmark,
-    texts: SubjectTexts,
-    batch: Path,
-    run: Path,
-    client: RecordingClient,
-    seeds: dict[TaskPlace, int],
-    subjects: dict[str, SubjectSettings],
-    unit: Unit,
+    run: Path, client: RecordingClient, plan: RunPlan, unit: Unit
 ) -> None:
     """Have the unit's Subject answer its task, and write its answer file."""
 
-    place = unit.place
-    settings = subjects[unit.subject]
+    task = plan.inputs.task(unit.place)
+    calls = task.unit(plan.subjects[unit.subject])
 
-    inputs = task_inputs(benchmark, texts, batch, place)
-    key, question = inputs.key, inputs.question
-    schema = answer_response_schema(benchmark.pack, question.asked)
-
-    records = []
-    label = cassette_label(seeds[place], settings)
-    with client.cassette(label) as cassette:
-        subject: Subject = LongContextSubject(settings, cassette)
-        for condition, material in inputs.materials.items():
-            reading = subject.open_reading(material.preface)
-            for session in material.sessions:
-                reading.ingest(session)
-            response = reading.answer(
-                question.question, texts.answer_instruction, schema
-            )
-            records.append(
-                AnswerRecord(
-                    condition=condition,
-                    response=response,
-                    # Every call is sent under the answer's schema.
-                    constrained=True,
-                    score=score(response.text, key, benchmark.pack),
-                )
-            )
+    with client.cassette(calls.label) as cassette:
+        responses = calls.answers(cassette)
+    pack = plan.inputs.benchmark.pack
+    records = [
+        AnswerRecord(
+            condition=condition,
+            response=response,
+            # Every call is sent under the answer's schema.
+            constrained=True,
+            score=score(response.text, task.key, pack),
+        )
+        for condition, response in responses.items()
+    ]
 
     write_whole(answer_path(run, unit), answer_file_text(records))
-
-
-def cassette_label(task_seed: int, subject: SubjectSettings) -> str:
-    """The label of the cassette a Subject answers the task of that seed on."""
-
-    # One per task and Subject, so no two units share a recording and a
-    # Subject added later shares none with those before it.
-    return f"{task_seed}/evaluate/{subject.name}"
 
 
 def answer_path(run: Path, unit: Unit) -> Path:

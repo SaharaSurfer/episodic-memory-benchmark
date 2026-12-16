@@ -32,11 +32,11 @@ from mbench.evaluation.round_report import (
 from mbench.evaluation.run import (
     AnswerRecord,
     LeftOut,
-    Unit,
     answer_file_text,
     answer_path,
 )
 from mbench.evaluation.scoring import AnswerClass, Score
+from mbench.evaluation.units import Unit
 from mbench.pass_run import BatchRefusedError
 from mbench.startup import COMMITTED_CONFIG, Benchmark, load_benchmark
 from mbench.task import BatchParameters, TaskPlace

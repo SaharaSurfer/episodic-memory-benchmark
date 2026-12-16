@@ -9,18 +9,8 @@ from mbench.core.llm_client.recording import (
 )
 from mbench.evaluation.evaluation_config import EvaluationConfig
 from mbench.evaluation.round_report import NONE, table_text, task_name
-from mbench.evaluation.run import (
-    LeftOut,
-    cassette_label,
-    plan_run,
-    request_sizes,
-    task_inputs,
-)
+from mbench.evaluation.run import LeftOut, plan_run
 from mbench.evaluation.subject_texts import SubjectTexts
-from mbench.evaluation.subjects import (
-    answer_response_schema,
-    long_context_request,
-)
 from mbench.pass_run import BatchRefusedError
 from mbench.startup import Benchmark
 from mbench.task import CellsAndCount, TaskPlace
@@ -94,37 +84,24 @@ def dry_run(
         if unit not in pending:
             tallies[unit.subject].done += 1
 
-    # A task's material is the same for every Subject, so it is read once
-    # for the units of the task, which come together.
+    # The units of a task come together, so its files are read once for
+    # them.
     for place, units in groupby(plan.pending, key=lambda unit: unit.place):
-        inputs = task_inputs(benchmark, texts, batch, place)
-        schema = answer_response_schema(benchmark.pack, inputs.question.asked)
-        # Measured as the fit check measures, so the two never disagree.
-        sizes = list(request_sizes(texts, inputs).values())
+        task = plan.inputs.task(place)
         for unit in units:
-            settings = plan.subjects[unit.subject]
-            requests = [
-                long_context_request(
-                    settings,
-                    material,
-                    inputs.question.question,
-                    texts.answer_instruction,
-                    schema,
-                )
-                for material in inputs.materials.values()
-            ]
-            label = cassette_label(plan.seeds[place], settings)
+            calls = task.unit(plan.subjects[unit.subject])
             try:
-                with client.cassette(label) as cassette:
-                    missing = cassette.missing(requests)
+                with client.cassette(calls.label) as cassette:
+                    missing = calls.missing(cassette)
             except BrokenCassetteError as error:
                 raise BatchRefusedError(str(error)) from error
 
+            sizes = calls.sizes
             tally = tallies[unit.subject]
-            tally.recorded += len(requests) - len(missing)
+            tally.recorded += len(sizes) - len(missing)
             tally.to_make += len(missing)
-            tally.sent += sum(sizes[position] for position in missing)
-            tally.largest = max(tally.largest, *sizes)
+            tally.sent += sum(sizes[condition] for condition in missing)
+            tally.largest = max(tally.largest, *sizes.values())
 
     return DryRun(
         subjects=tuple(

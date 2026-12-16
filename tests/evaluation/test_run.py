@@ -11,10 +11,6 @@ import pytest
 
 from mbench.batch_directory import (
     metadata,
-    read_dialogue_twin,
-    read_evaluation_key,
-    read_graph_twin,
-    read_question,
 )
 from mbench.build_pass import write_batch
 from mbench.core.answer_schema import InvalidReason
@@ -31,7 +27,7 @@ from mbench.core.llm_client.client import (
 )
 from mbench.core.llm_client.recording import RecordingClient, cassette_file
 from mbench.core.records.ids import NodeId
-from mbench.evaluation.conditions import Condition, user_message
+from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import (
     CallPath,
     EvaluationConfig,
@@ -45,7 +41,6 @@ from mbench.evaluation.run import (
     EvaluationSummary,
     PendingBatch,
     PendingBatchError,
-    Unit,
     UnknownSubjectError,
     answer_file_text,
     evaluate_batch,
@@ -53,6 +48,7 @@ from mbench.evaluation.run import (
 )
 from mbench.evaluation.scoring import AnswerClass, ElementLabel, Score
 from mbench.evaluation.subject_texts import SubjectTexts, load_subject_texts
+from mbench.evaluation.units import EvaluationInputs, Unit
 from mbench.pass_run import (
     BatchRefusedError,
     TaskFailedError,
@@ -496,24 +492,20 @@ def _task_seed(batch: Path, task: str) -> int:
     return seed
 
 
-def _messages(
-    texts: SubjectTexts, batch: Path, benchmark: Benchmark, place: TaskPlace
-) -> list[str]:
-    """The user message of each condition for the task, in condition order."""
+def _requests(
+    benchmark: Benchmark,
+    texts: SubjectTexts,
+    batch: Path,
+    place: TaskPlace,
+    subject: str,
+) -> list[LlmRequest]:
+    """The Subject's request under each condition, in condition order."""
 
-    key = read_evaluation_key(benchmark, batch, place)
-    question = read_question(batch, place)
-    graph = read_graph_twin(batch, place)
-    dialogue = read_dialogue_twin(batch, place)
+    inputs = EvaluationInputs(
+        benchmark, texts, batch, BatchParameters(BATCH_SEED, (SIMPLEST,), 2)
+    )
 
-    return [
-        user_message(
-            condition.material(texts, graph, dialogue, key.oracle_sessions),
-            question.question,
-            texts.answer_instruction,
-        )
-        for condition in Condition
-    ]
+    return list(inputs.task(place).unit(_subject(subject)).requests.values())
 
 
 def test_each_task_and_subject_has_an_answer_file_of_five_records(
@@ -575,28 +567,24 @@ def test_each_unit_sends_its_five_requests_in_order_on_its_own_cassette(
 
     _evaluate(benchmark, texts, batch, tmp_path / "run", store, fake)
 
-    expected_calls: list[tuple[str, str]] = []
+    expected_calls: list[LlmRequest] = []
     cassettes: set[Path] = set()
     for task, place in zip(SIMPLEST_TASKS, SIMPLEST_PLACES, strict=True):
-        messages = _messages(texts, batch, benchmark, place)
         for subject in SUBJECTS:
+            requests = _requests(benchmark, texts, batch, place, subject)
             label = f"{_task_seed(batch, task)}/evaluate/{subject}"
             path = cassette_file(store, label)
             cassettes.add(path)
             lines = [json.loads(line) for line in path.read_text().splitlines()]
             assert [
                 line["request"]["messages"][0]["content"] for line in lines
-            ] == messages
+            ] == [request.messages[0].content for request in requests]
             assert {line["request"]["model"] for line in lines} == {
                 f"maker/{subject}"
             }
-            expected_calls.extend(
-                (f"maker/{subject}", message) for message in messages
-            )
+            expected_calls.extend(requests)
     assert set(store.iterdir()) == cassettes
-    assert [
-        (call.model, call.messages[0].content) for call in fake.calls
-    ] == expected_calls
+    assert fake.calls == expected_calls
 
 
 def _null_closed_book(texts: SubjectTexts) -> FakeClient:
@@ -731,11 +719,12 @@ def test_a_rerun_after_a_failure_calls_only_for_the_units_without_a_file(
         unfilled=(),
         render_failed=(),
     )
-    messages = _messages(texts, batch, benchmark, SIMPLEST_PLACES[1])
-    assert [(call.model, call.messages[0].content) for call in fake.calls] == [
-        (f"maker/{subject}", message)
+    assert fake.calls == [
+        request
         for subject in SUBJECTS
-        for message in messages
+        for request in _requests(
+            benchmark, texts, batch, SIMPLEST_PLACES[1], subject
+        )
     ]
     assert sorted(files(run / "answers")) == [
         f"{task}/{subject}.jsonl"
@@ -1190,12 +1179,15 @@ def _unit_and_condition_by_request(
     # No two of the batch's messages are the same, so a request is told
     # apart by its model and its message alone.
     return {
-        (f"maker/{subject}", message): (Unit(place, subject), condition)
+        (request.model, request.messages[0].content): (
+            Unit(place, subject),
+            condition,
+        )
         for place in SIMPLEST_PLACES
         for subject in SUBJECTS
-        for condition, message in zip(
+        for condition, request in zip(
             Condition,
-            _messages(texts, batch, benchmark, place),
+            _requests(benchmark, texts, batch, place, subject),
             strict=True,
         )
     }
@@ -1484,10 +1476,10 @@ def test_a_batch_subjects_requests_go_out_as_one_batch_and_sync_ones_answer(
     ]
     [(batch_id, items)] = transport.batches.items()
     assert [custom_id for custom_id, _ in items] == expected_ids
-    assert [request.messages[0].content for _, request in items] == [
-        message
+    assert [request for _, request in items] == [
+        request
         for place in SIMPLEST_PLACES
-        for message in _messages(texts, batch, benchmark, place)
+        for request in _requests(benchmark, texts, batch, place, "big")
     ]
     # The very requests the sync path sends, so a row kept is what it reads.
     sync = FakeClient(echo)

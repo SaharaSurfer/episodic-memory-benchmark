@@ -37,11 +37,11 @@ from mbench.evaluation.evaluation_config import (
 from mbench.evaluation.round_report import BatchRun
 from mbench.evaluation.run import (
     AnswerRecord,
-    Unit,
     answer_file_text,
     answer_path,
 )
 from mbench.evaluation.scoring import AnswerClass, Score
+from mbench.evaluation.units import Unit
 from mbench.render_pass import cassette_label
 from mbench.task import BatchParameters, TaskPlace
 from mbench.written_form import written_form

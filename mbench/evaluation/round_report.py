@@ -15,7 +15,6 @@ from mbench.evaluation.evaluation_config import EvaluationConfig, StoppingRule
 from mbench.evaluation.run import (
     AnswerRecord,
     LeftOut,
-    Unit,
     answer_path,
     check_run_of,
     left_out,
@@ -23,6 +22,7 @@ from mbench.evaluation.run import (
     write_whole,
 )
 from mbench.evaluation.scoring import AnswerClass, Score
+from mbench.evaluation.units import Unit
 from mbench.pass_run import BatchRefusedError, complete_batch, refusing
 from mbench.task import BatchParameters, TaskParameters, TaskPlace
 from mbench.written_form import Json
