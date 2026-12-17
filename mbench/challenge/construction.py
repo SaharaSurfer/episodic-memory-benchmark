@@ -251,6 +251,7 @@ def construct_challenge(
                 dated_position(asked, spec.versions),
                 None if cue is None else cue.form,
                 fallbacks,
+                None if cue is None else cue.entity(g_noisy),
             ),
             gold,
             g_noisy,

@@ -24,6 +24,7 @@ from mbench.core.values.calendar_date import CalendarDate
 from mbench.core.values.day_offset import DayOffset
 from mbench.core.values.protocol import ValueClass
 from tests.challenge.building import (
+    EVENTS_ALONE,
     FEW_SEEDS,
     HOP_LURE_TOP_UP,
     NO_LURE_UPDATES,
@@ -38,6 +39,7 @@ from tests.challenge.building import (
 from tests.challenge.writer import (
     CONDITION_UNASKED,
     CONTESTABLE_SERIAL_PACK,
+    LOOKALIKE_CAMERA_MODEL_ASKED,
     LOOKALIKE_MAGNIFICATION_ASKED,
     NAMED_CAMERA_CONDITION_ASKED,
     NEAR_NAMED_CAMERA_INSTALL_DAY_ASKED,
@@ -48,7 +50,12 @@ from tests.challenge.writer import (
     Writer,
     serial_left_to_contest,
 )
-from tests.packs.base.pack import CONDITION, MAGNIFICATION, TELESCOPE
+from tests.packs.base.pack import (
+    CONDITION,
+    MAGNIFICATION,
+    MOUNT_CODE,
+    TELESCOPE,
+)
 from tests.packs.base.samplers import INSTALLED_ON
 from tests.packs.base.values import (
     A1,
@@ -60,6 +67,9 @@ from tests.packs.base.values import (
     NORTH,
     P1,
     P2,
+    PINHOLE,
+    REFLEX,
+    SOUTH,
     WIDE_A1,
     WIDE_A2,
     WIDE_B1,
@@ -113,6 +123,69 @@ def test_the_oracle_set_holds_the_pair_the_hop_link_and_each_lures() -> None:
         assert key.oracle_sessions == tuple(
             sorted({1, top_up, 2, camera, *scopes.said[lure.end]})
         )
+
+
+def test_the_oracle_set_holds_where_n_and_each_lures_lookalike_were_made() -> (
+    None
+):
+    # Two lookalike telescopes, each with a camera mounted later: N is
+    # either, behind a backward hop to its camera, the other its lure.
+    writer = Writer(LOOKALIKE_CAMERA_MODEL_ASKED)
+    first = writer.install(1, A1)
+    second = writer.install(2, A2)
+    writer.attach(first, 3, model=PINHOLE)
+    writer.attach(second, 4, model=REFLEX)
+
+    for seed in FEW_SEEDS:
+        key = built(
+            writer.log,
+            replace(ONE_LURE, hops=1),
+            pack=LOOKALIKE_CAMERA_MODEL_ASKED,
+            task_seed=seed,
+            config=NO_LURE_UPDATES,
+        ).evaluation_key
+
+        (lure,) = key.lookalikes
+        assert {key.named, lure.entity} == {first, second}
+        # Each camera's model and mounting are said in its own session; each
+        # telescope's anchor only in the session making it.
+        assert key.oracle_sessions == (1, 2, 3, 4)
+
+
+def test_the_oracle_set_holds_where_another_events_entity_was_made() -> None:
+    # The south telescope, made in session 1, is sent for repair in session
+    # 3, beside the north one's refocus: a cue may name that move.
+    writer = Writer(CONDITION_UNASKED)
+    south = writer.install(1, SOUTH)
+    north = writer.install(2, NORTH)
+    writer.refocus(north, 3, HIGH)
+    writer.repair(south, 3)
+    dated = replace(TWO_VERSIONS, mode=Mode.DATED)
+
+    # Where each telescope, by its mount code, was made.
+    made: dict[ValueClass, int] = {SOUTH: 1, NORTH: 2}
+    named_moves = 0
+    for seed in range(SEEDS):
+        challenge = built(
+            writer.log,
+            dated,
+            pack=CONDITION_UNASKED,
+            task_seed=seed,
+            config=EVENTS_ALONE,
+        )
+        cue = challenge.target_spec.cue
+        assert cue is not None
+        if cue.form is not CueForm.EVENT_OTHER:
+            continue
+        assert cue.event is not None and cue.event.entity is not None
+        mount = cue.event.entity.values[MOUNT_CODE]
+
+        # Under the graph oracle the event is an edge on a bare id, which
+        # only the session making its entity names.
+        assert made[mount] in challenge.evaluation_key.oracle_sessions
+        named_moves += (mount, cue.event.relation) == (SOUTH, CONDITION)
+
+    assert named_moves
 
 
 def test_each_lookalike_has_its_origin_and_sessions_each_lure_its_values() -> (

@@ -111,6 +111,7 @@ def _entity_type(block: TypeBlock, resolved: ResolvedPack) -> EntityType:
         askable=frozenset(
             name for name, rel in block.relations.items() if rel.askable
         ),
+        own_date=block.own_date,
     )
 
 

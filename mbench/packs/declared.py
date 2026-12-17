@@ -107,6 +107,9 @@ class TypeBlock:
     status: str | None = None
     status_moves: tuple[Move, ...] = ()
     inits: tuple[Init, ...] = ()
+    # The `DayOffset` relation dating the entity's events apart from the
+    # session saying them, none for a type whose events its sessions date.
+    own_date: str | None = None
 
     def __post_init__(self) -> None:
         """Hold the relations and links read-only."""

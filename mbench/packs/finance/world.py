@@ -257,6 +257,8 @@ TRANSACTION_BLOCK = TypeBlock(
     },
     links={APPLIES_TO_ACCOUNT: frozenset({DEPOSIT_ACCOUNT, CARD_ACCOUNT})},
     status=HAS_STATUS,
+    # Said beside its events, it can date them apart from their session.
+    own_date=EFFECTIVE_DATE,
     status_moves=(
         Move(PROCESS_SCHEDULED_PAYMENT, from_=(SCHEDULED,), to=PENDING),
         Move(CANCEL_SCHEDULED_PAYMENT, from_=(SCHEDULED,), to=CANCELLED),

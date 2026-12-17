@@ -34,6 +34,7 @@ from mbench.packs.checks._recipes import (
     class_tag_failures,
     day_offset_writer_failures,
     derived_writer_failures,
+    own_date_failures,
     recipe_failures,
 )
 from mbench.packs.checks._samplers import (
@@ -145,6 +146,7 @@ def _run_checks(resolved: ResolvedPack, personas: PersonasBySpeaker) -> None:
             anchor_writer_failures(resolved),
             derived_writer_failures(resolved),
             day_offset_writer_failures(resolved),
+            own_date_failures(resolved),
             action_name_failures(resolved),
             class_tag_failures(resolved),
             exact_class_failures(resolved),

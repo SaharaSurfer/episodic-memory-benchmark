@@ -45,6 +45,10 @@ class EntityType:
     nameable: bool = False
     # The relations whose value a question may ask.
     askable: frozenset[str] = frozenset()
+    # The relation dating its entity's events apart from the session saying
+    # them, which a cue's session could then put another version beside;
+    # none for a type without one.
+    own_date: str | None = None
 
     def __post_init__(self) -> None:
         """Hold the tables read-only, refuse names it lacks or can't check."""
@@ -63,6 +67,10 @@ class EntityType:
         if lacking:
             raise ValueError(
                 f"{self.name} asks relations it lacks: {sorted(lacking)}"
+            )
+        if self.own_date is not None and self.own_date not in self.relations:
+            raise ValueError(
+                f"{self.name} is dated by a relation it lacks: {self.own_date}"
             )
 
         # A named entity's anchor must tell lookalikes from one entity, which

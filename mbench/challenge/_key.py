@@ -84,7 +84,8 @@ class EvaluationKey:
     # absent.
     link_session: int | None
     # Every session disclosing H's pair, a lure's end pair, a lure's path or
-    # the hop link, in order; under absent, the source lure's as a lure's.
+    # the hop link, or making N, a lure's lookalike of N or an `event_other`
+    # cue's entity, in order; under absent, the source lure's as a lure's.
     oracle_sessions: tuple[int, ...]
     # Every lookalike of the named entity, with its origin, by creation;
     # under absent, of the source lure.
@@ -170,6 +171,9 @@ class Asked:
     # Under dated mode, the cue's form and its fallbacks.
     cue_form: CueForm | None
     cue_fallbacks: tuple[CueFallback, ...]
+    # The entity an `event_other` cue names; None for any other cue, and
+    # under latest mode.
+    cue_entity: NodeId | None
 
 
 def evaluation_key(
@@ -208,6 +212,14 @@ def evaluation_key(
             graph.link_session(target.path, lure.entity, lure.end)
         )
     oracle.update(session for session in link_sessions if session is not None)
+    # The graph names an entity by its id, and its anchor only in the
+    # session making it: so N, each lure's lookalike of N, and the cue's
+    # entity are identified from the oracle alone, and N's anchor is not
+    # the only one shown. Under absent, N is the source lure.
+    named = [target.named, *(lure.entity for lure in lures)]
+    if asked.cue_entity is not None:
+        named.append(asked.cue_entity)
+    oracle.update(g_noisy.occurred_in(entity) for entity in named)
 
     appearances = {
         lookalike.entity: graph.appearances(lookalike.entity)

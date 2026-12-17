@@ -257,7 +257,7 @@ DATED = replace(SIMPLEST, spec=replace(SIMPLEST.spec, mode=Mode.DATED))
 #   event, the lookalikes with their recipes and ends, the appearances,
 #   the lure values, the other versions, the hop filter covariate, the
 #   named entity, hops.
-# - event_other (DATED_HOP_LURES, 3): a cue event's entity, relation and
+# - event_other (DATED_HOP_LURES, 37): a cue event's entity, relation and
 #   status value, the other holders of either origin.
 # - exact (DATED_HOP_LURES, 7): the cue fallbacks.
 # - coarse (DATED, 0): the coarse form.
@@ -265,7 +265,7 @@ DATED = replace(SIMPLEST, spec=replace(SIMPLEST.spec, mode=Mode.DATED))
 #   the absence, its edit and its lure relations.
 CUE_FORMS = {
     CueForm.EVENT_OWN: (DATED_HOP_LURES, 6),
-    CueForm.EVENT_OTHER: (DATED_HOP_LURES, 3),
+    CueForm.EVENT_OTHER: (DATED_HOP_LURES, 37),
     CueForm.EXACT: (DATED_HOP_LURES, 7),
     CueForm.COARSE: (DATED, 0),
 }

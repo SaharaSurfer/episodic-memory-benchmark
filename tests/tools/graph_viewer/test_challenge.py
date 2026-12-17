@@ -310,8 +310,8 @@ def test_the_worked_examples_selector_and_cue_appear_as_text(
         " → hasCorrespondingAccount · hasInterestRate"
     )
     assert row["cue"] == (
-        "event_other: TRANSACTION (counterparty Cooper LLC · amount"
-        " $1,212.45) created"
+        "event_other: SERVICE_CASE (kind card request · caseNumber case"
+        " 32816) hasStatus set to denied"
     )
 
 

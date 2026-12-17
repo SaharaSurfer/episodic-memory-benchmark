@@ -305,6 +305,11 @@ DANGLING = [
         id="status-of-an-undeclared-relation",
     ),
     pytest.param(
+        _with_telescope(replace(TELESCOPE_BLOCK, own_date=EYEPIECE)),
+        (TELESCOPE, EYEPIECE),
+        id="own-date-of-an-undeclared-relation",
+    ),
+    pytest.param(
         _with_telescope(
             replace(TELESCOPE_BLOCK, anchor=(MOUNT_CODE, EYEPIECE))
         ),

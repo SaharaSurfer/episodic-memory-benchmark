@@ -139,6 +139,20 @@ def day_offset_writer_failures(resolved: ResolvedPack) -> Iterator[Failure]:
                 )
 
 
+def own_date_failures(resolved: ResolvedPack) -> Iterator[Failure]:
+    """Each type whose own date is a relation not of class `DayOffset`."""
+
+    for block in resolved.pack.types:
+        own_date = block.own_date
+        # One the type lacks is an undeclared name, which that check reports.
+        if own_date is None or own_date not in block.relations:
+            continue
+        if not issubclass(block.relations[own_date].cls, DayOffset):
+            yield Failure(
+                Check.OWN_DATE_IS_A_DAY_OFFSET, (block.name, own_date)
+            )
+
+
 def action_name_failures(resolved: ResolvedPack) -> Iterator[Failure]:
     """Each ActionType name given twice or taken from the core, once each."""
 

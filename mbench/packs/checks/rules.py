@@ -47,6 +47,10 @@ class Check(Enum):
         "no ActionType extends a relation of class `DayOffset`, so offsets"
         " written in one session compare as calendar days"
     )
+    OWN_DATE_IS_A_DAY_OFFSET = (
+        "a type's own date is a relation of class `DayOffset`, so it names"
+        " the day its entity's events happen"
+    )
     DISTINCT_ACTION_TYPE_NAMES = (
         "ActionType names are distinct and none is the core's `READ` or"
         " `CONTEST`, so a name finds one ActionType and the core's action"

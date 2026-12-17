@@ -151,6 +151,16 @@ class DatedCue:
 
         return self.event.sessions(graph, it)
 
+    def entity(self, graph: Graph) -> NodeId | None:
+        """The entity an `event_other` names; None for any other form."""
+
+        # Its anchor names it alone in the graph it was drawn on.
+        if self.event is None or self.event.entity is None:
+            return None
+        (entity,) = named_by(self.event.entity, graph)
+
+        return entity
+
     def _named_by_date(self, log: Log) -> frozenset[int]:
         """Every session of the log a date form's words could name."""
 
@@ -213,6 +223,12 @@ def cue_forms(
 
     for written in _events(graph, pack, session):
         if written.entity in barred | {entity}:
+            continue
+        # Both twins show an own date beside its entity's events, which a
+        # reader may date the cue by, and another version can be in force
+        # on it than in the session saying the event.
+        entity_type = pack.entity_types[_type_of(graph, written.entity)]
+        if entity_type.own_date is not None:
             continue
         # Named by its anchor, as the selector names its entity, so only an
         # anchor naming it alone tells the question which entity it means.

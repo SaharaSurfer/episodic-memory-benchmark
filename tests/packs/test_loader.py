@@ -126,6 +126,12 @@ def test_an_askable_name_that_is_not_a_relation_of_the_type_is_refused() -> (
         )
 
 
+def test_an_own_date_that_is_not_a_relation_of_the_type_is_refused() -> None:
+    # A pack built by hand skips the load checks, so the type guards itself.
+    with pytest.raises(ValueError, match="dated by a relation it lacks"):
+        EntityType("BROKEN", relations={CONDITION: Condition}, own_date="x")
+
+
 # Only the INIT samplers have more than one entry, so only they show order.
 def test_the_value_tables_are_the_declared_ones() -> None:
     declared = BASE_PACK.values

@@ -67,6 +67,15 @@ def drawing_the_install_day(
     return drawing_a_telescope_relation(INSTALLED_ON, rel, sampler)
 
 
+def install_day_pack_dated_by(relation: str) -> Pack:
+    """The pack with an install day, the telescope's own date the relation."""
+
+    pack = drawing_the_install_day(INSTALL_DAYS)
+    telescope, camera = pack.types
+
+    return replace(pack, types=(replace(telescope, own_date=relation), camera))
+
+
 def drawing_a_telescope_relation(
     relation: str, rel: Rel, sampler: Block[Any]
 ) -> Pack:

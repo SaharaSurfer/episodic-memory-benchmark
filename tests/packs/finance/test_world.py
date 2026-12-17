@@ -36,6 +36,7 @@ from mbench.packs.finance.world import (
     CLOSE_DEPOSIT_ACCOUNT,
     DENY_CASE,
     DEPOSIT_ACCOUNT,
+    EFFECTIVE_DATE,
     FILE_DISPUTE,
     FREEZE_CARD_ACCOUNT,
     FREEZE_DEPOSIT_ACCOUNT,
@@ -251,6 +252,20 @@ def test_the_world_has_sixteen_askable_relations() -> None:
     }
 
     assert askable == ASKABLE_BY_TYPE
+
+
+def test_only_a_transaction_has_an_own_date_its_effective_date(
+    loaded: LoadedPack,
+) -> None:
+    own_dates = {
+        name: entity_type.own_date
+        for name, entity_type in loaded.entity_types.items()
+        if entity_type.own_date is not None
+    }
+
+    # Said beside its events in both twins, it can date them apart from
+    # the session saying them.
+    assert own_dates == {TRANSACTION: EFFECTIVE_DATE}
 
 
 def test_each_init_creates_its_type_in_its_entry_status(

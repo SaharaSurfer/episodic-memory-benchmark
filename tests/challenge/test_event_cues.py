@@ -14,6 +14,8 @@ from mbench.challenge.spec import Mode
 from mbench.core.folds.graph import Pair
 from mbench.core.records.ids import NodeId
 from mbench.core.values.protocol import ValueClass
+from mbench.packs.loader import load
+from mbench.packs.spec import LoadedPack
 from tests.challenge.building import EVENTS_ALONE, ONE_VERSION, built
 from tests.challenge.disclosed import FIRST_DATE, Disclosed
 from tests.challenge.writer import PACK, Writer
@@ -24,6 +26,7 @@ from tests.packs.base.pack import (
     MOUNT_CODE,
     TELESCOPE,
 )
+from tests.packs.base.samplers import INSTALLED_ON, install_day_pack_dated_by
 from tests.packs.base.values import (
     EAST,
     EXTREME,
@@ -408,6 +411,45 @@ def test_another_entitys_move_to_the_status_asked_is_named() -> None:
     assert [(cue.form, cue.event) for cue in cues] == [
         (CueForm.EVENT_OTHER, CueEvent(OTHER_ANCHOR, CONDITION, RETIRED)),
         (CueForm.EXACT, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("pack", "named"),
+    [(PACK, True), (load(install_day_pack_dated_by(INSTALLED_ON)), False)],
+    ids=["undated", "own-dated"],
+)
+def test_another_event_is_named_only_if_its_entity_has_no_own_date(
+    pack: LoadedPack, named: bool
+) -> None:
+    # Session 2 holds the other's INIT and the third's move, its only
+    # events besides the asked telescope's own update.
+    disclosed = Disclosed()
+    _installed(disclosed, ASKED, 1)
+    _installed(disclosed, THIRD, 1)
+    _installed(disclosed, OTHER, 2)
+    disclosed.say(2, THIRD, CONDITION, RETIRED)
+    asked = disclosed.say(2, ASKED, MAGNIFICATION, HIGH)
+
+    cues = cue_forms(
+        disclosed.log,
+        disclosed.graph,
+        pack,
+        PAIR,
+        frozenset({disclosed.node(asked)}),
+        frozenset(),
+    )
+
+    # Both twins show an own date beside its entity's events, which a
+    # reader may date the cue by, apart from the session saying them.
+    others = [
+        CueEvent(OTHER_ANCHOR),
+        CueEvent(THIRD_ANCHOR, CONDITION, RETIRED),
+    ]
+    assert _events(list(cues), CueForm.EVENT_OTHER) == (others if named else [])
+    # Its own write is the asked telescope's, which the selector names.
+    assert _events(list(cues), CueForm.EVENT_OWN) == [
+        CueEvent(relation=MAGNIFICATION)
     ]
 
 

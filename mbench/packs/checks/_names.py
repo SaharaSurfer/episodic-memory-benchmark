@@ -127,6 +127,8 @@ def _block_failures(
 
     if block.status is not None and block.status not in block.relations:
         yield _undeclared(block.name, block.status)
+    if block.own_date is not None and block.own_date not in block.relations:
+        yield _undeclared(block.name, block.own_date)
     # Refused here so the load names it; `EntityType` would refuse it later
     # with a bare `ValueError`, its guard for packs built by hand.
     for part in block.anchor:
