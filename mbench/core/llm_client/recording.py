@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from mbench.core.llm_client.client import (
+    Blocked,
+    LlmBlockedError,
     LlmClient,
     LlmClientError,
     LlmRequest,
@@ -18,6 +20,9 @@ from mbench.core.llm_client.client import (
 
 # Where a recording is found in its cassette: its key and attempt index.
 type _Slot = tuple[str, int]
+
+# What a recording holds: the call's response, or the provider's block.
+type _Outcome = LlmResponse | Blocked
 
 
 class MissingRecordingError(Exception):
@@ -57,7 +62,12 @@ def recorded_usage(store: Path, label: str) -> tuple[Usage, ...] | None:
 
     recorded = _read_cassette(path, cut_torn=False)
 
-    return tuple(response.usage for response in recorded.values())
+    # A block is never billed, so it used nothing to report.
+    return tuple(
+        outcome.usage
+        for outcome in recorded.values()
+        if isinstance(outcome, LlmResponse)
+    )
 
 
 class RecordingClient:
@@ -86,9 +96,13 @@ class RecordingClient:
         return self._inner is None
 
     @contextmanager
-    def cassette(self, label: str) -> Iterator["Cassette"]:
+    def cassette(
+        self, label: str, *, keeps_blocks: bool = False
+    ) -> Iterator["Cassette"]:
         """A client bound to the cassette the label names, while open."""
 
+        # Only an evaluation run keeps a block, as its reading's outcome; a
+        # render stops at one as at any error, so a rerun sends it again.
         path = cassette_file(self._store, label)
         with self._open_lock:
             if label in self._open_labels:
@@ -101,7 +115,7 @@ class RecordingClient:
             # Strict replay appends nothing, so it leaves a torn line be.
             recorded = _read_cassette(path, cut_torn=not self.strict)
 
-            yield Cassette(self._inner, label, path, recorded)
+            yield Cassette(self._inner, label, path, recorded, keeps_blocks)
         finally:
             with self._open_lock:
                 self._open_labels.remove(label)
@@ -117,7 +131,8 @@ class Cassette:
         inner: LlmClient | None,
         label: str,
         path: Path,
-        recorded: dict[_Slot, LlmResponse],
+        recorded: dict[_Slot, _Outcome],
+        keeps_blocks: bool,
     ) -> None:
         """Answer from the recordings read; append any new one to the file."""
 
@@ -125,6 +140,7 @@ class Cassette:
         self._label = label
         self._path = path
         self._recorded = recorded
+        self._keeps_blocks = keeps_blocks
         # Requests answered on this opening, by key: the next one's attempt
         # index.
         self._answered: Counter[str] = Counter()
@@ -136,13 +152,17 @@ class Cassette:
         # Counted here, never passed in, so a regenerated request reads its
         # own recording without its caller numbering attempts.
         attempt = self._answered[key]
-        response = self._recorded.get((key, attempt))
-        if response is None:
-            response = self._call(key, attempt, request)
-        # Only once answered, so a failed call leaves no hole in the indices.
+        outcome = self._recorded.get((key, attempt))
+        if outcome is None:
+            outcome = self._call(key, attempt, request)
+        # Only once answered, so a failed call leaves no hole in the indices;
+        # a block is an answer, final for its attempt.
         self._answered[key] += 1
 
-        return response
+        if isinstance(outcome, Blocked):
+            raise LlmBlockedError(outcome, self._label)
+
+        return outcome
 
     def missing(self, requests: Iterable[LlmRequest]) -> tuple[int, ...]:
         """The positions of the requests, made in order, with no recording."""
@@ -178,8 +198,8 @@ class Cassette:
             attempt += 1
         self._append(key, attempt, request, response)
 
-    def _call(self, key: str, attempt: int, request: LlmRequest) -> LlmResponse:
-        """The inner client's response, appended first; with none, an error."""
+    def _call(self, key: str, attempt: int, request: LlmRequest) -> _Outcome:
+        """The inner client's outcome, appended first; with none, an error."""
 
         if self._inner is None:
             raise MissingRecordingError(
@@ -188,16 +208,20 @@ class Cassette:
             )
 
         # A failed call records nothing: the error leaves before the write.
+        # A kept block is the call's outcome, so a rerun never sends it.
+        outcome: _Outcome
         try:
-            response = self._inner.complete(request)
+            outcome = self._inner.complete(request)
         except LlmClientError as error:
-            raise error.on_cassette(self._label) from error
-        self._append(key, attempt, request, response)
+            if not (self._keeps_blocks and isinstance(error, LlmBlockedError)):
+                raise error.on_cassette(self._label) from error
+            outcome = error.blocked
+        self._append(key, attempt, request, outcome)
 
-        return response
+        return outcome
 
     def _append(
-        self, key: str, attempt: int, request: LlmRequest, response: LlmResponse
+        self, key: str, attempt: int, request: LlmRequest, outcome: _Outcome
     ) -> None:
         """Write the recording to the cassette's file, then hold it as read."""
 
@@ -205,7 +229,7 @@ class Cassette:
             "key": key,
             "attempt": attempt,
             "request": _request_form(request),
-            "response": _response_form(response),
+            **_outcome_form(outcome),
         }
         # Made on the first recording, so strict replay writes nothing, even a
         # directory. Appending only, so nothing in the store is overwritten.
@@ -214,7 +238,7 @@ class Cassette:
         # stops after it has lost no paid call.
         with self._path.open("a", encoding="utf-8") as file:
             file.write(_dumps(line) + "\n")
-        self._recorded[key, attempt] = response
+        self._recorded[key, attempt] = outcome
 
 
 def _recording_key(label: str, request: LlmRequest) -> str:
@@ -225,8 +249,8 @@ def _recording_key(label: str, request: LlmRequest) -> str:
     return _sha256(_dumps(form, sort_keys=True))
 
 
-def _read_cassette(path: Path, *, cut_torn: bool) -> dict[_Slot, LlmResponse]:
-    """The responses a cassette's whole lines hold, by key and attempt index."""
+def _read_cassette(path: Path, *, cut_torn: bool) -> dict[_Slot, _Outcome]:
+    """The outcomes a cassette's whole lines hold, by key and attempt index."""
 
     if not path.exists():
         return {}
@@ -241,7 +265,7 @@ def _read_cassette(path: Path, *, cut_torn: bool) -> dict[_Slot, LlmResponse]:
     if not unterminated and ended and _parse_line(ended[-1]) is None:
         torn_length = len(ended.pop()) + 1
 
-    recorded: dict[_Slot, LlmResponse] = {}
+    recorded: dict[_Slot, _Outcome] = {}
     for number, line in enumerate(ended, start=1):
         recording = _parse_line(line)
         if recording is None:
@@ -249,7 +273,7 @@ def _read_cassette(path: Path, *, cut_torn: bool) -> dict[_Slot, LlmResponse]:
                 f"cassette {path}: line {number} is not whole JSON"
             )
         slot = (recording["key"], recording["attempt"])
-        recorded[slot] = _read_response(recording["response"])
+        recorded[slot] = _read_outcome(recording)
 
     # Cut before anything is appended, so no line follows a torn one.
     if torn_length and cut_torn:
@@ -289,6 +313,26 @@ def _request_form(request: LlmRequest) -> dict[str, Any]:
             else {"name": schema.name, "schema": schema.schema}
         ),
     }
+
+
+def _outcome_form(outcome: _Outcome) -> dict[str, Any]:
+    """The outcome as written to a recording, under the key naming its kind."""
+
+    if isinstance(outcome, Blocked):
+        return {"blocked": {"status": outcome.status, "body": outcome.body}}
+
+    return {"response": _response_form(outcome)}
+
+
+def _read_outcome(recording: Mapping[str, Any]) -> _Outcome:
+    """The outcome a recording holds: its block, else its response."""
+
+    # A recording written before blocks were kept holds a response alone.
+    if "blocked" in recording:
+        blocked = recording["blocked"]
+        return Blocked(status=blocked["status"], body=blocked["body"])
+
+    return _read_response(recording["response"])
 
 
 def _response_form(response: LlmResponse) -> dict[str, Any]:

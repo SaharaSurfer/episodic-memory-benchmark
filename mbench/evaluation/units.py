@@ -12,6 +12,8 @@ from mbench.batch_directory import (
 )
 from mbench.challenge.construction import EvaluationKey
 from mbench.core.llm_client.client import (
+    Blocked,
+    LlmBlockedError,
     LlmRequest,
     LlmResponse,
     ResponseSchema,
@@ -164,19 +166,27 @@ class UnitCalls:
             for position in cassette.missing(self.requests.values())
         }
 
-    def answers(self, cassette: Cassette) -> dict[Condition, LlmResponse]:
-        """Each condition's response through the cassette, in order."""
+    def answers(
+        self, cassette: Cassette
+    ) -> dict[Condition, LlmResponse | Blocked]:
+        """Each condition's response through the cassette, or its block."""
 
         task = self._task
-        return {
-            condition: reading.answer(
-                task.question.question,
-                task.answer_instruction,
-                task.schema,
-                cassette,
-            )
-            for condition, reading in self._readings()
-        }
+        outcomes: dict[Condition, LlmResponse | Blocked] = {}
+        for condition, reading in self._readings():
+            # A block is final for its reading alone, so the unit's other
+            # readings go on.
+            try:
+                outcomes[condition] = reading.answer(
+                    task.question.question,
+                    task.answer_instruction,
+                    task.schema,
+                    cassette,
+                )
+            except LlmBlockedError as error:
+                outcomes[condition] = error.blocked
+
+        return outcomes
 
     def _readings(self) -> Iterator[tuple[Condition, OneCallReading]]:
         """Each condition's reading with its sessions ingested, in order."""

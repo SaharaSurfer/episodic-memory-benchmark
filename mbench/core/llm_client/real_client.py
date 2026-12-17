@@ -1,3 +1,4 @@
+import json
 import os
 from collections.abc import Mapping
 from typing import Any
@@ -11,6 +12,8 @@ from openrouter.utils import BackoffStrategy, RetryConfig
 from openrouter.utils.logger import NoOpLogger
 
 from mbench.core.llm_client.client import (
+    Blocked,
+    LlmBlockedError,
     LlmClientError,
     LlmRequest,
     LlmResponse,
@@ -33,6 +36,15 @@ RETRIES = RetryConfig(
     status_codes_override=["408", "429", "5XX"],
 )
 TIMEOUT_MS = 300_000
+
+# The errors by which a provider declines a call for its input's content,
+# each a status and a text its body holds. None is retried: the same input
+# is declined again. Anything else unretried still fails the call, so a
+# provider's new block is one more line here.
+BLOCKS: tuple[tuple[int, str], ...] = (
+    # Alibaba's content filter, which reads the input it is sent.
+    (400, "data_inspection_failed"),
+)
 
 # Where the SDK sends; named, so a call the SDK can't make goes there too.
 API_URL = "https://openrouter.ai/api/v1"
@@ -128,10 +140,31 @@ def client_error_of(error: SdkError) -> LlmClientError:
     """The client error a failed call's SDK or transport error becomes."""
 
     if isinstance(error, OpenRouterError):
-        return LlmClientError(error.status_code, error.body)
+        status, body = error.status_code, error.body
+        if any(status == code and text in body for code, text in BLOCKS):
+            return LlmBlockedError(Blocked(status, _without_account(body)))
+        return LlmClientError(status, body)
 
     # Only its kind: a transport error's message may quote the request.
     return LlmClientError("connection", type(error).__name__)
+
+
+def _without_account(body: str) -> str:
+    """The body without the id of the account OpenRouter adds to an error."""
+
+    # A block is kept in recordings that ship with a release, and the id
+    # names the account that paid; nothing reads it. A body that is no JSON
+    # object holding one is kept as it came.
+    try:
+        form = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(form, dict) or "user_id" not in form:
+        return body
+
+    del form["user_id"]
+
+    return json.dumps(form, separators=(",", ":"), ensure_ascii=False)
 
 
 def call_arguments(request: LlmRequest) -> dict[str, Any]:

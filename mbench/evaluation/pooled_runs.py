@@ -5,6 +5,7 @@ from pathlib import Path
 from mbench.evaluation.evaluation_config import CallPath, EvaluationConfig
 from mbench.evaluation.run_directory import (
     AnswerRecord,
+    BlockedRecord,
     EndedBatch,
     LeftOut,
     check_run_of,
@@ -64,6 +65,17 @@ class PooledAnswer:
 
 
 @dataclass(frozen=True)
+class PooledBlock:
+    """One blocked record of a run, with the task it was and who read it."""
+
+    # As a pooled answer's.
+    batch_at: int
+    place: TaskPlace
+    subject: str
+    record: BlockedRecord
+
+
+@dataclass(frozen=True)
 class PooledBatch:
     """A batch that ended in a run, with the place of its pair."""
 
@@ -80,6 +92,9 @@ class PooledRuns:
     pairs: tuple[BatchRun, ...]
     # In the pairs' order, then batch order, then the config's Subject order.
     answers: tuple[PooledAnswer, ...]
+    # Apart from the answers, so no count over answer classes meets one;
+    # in the answers' order.
+    blocked: tuple[PooledBlock, ...]
     # Each in the pairs' order, then batch order.
     left_out: tuple[LeftOutTask, ...]
     rendered: tuple[RenderedTask, ...]
@@ -98,6 +113,7 @@ def read_runs(
 
     names = [subject.name for subject in config.subjects]
     answers: list[PooledAnswer] = []
+    blocked: list[PooledBlock] = []
     left_out: list[LeftOutTask] = []
     rendered: list[RenderedTask] = []
     not_answered: list[RunUnit] = []
@@ -123,14 +139,20 @@ def read_runs(
                 if not answered:
                     not_answered.append(RunUnit(pair.run, unit))
                     continue
-                answers.extend(
-                    PooledAnswer(at, unit.place, unit.subject, record)
-                    for record in read_answers(pair.run, unit)
-                )
+                for record in read_answers(pair.run, unit):
+                    if isinstance(record, BlockedRecord):
+                        blocked.append(
+                            PooledBlock(at, unit.place, unit.subject, record)
+                        )
+                    else:
+                        answers.append(
+                            PooledAnswer(at, unit.place, unit.subject, record)
+                        )
 
     return PooledRuns(
         pairs=tuple(pairs),
         answers=tuple(answers),
+        blocked=tuple(blocked),
         left_out=tuple(left_out),
         rendered=tuple(rendered),
         not_answered=tuple(not_answered),

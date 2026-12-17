@@ -7,7 +7,7 @@ import pytest
 from mbench.challenge.spec import Status
 from mbench.config import Cell
 from mbench.core.llm_client.batch_transport import BatchStatus
-from mbench.core.llm_client.client import LlmResponse, Usage
+from mbench.core.llm_client.client import Blocked, LlmResponse, Usage
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import (
     CallPath,
@@ -20,6 +20,7 @@ from mbench.evaluation.pooled_runs import (
     LeftOutTask,
     PooledAnswer,
     PooledBatch,
+    PooledBlock,
     RenderedTask,
     RunUnit,
     read_ended,
@@ -27,6 +28,7 @@ from mbench.evaluation.pooled_runs import (
 )
 from mbench.evaluation.run_directory import (
     AnswerRecord,
+    BlockedRecord,
     EndedBatch,
     LeftOut,
     write_answers,
@@ -117,7 +119,9 @@ WRONG = _records(AnswerClass.OTHER)
 
 def _run(
     path: Path,
-    answered: Mapping[tuple[Cell, int, str], Sequence[AnswerRecord]],
+    answered: Mapping[
+        tuple[Cell, int, str], Sequence[AnswerRecord | BlockedRecord]
+    ],
     parameters: BatchParameters = MIXED,
 ) -> Path:
     """A run of the batch holding each unit's records."""
@@ -283,6 +287,45 @@ def test_two_pairs_give_the_answers_of_both_each_with_its_batchs_place(
         for record in records
     )
     assert read.levels == (8, 20)
+
+
+def test_a_blocked_record_is_read_apart_from_the_answers_and_owes_nothing(
+    mixed_batch: Path, tmp_path: Path
+) -> None:
+    blocked = BlockedRecord(Condition.GRAPH_FULL, Blocked(400, "blocked"))
+    with_block: tuple[AnswerRecord | BlockedRecord, ...] = (
+        *RIGHT[:3],
+        blocked,
+        RIGHT[4],
+    )
+    run = _run(
+        tmp_path / "run",
+        {
+            (cell, index, subject): with_block
+            if (cell, index, subject) == (ANSWERABLE_20, 1, "big")
+            else RIGHT
+            for cell in MIXED.cells
+            for index in range(2)
+            for subject in ("small-1", "big")
+        },
+    )
+
+    read = read_runs(CONFIG, [BatchRun(mixed_batch, run)])
+
+    place = TaskPlace(ANSWERABLE_20, 1)
+    assert read.blocked == (PooledBlock(0, place, "big", blocked),)
+    assert [
+        answer.record.condition
+        for answer in read.answers
+        if (answer.place, answer.subject) == (place, "big")
+    ] == [
+        Condition.CLOSED_BOOK,
+        Condition.GRAPH_ORACLE,
+        Condition.DIALOGUE_ORACLE,
+        Condition.DIALOGUE_FULL,
+    ]
+    assert len(read.answers) == 59
+    assert read.not_answered == ()
 
 
 def test_ended_batches_are_read_for_each_batch_path_subject_of_each_pair(

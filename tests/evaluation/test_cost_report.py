@@ -142,6 +142,7 @@ def _read(
     return PooledRuns(
         pairs=(BatchRun(BATCH_DIR, RUN),),
         answers=answers,
+        blocked=(),
         left_out=(),
         rendered=RENDERED,
         not_answered=(),

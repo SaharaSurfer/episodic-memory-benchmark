@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from mbench.core.llm_client.client import (
+    Blocked,
+    LlmBlockedError,
     LlmClientError,
     LlmRequest,
     LlmResponse,
@@ -323,6 +325,87 @@ def test_a_client_error_on_a_cassette_names_its_label_and_records_nothing(
         " upstream overloaded"
     )
     assert _cassette_path(tmp_path).read_bytes() == before
+
+
+BLOCK = Blocked(400, '{"error":{"code":"data_inspection_failed"}}')
+
+
+def test_a_block_on_a_cassette_keeping_blocks_is_recorded_then_raised(
+    tmp_path: Path,
+) -> None:
+    outcomes: list[LlmResponse | Exception] = [
+        LlmBlockedError(BLOCK),
+        echo(GREETING),
+    ]
+    fake = FakeClient(lambda _: outcomes.pop(0))
+
+    with RecordingClient(fake, tmp_path).cassette(
+        LABEL, keeps_blocks=True
+    ) as client:
+        with pytest.raises(LlmBlockedError) as raised:
+            client.complete(GREETING)
+        # The block took attempt 0, so the same request is a call again.
+        client.complete(GREETING)
+
+    assert (raised.value.blocked, raised.value.cassette) == (BLOCK, LABEL)
+    assert _cassette_lines(tmp_path) == [
+        {
+            "key": _sha256(GREETING_KEYED),
+            "attempt": 0,
+            "request": GREETING_FORM,
+            "blocked": {
+                "status": 400,
+                "body": '{"error":{"code":"data_inspection_failed"}}',
+            },
+        },
+        {
+            "key": _sha256(GREETING_KEYED),
+            "attempt": 1,
+            "request": GREETING_FORM,
+            "response": _echo_form(GREETING),
+        },
+    ]
+    # A block is never billed, so it reports no usage.
+    assert recorded_usage(tmp_path, LABEL) == (
+        Usage(input_tokens=12, output_tokens=7, cost=0.00042),
+    )
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["calling", "strict"])
+def test_a_recorded_block_is_raised_again_with_no_call(
+    tmp_path: Path, strict: bool
+) -> None:
+    with RecordingClient(
+        FakeClient(lambda _: LlmBlockedError(BLOCK)), tmp_path
+    ).cassette(LABEL, keeps_blocks=True) as client:
+        with pytest.raises(LlmBlockedError):
+            client.complete(GREETING)
+    fake = FakeClient(no_call)
+
+    with RecordingClient(None if strict else fake, tmp_path).cassette(
+        LABEL, keeps_blocks=True
+    ) as client:
+        missing = client.missing([GREETING])
+        with pytest.raises(LlmBlockedError) as raised:
+            client.complete(GREETING)
+
+    assert (raised.value.blocked, raised.value.cassette) == (BLOCK, LABEL)
+    assert missing == ()
+    assert fake.calls == []
+
+
+# The render pass's cassettes: a block stops the render as any error does.
+def test_a_block_on_a_cassette_not_keeping_blocks_records_nothing(
+    tmp_path: Path,
+) -> None:
+    fake = FakeClient(lambda _: LlmBlockedError(BLOCK))
+
+    with RecordingClient(fake, tmp_path).cassette(LABEL) as client:
+        with pytest.raises(LlmBlockedError) as raised:
+            client.complete(GREETING)
+
+    assert (raised.value.blocked, raised.value.cassette) == (BLOCK, LABEL)
+    assert not _cassette_path(tmp_path).exists()
 
 
 def test_strict_replay_answers_what_was_recorded_with_no_key_set(

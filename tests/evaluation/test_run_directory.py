@@ -1,4 +1,5 @@
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
@@ -8,11 +9,12 @@ import pytest
 from mbench.config import Cell
 from mbench.core.answer_schema import InvalidReason
 from mbench.core.llm_client.batch_transport import BatchStatus, BilledCost
-from mbench.core.llm_client.client import LlmResponse, Usage
+from mbench.core.llm_client.client import Blocked, LlmResponse, Usage
 from mbench.core.records.ids import NodeId
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.run_directory import (
     AnswerRecord,
+    BlockedRecord,
     EndedBatch,
     LeftOut,
     PendingBatch,
@@ -138,7 +140,9 @@ def _records() -> list[AnswerRecord]:
     return [_record(condition) for condition in Condition]
 
 
-def _written(run: Path, records: list[AnswerRecord]) -> Path:
+def _written(
+    run: Path, records: Sequence[AnswerRecord | BlockedRecord]
+) -> Path:
     """The unit's answer file in the run, written with the records."""
 
     write_answers(run, UNIT, records)
@@ -200,6 +204,26 @@ def test_a_record_holds_its_fields_on_one_line(tmp_path: Path) -> None:
     ]
 
 
+def test_a_blocked_record_holds_the_block_alone_and_reads_back_equal(
+    tmp_path: Path,
+) -> None:
+    records: list[AnswerRecord | BlockedRecord] = list(_records())
+    records[3] = BlockedRecord(
+        Condition.GRAPH_FULL, Blocked(400, '{"error":"data_inspection_failed"}')
+    )
+
+    path = _written(tmp_path, records)
+
+    assert json.loads(path.read_text().splitlines()[3]) == {
+        "condition": "graph_full",
+        "blocked": {
+            "status": 400,
+            "body": '{"error":"data_inspection_failed"}',
+        },
+    }
+    assert read_answers(tmp_path, UNIT) == tuple(records)
+
+
 def test_a_precision_of_a_third_is_written_as_its_exact_fraction(
     tmp_path: Path,
 ) -> None:
@@ -224,8 +248,7 @@ def test_an_unreported_usage_reads_back_unreported(tmp_path: Path) -> None:
 
     _written(tmp_path, records)
 
-    read = read_answers(tmp_path, UNIT)
-    assert {record.response.usage for record in read} == {unreported}
+    assert read_answers(tmp_path, UNIT) == tuple(records)
 
 
 @pytest.mark.parametrize(

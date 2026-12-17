@@ -9,7 +9,7 @@ import pytest
 from mbench.challenge.spec import Status
 from mbench.config import Cell
 from mbench.core.answer_schema import InvalidReason
-from mbench.core.llm_client.client import LlmResponse, Usage
+from mbench.core.llm_client.client import Blocked, LlmResponse, Usage
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import (
     CallPath,
@@ -21,6 +21,7 @@ from mbench.evaluation.pooled_runs import (
     BatchRun,
     LeftOutTask,
     PooledAnswer,
+    PooledBlock,
     PooledRuns,
     RenderedTask,
     RunUnit,
@@ -28,6 +29,7 @@ from mbench.evaluation.pooled_runs import (
 from mbench.evaluation.round_report import (
     OffScale,
     Pairs,
+    report_form,
     report_text,
     round_report,
     save_report,
@@ -35,6 +37,7 @@ from mbench.evaluation.round_report import (
 )
 from mbench.evaluation.run_directory import (
     AnswerRecord,
+    BlockedRecord,
     LeftOut,
     write_report,
     write_run_file,
@@ -154,6 +157,7 @@ def _read(
     config: EvaluationConfig = CONFIG,
     left_out: Mapping[TaskPlace, LeftOut] | None = None,
     run: Path = RUN,
+    blocked: Sequence[PooledBlock] = (),
 ) -> PooledRuns:
     """A batch and its run read: each unit's five scores in condition order.
 
@@ -171,6 +175,7 @@ def _read(
     return PooledRuns(
         pairs=(BatchRun(BATCH, run),),
         answers=_answers(answered),
+        blocked=tuple(blocked),
         left_out=tuple(
             LeftOutTask(BATCH, place, reason)
             for place, reason in left_out.items()
@@ -1020,6 +1025,80 @@ def test_a_run_missing_a_unit_is_partial_naming_it() -> None:
     )
 
 
+def test_a_blocked_reading_is_counted_apart_and_left_out_of_accuracy() -> None:
+    # small-1's `graph_full` reading of task 1 is blocked: where it was
+    # other, so big alone was right on that pair.
+    answered = _by_unit(ANSWERED)
+    small_1 = (SIMPLEST, 1, "small-1")
+    answers = tuple(
+        answer
+        for answer in _answers(answered)
+        if (answer.place.cell, answer.place.index, answer.subject) != small_1
+        or answer.record.condition is not Condition.GRAPH_FULL
+    )
+    block = PooledBlock(
+        0,
+        TaskPlace(SIMPLEST, 1),
+        "small-1",
+        BlockedRecord(Condition.GRAPH_FULL, Blocked(400, "data_inspection")),
+    )
+    read = replace(_read(answered, ONE_CELL, blocked=[block]), answers=answers)
+
+    report = round_report(CONFIG, read)
+
+    graph_full = report.tallies["small-1"][Condition.GRAPH_FULL]
+    assert (graph_full.correct, graph_full.answers) == (1, 2)
+    assert report.blocked == {
+        "small-1": {
+            Condition.CLOSED_BOOK: 0,
+            Condition.GRAPH_ORACLE: 0,
+            Condition.DIALOGUE_ORACLE: 0,
+            Condition.GRAPH_FULL: 1,
+            Condition.DIALOGUE_FULL: 0,
+        },
+        "big": {
+            Condition.CLOSED_BOOK: 0,
+            Condition.GRAPH_ORACLE: 0,
+            Condition.DIALOGUE_ORACLE: 0,
+            Condition.GRAPH_FULL: 0,
+            Condition.DIALOGUE_FULL: 0,
+        },
+    }
+    # Of big's two pairs alone, the one on dialogue_full is left.
+    assert report.readings.separation == {"small-1": Pairs(1, 0)}
+    assert not report.partial
+    assert report_text(report).endswith(
+        "\n\nBlocked readings per Subject and condition (left out of"
+        " accuracy)\n"
+        "Subject  closed_book  graph_oracle  dialogue_oracle  graph_full"
+        "  dialogue_full\n"
+        "small-1            0             0                0           1"
+        "              0\n"
+        "big                0             0                0           0"
+        "              0\n"
+        "\n"
+        "Tasks left out: none\n\nUnits not yet answered: none\n"
+    )
+    form = report_form(report)
+    assert isinstance(form, dict)
+    assert form["blocked"] == {
+        "small-1": {
+            "closed_book": 0,
+            "graph_oracle": 0,
+            "dialogue_oracle": 0,
+            "graph_full": 1,
+            "dialogue_full": 0,
+        },
+        "big": {
+            "closed_book": 0,
+            "graph_oracle": 0,
+            "dialogue_oracle": 0,
+            "graph_full": 0,
+            "dialogue_full": 0,
+        },
+    }
+
+
 def test_a_whole_run_is_not_partial() -> None:
     report = round_report(CONFIG, _read(_by_unit(ANSWERED), ONE_CELL))
 
@@ -1027,7 +1106,8 @@ def test_a_whole_run_is_not_partial() -> None:
     text = report_text(report)
     assert text.startswith("Accuracy per Subject and condition")
     assert text.endswith(
-        "\n\nTasks left out: none\n\nUnits not yet answered: none\n"
+        "\n\nBlocked readings: none\n\nTasks left out: none\n\n"
+        "Units not yet answered: none\n"
     )
 
 
@@ -1114,6 +1194,7 @@ def test_the_json_file_holds_the_numbers_printed(tmp_path: Path) -> None:
         "off_scale",
         "separation",
         "order",
+        "blocked",
         "left_out",
         "not_answered",
     ]

@@ -17,6 +17,7 @@ from mbench.evaluation.pooled_runs import (
     BatchRun,
     LeftOutTask,
     PooledAnswer,
+    PooledBlock,
     PooledRuns,
     RunUnit,
 )
@@ -173,6 +174,9 @@ class RoundReport:
     # Each Subject's invalid answers under any condition, by every reason
     # in its order, zero included.
     invalid: Mapping[str, Mapping[InvalidReason, int]]
+    # Each Subject's blocked readings under each condition, zero included:
+    # left out of every count above, as no output was given.
+    blocked: Mapping[str, Mapping[Condition, int]]
     # The full-scope tallies per `num_sessions` level, smallest first.
     levels: Mapping[str, Mapping[int, Mapping[Condition, Tally]]]
     readings: Readings
@@ -231,6 +235,7 @@ def round_report(config: EvaluationConfig, read: PooledRuns) -> RoundReport:
             name: {level: by_name[name] for level, by_name in by_level.items()}
             for name in names
         },
+        blocked=_blocked(names, read.blocked),
         readings=_readings(config.stopping_rule, tallies, answers),
         left_out=read.left_out,
         not_answered=read.not_answered,
@@ -301,6 +306,21 @@ def _invalid(scores: Iterable[Score]) -> dict[InvalidReason, int]:
     counter = Counter(score.invalid_reason for score in scores)
 
     return {reason: counter[reason] for reason in InvalidReason}
+
+
+def _blocked(
+    names: Sequence[str], blocked: Iterable[PooledBlock]
+) -> dict[str, dict[Condition, int]]:
+    """How many readings of each Subject were blocked under each condition."""
+
+    counter = Counter(
+        (block.subject, block.record.condition) for block in blocked
+    )
+
+    return {
+        name: {condition: counter[name, condition] for condition in Condition}
+        for name in names
+    }
 
 
 def _readings(
@@ -392,7 +412,8 @@ def _pairs(
     for (subject, batch_at, place, condition), big_right in right.items():
         if subject != big:
             continue
-        # A task the other has not answered makes no pair.
+        # A task the other has not answered, or whose reading was blocked,
+        # makes no pair; a blocked reading of big's never comes up here.
         small_right = right.get((small, batch_at, place, condition))
         if small_right is None or small_right == big_right:
             continue
@@ -439,6 +460,7 @@ def report_text(report: RoundReport) -> str:
             _off_scale_table(report),
             _separation_table(report.readings),
             _order_table(report.readings),
+            _blocked_table(report.blocked),
             _left_out_table(report.left_out),
             _not_answered_table(report.not_answered),
         ]
@@ -671,6 +693,28 @@ def _order_table(readings: Readings) -> str:
     )
 
 
+def _blocked_table(blocked: Mapping[str, Mapping[Condition, int]]) -> str:
+    """Each Subject's blocked readings under each condition, if any."""
+
+    if not any(
+        count
+        for by_condition in blocked.values()
+        for count in by_condition.values()
+    ):
+        return "Blocked readings: none\n"
+
+    header = ["Subject", *(condition.value for condition in Condition)]
+    rows = [
+        [name, *map(str, by_condition.values())]
+        for name, by_condition in blocked.items()
+    ]
+
+    return (
+        "Blocked readings per Subject and condition (left out of accuracy)\n"
+        + table_text(header, rows, label_columns=1)
+    )
+
+
 def _left_out_table(left: Sequence[LeftOutTask]) -> str:
     """The tasks no Subject answers, each with its batch and why."""
 
@@ -772,6 +816,13 @@ def report_form(report: RoundReport) -> Json:
             {"subject": name, **_tally_form(tally)}
             for name, tally in readings.by_accuracy.items()
         ],
+        "blocked": {
+            name: {
+                condition.value: count
+                for condition, count in by_condition.items()
+            }
+            for name, by_condition in report.blocked.items()
+        },
         "left_out": [
             {
                 "batch": str(task.batch),

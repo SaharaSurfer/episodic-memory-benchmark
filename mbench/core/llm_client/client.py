@@ -180,6 +180,29 @@ class LlmClientError(Exception):
         return LlmClientError(self.status, self.body, label)
 
 
+@dataclass(frozen=True)
+class Blocked:
+    """A call the provider declined for its input's content: what it said."""
+
+    status: int
+    body: str
+
+
+class LlmBlockedError(LlmClientError):
+    """A call the provider declined for its input's content: final as it is."""
+
+    def __init__(self, blocked: Blocked, cassette: str | None = None) -> None:
+        """Keep the block and, once known, the label of its cassette."""
+
+        super().__init__(blocked.status, blocked.body, cassette)
+        self.blocked = blocked
+
+    def on_cassette(self, label: str) -> "LlmBlockedError":
+        """The same block, naming the cassette it happened on."""
+
+        return LlmBlockedError(self.blocked, label)
+
+
 class LlmClient(Protocol):
     """Anything that answers a request: the real API, a recording, a fake."""
 

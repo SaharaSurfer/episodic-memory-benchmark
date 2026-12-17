@@ -14,7 +14,7 @@ from mbench.batch_directory import (
     is_render_failed,
 )
 from mbench.core.llm_client.batch_transport import BatchStatus, BilledCost
-from mbench.core.llm_client.client import LlmResponse
+from mbench.core.llm_client.client import Blocked, LlmResponse
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.scoring import Score
 from mbench.evaluation.units import Unit
@@ -52,6 +52,20 @@ class AnswerRecord:
     constrained: bool
     # As scored when the record was written: a scorer fix rewrites the file.
     score: Score
+
+
+@dataclass(frozen=True)
+class BlockedRecord:
+    """One Subject's reading of one task under one condition, blocked."""
+
+    condition: Condition
+    # What the provider said in place of a response; with no output there
+    # is nothing to score.
+    blocked: Blocked
+
+
+# What one line of an answer file holds.
+type UnitRecord = AnswerRecord | BlockedRecord
 
 
 @dataclass(frozen=True)
@@ -161,9 +175,7 @@ def _left_out(batch: Path, place: TaskPlace) -> LeftOut | None:
     return None
 
 
-def write_answers(
-    run: Path, unit: Unit, records: Sequence[AnswerRecord]
-) -> None:
+def write_answers(run: Path, unit: Unit, records: Sequence[UnitRecord]) -> None:
     """Write the unit's answer file whole: its done mark."""
 
     path = _answer_path(run, unit)
@@ -174,7 +186,7 @@ def write_answers(
         raise RunFileError(_os_message(path, error)) from error
 
 
-def read_answers(run: Path, unit: Unit) -> tuple[AnswerRecord, ...]:
+def read_answers(run: Path, unit: Unit) -> tuple[UnitRecord, ...]:
     """The unit's five records, in condition order."""
 
     path = _answer_path(run, unit)
@@ -230,7 +242,7 @@ def _answer_path(run: Path, unit: Unit) -> Path:
     return run / _ANSWERS / cell / index / f"{unit.subject}.jsonl"
 
 
-def _answer_file_text(records: Sequence[AnswerRecord]) -> str:
+def _answer_file_text(records: Sequence[UnitRecord]) -> str:
     """The answer file: one line per record, the five in condition order."""
 
     conditions = [record.condition for record in records]
@@ -247,7 +259,7 @@ def _answer_file_text(records: Sequence[AnswerRecord]) -> str:
     )
 
 
-def _record(path: Path, at: str, line: str) -> AnswerRecord:
+def _record(path: Path, at: str, line: str) -> UnitRecord:
     """The record one line of the file holds."""
 
     try:
@@ -255,8 +267,12 @@ def _record(path: Path, at: str, line: str) -> AnswerRecord:
     except json.JSONDecodeError as error:
         raise RunFileError(f"{path}: {at} is not JSON: {error}") from error
 
-    # A record holds no value of a pack's, so no table is needed to read it.
+    # Told apart by the block's key: both forms are objects, so a union
+    # can't pick between them. A record holds no value of a pack's, so no
+    # table is needed to read it.
     try:
+        if isinstance(form, dict) and "blocked" in form:
+            return read_form(form, BlockedRecord)
         return read_form(form, AnswerRecord)
     except FormError as error:
         raise RunFileError(f"{path}: {at} {error}") from error

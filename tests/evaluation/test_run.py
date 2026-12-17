@@ -20,6 +20,8 @@ from mbench.core.llm_client.batch_transport import (
     RowError,
 )
 from mbench.core.llm_client.client import (
+    Blocked,
+    LlmBlockedError,
     LlmClientError,
     LlmRequest,
     LlmResponse,
@@ -46,6 +48,8 @@ from mbench.evaluation.run import (
     evaluate_batch,
 )
 from mbench.evaluation.run_directory import (
+    AnswerRecord,
+    BlockedRecord,
     PendingBatch,
     RunFileError,
     check_run_of,
@@ -234,6 +238,16 @@ def _requests(
     return list(inputs.task(place).unit(_subject(subject)).requests.values())
 
 
+def _answer_records(run: Path, unit: Unit) -> list[AnswerRecord]:
+    """The unit's records, which hold no block."""
+
+    records = read_answers(run, unit)
+    answers = [record for record in records if isinstance(record, AnswerRecord)]
+    assert len(answers) == len(records)
+
+    return answers
+
+
 def test_each_task_and_subject_has_an_answer_file_of_five_records(
     benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
 ) -> None:
@@ -256,7 +270,7 @@ def test_each_task_and_subject_has_an_answer_file_of_five_records(
     # The answer files and the run's own file, nothing more.
     assert len(files(run)) == len(units) + 1
     for unit in units:
-        records = read_answers(run, unit)
+        records = _answer_records(run, unit)
         assert {record.response.model for record in records} == {
             "fake/echo-model"
         }
@@ -354,7 +368,7 @@ def test_each_record_is_scored_against_its_tasks_key(
     }
     for place in SIMPLEST_PLACES:
         for subject in SUBJECTS:
-            records = read_answers(run, Unit(place, subject))
+            records = _answer_records(run, Unit(place, subject))
             assert [record.score for record in records] == [
                 closed_book[place],
                 *[Score(AnswerClass.INVALID, InvalidReason.NOT_JSON)] * 4,
@@ -374,6 +388,94 @@ def test_a_recorded_rerun_into_a_fresh_run_makes_no_call_and_the_same_bytes(
     )
 
     assert files(tmp_path / "second") == files(tmp_path / "first")
+
+
+BLOCK = Blocked(400, '{"error":{"code":"data_inspection_failed"}}')
+BLOCKED_UNIT = Unit(SIMPLEST_PLACES[0], "small-1")
+
+
+def _blocking_graph_full(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path
+) -> FakeClient:
+    """Echo, but block the first unit's `graph_full` call."""
+
+    requests = _requests(
+        benchmark, texts, batch, BLOCKED_UNIT.place, BLOCKED_UNIT.subject
+    )
+    graph_full = requests[3]
+
+    def respond(request: LlmRequest) -> LlmResponse | Exception:
+        """The block for the chosen request; echo's response for any other."""
+
+        if request == graph_full:
+            return LlmBlockedError(BLOCK)
+        return echo(request)
+
+    return FakeClient(respond)
+
+
+def test_a_blocked_reading_is_written_unscored_and_the_run_answers_the_rest(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+
+    summary = _evaluate(
+        benchmark,
+        texts,
+        batch,
+        run,
+        tmp_path / "store",
+        _blocking_graph_full(benchmark, texts, batch),
+    )
+
+    assert summary.answered == tuple(
+        Unit(place, subject)
+        for place in SIMPLEST_PLACES
+        for subject in SUBJECTS
+    )
+    records = read_answers(run, BLOCKED_UNIT)
+    assert records[3] == BlockedRecord(Condition.GRAPH_FULL, BLOCK)
+    assert [
+        record.condition
+        for record in records
+        if isinstance(record, AnswerRecord)
+    ] == [
+        Condition.CLOSED_BOOK,
+        Condition.GRAPH_ORACLE,
+        Condition.DIALOGUE_ORACLE,
+        Condition.DIALOGUE_FULL,
+    ]
+
+
+def test_a_blocked_reading_is_never_sent_again_and_strict_replay_keeps_it(
+    benchmark: Benchmark, texts: SubjectTexts, batch: Path, tmp_path: Path
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    _evaluate(
+        benchmark,
+        texts,
+        batch,
+        run,
+        store,
+        _blocking_graph_full(benchmark, texts, batch),
+    )
+    before = files(run)
+    remove_answers(run, BLOCKED_UNIT)
+    fake = FakeClient(no_call)
+
+    _evaluate(benchmark, texts, batch, run, store, fake)
+    evaluate_batch(
+        benchmark,
+        CONFIG,
+        texts,
+        batch,
+        tmp_path / "replayed",
+        RecordingClient(None, store),
+    )
+
+    assert fake.calls == []
+    assert files(run) == before
+    assert files(tmp_path / "replayed") == before
 
 
 @pytest.mark.parametrize("inside", [".", "evaluation", "tasks/run"])

@@ -2185,11 +2185,11 @@ def test_report_prints_the_tables_of_an_evaluated_batch_and_saves_them(
     status = command.main(_pooling("report", first_evaluation, run))
 
     # The fake client's text is no JSON, so every answer is invalid. The
-    # later tables' lines are the report's tests'; here, that all eleven
+    # later tables' lines are the report's tests'; here, that all twelve
     # print, and that the file holds them.
     assert status == 0
     tables = capsys.readouterr().out.split("\n\n")
-    assert len(tables) == 11
+    assert len(tables) == 12
     # The only file the report adds to the run.
     [report] = set(files(run)) - set(files(first_evaluation.run))
     saved = json.loads((run / report).read_text())

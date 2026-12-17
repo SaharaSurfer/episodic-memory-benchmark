@@ -6,7 +6,11 @@ from pathlib import Path
 
 from mbench.batch_directory import place_name
 from mbench.core.llm_client.batch_transport import BatchTransport
-from mbench.core.llm_client.client import LlmClientError, LlmRequest
+from mbench.core.llm_client.client import (
+    Blocked,
+    LlmClientError,
+    LlmRequest,
+)
 from mbench.core.llm_client.recording import RecordingClient
 from mbench.evaluation.batch_path import (
     BatchOutcome,
@@ -25,8 +29,10 @@ from mbench.evaluation.evaluation_config import (
 )
 from mbench.evaluation.run_directory import (
     AnswerRecord,
+    BlockedRecord,
     LeftOut,
     PendingBatch,
+    UnitRecord,
     WalkedTask,
     check_earlier_run,
     is_answered,
@@ -593,19 +599,24 @@ def _answer(
     task = plan.inputs.task(unit.place)
     calls = task.unit(plan.subjects[unit.subject])
 
-    with client.cassette(calls.label) as cassette:
-        responses = calls.answers(cassette)
+    # A block is kept as its reading's outcome, so no rerun sends it again.
+    with client.cassette(calls.label, keeps_blocks=True) as cassette:
+        outcomes = calls.answers(cassette)
     pack = plan.inputs.benchmark.pack
-    records = [
-        AnswerRecord(
-            condition=condition,
-            response=response,
-            # Every call is sent under the answer's schema.
-            constrained=True,
-            score=score(response.text, task.key, pack),
+    records: list[UnitRecord] = []
+    for condition, outcome in outcomes.items():
+        if isinstance(outcome, Blocked):
+            records.append(BlockedRecord(condition, outcome))
+            continue
+        records.append(
+            AnswerRecord(
+                condition=condition,
+                response=outcome,
+                # Every call is sent under the answer's schema.
+                constrained=True,
+                score=score(outcome.text, task.key, pack),
+            )
         )
-        for condition, response in responses.items()
-    ]
 
     write_answers(run, unit, records)
 

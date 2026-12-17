@@ -6,6 +6,8 @@ import httpx
 import pytest
 
 from mbench.core.llm_client.client import (
+    Blocked,
+    LlmBlockedError,
     LlmClientError,
     LlmRequest,
     LlmResponse,
@@ -442,3 +444,52 @@ def test_a_refused_call_gives_its_status_and_body_and_never_shows_the_key() -> (
         for text in [*_texts_along_the_chain(error), repr(vars(error))]
         if SENTINEL_KEY in text or "req-77" in text
     ] == []
+
+
+# Alibaba's block as OpenRouter passes it on, ids aside.
+ALIBABA_BLOCK = (
+    '{"error":{"message":"Provider returned error","code":400,"metadata":'
+    '{"raw":"data: {\\"error\\":{\\"code\\":\\"data_inspection_failed\\",'
+    '\\"param\\":null,\\"message\\":\\"Input text data may contain'
+    ' inappropriate content.\\",\\"type\\":\\"data_inspection_failed\\"}}'
+    '\\n\\n","provider_name":"Alibaba","is_byok":false}}}'
+)
+
+
+# Retrying, so a block answered again would show as a second request. The
+# account's id OpenRouter adds is dropped, as a block is kept in recordings
+# that ship.
+@pytest.mark.usefixtures("api_key_set")
+def test_a_listed_block_raises_the_block_error_on_its_first_response() -> None:
+    sent = ALIBABA_BLOCK[:-1] + ',"user_id":"user_2qFSoULF"}'
+    client, seen = _client_answering(
+        httpx.Response(400, content=sent.encode()), retrying=True
+    )
+
+    with pytest.raises(LlmBlockedError) as raised:
+        client.complete(GREETING)
+
+    assert raised.value.blocked == Blocked(400, ALIBABA_BLOCK)
+    assert (raised.value.status, raised.value.body) == (400, ALIBABA_BLOCK)
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (400, '{"error":{"code":400,"message":"invalid model"}}'),
+        (403, '{"error":{"code":"data_inspection_failed"}}'),
+    ],
+    ids=["unlisted 400", "listed text under another status"],
+)
+@pytest.mark.usefixtures("api_key_set")
+def test_an_unlisted_error_stays_a_plain_client_error(
+    status: int, body: str
+) -> None:
+    client, _ = _client_answering(httpx.Response(status, content=body.encode()))
+
+    with pytest.raises(LlmClientError) as raised:
+        client.complete(GREETING)
+
+    assert type(raised.value) is LlmClientError
+    assert (raised.value.status, raised.value.body) == (status, body)
