@@ -2,12 +2,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from mbench.evaluation.evaluation_config import EvaluationConfig
+from mbench.evaluation.evaluation_config import CallPath, EvaluationConfig
 from mbench.evaluation.run_directory import (
     AnswerRecord,
+    EndedBatch,
     LeftOut,
     check_run_of,
     read_answers,
+    read_ended_batches,
     walk,
 )
 from mbench.evaluation.units import Unit
@@ -59,6 +61,15 @@ class PooledAnswer:
     place: TaskPlace
     subject: str
     record: AnswerRecord
+
+
+@dataclass(frozen=True)
+class PooledBatch:
+    """A batch that ended in a run, with the place of its pair."""
+
+    # As a pooled answer's: the custom ids are matched within a pair.
+    batch_at: int
+    batch: EndedBatch
 
 
 @dataclass(frozen=True)
@@ -125,6 +136,21 @@ def read_runs(
         not_answered=tuple(not_answered),
         units=units,
         levels=tuple(sorted(levels)),
+    )
+
+
+def read_ended(
+    config: EvaluationConfig, pairs: Sequence[BatchRun]
+) -> tuple[PooledBatch, ...]:
+    """The batch-path Subjects' ended batches in the pairs' runs."""
+
+    # In the pairs' order, then the config's Subject order, then by id.
+    return tuple(
+        PooledBatch(at, ended)
+        for at, pair in enumerate(pairs)
+        for subject in config.subjects
+        if subject.path is CallPath.BATCH
+        for ended in read_ended_batches(pair.run, subject.name)
     )
 
 

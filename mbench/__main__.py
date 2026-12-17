@@ -44,7 +44,7 @@ from mbench.evaluation.evaluation_config import (
     EvaluationConfig,
     load_evaluation_config,
 )
-from mbench.evaluation.pooled_runs import BatchRun, read_runs
+from mbench.evaluation.pooled_runs import BatchRun, read_ended, read_runs
 from mbench.evaluation.round_report import (
     report_text,
     round_report,
@@ -515,7 +515,8 @@ def _cost(options: Namespace) -> int:
         config = _evaluation_config(options.evaluation_config)
         read = read_runs(config, pairs)
         usages = render_usages(options.recordings, read.rendered)
-        report = cost_report(config, read, usages)
+        ended = read_ended(config, pairs)
+        report = cost_report(config, read, usages, ended)
     except (StartError, PassStoppedError) as error:
         return _fail(str(error))
 

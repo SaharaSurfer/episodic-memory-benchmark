@@ -4,7 +4,7 @@ from functools import partial
 from itertools import groupby
 from pathlib import Path
 
-from mbench.batch_directory import place_name, task_name
+from mbench.batch_directory import place_name
 from mbench.core.llm_client.batch_transport import BatchTransport
 from mbench.core.llm_client.client import LlmClientError, LlmRequest
 from mbench.core.llm_client.recording import RecordingClient
@@ -38,7 +38,7 @@ from mbench.evaluation.run_directory import (
 )
 from mbench.evaluation.scoring import score
 from mbench.evaluation.subject_texts import SubjectTexts
-from mbench.evaluation.units import EvaluationInputs, Unit
+from mbench.evaluation.units import EvaluationInputs, Unit, custom_id
 from mbench.pass_run import (
     BatchRefusedError,
     PassStoppedError,
@@ -428,12 +428,6 @@ def _run_units(
     )
 
     return tuple(unit for unit, _ in result.done), result.skipped
-
-
-def custom_id(unit: Unit, condition: Condition) -> str:
-    """The id a request goes into a batch under: task, Subject, condition."""
-
-    return f"{task_name(unit.place)}/{unit.subject}/{condition.value}"
 
 
 def plan_run(

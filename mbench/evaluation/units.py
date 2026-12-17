@@ -8,6 +8,7 @@ from mbench.batch_directory import (
     read_evaluation_key,
     read_graph_twin,
     read_question,
+    task_name,
 )
 from mbench.challenge.construction import EvaluationKey
 from mbench.core.llm_client.client import (
@@ -36,6 +37,12 @@ class Unit:
     place: TaskPlace
     # The Subject's name in the evaluation config.
     subject: str
+
+
+def custom_id(unit: Unit, condition: Condition) -> str:
+    """The id a request goes into a batch under: task, Subject, condition."""
+
+    return f"{task_name(unit.place)}/{unit.subject}/{condition.value}"
 
 
 @dataclass(frozen=True)

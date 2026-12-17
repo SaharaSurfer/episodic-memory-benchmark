@@ -7,22 +7,26 @@ import pytest
 
 from mbench.config import Cell
 from mbench.core.answer_schema import InvalidReason
+from mbench.core.llm_client.batch_transport import BatchStatus, BilledCost
 from mbench.core.llm_client.client import LlmResponse, Usage
 from mbench.core.records.ids import NodeId
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.run_directory import (
     AnswerRecord,
+    EndedBatch,
     LeftOut,
     PendingBatch,
     RunFileError,
     WalkedTask,
     check_run_of,
     read_answers,
+    read_ended_batches,
     read_pending_batch,
     remove_pending,
     remove_temporary_files,
     walk,
     write_answers,
+    write_ended,
     write_pending,
     write_report,
     write_run_file,
@@ -334,11 +338,16 @@ def test_each_file_of_a_run_sits_where_the_layout_puts_it(
     write_run_file(tmp_path, BATCH)
     write_answers(tmp_path, Unit(TaskPlace(CELL, 3), "big"), _records())
     write_pending(tmp_path, PendingBatch("big", "batch-1", ("a/b",)))
+    write_ended(
+        tmp_path,
+        EndedBatch("big", "batch-0", ("a/b",), BatchStatus.EXPIRED, None),
+    )
     write_report(tmp_path, "{}\n")
 
     assert sorted(files(tmp_path)) == [
         "answers/8-1-latest-0-answerable-0/3/big.jsonl",
         "batches/big.json",
+        "batches/ended/big/batch-0.json",
         "report.json",
         "run.json",
     ]
@@ -451,11 +460,98 @@ def test_a_missing_pending_file_cannot_be_removed_and_is_named(
         remove_pending(tmp_path, "big")
 
 
+def test_ended_batches_read_back_as_written_in_the_order_of_their_ids(
+    tmp_path: Path,
+) -> None:
+    later = EndedBatch(
+        "big",
+        "batch-2",
+        ("a/0/big/x",),
+        BatchStatus.FINISHED,
+        BilledCost(0.000617, 1200, 34, is_byok=False),
+    )
+    earlier = EndedBatch(
+        "big", "batch-1", ("a/0/big/x", "a/0/big/y"), BatchStatus.FAILED, None
+    )
+    other = EndedBatch("small", "batch-3", ("b",), BatchStatus.EXPIRED, None)
+    before = read_ended_batches(tmp_path, "big")
+
+    for ended in (later, earlier, other):
+        write_ended(tmp_path, ended)
+
+    assert before == ()
+    assert read_ended_batches(tmp_path, "big") == (earlier, later)
+    assert read_ended_batches(tmp_path, "small") == (other,)
+
+
+def test_an_ended_file_holds_the_ids_how_it_ended_and_the_billed_cost(
+    tmp_path: Path,
+) -> None:
+    write_ended(
+        tmp_path,
+        EndedBatch(
+            "big",
+            "batch-1",
+            ("a/0", "a/1"),
+            BatchStatus.FINISHED,
+            BilledCost(0.25, 30, 4, is_byok=None),
+        ),
+    )
+    write_ended(
+        tmp_path,
+        EndedBatch("big", "batch-2", ("a/0",), BatchStatus.CANCELLED, None),
+    )
+
+    assert json.loads(
+        (tmp_path / "batches/ended/big/batch-1.json").read_text()
+    ) == {
+        "batch_id": "batch-1",
+        "custom_ids": ["a/0", "a/1"],
+        "ended": "finished",
+        "billed": {
+            "cost": 0.25,
+            "input_tokens": 30,
+            "output_tokens": 4,
+            "is_byok": None,
+        },
+    }
+    assert json.loads(
+        (tmp_path / "batches/ended/big/batch-2.json").read_text()
+    ) == {
+        "batch_id": "batch-2",
+        "custom_ids": ["a/0"],
+        "ended": "cancelled",
+        "billed": None,
+    }
+
+
+def test_a_batch_in_progress_has_no_ended_file(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="in_progress"):
+        write_ended(
+            tmp_path,
+            EndedBatch("big", "b", ("a",), BatchStatus.IN_PROGRESS, None),
+        )
+
+    assert files(tmp_path) == {}
+
+
+def test_an_ended_file_that_is_no_batch_is_refused_naming_it(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "batches/ended/big/batch-1.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"batch_id": "batch-1"}')
+
+    with pytest.raises(RunFileError, match=rf"^{path}: custom_ids is missing"):
+        read_ended_batches(tmp_path, "big")
+
+
 def test_only_the_runs_temporary_names_are_removed(tmp_path: Path) -> None:
     held = [
         "run.json.tmp",
         "answers/8-1-latest-0-answerable-0/0/big.jsonl.tmp",
         "batches/big.json.tmp",
+        "batches/ended/big/batch-1.json.tmp",
         "report.json.tmp",
         # Not names the run writes, so they stay.
         "notes.tmp",

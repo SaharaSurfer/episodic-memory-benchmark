@@ -201,17 +201,17 @@ def _usage_of(usage: ChatUsage | None) -> Usage:
         return Usage(input_tokens=0, output_tokens=0, cost=None)
 
     # Absent and null alike are unreported, for the details and their counts.
-    prompt_details = _reported(usage.prompt_tokens_details)
-    completion_details = _reported(usage.completion_tokens_details)
+    prompt_details = reported(usage.prompt_tokens_details)
+    completion_details = reported(usage.completion_tokens_details)
 
     return Usage(
         input_tokens=usage.prompt_tokens,
         output_tokens=usage.completion_tokens,
-        cost=_reported(usage.cost),
+        cost=reported(usage.cost),
         reasoning_tokens=(
             None
             if completion_details is None
-            else _reported(completion_details.reasoning_tokens)
+            else reported(completion_details.reasoning_tokens)
         ),
         # The SDK reads an absent cached count as None, never as unset.
         cached_input_tokens=(
@@ -220,7 +220,7 @@ def _usage_of(usage: ChatUsage | None) -> Usage:
     )
 
 
-def _reported[T](value: T | Unset | None) -> T | None:
+def reported[T](value: T | Unset | None) -> T | None:
     """The value a field of the SDK's holds, or None if absent or null."""
 
     return None if isinstance(value, Unset) else value

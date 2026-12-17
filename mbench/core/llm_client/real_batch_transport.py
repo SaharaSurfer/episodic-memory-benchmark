@@ -3,13 +3,15 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 import httpx
-from openrouter.components import ChatResult, Request
+from openrouter.components import BatchObjectUsage, ChatResult, Request
 from openrouter.utils import Retries, RetryConfig, retry
 
 from mbench.core.llm_client.batch_transport import (
     BatchItem,
     BatchRow,
+    BatchState,
     BatchStatus,
+    BilledCost,
     RowError,
     batch_pin,
 )
@@ -23,6 +25,7 @@ from mbench.core.llm_client.real_client import (
     call_arguments,
     client_error_of,
     openrouter_sdk,
+    reported,
     response_of,
 )
 
@@ -102,8 +105,8 @@ class RealBatchTransport:
         # error holding the key's header is chained to it.
         raise failure
 
-    def status(self, batch_id: str) -> BatchStatus:
-        """Where the batch stands, as the API's status reads here."""
+    def status(self, batch_id: str) -> BatchState:
+        """Where the batch stands, as the API's status reads here; its bill."""
 
         try:
             batch = self._batch.get_batches(id=batch_id)
@@ -112,7 +115,7 @@ class RealBatchTransport:
         else:
             if batch.status not in _STATUSES:
                 raise ValueError(f"batch status never seen: {batch.status!r}")
-            return _STATUSES[batch.status]
+            return BatchState(_STATUSES[batch.status], _billed(batch.usage))
 
         raise failure
 
@@ -158,6 +161,23 @@ class RealBatchTransport:
             failure = LlmClientError(response.status_code, response.text)
 
         raise failure
+
+
+def _billed(usage: BatchObjectUsage | None) -> BilledCost | None:
+    """The batch's billed cost; None where its usage holds no cost."""
+
+    if usage is None:
+        return None
+    cost = reported(usage.cost)
+    if cost is None:
+        return None
+
+    return BilledCost(
+        cost=cost,
+        input_tokens=usage.prompt_tokens,
+        output_tokens=usage.completion_tokens,
+        is_byok=usage.is_byok,
+    )
 
 
 def _page_of(response: httpx.Response) -> Mapping[str, Any] | None:

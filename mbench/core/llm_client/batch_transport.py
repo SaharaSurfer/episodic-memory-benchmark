@@ -23,6 +23,26 @@ class BatchStatus(StrEnum):
 
 
 @dataclass(frozen=True)
+class BilledCost:
+    """What the provider charged for a batch, as the batch's usage holds it."""
+
+    # Dollars, for the whole batch: a row reports no cost of its own.
+    cost: float
+    input_tokens: int
+    output_tokens: int
+    # Whether the batch ran on a key of the user's own; None where unsaid.
+    is_byok: bool | None
+
+
+@dataclass(frozen=True)
+class BatchState:
+    """Where a batch stands, and its billed cost if the batch reports one."""
+
+    status: BatchStatus
+    billed: BilledCost | None = None
+
+
+@dataclass(frozen=True)
 class RowError:
     """A row that has no response: its HTTP status, if it had one, and body."""
 
@@ -45,8 +65,8 @@ class BatchTransport(Protocol):
         """Submit the requests, all of one model and provider; the batch id."""
         ...
 
-    def status(self, batch_id: str) -> BatchStatus:
-        """Where the batch stands."""
+    def status(self, batch_id: str) -> BatchState:
+        """Where the batch stands, and what it was billed if it says."""
         ...
 
     def rows(self, batch_id: str, provider: str) -> tuple[BatchRow, ...]:

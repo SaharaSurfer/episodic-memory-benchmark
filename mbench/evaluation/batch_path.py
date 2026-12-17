@@ -6,6 +6,7 @@ from pathlib import Path
 from mbench.core.llm_client.batch_transport import (
     BatchItem,
     BatchRow,
+    BatchState,
     BatchStatus,
     BatchTransport,
     RowError,
@@ -16,11 +17,13 @@ from mbench.core.llm_client.recording import (
     RecordingClient,
 )
 from mbench.evaluation.run_directory import (
+    EndedBatch,
     PendingBatch,
     make_batches_directory,
     pending_name,
     read_pending_batch,
     remove_pending,
+    write_ended,
     write_pending,
 )
 from mbench.pass_run import BatchRefusedError, refusing
@@ -149,6 +152,9 @@ class BatchPath:
         # miss goes out on the next run, not again in this one, so a batch
         # failing every time can't be paid for in a loop.
         self._held: set[str] = set()
+        # The state a wait read each batch end with, by id, so its billed
+        # cost is the one kept and the batch isn't asked about again.
+        self._ended: dict[str, BatchState] = {}
 
     @property
     def outcome(self) -> BatchOutcome:
@@ -181,11 +187,13 @@ class BatchPath:
             if pending is None:
                 continue
             self._see(pending, submitted=False, end=Waiting())
-            status = self._transport.status(pending.batch_id)
-            if status is BatchStatus.IN_PROGRESS:
+            state = self._ended.pop(pending.batch_id, None)
+            if state is None:
+                state = self._transport.status(pending.batch_id)
+            if state.status is BatchStatus.IN_PROGRESS:
                 self._waiting.append(pending)
             else:
-                self._collect(subject, pending, status)
+                self._collect(subject, pending, state)
 
         # Every Subject's requests are read before the first submit, so a
         # run refused for any of them has paid for no batch.
@@ -216,11 +224,11 @@ class BatchPath:
         """Look at each waiting batch until it has ended, calling between."""
 
         for pending in self._waiting:
-            while (
-                self._transport.status(pending.batch_id)
-                is BatchStatus.IN_PROGRESS
-            ):
+            state = self._transport.status(pending.batch_id)
+            while state.status is BatchStatus.IN_PROGRESS:
                 between_polls(pending)
+                state = self._transport.status(pending.batch_id)
+            self._ended[pending.batch_id] = state
 
     def _see(
         self, pending: PendingBatch, *, submitted: bool, end: BatchEnd
@@ -264,15 +272,16 @@ class BatchPath:
         return pending
 
     def _collect(
-        self, subject: PathSubject, pending: PendingBatch, status: BatchStatus
+        self, subject: PathSubject, pending: PendingBatch, state: BatchState
     ) -> None:
         """Keep the ended batch's rows into their cassettes; drop its file."""
 
-        # With no rows, every request is as missing as before it went.
-        if status is not BatchStatus.FINISHED:
-            remove_pending(self._run, subject.name)
+        # With no rows, every request is as missing as before it went; yet
+        # the batch may be billed for rows it finished.
+        if state.status is not BatchStatus.FINISHED:
+            self._end(pending, state)
             self._held.add(subject.name)
-            self._see(pending, submitted=False, end=Ended(status))
+            self._see(pending, submitted=False, end=Ended(state.status))
             return
 
         rows = self._transport.rows(pending.batch_id, subject.provider)
@@ -302,7 +311,7 @@ class BatchPath:
                         cassette.keep(requests[at], response)
 
         # A failed row kept nothing, so its request is missing again.
-        remove_pending(self._run, subject.name)
+        self._end(pending, state)
         names = {
             custom_id: name
             for unit in subject.units
@@ -318,6 +327,23 @@ class BatchPath:
             self._see(pending, submitted=False, end=RowsFailed(failed))
         else:
             self._see(pending, submitted=False, end=Collected())
+
+    def _end(self, pending: PendingBatch, state: BatchState) -> None:
+        """Keep the ended batch's billed cost, then drop its pending file."""
+
+        # In this order, so a stop between the two leaves the batch pending:
+        # a rerun collects it again and writes the same file again.
+        write_ended(
+            self._run,
+            EndedBatch(
+                pending.subject,
+                pending.batch_id,
+                pending.custom_ids,
+                state.status,
+                state.billed,
+            ),
+        )
+        remove_pending(self._run, pending.subject)
 
     def _refuse_unknown(
         self,

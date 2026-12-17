@@ -5,6 +5,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from mbench.batch_directory import task_name
+from mbench.core.llm_client.batch_transport import BatchStatus
 from mbench.core.llm_client.client import Usage
 from mbench.core.llm_client.recording import recorded_usage
 from mbench.evaluation.conditions import Condition
@@ -17,10 +18,12 @@ from mbench.evaluation.exact_numbers import as_written, mean
 from mbench.evaluation.pooled_runs import (
     BatchRun,
     PooledAnswer,
+    PooledBatch,
     PooledRuns,
     RenderedTask,
 )
 from mbench.evaluation.text_tables import NONE, table_text
+from mbench.evaluation.units import Unit, custom_id
 from mbench.render_pass import cassette_label
 from mbench.task import TaskPlace
 
@@ -130,6 +133,43 @@ class Basis:
 
 
 @dataclass(frozen=True)
+class BilledBatches:
+    """A batch-path Subject's ended batches: what they were billed."""
+
+    batches: int
+    # The finished batches that reported a billed cost: how many, their
+    # billed cost, and the cost of their calls' answers priced from the
+    # config, which a batch's rows alone are.
+    billed_batches: int
+    billed: Fraction
+    priced: Fraction
+    # Of every batch, finished or not.
+    not_billed: int
+    # Those that ended unfinished, and their billed cost: spend with no
+    # answers.
+    unfinished: int
+    unfinished_billed: Fraction
+
+    @property
+    def ratio(self) -> Fraction | None:
+        """Billed over priced; None with no finished batch billed."""
+
+        if not self.billed_batches:
+            return None
+        # Calls the config prices at nothing scale nothing; free stays so.
+        if not self.priced:
+            return Fraction(1) if not self.billed else None
+
+        return self.billed / self.priced
+
+    @property
+    def scale(self) -> Fraction | None:
+        """What the Subject's projection is scaled by: 1 with nothing billed."""
+
+        return Fraction(1) if not self.billed_batches else self.ratio
+
+
+@dataclass(frozen=True)
 class CostReport:
     """What the pairs' runs' answers cost, and rendering their tasks did."""
 
@@ -150,6 +190,9 @@ class CostReport:
     no_cassette: tuple[NoCassette, ...]
     # Over every level, in the order of `costs`.
     basis: Mapping[str, Mapping[Condition, Basis]]
+    # The batch-path Subjects alone, in the config's order, pooled over the
+    # pairs.
+    billed: Mapping[str, BilledBatches]
 
 
 def render_usages(
@@ -168,8 +211,9 @@ def cost_report(
     config: EvaluationConfig,
     read: PooledRuns,
     usages: Mapping[RenderedTask, Sequence[Usage] | None],
+    ended: Sequence[PooledBatch],
 ) -> CostReport:
-    """The tokens and dollars of the runs' answers and the tasks' renders."""
+    """The tokens and dollars of the runs' answers, renders and batches."""
 
     names = [subject.name for subject in config.subjects]
     by_subject = {subject.name: subject for subject in config.subjects}
@@ -238,6 +282,78 @@ def cost_report(
             )
             for name in names
         },
+        billed={
+            subject.name: _billed_batches(subject, read.answers, ended)
+            for subject in config.subjects
+            if subject.path is CallPath.BATCH
+        },
+    )
+
+
+def _billed_batches(
+    subject: SubjectSettings,
+    answers: Sequence[PooledAnswer],
+    ended: Sequence[PooledBatch],
+) -> BilledBatches:
+    """The Subject's ended batches' billed cost, and their calls' priced."""
+
+    own = [pooled for pooled in ended if pooled.batch.subject == subject.name]
+    finished = [
+        pooled for pooled in own if pooled.batch.ended is BatchStatus.FINISHED
+    ]
+    unfinished = [pooled for pooled in own if pooled not in finished]
+    billed = [pooled for pooled in finished if pooled.batch.billed is not None]
+    # Only the finished batches billed are priced, so the ratio sets like
+    # against like. A custom id is matched within its pair; one held by two
+    # billed batches, as a failed row submitted again is, is priced once.
+    held = {
+        (pooled.batch_at, custom)
+        for pooled in billed
+        for custom in pooled.batch.custom_ids
+    }
+    priced = sum(
+        (
+            _priced(
+                subject,
+                answer.record.response.usage.input_tokens,
+                answer.record.response.usage.output_tokens,
+            )
+            for answer in answers
+            if answer.subject == subject.name
+            and (answer.batch_at, _custom_id_of(answer)) in held
+        ),
+        Fraction(0),
+    )
+
+    return BilledBatches(
+        batches=len(own),
+        billed_batches=len(billed),
+        billed=_billed_sum(billed),
+        priced=priced,
+        not_billed=sum(pooled.batch.billed is None for pooled in own),
+        unfinished=len(unfinished),
+        unfinished_billed=_billed_sum(unfinished),
+    )
+
+
+def _custom_id_of(answer: PooledAnswer) -> str:
+    """The id the answer's request went into a batch under."""
+
+    return custom_id(
+        Unit(answer.place, answer.subject), answer.record.condition
+    )
+
+
+def _billed_sum(batches: Sequence[PooledBatch]) -> Fraction:
+    """The billed cost of the batches that reported one, summed."""
+
+    return sum(
+        (
+            as_written(pooled.batch.billed.cost)
+            for pooled in batches
+            if pooled.batch.billed is not None
+        ),
+        Fraction(0),
     )
 
 
@@ -468,6 +584,7 @@ def cost_text(report: CostReport) -> str:
         [
             _costs_table(report),
             _calls_table(report),
+            _billed_table(report.billed),
             _render_table(report),
             _no_cassette_table(report.no_cassette),
         ]
@@ -554,6 +671,47 @@ def _calls_table(report: CostReport) -> str:
         "Calls per Subject: priced from the evaluation config for reporting"
         " no cost (batch-path Subjects at half), and left out of the means"
         " for reporting no usage\n" + table_text(header, rows, label_columns=1)
+    )
+
+
+def _billed_table(billed: Mapping[str, BilledBatches]) -> str:
+    """Each batch-path Subject's billed cost against its calls' priced."""
+
+    if not billed:
+        return "Billed cost per batch-path Subject: none is on the batch path\n"
+
+    header = [
+        "Subject",
+        "batches",
+        "billed",
+        "priced",
+        "billed/priced",
+        "not billed",
+        "unfinished",
+        "billed, no answers",
+    ]
+    rows = [
+        [
+            name,
+            str(batches.batches),
+            _dollars(batches.billed),
+            _dollars(batches.priced),
+            _ratio(batches.ratio),
+            str(batches.not_billed),
+            str(batches.unfinished),
+            _dollars(batches.unfinished_billed),
+        ]
+        for name, batches in billed.items()
+    ]
+
+    return (
+        "Billed cost per batch-path Subject, over the batches that ended in"
+        " the runs: what the finished batches reporting a cost were billed,"
+        " against their calls priced from the evaluation config (at half);"
+        " the batches reporting no cost; and those that ended unfinished,"
+        " with what they were billed for no answers. The projection scales"
+        " the Subject by billed over priced\n"
+        + table_text(header, rows, label_columns=1)
     )
 
 
@@ -674,7 +832,9 @@ def projection(
     per_task = {
         name: {
             condition: {
-                level: _projected(by_subject[name], basis, level)
+                level: _projected(
+                    by_subject[name], basis, level, _scale(report, name)
+                )
                 for level in chosen
             }
             for condition, basis in by_condition.items()
@@ -711,8 +871,20 @@ def projection(
     )
 
 
+def _scale(report: CostReport, name: str) -> Fraction | None:
+    """What the Subject's projection is scaled by, beyond its price ratio."""
+
+    # A sync Subject's calls report what they cost, so its ratio says it.
+    billed = report.billed.get(name)
+
+    return Fraction(1) if billed is None else billed.scale
+
+
 def _projected(
-    subject: SubjectSettings, basis: Basis, level: int
+    subject: SubjectSettings,
+    basis: Basis,
+    level: int,
+    scale: Fraction | None,
 ) -> ProjectedCost:
     """A task's cost at the level: closed book's input plus the context's."""
 
@@ -720,12 +892,16 @@ def _projected(
         return ProjectedCost(None, None)
 
     input_tokens = basis.closed_book_input + basis.context_per_session * level
-    if basis.output_tokens is None or basis.price_ratio is None:
+    if (
+        basis.output_tokens is None
+        or basis.price_ratio is None
+        or scale is None
+    ):
         return ProjectedCost(input_tokens, None)
 
     priced = _priced(subject, input_tokens, basis.output_tokens)
 
-    return ProjectedCost(input_tokens, basis.price_ratio * priced)
+    return ProjectedCost(input_tokens, scale * basis.price_ratio * priced)
 
 
 def _total(values: Iterable[Fraction | None]) -> Fraction | None:
@@ -843,7 +1019,8 @@ def _evaluation_table(projection: Projection) -> str:
         "Projected evaluation cost per Subject and num_sessions level, at"
         f" {TASKS_PER_LEVEL} tasks per level (a task is its five conditions'"
         " calls), priced at the evaluation config's prices (batch-path"
-        " Subjects at half) times the price ratio\n"
+        " Subjects at half) times the price ratio, and a batch-path"
+        " Subject's times its billed over priced\n"
         + table_text(header, rows, label_columns=1)
     )
 

@@ -2,7 +2,9 @@ import pytest
 
 from mbench.core.llm_client.batch_transport import (
     BatchRow,
+    BatchState,
     BatchStatus,
+    BilledCost,
     RowError,
 )
 from mbench.core.llm_client.client import (
@@ -36,7 +38,7 @@ def test_a_submitted_batch_is_kept_in_progress_under_a_new_id() -> None:
 
     assert ids == ["batch-1", "batch-2"]
     assert transport.batches["batch-1"] == tuple(first)
-    assert transport.status("batch-1") is BatchStatus.IN_PROGRESS
+    assert transport.status("batch-1") == BatchState(BatchStatus.IN_PROGRESS)
 
 
 def test_a_batch_the_real_transport_refuses_is_refused() -> None:
@@ -60,6 +62,7 @@ def test_a_finished_batch_gives_the_rows_it_was_finished_with() -> None:
     assert raised.value.status == 409
 
     failed = RowError(None, '{"message":"overloaded"}')
+    billed = BilledCost(0.25, 30, 4, is_byok=False)
     transport.finish(
         batch_id,
         rows_answering(
@@ -68,9 +71,12 @@ def test_a_finished_batch_gives_the_rows_it_was_finished_with() -> None:
             if r.messages[0].content == "two"
             else answered("A"),
         ),
+        billed,
     )
 
-    assert transport.status(batch_id) is BatchStatus.FINISHED
+    assert transport.status(batch_id) == BatchState(
+        BatchStatus.FINISHED, billed
+    )
     assert transport.rows(batch_id, "openai") == (
         BatchRow("a", answered("A")),
         BatchRow("b", failed),
@@ -86,10 +92,21 @@ def test_an_ended_batch_reports_its_status_and_has_no_rows(
     transport = FakeBatchTransport()
     batch_id = transport.submit([("a", _request("one"))])
 
-    transport.end(batch_id, status)
+    transport.end(batch_id, status, BilledCost(0.5, 3, 0, is_byok=None))
 
-    assert transport.status(batch_id) is status
+    assert transport.status(batch_id) == BatchState(
+        status, BilledCost(0.5, 3, 0, is_byok=None)
+    )
     assert transport.rows(batch_id, "openai") == ()
+
+
+def test_a_batch_given_no_billed_cost_reports_none() -> None:
+    transport = FakeBatchTransport()
+    batch_id = transport.submit([("a", _request("one"))])
+
+    transport.finish(batch_id, [])
+
+    assert transport.status(batch_id).billed is None
 
 
 def test_an_id_never_given_is_not_found() -> None:

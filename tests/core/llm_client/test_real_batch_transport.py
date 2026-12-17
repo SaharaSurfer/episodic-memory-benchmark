@@ -8,7 +8,9 @@ import pytest
 
 from mbench.core.llm_client.batch_transport import (
     BatchRow,
+    BatchState,
     BatchStatus,
+    BilledCost,
     RowError,
 )
 from mbench.core.llm_client.client import (
@@ -295,12 +297,64 @@ def test_a_batchs_status_is_read_from_its_object(
 ) -> None:
     transport, seen = _transport(httpx.Response(200, json=_batch(status)))
 
-    assert transport.status("batch_abc123") == expected
+    assert transport.status("batch_abc123") == BatchState(expected)
     [sent] = seen
     assert (sent.method, sent.url.path) == (
         "GET",
         "/api/v1/batches/batch_abc123",
     )
+
+
+# A row's usage has no cost; only the batch's, for the whole batch, has.
+def test_a_batchs_billed_cost_is_read_from_its_objects_usage() -> None:
+    batch = _batch("completed") | {
+        "usage": {
+            "prompt_tokens": 1200,
+            "completion_tokens": 34,
+            "total_tokens": 1234,
+            "cost": 0.000617,
+            "is_byok": False,
+        }
+    }
+    transport, _ = _transport(httpx.Response(200, json=batch))
+
+    assert transport.status("batch_abc123") == BatchState(
+        BatchStatus.FINISHED, BilledCost(0.000617, 1200, 34, is_byok=False)
+    )
+
+
+def test_is_byok_left_out_of_the_usage_is_read_as_unsaid() -> None:
+    usage = {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6}
+    batch = _batch("expired") | {"usage": usage | {"cost": 0.25}}
+    transport, _ = _transport(httpx.Response(200, json=batch))
+
+    assert transport.status("batch_abc123").billed == BilledCost(
+        0.25, 5, 1, is_byok=None
+    )
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        None,
+        {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6},
+        {
+            "prompt_tokens": 5,
+            "completion_tokens": 1,
+            "total_tokens": 6,
+            "cost": None,
+            "is_byok": False,
+        },
+    ],
+    ids=["no_usage", "no_cost", "null_cost"],
+)
+def test_a_batch_whose_usage_holds_no_cost_reports_no_billed_cost(
+    usage: dict[str, Any] | None,
+) -> None:
+    batch = _batch("completed") | {"usage": usage}
+    transport, _ = _transport(httpx.Response(200, json=batch))
+
+    assert transport.status("batch_abc123") == BatchState(BatchStatus.FINISHED)
 
 
 # A status no reading covers could be terminal, so it is not waited on.

@@ -6,6 +6,7 @@ import pytest
 
 from mbench.challenge.spec import Status
 from mbench.config import Cell
+from mbench.core.llm_client.batch_transport import BatchStatus
 from mbench.core.llm_client.client import LlmResponse, Usage
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.evaluation_config import (
@@ -18,14 +19,18 @@ from mbench.evaluation.pooled_runs import (
     BatchRun,
     LeftOutTask,
     PooledAnswer,
+    PooledBatch,
     RenderedTask,
     RunUnit,
+    read_ended,
     read_runs,
 )
 from mbench.evaluation.run_directory import (
     AnswerRecord,
+    EndedBatch,
     LeftOut,
     write_answers,
+    write_ended,
     write_run_file,
 )
 from mbench.evaluation.scoring import AnswerClass, Score
@@ -37,8 +42,8 @@ from tests.batches import SIMPLEST, metadata_batch
 BATCH_SEED = 7
 
 
-def _subject(name: str) -> SubjectSettings:
-    """A Subject of that name, on a model of the same name."""
+def _subject(name: str, path: CallPath = CallPath.SYNC) -> SubjectSettings:
+    """A Subject of that name and path, on a model of the same name."""
 
     return SubjectSettings(
         name=name,
@@ -46,7 +51,7 @@ def _subject(name: str) -> SubjectSettings:
         provider="maker",
         card={},
         sampling={},
-        path=CallPath.SYNC,
+        path=path,
         request_bytes=400_000,
         input_price=0.05,
         output_price=0.16,
@@ -278,3 +283,38 @@ def test_two_pairs_give_the_answers_of_both_each_with_its_batchs_place(
         for record in records
     )
     assert read.levels == (8, 20)
+
+
+def test_ended_batches_are_read_for_each_batch_path_subject_of_each_pair(
+    tmp_path: Path,
+) -> None:
+    config = replace(
+        CONFIG,
+        subjects=(*CONFIG.subjects, _subject("bulk", CallPath.BATCH)),
+    )
+    extension = replace(MIXED, batch_seed=BATCH_SEED + 1)
+    first = metadata_batch(tmp_path / "first", MIXED)
+    second = metadata_batch(tmp_path / "second", extension)
+    first_run = _run(tmp_path / "first-run", {})
+    second_run = _run(tmp_path / "second-run", {}, extension)
+    expired = EndedBatch("bulk", "b-1", ("x",), BatchStatus.EXPIRED, None)
+    finished = EndedBatch("bulk", "b-2", ("y",), BatchStatus.FINISHED, None)
+    later = EndedBatch("bulk", "b-3", ("z",), BatchStatus.FINISHED, None)
+    for run, ended in (
+        (first_run, expired),
+        (second_run, finished),
+        (second_run, later),
+        # A sync Subject has no batches; were a file there, it is not read.
+        (second_run, replace(finished, subject="big")),
+    ):
+        write_ended(run, ended)
+
+    read = read_ended(
+        config, [BatchRun(first, first_run), BatchRun(second, second_run)]
+    )
+
+    assert read == (
+        PooledBatch(0, expired),
+        PooledBatch(1, finished),
+        PooledBatch(1, later),
+    )

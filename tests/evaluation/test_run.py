@@ -1310,8 +1310,11 @@ def test_a_finished_batch_ends_in_the_files_the_sync_path_writes(
 
     sync_run, sync_store = _sync_run(benchmark, texts, batch, tmp_path)
     # The rows came back reversed and were kept in condition order, so even
-    # the cassettes are the sync path's, byte for byte.
-    assert files(run) == files(sync_run)
+    # the cassettes are the sync path's, byte for byte; the run keeps the
+    # ended batch's billed cost besides.
+    held = files(run)
+    assert held.pop("batches/ended/big/batch-1.json")
+    assert held == files(sync_run)
     assert files(store) == files(sync_store)
     assert read_pending_batch(run, "big") is None
     assert summary == EvaluationSummary(

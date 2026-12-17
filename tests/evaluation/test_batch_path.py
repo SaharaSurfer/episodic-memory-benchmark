@@ -6,6 +6,7 @@ import pytest
 from mbench.core.llm_client.batch_transport import (
     BatchRow,
     BatchStatus,
+    BilledCost,
     RowError,
 )
 from mbench.core.llm_client.client import (
@@ -28,9 +29,11 @@ from mbench.evaluation.batch_path import (
     Waiting,
 )
 from mbench.evaluation.run_directory import (
+    EndedBatch,
     PendingBatch,
     RunFileError,
     pending_name,
+    read_ended_batches,
     read_pending_batch,
     write_pending,
 )
@@ -133,7 +136,15 @@ def _row_response(custom_id: str) -> LlmResponse:
     return answered(f"row {custom_id}")
 
 
-def _finish(transport: FakeBatchTransport, batch_id: str) -> None:
+# What a test's batch is billed, where it is billed.
+BILLED = BilledCost(0.0125, 1000, 50, is_byok=False)
+
+
+def _finish(
+    transport: FakeBatchTransport,
+    batch_id: str,
+    billed: BilledCost | None = BILLED,
+) -> None:
     """Finish the batch with a row for each request, in reverse order."""
 
     transport.finish(
@@ -144,6 +155,7 @@ def _finish(transport: FakeBatchTransport, batch_id: str) -> None:
                 for custom_id, _ in transport.batches[batch_id]
             ]
         ),
+        billed,
     )
 
 
@@ -247,6 +259,71 @@ def test_a_refused_pending_file_submits_nothing(tmp_path: Path) -> None:
         path.settle()
 
     assert transport.batches == {}
+
+
+def test_a_finished_batch_collected_keeps_its_billed_cost_in_its_place(
+    tmp_path: Path,
+) -> None:
+    run = tmp_path / "run"
+    transport = FakeBatchTransport()
+    _path(tmp_path, transport).settle()
+    _finish(transport, "batch-1")
+
+    _path(tmp_path, transport).settle()
+
+    assert read_ended_batches(run, "big") == (
+        EndedBatch(
+            "big", "batch-1", FIRST.custom_ids, BatchStatus.FINISHED, BILLED
+        ),
+    )
+    assert sorted(files(run / "batches")) == ["ended/big/batch-1.json"]
+
+
+def test_a_batch_that_reports_no_cost_keeps_none(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    transport = FakeBatchTransport()
+    _path(tmp_path, transport).settle()
+    _finish(transport, "batch-1", billed=None)
+
+    _path(tmp_path, transport).settle()
+
+    [ended] = read_ended_batches(run, "big")
+    assert ended.billed is None
+
+
+def test_the_billed_cost_kept_is_the_one_read_when_the_wait_saw_it_end(
+    tmp_path: Path,
+) -> None:
+    run = tmp_path / "run"
+    transport = FakeBatchTransport()
+    path = _path(tmp_path, transport)
+    path.settle()
+    path.wait(lambda pending: _finish(transport, pending.batch_id))
+    # Read again, the batch would report another cost.
+    _finish(transport, "batch-1", BilledCost(9.0, 1, 1, is_byok=False))
+
+    path.settle()
+
+    [ended] = read_ended_batches(run, "big")
+    assert ended.billed == BILLED
+
+
+def test_a_collect_stopped_before_its_pending_file_went_keeps_one_ended_file(
+    tmp_path: Path,
+) -> None:
+    run = tmp_path / "run"
+    transport = FakeBatchTransport()
+    _path(tmp_path, transport).settle()
+    _finish(transport, "batch-1")
+    _path(tmp_path, transport).settle()
+    kept = files(run / "batches")
+    # As if the collect stopped after the ended file was written, before
+    # the pending file went.
+    write_pending(run, FIRST)
+
+    _path(tmp_path, transport).settle()
+
+    assert files(run / "batches") == kept
 
 
 def test_a_collect_stopped_part_way_keeps_each_row_once_when_run_again(
@@ -430,7 +507,7 @@ def test_an_ended_batch_is_dropped_and_the_next_path_submits_it_again(
     _path(tmp_path, transport).settle()
     pending = read_pending_batch(run, "big")
     assert pending is not None
-    transport.end("batch-1", status)
+    transport.end("batch-1", status, BILLED)
     path = _path(tmp_path, transport)
 
     path.settle()
@@ -440,6 +517,10 @@ def test_an_ended_batch_is_dropped_and_the_next_path_submits_it_again(
 
     assert path.outcome == BatchOutcome(
         (SeenBatch(pending, False, Ended(status)),)
+    )
+    # An unfinished batch may still be billed for the rows it finished.
+    assert read_ended_batches(run, "big") == (
+        EndedBatch("big", "batch-1", pending.custom_ids, status, BILLED),
     )
     assert path.outcome.pending
     assert again.outcome == BatchOutcome(

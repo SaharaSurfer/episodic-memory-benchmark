@@ -31,7 +31,9 @@ from mbench.config import Cell, load_config
 from mbench.core.llm_client.batch_transport import (
     BatchItem,
     BatchRow,
+    BatchState,
     BatchStatus,
+    BilledCost,
     RowError,
 )
 from mbench.core.llm_client.client import (
@@ -45,6 +47,7 @@ from mbench.core.regeneration_log import RegenerationLog
 from mbench.evaluation.run import RunInterruptedError, RunStoppedError
 from mbench.evaluation.run_directory import (
     PendingBatch,
+    read_ended_batches,
     read_pending_batch,
     write_pending,
 )
@@ -1781,11 +1784,18 @@ def _big_batched(first: FirstEvaluation, tmp_path: Path) -> FirstEvaluation:
     return replace(first, evaluation_config=evaluation_config)
 
 
+# What a test's batch of big's ten requests is billed: twice what the
+# config's prices, at half, make of echo's calls.
+BIG_BILLED = BilledCost(0.00094, 120, 70, is_byok=False)
+
+
 def _finish(transport: FakeBatchTransport, batch_id: str) -> None:
     """Finish the fake's batch with echo's answer to each request."""
 
     transport.finish(
-        batch_id, rows_answering(transport.batches[batch_id], echo)
+        batch_id,
+        rows_answering(transport.batches[batch_id], echo),
+        BIG_BILLED,
     )
 
 
@@ -1855,8 +1865,15 @@ def test_a_rerun_says_a_batch_is_pending_and_collects_it_once_finished(
         for place in SIMPLEST_PLACES
         for subject in ("small-1", "big")
     ]
-    # Their files and the run's own: the pending batch's is gone.
-    assert len(files(run)) == 5
+    # Their files, the run's own and the ended batch's: the pending
+    # batch's is gone.
+    assert len(files(run)) == 6
+    [ended] = read_ended_batches(run, "big")
+    assert (ended.batch_id, ended.ended, ended.billed) == (
+        "batch-1",
+        BatchStatus.FINISHED,
+        BIG_BILLED,
+    )
 
 
 def test_wait_looks_at_the_batch_every_minute_and_collects_it(
@@ -1892,7 +1909,7 @@ def test_wait_looks_at_the_batch_every_minute_and_collects_it(
         "Submitted subject big's 10 requests as batch batch-1\n"
         "Collected subject big's batch batch-1 into its cassettes\n"
     )
-    assert len(files(run)) == 5
+    assert len(files(run)) == 6
 
 
 def test_a_failed_sync_unit_still_names_the_batch_submitted(
@@ -2015,7 +2032,7 @@ class _RefusingTransport:
     def submit(self, items: Sequence[BatchItem]) -> str:
         raise AssertionError("a batch was submitted")
 
-    def status(self, batch_id: str) -> BatchStatus:
+    def status(self, batch_id: str) -> BatchState:
         raise AssertionError("a batch was polled")
 
     def rows(self, batch_id: str, provider: str) -> tuple[BatchRow, ...]:
@@ -2304,6 +2321,8 @@ def test_cost_prints_and_projects_the_cost_per_task_of_an_evaluated_batch(
         "small-1     10       0         0\n"
         "big         10       0         0\n"
         "\n"
+        "Billed cost per batch-path Subject: none is on the batch path\n"
+        "\n"
         "Render cost per num_sessions level, from the render cassettes of the"
         " batches' rendered tasks (2 of 2; those with none named below;"
         " a call reporting no cost adds no dollars)\n"
@@ -2340,7 +2359,8 @@ def test_cost_prints_and_projects_the_cost_per_task_of_an_evaluated_batch(
         "Projected evaluation cost per Subject and num_sessions level, at 108"
         " tasks per level (a task is its five conditions' calls), priced at"
         " the evaluation config's prices (batch-path Subjects at half) times"
-        " the price ratio\n"
+        " the price ratio, and a batch-path Subject's times its billed over"
+        " priced\n"
         "Subject  num_sessions  input per task  dollars per task  dollars\n"
         f"small-1  {LEVEL:>12}            60.0          0.002100     0.23\n"
         "small-1            16            60.0          0.002100     0.23\n"
@@ -2370,6 +2390,44 @@ def test_cost_prints_and_projects_the_cost_per_task_of_an_evaluated_batch(
         "big          0.45   2.6%\n"
         "(render)    16.87  94.9%\n"
     )
+
+
+def test_cost_sets_a_collected_batchs_billed_cost_against_its_priced(
+    first_render: FirstRender,
+    first_evaluation: FirstEvaluation,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run, store = tmp_path / "run", tmp_path / "store"
+    first = _big_batched(first_evaluation, tmp_path)
+    transport = FakeBatchTransport()
+    monkeypatch.setattr(command, "real_client", lambda: FakeClient(echo))
+    monkeypatch.setattr(command, "real_batch_transport", lambda: transport)
+    monkeypatch.setattr(
+        command, "sleep", lambda _: _finish(transport, "batch-1")
+    )
+    assert command.main(_evaluate(first, run, store, "--wait")) == 0
+    capsys.readouterr()
+
+    status = command.main(
+        _pooling("cost", first, run, "--recordings", str(first_render.store))
+    )
+
+    # Echo's ten calls, 12 tokens in and 7 out each, are priced at $0.00047
+    # at half big's prices; the batch was billed twice that.
+    assert status == 0
+    lines = capsys.readouterr().out.splitlines()
+    title = next(
+        at for at, line in enumerate(lines) if line.startswith("Billed")
+    )
+    assert lines[title + 1 : title + 4] == [
+        "Subject  batches    billed    priced  billed/priced  not billed"
+        "  unfinished  billed, no answers",
+        "big            1  0.000940  0.000470          2.000           0"
+        "           0            0.000000",
+        "",
+    ]
 
 
 @pytest.mark.parametrize("dollars", ["-0.5", "ten", "1/0"])

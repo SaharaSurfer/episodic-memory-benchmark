@@ -1,10 +1,13 @@
+import re
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
 import pytest
 
 from mbench.config import Cell
+from mbench.core.llm_client.batch_transport import BatchStatus, BilledCost
 from mbench.core.llm_client.client import (
     LlmRequest,
     LlmResponse,
@@ -16,6 +19,7 @@ from mbench.core.llm_client.recording import RecordingClient
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.cost_report import (
     Basis,
+    BilledBatches,
     Calls,
     CostReport,
     LevelCost,
@@ -37,12 +41,18 @@ from mbench.evaluation.evaluation_config import (
 from mbench.evaluation.pooled_runs import (
     BatchRun,
     PooledAnswer,
+    PooledBatch,
     PooledRuns,
     RenderedTask,
     read_runs,
 )
-from mbench.evaluation.run_directory import AnswerRecord, write_run_file
+from mbench.evaluation.run_directory import (
+    AnswerRecord,
+    EndedBatch,
+    write_run_file,
+)
 from mbench.evaluation.scoring import AnswerClass, Score
+from mbench.evaluation.units import Unit, custom_id
 from mbench.render_pass import cassette_label
 from mbench.task import BatchParameters, TaskPlace
 from tests.batches import SIMPLEST, metadata_batch
@@ -156,10 +166,13 @@ def _usages(
 def _report(
     answered: Mapping[tuple[Cell, int, str], Sequence[Usage]],
     costs: Mapping[TaskPlace, Sequence[float | None]] | None = None,
+    ended: Sequence[PooledBatch] = (),
 ) -> CostReport:
-    """The cost report of the answers and the render calls' costs."""
+    """The cost report of the answers, the render calls' costs and batches."""
 
-    return cost_report(CONFIG, _read(answered), _usages(costs or {}))
+    return cost_report(
+        CONFIG, _read(answered), _usages(costs or {}), tuple(ended)
+    )
 
 
 def _same(usage: Usage) -> tuple[Usage, ...]:
@@ -506,7 +519,7 @@ def test_a_task_with_no_render_cassette_is_named_and_left_out() -> None:
         at_20_1: None,
     }
 
-    report = cost_report(CONFIG, _read({}), usages)
+    report = cost_report(CONFIG, _read({}), usages, ())
 
     assert report.render_total == RenderCost(
         tasks=1, sessions=8, calls=1, no_cost=0, dollars=Fraction(1, 100)
@@ -613,6 +626,16 @@ def _linear(sessions: int, cost: bool) -> tuple[Usage, ...]:
     )
 
 
+# Three Subjects' answers, their input linear in the sessions.
+LINEAR = {
+    (cell, index, subject.name): _linear(
+        cell.num_sessions, cost=subject.name == "cheap"
+    )
+    for cell, index in ((AT_8, 0), (AT_8, 1), (AT_20, 0))
+    for subject in CONFIG.subjects
+}
+
+
 @pytest.fixture
 def linear() -> CostReport:
     """A report of three Subjects whose input is linear in the sessions.
@@ -620,15 +643,7 @@ def linear() -> CostReport:
     Cheap's calls report their cost; the others' are priced from the config.
     """
 
-    answered = {
-        (cell, index, subject.name): _linear(
-            cell.num_sessions, cost=subject.name == "cheap"
-        )
-        for cell, index in ((AT_8, 0), (AT_8, 1), (AT_20, 0))
-        for subject in CONFIG.subjects
-    }
-
-    return _report(answered, {TaskPlace(AT_8, 0): (0.0008,)})
+    return _report(LINEAR, {TaskPlace(AT_8, 0): (0.0008,)})
 
 
 def test_projecting_to_the_levels_measured_gives_their_figures_108_times(
@@ -666,6 +681,174 @@ def test_projecting_to_the_levels_measured_gives_their_figures_108_times(
     assert projected.evaluation["cheap"] == {
         8: Fraction(50544, 100_000),
         20: Fraction(972, 1000),
+    }
+
+
+def _ids(cell: Cell, index: int, subject: str = "bulk") -> tuple[str, ...]:
+    """The custom ids of the Subject's five requests for the task."""
+
+    unit = Unit(TaskPlace(cell, index), subject)
+
+    return tuple(custom_id(unit, condition) for condition in Condition)
+
+
+def _ended(
+    batch_at: int,
+    batch_id: str,
+    ids: Sequence[str],
+    ended: BatchStatus,
+    cost: float | None,
+) -> PooledBatch:
+    """Bulk's batch that ended so in the pair, billed the cost if any."""
+
+    billed = None if cost is None else BilledCost(cost, 1, 1, is_byok=False)
+
+    return PooledBatch(
+        batch_at, EndedBatch("bulk", batch_id, tuple(ids), ended, billed)
+    )
+
+
+# Bulk's call of 1,000 tokens in and 100 out: $0.50 and $40 a million, at
+# half on the batch path, make $0.00225 of it.
+BULK_CALL = Usage(1000, 100, cost=None)
+
+
+@pytest.fixture
+def billed() -> CostReport:
+    """Bulk's batches over two pairs, the places of whose tasks coincide."""
+
+    first = _read({(AT_8, 0, "bulk"): _same(BULK_CALL)})
+    second = _read(
+        {
+            (AT_8, 0, "bulk"): _same(BULK_CALL),
+            (AT_8, 1, "dear"): _same(BULK_CALL),
+        }
+    )
+    read = replace(
+        first,
+        pairs=(
+            *first.pairs,
+            BatchRun(Path("/batches/more"), Path("/runs/more")),
+        ),
+        answers=(
+            *first.answers,
+            *(replace(answer, batch_at=1) for answer in second.answers),
+        ),
+    )
+    ended = (
+        # Its five calls priced at $0.01125.
+        _ended(0, "b-1", _ids(AT_8, 0), BatchStatus.FINISHED, 0.009),
+        # Billed for no answers.
+        _ended(0, "b-2", _ids(AT_20, 0), BatchStatus.EXPIRED, 0.002),
+        # Reported no cost, so its calls are priced in no ratio.
+        _ended(1, "b-1", _ids(AT_8, 0)[:3], BatchStatus.FINISHED, None),
+        # Two calls priced at $0.0045; ids no answer has add nothing.
+        _ended(
+            1,
+            "b-3",
+            (*_ids(AT_8, 0)[3:], *_ids(AT_20, 1)),
+            BatchStatus.FINISHED,
+            0.0045,
+        ),
+        _ended(1, "b-4", _ids(AT_20, 1), BatchStatus.CANCELLED, None),
+    )
+
+    return cost_report(CONFIG, read, _usages({}), ended)
+
+
+def test_a_batch_path_subjects_billed_cost_is_set_against_its_priced(
+    billed: CostReport,
+) -> None:
+    # Only batch-path Subjects have batches.
+    assert billed.billed == {
+        "bulk": BilledBatches(
+            batches=5,
+            billed_batches=2,
+            billed=Fraction(135, 10_000),
+            priced=Fraction(1575, 100_000),
+            not_billed=2,
+            unfinished=2,
+            unfinished_billed=Fraction(2, 1000),
+        )
+    }
+    assert billed.billed["bulk"].ratio == Fraction(6, 7)
+
+
+def test_the_billed_table_gives_each_batch_path_subjects_batches(
+    billed: CostReport,
+) -> None:
+    lines = cost_text(billed).splitlines()
+    [title] = [at for at, line in enumerate(lines) if line.startswith("Billed")]
+
+    assert [
+        re.split(r" {2,}", line) for line in lines[title + 1 : title + 3]
+    ] == [
+        [
+            "Subject",
+            "batches",
+            "billed",
+            "priced",
+            "billed/priced",
+            "not billed",
+            "unfinished",
+            "billed, no answers",
+        ],
+        [
+            "bulk",
+            "5",
+            "0.013500",
+            "0.015750",
+            "0.857",
+            "2",
+            "2",
+            "0.002000",
+        ],
+    ]
+
+
+def test_a_subject_with_no_batch_billed_has_no_ratio() -> None:
+    report = _report(
+        {(AT_8, 0, "bulk"): _same(BULK_CALL)},
+        ended=[
+            _ended(0, "b-1", _ids(AT_8, 0), BatchStatus.FINISHED, None),
+            _ended(0, "b-2", _ids(AT_8, 0), BatchStatus.EXPIRED, 0.5),
+        ],
+    )
+
+    assert report.billed["bulk"].priced == 0
+    assert report.billed["bulk"].ratio is None
+
+
+def test_a_batch_path_projection_is_scaled_by_its_finished_batches_billed() -> (
+    None
+):
+    # Bulk's task at 8 sessions, index 0: 1,940 tokens in and 100 out over
+    # its five calls, priced at $0.002485; billed three times that.
+    tripled = _ended(0, "b-1", _ids(AT_8, 0), BatchStatus.FINISHED, 0.007455)
+    unfinished = [
+        _ended(0, "b-2", _ids(AT_8, 1), BatchStatus.EXPIRED, 1.0),
+        _ended(0, "b-3", _ids(AT_20, 0), BatchStatus.FAILED, None),
+        _ended(0, "b-4", _ids(AT_20, 0), BatchStatus.FINISHED, None),
+    ]
+
+    def bulk(ended: Sequence[PooledBatch]) -> Mapping[int, Fraction | None]:
+        """Bulk's projected evaluation dollars at the levels measured."""
+
+        report = _report(LINEAR, ended=ended)
+        return projection(CONFIG, report, report.levels).evaluation["bulk"]
+
+    # 108 tasks at half dear's prices: $2,485 and $3,025 a million, then
+    # three times that.
+    assert bulk(()) == {8: Fraction(13419, 50_000), 20: Fraction(3267, 10_000)}
+    assert bulk([tripled, *unfinished]) == {
+        8: Fraction(40257, 50_000),
+        20: Fraction(9801, 10_000),
+    }
+    # An unfinished batch's cost, or a finished one's with none, is no cost
+    # per task.
+    assert bulk(unfinished) == {
+        8: Fraction(13419, 50_000),
+        20: Fraction(3267, 10_000),
     }
 
 

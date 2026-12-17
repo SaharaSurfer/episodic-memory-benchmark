@@ -13,6 +13,7 @@ from mbench.batch_directory import (
     is_filled,
     is_render_failed,
 )
+from mbench.core.llm_client.batch_transport import BatchStatus, BilledCost
 from mbench.core.llm_client.client import LlmResponse
 from mbench.evaluation.conditions import Condition
 from mbench.evaluation.scoring import Score
@@ -28,6 +29,9 @@ _ANSWERS = "answers"
 # Holds each batch-path Subject's submitted batch not yet collected, at
 # `<subject>.json`.
 _BATCHES = "batches"
+# Under the batches' directory, holds each batch that ended, at
+# `<subject>/<batch id>.json`.
+_ENDED = "ended"
 # The last round report whose first pair is this run's.
 REPORT_FILE = "report.json"
 
@@ -67,6 +71,30 @@ class _PendingFile:
 
     batch_id: str
     custom_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class EndedBatch:
+    """A Subject's batch that ended, how, and what the provider billed."""
+
+    subject: str
+    batch_id: str
+    # As its pending file held them.
+    custom_ids: tuple[str, ...]
+    # Never in progress.
+    ended: BatchStatus
+    # As read with the status that ended the batch; None if it reported none.
+    billed: BilledCost | None
+
+
+@dataclass(frozen=True)
+class _EndedFile:
+    """What an ended batch's file holds: all of it but the Subject."""
+
+    batch_id: str
+    custom_ids: tuple[str, ...]
+    ended: BatchStatus
+    billed: BilledCost | None
 
 
 class LeftOut(StrEnum):
@@ -318,18 +346,7 @@ def read_pending_batch(run: Path, subject: str) -> PendingBatch | None:
     if not path.exists():
         return None
 
-    try:
-        form = cast(Json, json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, UnicodeDecodeError) as error:
-        raise RunFileError(f"{path}: {error}") from error
-    except json.JSONDecodeError as error:
-        raise RunFileError(f"{path}: not JSON: {error}") from error
-
-    # The file holds no value, so it is read through no value classes.
-    try:
-        written = read_form(form, _PendingFile)
-    except FormError as error:
-        raise RunFileError(f"{path}: {error}") from error
+    written = _read_batch_file(path, _PendingFile)
 
     return PendingBatch(subject, written.batch_id, written.custom_ids)
 
@@ -363,6 +380,73 @@ def remove_pending(run: Path, subject: str) -> None:
         raise RunFileError(f"{path}: {error}") from error
 
 
+def write_ended(run: Path, ended: EndedBatch) -> None:
+    """Keep what the ended batch was billed, before its pending file goes."""
+
+    if ended.ended is BatchStatus.IN_PROGRESS:
+        raise ValueError(f"batch {ended.batch_id} is in_progress, not ended")
+
+    path = _ended_directory(run, ended.subject) / f"{ended.batch_id}.json"
+    form = written_form(
+        _EndedFile(ended.batch_id, ended.custom_ids, ended.ended, ended.billed)
+    )
+    # Whole, and the same bytes each time, so a collect run again after a
+    # stop before the pending file went writes the file it wrote.
+    try:
+        write_whole(path, _json_text(form))
+    except OSError as error:
+        raise RunFileError(_os_message(path, error)) from error
+
+
+def read_ended_batches(run: Path, subject: str) -> tuple[EndedBatch, ...]:
+    """The Subject's ended batches in the run, in the order of their ids."""
+
+    directory = _ended_directory(run, subject)
+    if not directory.is_dir():
+        return ()
+
+    return tuple(
+        _read_ended(path, subject) for path in sorted(directory.glob("*.json"))
+    )
+
+
+def _read_ended(path: Path, subject: str) -> EndedBatch:
+    """The ended batch the file holds."""
+
+    written = _read_batch_file(path, _EndedFile)
+
+    return EndedBatch(
+        subject,
+        written.batch_id,
+        written.custom_ids,
+        written.ended,
+        written.billed,
+    )
+
+
+def _read_batch_file[T](path: Path, kind: type[T]) -> T:
+    """What a batch's file holds, read as the kind."""
+
+    try:
+        form = cast(Json, json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, UnicodeDecodeError) as error:
+        raise RunFileError(f"{path}: {error}") from error
+    except json.JSONDecodeError as error:
+        raise RunFileError(f"{path}: not JSON: {error}") from error
+
+    # The file holds no value, so it is read through no value classes.
+    try:
+        return read_form(form, kind)
+    except FormError as error:
+        raise RunFileError(f"{path}: {error}") from error
+
+
+def _ended_directory(run: Path, subject: str) -> Path:
+    """Where the run keeps the Subject's ended batches."""
+
+    return run / _BATCHES / _ENDED / subject
+
+
 def pending_name(run: Path, subject: str) -> str:
     """The Subject's pending batch's file, as a message names it."""
 
@@ -394,6 +478,7 @@ def remove_temporary_files(run: Path) -> None:
             _RUN_FILE,
             f"{_ANSWERS}/*/*/*.jsonl",
             f"{_BATCHES}/*.json",
+            f"{_BATCHES}/{_ENDED}/*/*.json",
             REPORT_FILE,
         ),
     )
